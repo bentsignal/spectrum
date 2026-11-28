@@ -5,10 +5,12 @@ a deep starfield. Everything is emission seen by an orthographic camera, so
 the scene renders sharp at any size.
 
     Blender -b --factory-startup -P assets/branding/source/spectrum-mark.py -- \
-        <output-directory> [size]
+        <output-directory> [size] [dev]
 
 Writes spectrum-mark.png (full-bleed color art), spectrum-mark-mono.png (a
 white luminance mask for the Clear and Tinted styles), and spectrum-mark.blend.
+With `dev`, the beam burns amber and red for Spectrum Dev, and the files are
+named spectrum-dev-mark*.
 """
 
 import math
@@ -23,6 +25,8 @@ import numpy as np
 args = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
 OUTPUT = os.path.abspath(args[0] if args else ".")
 SIZE = int(args[1]) if len(args) > 1 else 2048
+DEV = len(args) > 2 and args[2] == "dev"
+NAME = "spectrum-dev-mark" if DEV else "spectrum-mark"
 SAMPLES = 96
 
 # The beam, in the plane's coordinates (the frame spans -1..1 on both axes).
@@ -157,6 +161,25 @@ class Nodes:
         return node.outputs[0]
 
 
+STOPS = [
+    (0.00, (0.62, 0.10, 0.88)),
+    (0.24, (0.86, 0.40, 1.00)),
+    (0.44, (0.96, 0.86, 1.00)),
+    (0.56, (0.58, 0.96, 1.00)),
+    (0.72, (0.00, 0.72, 1.00)),
+    (1.00, (0.12, 0.22, 1.00)),
+]
+# Spectrum Dev: crimson above, through gold, to orange below.
+DEV_STOPS = [
+    (0.00, (0.85, 0.08, 0.25)),
+    (0.24, (1.00, 0.35, 0.30)),
+    (0.44, (1.00, 0.92, 0.75)),
+    (0.56, (1.00, 0.88, 0.40)),
+    (0.72, (1.00, 0.60, 0.05)),
+    (1.00, (0.95, 0.30, 0.02)),
+]
+
+
 def beam_material():
     """The background, the beam, and its glow, as one emission shader."""
     material = bpy.data.materials.new("Beam")
@@ -180,17 +203,7 @@ def beam_material():
 
     # Spectrum across the beam: magenta above, through white, to blue below.
     hue = k.math("ADD", k.mul(u, 0.5), 0.5, clamp=True)
-    spectrum = k.ramp(
-        hue,
-        [
-            (0.00, (0.62, 0.10, 0.88)),
-            (0.24, (0.86, 0.40, 1.00)),
-            (0.44, (0.96, 0.86, 1.00)),
-            (0.56, (0.58, 0.96, 1.00)),
-            (0.72, (0.00, 0.72, 1.00)),
-            (1.00, (0.12, 0.22, 1.00)),
-        ],
-    )
+    spectrum = k.ramp(hue, DEV_STOPS if DEV else STOPS)
     # Near the source the beam is white-hot; it separates as it travels.
     whiteness = k.mul(k.math("EXPONENT", k.mul(ahead, -3.0)), 0.85)
     core_color = k.mix_color(spectrum, k.rgb((1.0, 0.97, 1.0)), whiteness)
@@ -362,11 +375,11 @@ def main():
     plane(scene, "Beam", beam_material())
     dot_object(scene)
     compositor(scene)
-    color_path = os.path.join(OUTPUT, "spectrum-mark.png")
+    color_path = os.path.join(OUTPUT, f"{NAME}.png")
     scene.render.filepath = color_path
     bpy.ops.render.render(write_still=True)
-    mono_from(color_path, os.path.join(OUTPUT, "spectrum-mark-mono.png"))
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUTPUT, "spectrum-mark.blend"))
+    mono_from(color_path, os.path.join(OUTPUT, f"{NAME}-mono.png"))
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUTPUT, f"{NAME}.blend"))
 
 
 main()
