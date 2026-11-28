@@ -115,7 +115,7 @@ jobs:
       - name: Run both builds' benchmarks, interleaved
         run: bash scripts/compare-timing.sh "origin/${{ github.base_ref }}" timing.md
       - name: Post on the pull request
-        if: always()
+        if: success() || failure()
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}

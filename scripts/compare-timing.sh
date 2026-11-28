@@ -18,7 +18,11 @@ cargo build --profile fast --locked -p spectrum-desktop
 cp target/fast/spectrum-desktop "$work/head"
 git worktree add --detach "$work/base" "$base" >/dev/null
 # One target directory: only Spectrum's own crates rebuild for the base.
-(cd "$work/base" && CARGO_TARGET_DIR="$repo_root/target" cargo build --profile fast --locked -p spectrum-desktop)
+# The fast profile, defined here too for a base that predates it.
+fast=(--config 'profile.fast.inherits="release"' --config 'profile.fast.lto=false'
+  --config 'profile.fast.codegen-units=16')
+(cd "$work/base" && CARGO_TARGET_DIR="$repo_root/target" \
+  cargo build "${fast[@]}" --profile fast --locked -p spectrum-desktop)
 cp target/fast/spectrum-desktop "$work/base-app"
 
 for round in 1 2; do
