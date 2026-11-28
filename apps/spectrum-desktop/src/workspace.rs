@@ -166,6 +166,10 @@ pub struct Workspace {
     pub canvas_ui: crate::editors::CanvasControls,
     pub export: Entity<crate::export::ExportSettings>,
     pub canvas_size: Entity<crate::canvas_size::CanvasSize>,
+    pub updates: Entity<crate::updates_view::Updates>,
+    /// The library was saved by a newer Spectrum, so it stays closed until
+    /// the person opens it anyway.
+    pub library_newer: Option<spectrum_library::format::NewerLibrary>,
     /// The sidebar's mode list is open, and whether holding Command opened it.
     pub mode_menu: bool,
     pub mode_switcher_bounds: std::rc::Rc<std::cell::RefCell<Bounds<Pixels>>>,
@@ -225,6 +229,11 @@ pub fn slider(
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let opened = Store::open();
+        let library_newer = opened
+            .as_ref()
+            .err()
+            .and_then(spectrum_library::format::newer_library);
         let mut input = |placeholder: &'static str, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
@@ -352,7 +361,7 @@ impl Workspace {
             mode: Mode::Projects,
             open: Open::Overview,
             sidebar_right: false,
-            store: Store::open().map_err(|e| format!("{e:#}").into()),
+            store: opened.map_err(|e| format!("{e:#}").into()),
             view: LibraryView::All,
             selection: Vec::new(),
             project_selection: Vec::new(),
@@ -443,6 +452,8 @@ impl Workspace {
             },
             export: crate::export::ExportSettings::new(window, cx),
             canvas_size: crate::canvas_size::CanvasSize::new(window, cx),
+            updates: crate::updates_view::Updates::new(cx),
+            library_newer,
             mode_menu: false,
             mode_switcher_bounds: Default::default(),
             mode_menu_held: false,
@@ -467,7 +478,16 @@ impl Workspace {
             workspace.store = Err(format!("{error:#}").into());
         }
         workspace.start_following(window, cx);
+        workspace.watch_for_updates(window, cx);
         workspace
+    }
+
+    /// Opens a library saved by a newer Spectrum anyway, as the person chose.
+    pub fn open_newer_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        spectrum_library::format::open_newer_anyway();
+        self.library_newer = None;
+        self.store = Store::open().map_err(|e| format!("{e:#}").into());
+        self.show(self.view, window, cx);
     }
 
     /// Sidebar modes that apply to what is on screen, in shortcut order.

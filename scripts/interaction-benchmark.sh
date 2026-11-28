@@ -2,8 +2,13 @@
 # Runs the desktop app's interaction benchmark against strict budgets.
 #
 #   bash scripts/interaction-benchmark.sh [--profile interactive|software|ci]
+#                                         [--gate | --report-only]
 #                                         [--report <file>] [--photo <file>]
 #                                         [--footage <file>]
+#
+# --gate fails only on broken features and errors shown (CI's shared
+# runners); --report-only records timings without judging them.
+# SPECTRUM_DESKTOP runs an already built app instead of building one.
 #
 # The app makes a throwaway library with large photos (one fully edited),
 # canvases from one photo to twelve, 4K 10-bit HEVC footage (made with the
@@ -45,11 +50,17 @@ case "$(uname -s)" in
   *) profile=interactive ;;
 esac
 
-# An explicit --profile replaces the default for this system.
+# An explicit --profile replaces the default for this system; --gate and
+# --report-only replace the strict budgets.
+strict=--strict
+arguments=()
 for argument in "$@"; do
-  if [[ "$argument" == --profile ]]; then
-    profile=""
-  fi
+  case "$argument" in
+    --profile) profile="" ;;
+    --gate) strict="" ;;
+    --report-only) strict=""; continue ;;
+  esac
+  arguments+=("$argument")
 done
 # Not exec: the shell stays to stop Xvfb when the app exits.
-"$app" --benchmark --strict ${profile:+--profile "$profile"} "$@"
+"$app" --benchmark $strict ${profile:+--profile "$profile"} "${arguments[@]}"

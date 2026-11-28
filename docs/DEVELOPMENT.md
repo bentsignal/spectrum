@@ -57,3 +57,42 @@ To deliberately update the pinned environment, run `nix flake update`, then
 repeat all checks, builds, packaging, and GUI smoke tests before committing
 the changed lock file. The development shell supports x86_64 and aarch64 Linux;
 validate on the target architecture before relying on a new one.
+
+## Builds and disk space
+
+The `fast` Cargo profile (optimized, no link-time optimization) serves pull
+request checks, dev builds, and the benchmark; `release` (thin LTO, one
+codegen unit) serves nightly and stable. Debug builds keep line tables only,
+and dependencies carry no debug info. On a machine that builds Spectrum,
+share one size-capped compile cache across worktrees and clean daily:
+
+```sh
+cargo install sccache --locked
+export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE=30G   # in the shell profile
+# crontab -e (Linux, macOS), or a daily Task Scheduler job on Windows:
+0 4 * * * cd ~/dev/spectrum && cargo run -q -p workspace-guardrails --bin workspace-clean
+```
+
+`workspace-clean` removes `target/` from worktrees whose branch is merged or
+that nothing built in three days, and stale incremental caches elsewhere.
+
+## Releases
+
+Each GitHub release carries Velopack packages for macOS (signed, notarized
+`.app` in a zip) and Windows (`Setup.exe`, unsigned, so SmartScreen asks once)
+and a feed per track and system, such as `releases.nightly-osx.json`.
+
+- **Dev builds**: every pull request push, `fast` profile, as Spectrum Dev (its
+  own app, library, and icon), release `dev-pr-<number>`, version `0.0.<run>`.
+  Deleted when the pull request closes.
+- **Nightly**: `gh workflow run release.yml -f action=nightly` builds `main`
+  with `release` into `v0.1.<run>`, a prerelease listing its changes.
+- **Stable**: `gh workflow run release.yml -f action=promote [-f release=v0.1.N]`
+  adds the stable feeds to that nightly and marks it latest: the same files.
+
+Spectrum's Updates (Command+K, "Updates…") lists its track's releases to
+install, newer or older, then restarts; Spectrum Dev lists open pull requests.
+New users download `Spectrum-macOS.zip` or `Spectrum-Windows-Setup.exe` from
+the [latest release](https://github.com/bentsignal/spectrum/releases/latest).
+Before promoting, run the installed nightly's strict benchmark on a Mac:
+`/Applications/Spectrum.app/Contents/MacOS/spectrum-desktop --benchmark --strict`.
