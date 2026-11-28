@@ -1,13 +1,15 @@
 ---
-status: todo
+status: in_progress
 priority: high
 ---
 
 # Resolve Spectrum's packaged macOS icon appearance
 
-Earlier Lumen/Prism icon revisions in [PR #100](https://github.com/bentsignal/spectrum/pull/100)
-and [PR #101](https://github.com/bentsignal/spectrum/pull/101) were rejected
-after real Dock review. Spectrum packages `assets/branding/Spectrum.icon`.
-Review it in the real macOS Dock at multiple sizes. If it needs work, revise the source
-composition, package the signed Spectrum app, and verify provenance and
-codesign. See [prior scope](https://github.com/bentsignal/spectrum/issues/108).
+Earlier revisions inset a 400-pixel photo into Icon Composer's 870-point safe
+area over a slightly different fill, with glass translucency, which showed a
+band and edge lines around the art; an earlier plain image ignored the Dock
+grid and looked oversized. Rebuilt 2026-11-28: the art is now a Blender scene
+(`assets/branding/source/spectrum-mark.py`) rendered at 2048 pixels and
+placed full-bleed. Checked as macOS draws it at 512, 128, 64, and 32 points.
+
+Left: the user's look in the real Dock, and a signed package from CI.

@@ -12,8 +12,8 @@ Home lists projects; a project shows its images and canvases. Images open in the
 image editor (Color with Light, Color, Curves, Mixer, Grading, and Detail
 sections; Crop; Info; Compare; Export). Canvases open in the canvas editor
 (Overview, Layers, Style, Canvas, and tool modes; the sidebar mode list opens
-with ⌘ held for 500 ms). Eight preview reviews shaped the canvas editor; their
-record is in [preview feedback](../../tasks/preview-feedback-2026-09-28.md).
+with ⌘ held for 500 ms). Eight preview reviews shaped the canvas editor; Git
+holds their record.
 The user said the canvas is close to done.
 
 The overhaul made each asset one document in the library, removed the egui apps,

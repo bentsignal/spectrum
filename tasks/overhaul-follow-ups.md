@@ -5,7 +5,7 @@ priority: normal
 
 # Overhaul follow-ups
 
-Work left after the [one-app overhaul](codebase-overhaul.md). Done since:
+Work left after the one-app overhaul. Done since:
 agents work in their own sessions (together or separate) and the desktop
 follows a together agent live; HarfBuzz is the only text engine; large photos
 render on canvases; the CLI ships inside the app executable; the
