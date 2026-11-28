@@ -71,6 +71,10 @@ jobs:
       - name: Build
         shell: bash
         run: bash scripts/package-spectrum.sh
+      # vpk is a .NET tool; this also tells it where .NET lives (DOTNET_ROOT).
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
       - name: Install vpk
         shell: bash
         run: |
