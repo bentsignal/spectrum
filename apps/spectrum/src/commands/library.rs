@@ -14,6 +14,10 @@ pub(super) struct Cli {
     /// with the person.
     #[arg(long, global = true, env = "SPECTRUM_SESSION")]
     session: Option<SessionId>,
+    /// Open a library saved by a newer Spectrum anyway. Its format is left
+    /// as it is, and what this version writes may not read back correctly.
+    #[arg(long, global = true)]
+    open_newer_library: bool,
     #[command(subcommand)]
     command: Domain,
 }
@@ -190,6 +194,9 @@ enum Canvas {
 }
 pub(super) fn run(cli: Cli) -> Result<serde_json::Value> {
     let session = cli.session;
+    if cli.open_newer_library {
+        spectrum_library::format::open_newer_anyway();
+    }
     let mut service = Service::agent(&cli.library.map(Ok).unwrap_or_else(default_root)?)?
         .with_session(session)?;
     service.purge_expired()?;
@@ -217,7 +224,11 @@ pub(super) fn run(cli: Cli) -> Result<serde_json::Value> {
             } else {
                 service.library.list()?
             };
-            serde_json::json!({"root":service.library.root(),"assets":assets})
+            serde_json::json!({
+                "root": service.library.root(),
+                "format": spectrum_library::format::FORMAT,
+                "assets": assets,
+            })
         }
         Domain::Agent {
             command: Agent::Start { asset, mode, name },

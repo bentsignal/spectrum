@@ -10,6 +10,7 @@ use std::{
 };
 pub use uuid::Uuid as AssetId;
 
+pub mod format;
 mod media;
 mod projects;
 mod trash;
@@ -93,17 +94,11 @@ pub struct Library {
     root: PathBuf,
     db: Connection,
 }
-/// The library's storage format. A library in another format is set aside.
-const FORMAT: i64 = 1;
-
 impl Library {
+    /// Opens the library at `root`, creating it if needed. A library in an
+    /// older format is upgraded; a newer one is refused (see [`format`]).
     pub fn open(root: &Path) -> Result<Self> {
-        if let Some(aside) = set_aside_other_format(root)? {
-            eprintln!(
-                "Spectrum moved a library in an older format to {}",
-                aside.display()
-            );
-        }
+        format::prepare(root, format::FORMAT, format::UPGRADES)?;
         std::fs::create_dir_all(root)?;
         let root = std::fs::canonicalize(root)?;
         let db = Connection::open(root.join("library.sqlite"))?;
@@ -120,9 +115,9 @@ impl Library {
         db.execute_batch(trash::SCHEMA)?;
         db.execute_batch(media::SCHEMA)?;
         db.execute_batch(media::RELEASED_SCHEMA)?;
-        let format: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if format != FORMAT {
-            db.pragma_update(None, "user_version", FORMAT)?;
+        let stamped: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if stamped == 0 {
+            db.pragma_update(None, "user_version", format::FORMAT)?;
         }
         Ok(Self { root, db })
     }
@@ -273,47 +268,39 @@ fn asset_from_row((id, kind, name, document): AssetRow) -> Result<Asset> {
     })
 }
 
-/// Moves a library written in another storage format aside, beside it, so
-/// Spectrum starts a fresh library instead of failing on every asset. Nothing
-/// is deleted. Returns where the old library went.
-fn set_aside_other_format(root: &Path) -> Result<Option<PathBuf>> {
-    let index = root.join("library.sqlite");
-    if !index.exists() {
-        return Ok(None);
-    }
-    let format: i64 =
-        Connection::open(&index)?.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if format == FORMAT {
-        return Ok(None);
-    }
-    let name = root
-        .file_name()
-        .context("library path has no name")?
-        .to_string_lossy();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
-    let aside = root.with_file_name(format!("{name} (older format {stamp})"));
-    std::fs::rename(root, &aside)
-        .with_context(|| format!("could not move the older library to {}", aside.display()))?;
-    Ok(Some(aside))
+/// Whether this is Spectrum Dev, built from a pull request with
+/// `SPECTRUM_FLAVOR=dev`. It is a separate app with its own library, so
+/// testing never touches the person's real one.
+pub fn is_dev() -> bool {
+    option_env!("SPECTRUM_FLAVOR") == Some("dev")
+}
+
+/// The app's name: "Spectrum", or "Spectrum Dev".
+pub fn app_name() -> &'static str {
+    if is_dev() { "Spectrum Dev" } else { "Spectrum" }
 }
 
 /// Spectrum's per-user data directory: the library and caches live under it.
 pub fn data_root() -> Result<PathBuf> {
     #[cfg(target_os = "windows")]
-    let base = PathBuf::from(std::env::var_os("APPDATA").context("APPDATA is unavailable")?)
-        .join("Spectrum/data");
+    let base = PathBuf::from(std::env::var_os("APPDATA").context("APPDATA is unavailable")?).join(
+        if is_dev() {
+            "SpectrumDev/data"
+        } else {
+            "Spectrum/data"
+        },
+    );
     #[cfg(target_os = "macos")]
     let base = PathBuf::from(std::env::var_os("HOME").context("HOME is unavailable")?)
-        .join("Library/Application Support/Spectrum");
+        .join("Library/Application Support")
+        .join(app_name());
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .context("data directory is unavailable")?
-        .join("spectrum");
+        .join(if is_dev() { "spectrum-dev" } else { "spectrum" });
     Ok(base)
 }
 
@@ -347,29 +334,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_library_in_another_format_is_set_aside() {
+    fn a_library_is_stamped_and_never_set_aside() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("Library");
-        std::fs::create_dir_all(root.join("images")).unwrap();
-        Connection::open(root.join("library.sqlite"))
-            .unwrap()
-            .execute_batch("CREATE TABLE assets(id TEXT, item INTEGER);")
-            .unwrap();
-        std::fs::write(root.join("images/old.spectrum"), b"old").unwrap();
         let library = Library::open(&root).unwrap();
-        assert!(library.list().unwrap().is_empty());
-        assert!(!root.join("images/old.spectrum").exists());
-        let aside: Vec<_> = std::fs::read_dir(tmp.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path != &root)
-            .collect();
-        assert_eq!(aside.len(), 1);
-        assert!(aside[0].join("images/old.spectrum").exists());
+        let document = test_document(library.root(), 1);
+        library
+            .register(AssetKind::Image, "kept", &document)
+            .unwrap();
+        assert_eq!(format::stored(&library.db).unwrap(), format::FORMAT);
         drop(library);
-        // A current library stays put.
-        Library::open(&root).unwrap();
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+        assert_eq!(Library::open(&root).unwrap().list().unwrap().len(), 1);
+
+        // A newer Spectrum's library is refused, and nothing moves.
+        let db = Connection::open(root.join("library.sqlite")).unwrap();
+        db.pragma_update(None, "user_version", format::FORMAT + 1)
+            .unwrap();
+        let error = Library::open(&root).err().unwrap();
+        assert!(format::newer_library(&error).is_some());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        assert!(document.exists());
     }
     #[test]
     fn references_are_typed_transitive_and_atomic() {

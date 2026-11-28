@@ -9,9 +9,13 @@ editor in another without export and import steps.
 
 ## App-managed creative library
 
-Spectrum is greenfield. It has not shipped, and there is no backward
-compatibility: it reads one storage format, and a library may be wiped when that
-format changes. Do not add migrations or version ladders for unreleased formats.
+People keep real work in Spectrum (since 2026-11-28), so a library is never
+wiped or set aside. The library records its storage format; every format
+change ships with an upgrade from the previous one, run after backing up what
+it rewrites. An older Spectrum refuses a newer library, with a warned "open
+anyway". Releases come in two tracks, stable and nightly, plus Spectrum Dev
+(a separate app and library) for testing pull requests; the app can install
+any release on its track, older ones included.
 
 Open Spectrum and start working. Imported photos, canvases, and future video and
 audio work live in one app-managed library; users never choose file names or
