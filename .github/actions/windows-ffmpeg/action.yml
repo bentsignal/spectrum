@@ -1,22 +1,21 @@
 name: FFmpeg for Windows
 description: >
-  Downloads the newest LGPL shared FFmpeg 9.x build for Windows (packages
-  carry its libraries) and sets FFMPEG_DIR, LIBCLANG_PATH, and RUSTFLAGS.
+  Downloads the LGPL shared FFmpeg 9.0 build for Windows (packages carry its
+  libraries) and sets FFMPEG_DIR, LIBCLANG_PATH, and RUSTFLAGS. The build is
+  kept in this repository's build-deps-ffmpeg-windows release, because
+  upstream's named builds disappear and 9.1's headers break ffmpeg-sys-next 9.0.
 runs:
   using: composite
   steps:
     - shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
-        # Named builds come and go; take the newest 9.x one listed.
-        name="$(gh api repos/BtbN/FFmpeg-Builds/releases/tags/latest --jq \
-          '[.assets[].name | select(test("^ffmpeg-n9\\.[0-9]+-latest-win64-lgpl-shared-9\\.[0-9]+\\.zip$"))] | sort | last')"
-        [[ -n "$name" && "$name" != null ]] || { echo "no FFmpeg 9 build for Windows is listed" >&2; exit 1; }
-        curl -fsSL -o "$RUNNER_TEMP/ffmpeg.zip" "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$name"
-        unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP"
-        echo "FFMPEG_DIR=$RUNNER_TEMP/${name%.zip}" >> "$GITHUB_ENV"
+        name=ffmpeg-n9.0.2-982-g836df4e858-win64-lgpl-shared-9.0
+        zip="$RUNNER_TEMP/ffmpeg.zip"
+        curl -fsSL -o "$zip" "https://github.com/${{ github.repository }}/releases/download/build-deps-ffmpeg-windows/ffmpeg-9.0-win64-lgpl-shared.zip"
+        echo "ab4b0718084667b20f8f83b6c32e3f5d5c1b14274fffdb3b24da0eb62a7b1460  $zip" | sha256sum -c -
+        unzip -q "$zip" -d "$RUNNER_TEMP"
+        echo "FFMPEG_DIR=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
         echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
         # FFmpeg's binding generator runs deeper than Windows' 1 MB stack.
         echo "RUSTFLAGS=-C link-arg=/STACK:16777216" >> "$GITHUB_ENV"
