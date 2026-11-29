@@ -11,6 +11,12 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 base="${1:?usage: compare-timing.sh <base-revision> <summary.md>}"
 summary="${2:?usage: compare-timing.sh <base-revision> <summary.md>}"
+# Without a Rust or Cargo change the app is the same on both sides.
+if git diff --quiet "$base"...HEAD -- '*.rs' '*.toml' Cargo.lock; then
+  printf '<!-- spectrum-timing -->\n### Timing compared with `%s`\n\nNo Rust or Cargo change, so nothing to compare.\n' "$base" > "$summary"
+  cat "$summary"
+  exit 0
+fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/spectrum-timing.XXXXXX")"
 trap 'git worktree remove --force "$work/base" 2>/dev/null || true; rm -rf -- "$work"' EXIT
 
