@@ -4,7 +4,9 @@
 
 A timing counts as slower only when every run of the change was slower than
 every run of the base, by more than 25% and at least 5 ms (faster likewise),
-so one uneven moment on a shared machine does not count either way.
+so one uneven moment on a shared machine does not count either way. Only
+measures sampled at least five times are compared, by their 95th
+percentile; the maximum of a few samples swings too much to judge.
 """
 
 import json
@@ -25,7 +27,9 @@ def ranges(paths):
             continue
         for scenario in report.get("scenarios", []):
             for metric, summary in scenario.get("metrics", {}).items():
-                stat = "p95" if summary.get("count", 0) >= 5 else "max"
+                if summary.get("count", 0) < 5:
+                    continue
+                stat = "p95"
                 value = summary.get(stat)
                 if value is None:
                     continue
