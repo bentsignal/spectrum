@@ -1,0 +1,19 @@
+# A pull request's dev build goes when the pull request closes.
+name: Dev builds
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  remove:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh release delete "dev-pr-${{ github.event.pull_request.number }}" --cleanup-tag --yes || true

@@ -1,5 +1,12 @@
 name: CI
 
+# Pull requests are gated on format, lint, tests, storage costs, and the
+# interaction benchmark's correctness (every feature works, saves, undoes,
+# and shows no error). Timing is compared with the base branch on the same
+# runner and posted on the pull request as a warning, never a failure. Each
+# pull request from this repository also gets a Spectrum Dev build for macOS
+# and Windows, released as dev-pr-<number>. Pushes to main only check and
+# keep the build caches warm; releases are cut by hand (see release.yml).
 on:
   push:
     branches: [main]
@@ -9,11 +16,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_INCREMENTAL: 0
   RUST_TEST_THREADS: 4
+  LINUX_PACKAGES: >-
+    libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libssl-dev
+    libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev ffmpeg
+    libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+    libavfilter-dev libavdevice-dev xvfb mesa-vulkan-drivers
 
 jobs:
   quality:
@@ -21,12 +37,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Install Linux GPUI and FFmpeg dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libssl-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavfilter-dev libavdevice-dev
+      - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: quality
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Enforce workspace architecture guardrails
@@ -44,22 +61,31 @@ jobs:
           - os: macos-latest
             label: macOS
     runs-on: ${{ matrix.os }}
+    env:
+      SPECTRUM_DESKTOP: target/fast/spectrum-desktop
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux GPUI and FFmpeg dependencies and software rendering
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libssl-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libavfilter-dev libavdevice-dev xvfb mesa-vulkan-drivers
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install FFmpeg
         if: runner.os == 'macOS'
         run: brew install ffmpeg pkg-config
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: benchmark
+          cache-workspace-crates: true
       - name: Ensure Metal compiler is available
         if: runner.os == 'macOS'
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Storage budgets for editing
         run: cargo test -p spectrum-assets --test interaction_costs --locked
-      - name: Edits reach the screen within budget
-        run: bash scripts/interaction-benchmark.sh --profile ci --report interaction-report.json
+      - run: cargo build --profile fast --locked -p spectrum-desktop
+      # Shared runners are too uneven for time budgets: this fails only on
+      # what is the same on any machine. The report keeps every timing.
+      - name: Every feature works, saves, undoes, and shows no error
+        run: bash scripts/interaction-benchmark.sh --profile ci --gate --report interaction-report.json
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@v7
@@ -68,102 +94,103 @@ jobs:
           path: interaction-report.json
           if-no-files-found: ignore
 
-  build:
-    name: Build ${{ matrix.label }}
+  timing:
+    name: Timing compared with ${{ github.base_ref }}
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: benchmark
+          save-if: false
+      - name: Run both builds' benchmarks, interleaved
+        run: bash scripts/compare-timing.sh "origin/${{ github.base_ref }}" timing.md
+      - name: Post on the pull request
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: bash scripts/post-timing.sh "$NUMBER" timing.md
+
+  dev-build:
+    name: Dev build
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/packages.yml
+    with:
+      track: dev
+      version: 0.0.${{ github.run_number }}
+      profile: fast
+      flavor: dev
+    secrets: inherit
+
+  publish-dev-build:
+    name: Publish the dev build
+    needs: dev-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      TITLE: ${{ github.event.pull_request.title }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: packages
+      - name: Replace the pull request's dev build
+        run: |
+          set -euo pipefail
+          tag="dev-pr-$NUMBER"
+          gh release delete "$tag" --cleanup-tag --yes 2>/dev/null || true
+          notes="Spectrum Dev built from #$NUMBER at $SHA. Install it from Spectrum Dev's Updates, or download SpectrumDev-macOS.zip or SpectrumDev-Windows-Setup.exe. Removed when the pull request closes."
+          gh release create "$tag" packages/* --prerelease --latest=false \
+            --target "$SHA" --title "Dev build · #$NUMBER $TITLE" --notes "$notes"
+
+  # Pushes to main compile what dev builds compile, so the first build of a
+  # new pull request starts from a warm cache.
+  warm-dev-build-cache:
+    name: Warm the dev build cache (${{ matrix.label }})
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            label: Windows
           - os: macos-latest
             label: macOS
-          - os: ubuntu-latest
-            label: Linux
+            features: --features spectrum-desktop/static-ffmpeg,spectrum/static-ffmpeg
+          - os: windows-latest
+            label: Windows
+            features: ""
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write
+    env:
+      SPECTRUM_FLAVOR: dev
     steps:
       - uses: actions/checkout@v7
-      - name: Install Linux GPUI dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libssl-dev libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev nasm
-      # Packages carry FFmpeg: built into the binary on macOS and Linux, and
-      # an LGPL build's libraries beside it on Windows.
+      - uses: ./.github/actions/windows-ffmpeg
+        if: runner.os == 'Windows'
       - name: Install the FFmpeg build's assembler
         if: runner.os == 'macOS'
         run: brew install nasm
-      - name: Download FFmpeg for Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          name=ffmpeg-n9.0-latest-win64-lgpl-shared-9.0
-          curl -fsSL -o "$RUNNER_TEMP/ffmpeg.zip" "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$name.zip"
-          unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP"
-          echo "FFMPEG_DIR=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
-          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
-          # FFmpeg's binding generator runs deeper than Windows' 1 MB stack.
-          echo "RUSTFLAGS=-C link-arg=/STACK:16777216" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package-fast
+          cache-workspace-crates: true
       - name: Ensure Metal compiler is available
         if: runner.os == 'macOS'
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - name: Install Developer ID certificate
-        if: runner.os == 'macOS' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.SPECTRUM_MACOS_SIGNING_ENABLED == 'true'
-        shell: bash
-        env:
-          CERT_BASE64: ${{ secrets.SPECTRUM_MACOS_CERT_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.SPECTRUM_MACOS_CERT_PASSWORD }}
-          TEAM_ID: ${{ vars.SPECTRUM_APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          : "${CERT_BASE64:?missing SPECTRUM_MACOS_CERT_P12_BASE64}"
-          : "${P12_PASSWORD:?missing SPECTRUM_MACOS_CERT_PASSWORD}"
-          : "${TEAM_ID:?missing SPECTRUM_APPLE_TEAM_ID}"
-          certificate="$RUNNER_TEMP/spectrum-developer-id.p12"
-          keychain="$RUNNER_TEMP/spectrum-signing.keychain-db"
-          keychain_password="$(openssl rand -hex 24)"
-          printf '%s' "$CERT_BASE64" | base64 --decode > "$certificate"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$certificate" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
-          security list-keychains -d user -s "$keychain"
-          identity="$(security find-identity -v -p codesigning "$keychain" | awk -v team="($TEAM_ID)" 'index($0, "Developer ID Application:") && index($0, team) { print $2 }')"
-          [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo "expected one Developer ID Application identity for team $TEAM_ID" >&2; exit 1; }
-          echo "SPECTRUM_CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-          echo "SPECTRUM_APPLE_TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
-      - name: Package Spectrum
-        shell: bash
-        run: bash scripts/package-spectrum.sh
-      - name: Notarize Spectrum.app
-        if: runner.os == 'macOS' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.SPECTRUM_MACOS_SIGNING_ENABLED == 'true'
-        env:
-          SPECTRUM_APPLE_ID: ${{ secrets.SPECTRUM_APPLE_ID }}
-          SPECTRUM_APPLE_APP_PASSWORD: ${{ secrets.SPECTRUM_APPLE_APP_PASSWORD }}
-        run: bash scripts/notarize-spectrum-macos.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: spectrum-${{ matrix.label }}
-          path: target/dist/
-          if-no-files-found: error
-      # A fixed download link for reviewing main: releases/download/preview/<zip>.
-      - name: Publish signed Mac preview
-        if: runner.os == 'macOS' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.SPECTRUM_MACOS_SIGNING_ENABLED == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          file=target/dist/Spectrum-macos-notarized.zip
-          test -f "$file"
-          if ! gh release view preview >/dev/null 2>&1; then
-            gh release create preview --prerelease --target "$GITHUB_SHA" \
-              --title "Spectrum preview" --notes "Latest signed Mac preview from main."
-          fi
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/preview" \
-            -f sha="$GITHUB_SHA" -F force=true
-          gh release edit preview --notes "Latest signed Mac preview, built from $GITHUB_SHA."
-          gh release upload preview "$file" --clobber
+      - shell: bash
+        run: cargo build --profile fast --locked -p spectrum-desktop -p spectrum ${{ matrix.features }}

@@ -8,28 +8,33 @@ Record lasting product decisions in [docs/DIRECTION.md](docs/DIRECTION.md)
 or the owning architecture document. Git and pull requests retain completed
 work history.
 
-## Source control and local build space
+## Source control, CI, and build space
 
-Own source control through handoff. At the start of a run, inspect the branch,
-worktree, and remote state. For completed repository changes, run validation,
-commit on `main`, push to `origin/main`, and verify the pushed commit matches
-the remote before handing work back. Keep related work on a review branch when
-an open PR or an explicit review gate requires it; finish that review and merge
-before reporting the work as landed on `main`. Never overwrite unrelated
-changes or force-push `main`.
+Agents work in a Git worktree on their own branch, usually on a build machine
+rather than the user's laptop. At the start of a run, inspect the branch,
+worktree, and remote state. Never overwrite unrelated changes or force-push
+`main`. Finish work as a pull request to `main`:
 
-Check build-space usage before and after substantial builds with `du -sh target`
-and the build directories in active Git worktrees. Reuse build output where
-practical and serialize local Rust builds and tests. If generated output grows
-by 10 GiB during a run or the repository's build directories exceed 40 GiB in
-total, identify the largest targets and clean obsolete outputs before handoff.
-After a PR closes, remove its unneeded build output and temporary packages;
-keep the current working build and any package still needed for review or user
-testing. Verify exact paths and worktree status before cleanup. Never remove
-source, uncommitted changes, user project files, or the only copy of a review
-artifact. Remove only verified generated directories; moving them to Trash
-does not reclaim space until they are deleted there. Confirm the reclaimed
-space afterward.
+1. Before pushing, run `cargo fmt --all -- --check`, `cargo clippy --workspace
+   --all-targets --locked -- -D warnings`, and the tests of the crates you
+   changed (`cargo test -p <crate>`). Serialize local Rust builds.
+2. Push and open the pull request. CI is the gate: format, lint, every test,
+   storage costs, and the interaction benchmark's correctness on Linux and
+   macOS. Fix every failure and push again; never merge a red pull request.
+3. CI compares timing with `main` and posts it on the pull request. It never
+   fails CI, but **when it reports anything slower, tell the user in your
+   reply, with its table, before merging**, and find the cause unless they
+   accept it. Never raise a benchmark budget without the user's approval.
+4. CI builds Spectrum Dev from the pull request (release `dev-pr-<number>`);
+   the user installs it from Spectrum Dev's Updates. Say when it is ready.
+5. Merge when CI passes and any review the user asked for is done, then
+   report the merged commit. Cut a nightly or promote one to stable only when
+   the user asks ([Development](docs/DEVELOPMENT.md), "Releases").
+
+End each run with `cargo run -p workspace-guardrails --bin workspace-clean`,
+which removes the build output of merged and idle worktrees. Never remove
+source, uncommitted changes, user project files, or a package still under
+review.
 
 This repository is the Spectrum monorepo. The GPUI desktop app lives in
 `apps/spectrum-desktop` and the `spectrum` CLI in `apps/spectrum`. The library
@@ -40,9 +45,11 @@ Shared pixel behavior lives in `crates/spectrum-imaging`; repository policy
 checks live in `tools/workspace-guardrails`. See
 [Architecture](docs/ARCHITECTURE.md). Keep each editor's UI focused, and put
 behavior shared by editors in a neutral crate rather than one app or engine.
-The product is greenfield: one storage format, no migrations or compatibility
-paths. Follow [Spectrum direction](docs/DIRECTION.md) when designing storage
-or public commands.
+The user keeps real work in Spectrum: never wipe or set aside a library. A
+change to how the index or documents are stored raises
+`spectrum_library::format::FORMAT` and adds an upgrade from the previous
+format, tested on a library in that format. Follow
+[Spectrum direction](docs/DIRECTION.md) when designing storage or commands.
 
 Use `spectrum` for all automation. Do not edit library storage manually; the
 CLI and the service apply validation and durable history. Library commands
@@ -69,39 +76,16 @@ All Rust source files under `apps/`, `crates/`, and `tools/` must stay at or
 below 1,000 lines. `workspace-guardrails` enforces this automatically. Treat
 the limit as a backstop: split files by responsibility before they approach it.
 
-## Required end-of-run validation loop
+## Benchmarks
 
-After every run that changes code, manifests, scripts, packaging, or CI, run
-the complete loop below before committing **and before handing work back**:
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --all-targets --locked
-bash scripts/interaction-benchmark.sh
-```
-
-The last step runs the real desktop app on a throwaway library with a
-24-megapixel photo and drives image and canvas editing through its handlers.
-It fails when an edit is slow to reach the screen, the main thread stalls, a
-canvas is slow to settle, or an error is shown (`software` budgets on Linux,
-`interactive` on macOS). `cargo test` also bounds the storage work each edit,
-open, and idle check does (`crates/spectrum-assets/tests/interaction_costs.rs`).
-A slow interaction is a failed run like a failing test: find and fix the
-cause. Never raise a budget to make a run pass without the user's approval.
-New editing features add their interaction to the benchmark, and new tools,
-layer controls, and sliders join its feature checks
+`bash scripts/interaction-benchmark.sh` runs the real desktop app on a
+throwaway library and drives image, canvas, and video editing through its
+handlers; `cargo test` also bounds the storage work each edit, open, and idle
+check does (`crates/spectrum-assets/tests/interaction_costs.rs`). New editing
+features add their interaction to the benchmark, and new tools, layer
+controls, and sliders join its feature checks
 (`apps/spectrum-desktop/src/benchmark/features.rs`), which check that each
-works, is saved, undoes, and redoes.
-
-If any command fails, fix the cause and restart the complete loop from the
-formatter. Continue until all four commands pass. Do not commit or hand off a
-failed run. The only exception is a genuine external blocker that cannot be
-fixed in the repository; record it in the relevant task file and report the
-exact failing command.
-
-For rendering changes, also run the engine benchmarks
-(`spectrum images benchmark --strict`, `spectrum canvas benchmark --strict`). For packaging changes, run the affected
-packaging script and verify its produced application or binary before handoff.
-Only after validation succeeds should you record the outcome in the relevant
-task and update its status.
+works, is saved, undoes, and redoes. Run the strict benchmark locally when
+working on performance. For rendering changes, also run
+`spectrum images benchmark --strict` and `spectrum canvas benchmark --strict`.
+Record outcomes in the relevant task only after CI passes.

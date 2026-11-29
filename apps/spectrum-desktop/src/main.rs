@@ -75,6 +75,8 @@ mod tool_panel;
 mod tools;
 mod trash;
 mod unit_drag;
+mod updates;
+mod updates_view;
 mod video_adding;
 mod video_clips;
 mod video_export;
@@ -151,6 +153,8 @@ gpui::actions!(
 );
 
 fn main() -> std::process::ExitCode {
+    // Velopack's install and uninstall hooks run before anything else.
+    updates::startup();
     // Started as `spectrum`, this is the command line.
     let invoked = std::env::args_os()
         .next()
@@ -160,7 +164,12 @@ fn main() -> std::process::ExitCode {
         return spectrum::main();
     }
     if std::env::args().any(|arg| arg == "--version") {
-        println!("Spectrum {}", env!("CARGO_PKG_VERSION"));
+        let version = updates::current_version();
+        println!(
+            "{} {}",
+            spectrum_library::app_name(),
+            version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"))
+        );
         return std::process::ExitCode::SUCCESS;
     }
     let benchmark = match benchmark::options() {
@@ -249,7 +258,7 @@ fn main() -> std::process::ExitCode {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(860.), px(560.))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Spectrum".into()),
+                        title: Some(spectrum_library::app_name().into()),
                         appears_transparent: true,
                         traffic_light_position: Some(gpui::point(px(18.), px(19.))),
                     }),

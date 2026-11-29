@@ -1,0 +1,90 @@
+# Builds, signs, and packs Spectrum for macOS and Windows into Velopack
+# releases, as the artifacts packages-macOS and packages-Windows. Called by
+# CI for dev builds and by Release for nightlies.
+name: Packages
+
+on:
+  workflow_call:
+    inputs:
+      track:
+        description: stable, nightly, or dev
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      profile:
+        description: Cargo profile, release or fast
+        type: string
+        required: true
+      flavor:
+        description: dev builds Spectrum Dev
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  VPK_VERSION: 1.3.39-g8d2844f
+
+jobs:
+  package:
+    name: Package ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macOS
+          - os: windows-latest
+            label: Windows
+    runs-on: ${{ matrix.os }}
+    env:
+      SPECTRUM_PROFILE: ${{ inputs.profile }}
+      SPECTRUM_FLAVOR: ${{ inputs.flavor }}
+      SPECTRUM_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-ffmpeg
+        if: runner.os == 'Windows'
+      - name: Install the FFmpeg build's assembler
+        if: runner.os == 'macOS'
+        run: brew install nasm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: package-${{ inputs.profile }}
+          cache-workspace-crates: true
+      - name: Ensure Metal compiler is available
+        if: runner.os == 'macOS'
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - uses: ./.github/actions/macos-signing
+        if: runner.os == 'macOS' && vars.SPECTRUM_MACOS_SIGNING_ENABLED == 'true'
+        with:
+          certificate: ${{ secrets.SPECTRUM_MACOS_CERT_P12_BASE64 }}
+          certificate-password: ${{ secrets.SPECTRUM_MACOS_CERT_PASSWORD }}
+          team-id: ${{ vars.SPECTRUM_APPLE_TEAM_ID }}
+          apple-id: ${{ secrets.SPECTRUM_APPLE_ID }}
+          app-password: ${{ secrets.SPECTRUM_APPLE_APP_PASSWORD }}
+      - name: Build
+        shell: bash
+        run: bash scripts/package-spectrum.sh
+      # vpk is a .NET tool; this also tells it where .NET lives (DOTNET_ROOT).
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Install vpk
+        shell: bash
+        run: |
+          dotnet tool install -g vpk --version "$VPK_VERSION"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Pack
+        shell: bash
+        run: bash scripts/pack-release.sh "${{ inputs.track }}" "${{ inputs.version }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.label }}
+          path: target/releases/
+          if-no-files-found: error

@@ -1,0 +1,107 @@
+# Releases are cut by hand from the Actions tab (or `gh workflow run
+# release.yml -f action=nightly`), never on merge:
+#
+# - nightly builds main with full optimization for macOS (signed and
+#   notarized) and Windows, as GitHub release v0.1.<run>, a prerelease.
+# - promote makes a nightly the stable release: the same files, now also
+#   listed on the stable track, and marked as the latest release.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [nightly, promote]
+        default: nightly
+      release:
+        description: "promote: the nightly's tag, such as v0.1.12 (empty: the newest nightly)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  version:
+    if: inputs.action == 'nightly' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        run: echo "version=0.1.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  packages:
+    needs: version
+    uses: ./.github/workflows/packages.yml
+    with:
+      track: nightly
+      version: ${{ needs.version.outputs.version }}
+      profile: release
+    secrets: inherit
+
+  publish-nightly:
+    needs: [version, packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: packages
+      - name: Publish
+        run: |
+          set -euo pipefail
+          previous="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          {
+            echo "Nightly build of \`main\` at $GITHUB_SHA."
+            echo
+            echo "Download **Spectrum-macOS.zip** or **Spectrum-Windows-Setup.exe**, or update from Spectrum's Updates."
+            echo
+            if [[ -n "$previous" ]]; then
+              echo "Changes since $previous:"
+              git log --first-parent --format='- %s' "$previous..HEAD"
+            fi
+          } > notes.md
+          gh release create "v$VERSION" packages/* --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "Spectrum $VERSION (nightly)" --notes-file notes.md
+
+  promote:
+    if: inputs.action == 'promote'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CHOSEN: ${{ inputs.release }}
+    steps:
+      - name: Promote
+        run: |
+          set -euo pipefail
+          tag="$CHOSEN"
+          if [[ -z "$tag" ]]; then
+            tag="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq \
+              '[.[] | select(.assets | any(.name == "releases.nightly-osx.json"))][0].tag_name')"
+          fi
+          [[ -n "$tag" && "$tag" != null ]] || { echo "no nightly to promote" >&2; exit 1; }
+          mkdir feeds
+          for os in osx win; do
+            gh release download "$tag" -p "releases.nightly-$os.json" -D feeds
+            cp "feeds/releases.nightly-$os.json" "feeds/releases.stable-$os.json"
+            gh release upload "$tag" "feeds/releases.stable-$os.json" --clobber
+          done
+          version="${tag#v}"
+          gh release edit "$tag" --prerelease=false --latest --title "Spectrum $version (stable)"
+          echo "Promoted $tag to stable."

@@ -8,7 +8,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_component::{
     Icon, IconName, Sizable, WindowExt,
-    button::{Button, ButtonVariant},
+    button::{Button, ButtonVariant, ButtonVariants},
     dialog::DialogButtonProps,
     input::Input,
     menu::{ContextMenuExt, PopupMenuItem},
@@ -48,7 +48,7 @@ impl Workspace {
 
     pub fn projects_grid(&self, available: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let Ok(store) = &self.store else {
-            return empty("Spectrum could not open your library", "".into()).into_any_element();
+            return self.library_closed(cx).into_any_element();
         };
         if store.projects.is_empty() {
             return empty(
@@ -291,5 +291,48 @@ impl Workspace {
                     true
                 })
         });
+    }
+}
+
+impl Workspace {
+    /// Why the library is closed, and for a newer library, the way out:
+    /// update Spectrum, or open it anyway knowing the risk.
+    fn library_closed(&self, cx: &mut Context<Self>) -> Div {
+        let Some(newer) = self.library_newer else {
+            let why = self.store.as_ref().err().cloned().unwrap_or_default();
+            return empty("Spectrum could not open your library", why);
+        };
+        empty(
+            "This library is from a newer Spectrum",
+            format!(
+                "It uses storage format {}, and this version reads format {}. Update Spectrum \
+                 to open it. Opening it anyway may show it wrongly or save changes the newer \
+                 version cannot read.",
+                newer.found, newer.supported
+            )
+            .into(),
+        )
+        .max_w(px(520.))
+        .mx_auto()
+        .text_center()
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("library-updates")
+                        .primary()
+                        .label("Updates…")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_updates(window, cx))),
+                )
+                .child(
+                    Button::new("library-open-anyway")
+                        .ghost()
+                        .label("Open anyway")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_newer_library(window, cx)),
+                        ),
+                ),
+        )
     }
 }

@@ -1,4 +1,4 @@
-//! The interaction benchmark: `spectrum-desktop --benchmark [--strict]
+//! The interaction benchmark: `spectrum-desktop --benchmark [--strict|--gate]
 //! [--profile interactive|software|ci] [--report <file>] [--photo <file>]
 //! [--footage <file>] [--only <scenario,...>]`.
 //!
@@ -45,6 +45,10 @@ pub enum Profile {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub strict: bool,
+    /// Fail only on what is the same on any machine: a scenario's own
+    /// problem (a feature that does not work, save, undo, or redo) or an
+    /// error shown. Times are reported, not judged. For shared CI runners.
+    pub gate: bool,
     pub profile: Profile,
     pub report: Option<PathBuf>,
     /// A photo to use instead of the generated one, such as a camera RAW.
@@ -72,6 +76,7 @@ pub fn options() -> Option<Options> {
     };
     Some(Options {
         strict: args.iter().any(|arg| arg == "--strict"),
+        gate: args.iter().any(|arg| arg == "--gate"),
         profile: match value("--profile").as_deref() {
             Some("software") => Profile::Software,
             Some("ci") => Profile::Ci,
@@ -422,11 +427,13 @@ fn statistic(samples: Option<&Vec<f64>>, stat: &str) -> f64 {
 /// Checks every outcome against its budgets and prints the report.
 fn report(outcomes: &[Outcome], options: &Options) -> bool {
     let mut failures = Vec::new();
+    let mut gate_failures = Vec::new();
     let scenarios: Vec<_> = outcomes
         .iter()
         .map(|outcome| {
             if let Some(problem) = &outcome.problem {
                 failures.push(format!("{}: {problem}", outcome.name));
+                gate_failures.push(format!("{}: {problem}", outcome.name));
             }
             let checks: Vec<_> = BUDGETS
                 .iter()
@@ -450,10 +457,14 @@ fn report(outcomes: &[Outcome], options: &Options) -> bool {
                     let value = statistic(outcome.samples.get(budget.metric), budget.stat);
                     let pass = value <= limit;
                     if !pass {
-                        failures.push(format!(
+                        let failure = format!(
                             "{} {} {} = {value:.1} (budget {limit})",
                             outcome.name, budget.metric, budget.stat
-                        ));
+                        );
+                        if budget.metric == "error_shown" {
+                            gate_failures.push(failure.clone());
+                        }
+                        failures.push(failure);
                     }
                     serde_json::json!({
                         "metric": budget.metric, "stat": budget.stat,
@@ -475,9 +486,12 @@ fn report(outcomes: &[Outcome], options: &Options) -> bool {
         })
         .collect();
     let pass = failures.is_empty();
+    let gate_pass = gate_failures.is_empty();
     let report = serde_json::json!({
         "ok": true,
         "pass": pass,
+        "gate_pass": gate_pass,
+        "gate_failures": gate_failures,
         "profile": format!("{:?}", options.profile).to_lowercase(),
         "failures": failures,
         "scenarios": scenarios,
@@ -507,7 +521,20 @@ fn report(outcomes: &[Outcome], options: &Options) -> bool {
         Ok(()) => println!("Full report: {}", path.display()),
         Err(error) => println!("Could not write the report to {}: {error}", path.display()),
     }
-    pass
+    if options.gate {
+        println!(
+            "{}",
+            if gate_pass {
+                "Every feature worked, and no error was shown."
+            } else {
+                "Gate failed:"
+            }
+        );
+        for failure in &gate_failures {
+            println!("  {failure}");
+        }
+    }
+    (!options.strict || pass) && (!options.gate || gate_pass)
 }
 
 impl Workspace {
@@ -523,7 +550,7 @@ impl Workspace {
             let outcomes = scenarios::run_all(&this, cx, &fixtures).await;
             let pass = report(&outcomes, &options);
             let _ = std::fs::remove_dir_all(&fixtures.directory);
-            if options.strict && !pass {
+            if !pass {
                 FAILED.store(true, Ordering::Relaxed);
                 // Quitting on macOS ends the process with success before
                 // `main` can return, so a failed run exits here.
