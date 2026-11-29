@@ -2,9 +2,9 @@
 
     python3 compare-timing.py <base-name> <base.json>... -- <head.json>...
 
-Each side keeps its best run of every statistic, so one slow moment on a
-shared machine does not count. A timing is slower when it rose by more than
-25% and by at least 5 ms.
+A timing counts as slower only when every run of the change was slower than
+every run of the base, by more than 25% and at least 5 ms (faster likewise),
+so one uneven moment on a shared machine does not count either way.
 """
 
 import json
@@ -14,8 +14,9 @@ RATIO = 1.25
 FLOOR_MS = 5.0
 
 
-def best(paths):
-    """Per scenario, metric, and statistic: the lowest value across runs."""
+def ranges(paths):
+    """Per scenario, metric, and statistic: the lowest and highest value
+    across runs."""
     found = {}
     for path in paths:
         try:
@@ -29,14 +30,15 @@ def best(paths):
                 if value is None:
                     continue
                 key = (scenario["scenario"], metric, stat)
-                found[key] = min(value, found.get(key, value))
+                low, high = found.get(key, (value, value))
+                found[key] = (min(low, value), max(high, value))
     return found
 
 
 def main():
     base_name, *rest = sys.argv[1:]
     split = rest.index("--")
-    base, head = best(rest[:split]), best(rest[split + 1 :])
+    base, head = ranges(rest[:split]), ranges(rest[split + 1 :])
     print("<!-- spectrum-timing -->")
     print(f"### Timing compared with `{base_name}`\n")
     if not base or not head:
@@ -44,21 +46,22 @@ def main():
         return
     slower, faster = [], []
     for key in sorted(base.keys() & head.keys()):
-        before, after = base[key], head[key]
-        if after > before * RATIO and after - before >= FLOOR_MS:
-            slower.append((key, before, after))
-        elif before > after * RATIO and before - after >= FLOOR_MS:
-            faster.append((key, before, after))
+        (base_low, base_high), (head_low, head_high) = base[key], head[key]
+        if head_low > base_high * RATIO and head_low - base_high >= FLOOR_MS:
+            slower.append((key, base_high, head_low))
+        elif base_low > head_high * RATIO and base_low - head_high >= FLOOR_MS:
+            faster.append((key, base_low, head_high))
     if slower:
         print(f"**{len(slower)} timing(s) got slower.** Tell the person before merging.\n")
         table(slower)
     else:
-        print("Nothing got slower (more than 25% and 5 ms).\n")
+        print("Nothing got slower in every run (more than 25% and 5 ms).\n")
     if faster:
         print(f"<details><summary>{len(faster)} timing(s) got faster</summary>\n")
         table(faster)
         print("</details>")
-    print("\nBest of two interleaved runs each, on one shared Linux runner.")
+    print("\nTwo interleaved runs each on one shared Linux runner; a change counts only")
+    print("when every run agrees. Before and After are the closest runs.")
 
 
 def table(rows):
