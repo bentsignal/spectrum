@@ -2,9 +2,11 @@
 # release.yml -f action=nightly`), never on merge:
 #
 # - nightly builds main with full optimization for macOS (signed and
-#   notarized) and Windows, as GitHub release v0.1.<run>, a prerelease.
-# - promote makes a nightly the stable release: the same files, now also
-#   listed on the stable track, and marked as the latest release.
+#   notarized) and Windows, as the prerelease "Spectrum 0.1.<run> Nightly",
+#   tag v0.1.<run>-nightly.
+# - promote makes a tested nightly stable without rebuilding it: release
+#   "Spectrum 0.1.<run>", tag v0.1.<run>, marked latest, with the nightly's
+#   downloads and packages renamed for the stable track (the same bytes).
 name: Release
 
 on:
@@ -15,7 +17,7 @@ on:
         options: [nightly, promote]
         default: nightly
       release:
-        description: "promote: the nightly's tag, such as v0.1.12 (empty: the newest nightly)"
+        description: "promote: the nightly's tag, such as v0.1.12-nightly (empty: the newest nightly)"
         type: string
         required: false
 
@@ -63,19 +65,21 @@ jobs:
       - name: Publish
         run: |
           set -euo pipefail
-          previous="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          previous="$(git tag --list 'v*-nightly' --sort=-v:refname | head -n 1)"
           {
             echo "Nightly build of \`main\` at $GITHUB_SHA."
             echo
-            echo "Download **Spectrum-macOS.zip** or **Spectrum-Windows-Setup.exe**, or update from Spectrum's Updates."
+            echo "Download **Spectrum-macOS.dmg** or **Spectrum-Windows-Setup.exe**, or update from Spectrum's Updates."
+            echo
+            echo "Tested as $nightly, built from \`main\` at $commit."
             echo
             if [[ -n "$previous" ]]; then
               echo "Changes since $previous:"
               git log --first-parent --format='- %s' "$previous..HEAD"
             fi
           } > notes.md
-          gh release create "v$VERSION" packages/* --prerelease --latest=false \
-            --target "$GITHUB_SHA" --title "Spectrum $VERSION (nightly)" --notes-file notes.md
+          gh release create "v$VERSION-nightly" packages/* --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "Spectrum $VERSION Nightly" --notes-file notes.md
 
   promote:
     if: inputs.action == 'promote'
@@ -87,21 +91,43 @@ jobs:
       GH_REPO: ${{ github.repository }}
       CHOSEN: ${{ inputs.release }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Promote
         run: |
           set -euo pipefail
-          tag="$CHOSEN"
-          if [[ -z "$tag" ]]; then
-            tag="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq \
+          nightly="$CHOSEN"
+          if [[ -z "$nightly" ]]; then
+            nightly="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq \
               '[.[] | select(.assets | any(.name == "releases.nightly-osx.json"))][0].tag_name')"
           fi
-          [[ -n "$tag" && "$tag" != null ]] || { echo "no nightly to promote" >&2; exit 1; }
-          mkdir feeds
-          for os in osx win; do
-            gh release download "$tag" -p "releases.nightly-$os.json" -D feeds
-            cp "feeds/releases.nightly-$os.json" "feeds/releases.stable-$os.json"
-            gh release upload "$tag" "feeds/releases.stable-$os.json" --clobber
+          [[ "$nightly" == v*-nightly ]] || { echo "no nightly to promote: $nightly" >&2; exit 1; }
+          version="${nightly#v}"
+          version="${version%-nightly}"
+          tag="v$version"
+          commit="$(git rev-list -n 1 "$nightly")"
+          mkdir nightly stable
+          gh release download "$nightly" -D nightly
+          # The same downloads and packages, named for the stable track;
+          # the feeds name the renamed packages.
+          for file in nightly/*; do
+            name="$(basename "$file")"
+            cp -- "$file" "stable/${name//nightly/stable}"
           done
-          version="${tag#v}"
-          gh release edit "$tag" --prerelease=false --latest --title "Spectrum $version (stable)"
-          echo "Promoted $tag to stable."
+          sed -i 's/-nightly-/-stable-/g' stable/releases.stable-*.json
+          ls -l stable
+          previous="$(git tag --list 'v*' --sort=-v:refname | grep -v -e '-nightly$' | head -n 1 || true)"
+          {
+            echo "Download **Spectrum-macOS.dmg** or **Spectrum-Windows-Setup.exe**, or update from Spectrum's Updates."
+            echo
+            echo "Tested as $nightly, built from \`main\` at $commit."
+            echo
+            if [[ -n "$previous" ]]; then
+              echo "Changes since $previous:"
+              git log --first-parent --format='- %s' "$previous..$commit"
+            fi
+          } > notes.md
+          gh release create "$tag" stable/* --latest --target "$commit" \
+            --title "Spectrum $version" --notes-file notes.md
+          echo "Promoted $nightly to $tag."

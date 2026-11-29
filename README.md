@@ -5,7 +5,7 @@ canvases, an image editor for color and crop, and a canvas editor for layered
 composition. Video, audio, and music come next.
 
 Download it from the [latest release](https://github.com/bentsignal/spectrum/releases/latest):
-`Spectrum-macOS.zip` (unzip, then move Spectrum to Applications) or
+`Spectrum-macOS.dmg` (open it, then drag Spectrum to Applications) or
 `Spectrum-Windows-Setup.exe`. It updates itself from its Updates window
 (Command+K, "Updates…"), where you can also choose the stable or nightly
 track or go back to an earlier version.

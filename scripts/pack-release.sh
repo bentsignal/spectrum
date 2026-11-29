@@ -8,8 +8,11 @@
 # GitHub release holds both systems' files. On macOS the app is signed with
 # SPECTRUM_CODESIGN_IDENTITY (ad hoc without it) and notarized when
 # SPECTRUM_NOTARY_PROFILE names a notarytool profile in SPECTRUM_KEYCHAIN.
-# Each system also gets a plainly named download: Spectrum-macOS.zip or
-# Spectrum-Windows-Setup.exe (SpectrumDev-... for Spectrum Dev).
+#
+# What remains is only what a release publishes: the download (Spectrum-
+# macOS.dmg, to drag into Applications, or Spectrum-Windows-Setup.exe;
+# SpectrumDev-... for Spectrum Dev), and the package and feed the app
+# updates from.
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
@@ -22,32 +25,54 @@ if [[ "${SPECTRUM_FLAVOR:-}" == dev ]]; then
   title="Spectrum Dev"
 fi
 out="$repo_root/target/releases"
-rm -rf -- "$out"
-mkdir -p "$out"
+work="$repo_root/target/pack"
+rm -rf -- "$out" "$work"
+mkdir -p "$out" "$work"
 
 case "$(uname -s)" in
   Darwin)
     channel="$track-osx"
     args=(-u "$id" -v "$version" -p "target/dist/$title.app" -e spectrum-desktop
-      --packTitle "$title" -c "$channel" -o "$out" --delta None --noInst
+      --packTitle "$title" -c "$channel" -o "$work" --delta None --noInst
       --signAppIdentity "${SPECTRUM_CODESIGN_IDENTITY:--}"
       --signEntitlements packaging/macos/Spectrum.entitlements)
     if [[ -n "${SPECTRUM_NOTARY_PROFILE:-}" ]]; then
       args+=(--notaryProfile "$SPECTRUM_NOTARY_PROFILE" --keychain "${SPECTRUM_KEYCHAIN:?}")
     fi
     vpk pack "${args[@]}"
-    portable=("$out"/*Portable.zip)
-    cp -- "${portable[0]}" "$out/$id-macOS.zip"
+    # The disk image holds the app vpk signed and notarized, beside a link
+    # to Applications to drag it onto.
+    portable=("$work"/*Portable.zip)
+    stage="$work/dmg"
+    mkdir -p "$stage"
+    ditto -x -k "${portable[0]}" "$stage"
+    ln -s /Applications "$stage/Applications"
+    dmg="$out/$id-macOS.dmg"
+    # hdiutil sometimes finds the image busy on a fresh runner; try again.
+    for attempt in 1 2 3; do
+      hdiutil create -volname "$title" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg" \
+        && break
+      [[ $attempt == 3 ]] && exit 1
+      sleep 5
+    done
+    if [[ -n "${SPECTRUM_CODESIGN_IDENTITY:-}" ]]; then
+      codesign --sign "$SPECTRUM_CODESIGN_IDENTITY" --timestamp "$dmg"
+    fi
+    if [[ -n "${SPECTRUM_NOTARY_PROFILE:-}" ]]; then
+      xcrun notarytool submit "$dmg" --keychain-profile "$SPECTRUM_NOTARY_PROFILE" \
+        --keychain "$SPECTRUM_KEYCHAIN" --wait
+      xcrun stapler staple "$dmg"
+    fi
     ;;
   MINGW*|MSYS*)
     channel="$track-win"
     vpk pack -u "$id" -v "$version" -p target/dist/spectrum -e spectrum-desktop.exe \
-      --packTitle "$title" -i "assets/branding/windows/$id.ico" -c "$channel" -o "$out" \
+      --packTitle "$title" -i "assets/branding/windows/$id.ico" -c "$channel" -o "$work" \
       --delta None
-    setup=("$out"/*Setup.exe)
+    setup=("$work"/*Setup.exe)
     cp -- "${setup[0]}" "$out/$id-Windows-Setup.exe"
     ;;
   *) echo "Releases are packed on macOS and Windows" >&2; exit 1 ;;
 esac
-test -f "$out/releases.$channel.json"
+cp -- "$work/releases.$channel.json" "$work"/*-full.nupkg "$out/"
 ls -l "$out"
