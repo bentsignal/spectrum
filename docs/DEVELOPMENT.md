@@ -78,21 +78,24 @@ that nothing built in three days, and stale incremental caches elsewhere.
 
 ## Releases
 
-Each GitHub release carries Velopack packages for macOS (signed, notarized
-`.app` in a zip) and Windows (`Setup.exe`, unsigned, so SmartScreen asks once)
-and a feed per track and system, such as `releases.nightly-osx.json`.
+Each GitHub release carries a download per system (`Spectrum-macOS.dmg`,
+signed and notarized, and `Spectrum-Windows-Setup.exe`, unsigned, so
+SmartScreen asks once), and the Velopack package and feed per system that the
+app updates from, such as `releases.nightly-osx.json`.
 
 - **Dev builds**: every pull request push, `fast` profile, as Spectrum Dev (its
   own app, library, and icon), release `dev-pr-<number>`, version `0.0.<run>`.
   Deleted when the pull request closes.
 - **Nightly**: `gh workflow run release.yml -f action=nightly` builds `main`
-  with `release` into `v0.1.<run>`, a prerelease listing its changes.
-- **Stable**: `gh workflow run release.yml -f action=promote [-f release=v0.1.N]`
-  adds the stable feeds to that nightly and marks it latest: the same files.
+  with `release` into "Spectrum 0.1.<run> Nightly" (tag `v0.1.<run>-nightly`),
+  a prerelease listing its changes.
+- **Stable**: `gh workflow run release.yml -f action=promote [-f release=v0.1.N-nightly]`
+  publishes that nightly as "Spectrum 0.1.N" (tag `v0.1.N`), marked latest: the
+  same bytes, with files renamed for the stable track.
 
 Spectrum's Updates (Command+K, "Updates…") lists its track's releases to
 install, newer or older, then restarts; Spectrum Dev lists open pull requests.
-New users download `Spectrum-macOS.zip` or `Spectrum-Windows-Setup.exe` from
+New users download `Spectrum-macOS.dmg` or `Spectrum-Windows-Setup.exe` from
 the [latest release](https://github.com/bentsignal/spectrum/releases/latest).
 Before promoting, run the installed nightly's strict benchmark on a Mac:
 `/Applications/Spectrum.app/Contents/MacOS/spectrum-desktop --benchmark --strict`.
