@@ -71,8 +71,6 @@ jobs:
             echo
             echo "Download **Spectrum-macOS.dmg** or **Spectrum-Windows-Setup.exe**, or update from Spectrum's Updates."
             echo
-            echo "Tested as $nightly, built from \`main\` at $commit."
-            echo
             if [[ -n "$previous" ]]; then
               echo "Changes since $previous:"
               git log --first-parent --format='- %s' "$previous..HEAD"

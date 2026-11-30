@@ -2,9 +2,8 @@ name: CI
 
 # Pull requests are gated on format, lint, tests, storage costs, and the
 # interaction benchmark's correctness (every feature works, saves, undoes,
-# and shows no error). Timing is compared with the base branch on the same
-# runner and posted on the pull request as a warning, never a failure. Each
-# pull request from this repository also gets a Spectrum Dev build for macOS
+# and shows no error). Timing is not judged here: shared runners are too
+# uneven, so it is checked before a nightly is promoted. Each pull request from this repository also gets a Spectrum Dev build for macOS
 # and Windows, released as dev-pr-<number>. Pushes to main only check and
 # keep the build caches warm; releases are cut by hand (see release.yml).
 on:
@@ -93,33 +92,6 @@ jobs:
           name: interaction-report-${{ matrix.label }}
           path: interaction-report.json
           if-no-files-found: ignore
-
-  timing:
-    name: Timing compared with ${{ github.base_ref }}
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: benchmark
-          save-if: false
-      - name: Run both builds' benchmarks, interleaved
-        run: bash scripts/compare-timing.sh "origin/${{ github.base_ref }}" timing.md
-      - name: Post on the pull request
-        if: success() || failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: bash scripts/post-timing.sh "$NUMBER" timing.md
 
   dev-build:
     name: Dev build
