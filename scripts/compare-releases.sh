@@ -10,8 +10,9 @@
 #
 # Runs the interaction benchmark N times per side (default 3), alternating
 # sides, and compares medians: a timing more than 25% and 20 ms slower, or a
-# broken feature, fails. The fixed budgets are shown as targets only. Run it
-# with nothing else heavy on the machine; the user's Mac decides promotions.
+# broken feature, fails. The fixed budgets are shown as targets only. Each run
+# waits (up to ten minutes) for the machine to be quiet; the user's Mac decides
+# promotions. Reports stay in target/compare-releases/<time>.
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
@@ -25,8 +26,22 @@ baseline="${1:-$(gh release view -R "$repo" --json tagName -q .tagName)}"
 candidate="${2:-$(gh release list -R "$repo" --limit 50 --json tagName -q \
   '[.[] | select(.tagName | endswith("-nightly"))][0].tagName')}"
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/spectrum-compare.XXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
+work="target/compare-releases/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$work"
+trap 'rm -rf -- "$work/base" "$work/head"' EXIT
+
+# Waits until the load average is below half the processors, so other work
+# on the machine does not count against either side.
+wait_for_quiet() {
+  local cpus load
+  cpus="$(getconf _NPROCESSORS_ONLN)"
+  for _ in $(seq 60); do
+    load="$(uptime | sed -E 's/.*load averages?: *([0-9.]+).*/\1/')"
+    awk -v load="$load" -v cpus="$cpus" 'BEGIN { exit !(load < cpus / 2) }' && return
+    sleep 10
+  done
+  echo "  the machine stayed busy (load $load); running anyway" >&2
+}
 
 # Prints the executable for a tag or path, fetching a tag's macOS download.
 executable() {
@@ -39,9 +54,9 @@ executable() {
     [[ "$(uname -s)" == Darwin ]] || { echo "Release tags need macOS; pass a path." >&2; exit 2; }
     gh release download "$side" -R "$repo" -p '*-macOS.dmg' -D "$work/$name" >&2
     local mount="$work/$name/mount"
-    hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$work/$name"/*-macOS.dmg >/dev/null
+    hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$work/$name"/*-macOS.dmg >/dev/null 2>&1
     ditto "$mount"/*.app "$work/$name/app.app"
-    hdiutil detach "$mount" >/dev/null
+    hdiutil detach "$mount" >/dev/null 2>&1
     echo "$work/$name/app.app/Contents/MacOS/spectrum-desktop"
   fi
 }
@@ -53,10 +68,12 @@ for round in $(seq "$runs"); do
   for side in base head; do
     app="$head_app"
     [[ "$side" == base ]] && app="$base_app"
+    wait_for_quiet
     echo "Run $round: $side" >&2
     SPECTRUM_DESKTOP="$app" bash scripts/interaction-benchmark.sh --report-only \
       --report "$work/$side-$round.json" >/dev/null 2>&1 || true
   done
 done
+echo "Reports: $work" >&2
 python3 -I scripts/compare-releases.py "$baseline" "$candidate" \
   "$work"/base-*.json -- "$work"/head-*.json
