@@ -195,8 +195,7 @@ made in the background, one at a time at low priority, paused while playing.
 
 ## Performance checks
 
-Three layers keep interaction fast. CI runs them for correctness; timing is
-judged against the previous release ([Development](DEVELOPMENT.md), "Releases").
+Three layers keep interaction fast; timing is judged against stable ([Development](DEVELOPMENT.md)).
 
 - `bash scripts/interaction-benchmark.sh` runs the desktop app itself
   (`spectrum-desktop --benchmark`) on a throwaway library: a 24-megapixel
