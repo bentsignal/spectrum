@@ -30,6 +30,9 @@ worktree, and remote state. Never overwrite unrelated changes or force-push
 5. Merge when CI passes and any review the user asked for is done, then
    report the merged commit. Cut a nightly or promote one to stable only when
    the user asks ([Development](docs/DEVELOPMENT.md), "Releases").
+   Tracks: stable is a tested nightly promoted as its own release (same bytes,
+   only stable files); Spectrum Dev is a separate app and library. Build and
+   test Windows work on Winserve through a T3 Code thread in its environment.
 
 End each run with `cargo run -p workspace-guardrails --bin workspace-clean`,
 which removes the build output of merged and idle worktrees. Never remove

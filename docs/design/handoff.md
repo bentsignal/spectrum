@@ -21,13 +21,13 @@ old formats, and the live bridge, and moved the CLI to assets only. Next work is
 in [overhaul follow-ups](../../tasks/overhaul-follow-ups.md); the user also wants
 a history tree view ([revision lifecycle](../../tasks/revision-lifecycle.md)).
 
-## Build to review
+## Builds and releases
 
-Every push to `main` refreshes a public prerelease tagged `preview`:
-<https://github.com/bentsignal/spectrum/releases/download/preview/Spectrum-macos-notarized.zip>.
-The bundle is `Spectrum.app`, ID `com.bentsignal.spectrum`, executable
-`spectrum-desktop`, with the `spectrum` CLI beside it. Builds are signed and
-notarized on main. Give the user this link with each report.
+Work ships as pull requests. Each one gets a Spectrum Dev build
+(`dev-pr-<number>`) that the user installs from Spectrum Dev's Settings; say
+when it is ready. Nightlies and stable releases are cut only when the user
+asks. The [agent guide](../../AGENTS.md) and [Development](../DEVELOPMENT.md),
+"Releases", describe both.
 
 ## Decisions to preserve
 
@@ -63,7 +63,7 @@ names over 15 characters, and an unbracketed pattern matches the calling shell.
 Stray app processes skew benchmarks. Direct xdotool control of the KDE desktop
 triggers a portal permission prompt; the isolated display avoids it.
 
-Commit completed changes on main, push, and verify the remote revision. Run the
-full validation loop after code, packaging, or CI changes, and the strict
-benchmarks after rendering or interaction changes. Do not ask the user to
-perform checks that can be done on this machine.
+Finish work as a pull request, as the [agent guide](../../AGENTS.md) says.
+Run the full validation loop after code, packaging, or CI changes, and the
+strict benchmarks after rendering or interaction changes. Do not ask the user
+to perform checks that can be done on a build machine.

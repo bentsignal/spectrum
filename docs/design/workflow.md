@@ -58,9 +58,10 @@ user also suggested an import button in the projects view; its placement is open
 
 ### Home, projects, and sidebar modes (agreed 2026-09-27)
 
-The app opens to Home, outside any project. Home has two sidebar modes: Projects
-(a searchable project grid with New project) and Assets (the whole library: All
-assets, Unassigned, Trash, with Import assets). Opening a project enters its
+The app opens to Home, outside any project. Home has three sidebar modes: Projects
+(a searchable project grid with New project), Assets (the whole library: All
+assets, Unassigned, Trash, with Import assets), and Settings (Command+3; its
+first section is Updates, where the user picks a track and installs releases). Opening a project enters its
 workspace, where everything is scoped to that project.
 
 Inside a project the main area shows one thing: the project overview grid, an
