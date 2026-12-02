@@ -21,6 +21,9 @@ impl Workspace {
                     let n = self.store.as_ref().map_or(0, |s| s.projects.len());
                     ("Projects".into(), count(n, "project"), false)
                 }
+                (Place::Home, _) if self.mode == Mode::Settings => {
+                    ("Settings".into(), SharedString::default(), false)
+                }
                 (Place::Home, _) => (self.view_name(), count(entries, "asset"), true),
                 (_, Open::Overview) => (self.view_name(), count(entries, "asset"), true),
                 (_, Open::Image(id)) => (self.asset_name(id), "Image".into(), false),

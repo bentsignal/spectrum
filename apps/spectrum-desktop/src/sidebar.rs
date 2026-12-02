@@ -56,6 +56,7 @@ impl Workspace {
     pub fn sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match (self.place, self.mode) {
             (Place::Home, Mode::Projects) => self.projects_sidebar(cx).into_any_element(),
+            (Place::Home, Mode::Settings) => self.settings_sidebar().into_any_element(),
             (Place::Home, _) => self.library_sidebar(cx).into_any_element(),
             (_, _) if self.open == Open::Overview => self.project_sidebar(cx).into_any_element(),
 
@@ -158,5 +159,8 @@ impl Workspace {
                     .pb_6()
                     .child(content),
             )
+            .when(self.place == Place::Home, |el| {
+                el.child(div().px_4().pt_2().pb_4().child(self.settings_button(cx)))
+            })
     }
 }

@@ -13,7 +13,7 @@ use velopack::{UpdateCheck, UpdateManager, UpdateOptions, sources::HttpSource};
 const REPOSITORY: &str = "bentsignal/spectrum";
 
 /// Which releases this app follows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Track {
     Stable,
     Nightly,
@@ -120,14 +120,22 @@ fn get(url: &str) -> Result<String> {
     Ok(response.body_mut().read_to_string()?)
 }
 
-/// Releases on `track`, newest first.
-pub fn releases(track: Track) -> Result<Vec<Release>> {
+/// The releases on every track this app follows, each newest first, from
+/// one listing of the repository's releases.
+pub fn all_releases() -> Result<Vec<(Track, Vec<Release>)>> {
     let url = format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=100");
     let listed: Value = serde_json::from_str(&get(&url)?)?;
+    let listed = listed.as_array().context("GitHub sent no release list")?;
+    Ok(tracks()
+        .iter()
+        .map(|&track| (track, on_track(listed, track)))
+        .collect())
+}
+
+/// The listed releases that carry `track`'s feed, newest first.
+fn on_track(listed: &[Value], track: Track) -> Vec<Release> {
     let feed = track.feed();
     let candidates: Vec<(String, String, String)> = listed
-        .as_array()
-        .context("GitHub sent no release list")?
         .iter()
         .filter(|release| {
             release["draft"] != true
@@ -171,7 +179,7 @@ pub fn releases(track: Track) -> Result<Vec<Release>> {
         let parse = |text: &str| semver::Version::parse(text).ok();
         parse(&b.version).cmp(&parse(&a.version))
     });
-    Ok(found)
+    found
 }
 
 /// The full release's version in one release's feed.

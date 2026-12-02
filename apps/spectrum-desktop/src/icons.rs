@@ -5,7 +5,11 @@ use gpui_component::Icon;
 use gpui_component_assets::Assets;
 use std::borrow::Cow;
 
-const ICONS: [(&str, &[u8]); 18] = [
+const ICONS: [(&str, &[u8]); 19] = [
+    (
+        "spectrum/icons/refresh-cw.svg",
+        include_bytes!("../assets/icons/refresh-cw.svg"),
+    ),
     (
         "spectrum/icons/gauge.svg",
         include_bytes!("../assets/icons/gauge.svg"),

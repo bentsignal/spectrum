@@ -322,8 +322,10 @@ impl Workspace {
                 .child(
                     Button::new("library-updates")
                         .primary()
-                        .label("Updates…")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_updates(window, cx))),
+                        .label("Update Spectrum…")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                        ),
                 )
                 .child(
                     Button::new("library-open-anyway")

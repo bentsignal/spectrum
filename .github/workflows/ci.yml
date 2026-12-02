@@ -127,7 +127,7 @@ jobs:
           set -euo pipefail
           tag="dev-pr-$NUMBER"
           gh release delete "$tag" --cleanup-tag --yes 2>/dev/null || true
-          notes="Spectrum Dev built from #$NUMBER at $SHA. Install it from Spectrum Dev's Updates, or download SpectrumDev-macOS.dmg or SpectrumDev-Windows-Setup.exe. Removed when the pull request closes."
+          notes="Spectrum Dev built from #$NUMBER at $SHA. Install it from Spectrum Dev's Settings, or download SpectrumDev-macOS.dmg or SpectrumDev-Windows-Setup.exe. Removed when the pull request closes."
           gh release create "$tag" packages/* --prerelease --latest=false \
             --target "$SHA" --title "Spectrum Dev · #$NUMBER $TITLE" --notes "$notes"
 
