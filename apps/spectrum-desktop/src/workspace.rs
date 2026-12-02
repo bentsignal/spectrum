@@ -54,7 +54,7 @@ pub enum Mode {
     Format,
     Media,
     Export,
-    /// Home's Settings page, opened from the foot of the sidebar.
+    /// Home's Settings page.
     Settings,
 }
 
@@ -497,7 +497,7 @@ impl Workspace {
     /// Sidebar modes that apply to what is on screen, in shortcut order.
     pub fn modes(&self) -> Vec<Mode> {
         match (self.place, self.open) {
-            (Place::Home, _) => vec![Mode::Projects, Mode::Assets],
+            (Place::Home, _) => vec![Mode::Projects, Mode::Assets, Mode::Settings],
             (_, Open::Overview) => Vec::new(),
             (_, Open::Image(_)) => vec![Mode::Color, Mode::Crop, Mode::Info, Mode::History],
             (_, Open::Media(_)) => vec![Mode::Info],
@@ -536,6 +536,9 @@ impl Workspace {
         }
         if matches!(mode, Mode::Format | Mode::Export) {
             self.sync_video_settings(window, cx);
+        }
+        if mode == Mode::Settings {
+            self.updates.update(cx, |this, cx| this.ensure_listed(cx));
         }
         if mode == Mode::Assets && self.place == Place::Home {
             let view = match self.view {

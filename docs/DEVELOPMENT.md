@@ -93,7 +93,7 @@ app updates from, such as `releases.nightly-osx.json`.
   publishes that nightly as "Spectrum 0.1.N" (tag `v0.1.N`), marked latest: the
   same bytes, with files renamed for the stable track.
 
-Spectrum's Settings page (the sidebar's Settings button) lists its track's releases to
+Spectrum's Settings page (Command+3) lists its track's releases to
 install, newer or older, then restarts; Spectrum Dev lists open pull requests.
 New users download `Spectrum-macOS.dmg` or `Spectrum-Windows-Setup.exe` from
 the [latest release](https://github.com/bentsignal/spectrum/releases/latest).

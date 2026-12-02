@@ -159,8 +159,5 @@ impl Workspace {
                     .pb_6()
                     .child(content),
             )
-            .when(self.place == Place::Home, |el| {
-                el.child(div().px_4().pt_2().pb_4().child(self.settings_button(cx)))
-            })
     }
 }

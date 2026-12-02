@@ -1,5 +1,5 @@
-//! The Settings page, opened from the button at the foot of Home's sidebar
-//! (or the palette). It holds Updates: the installed version, the track it
+//! The Settings page, Home's third mode (Command+3) beside Projects and
+//! Assets. It holds Updates: the installed version, the track it
 //! follows, and every release on that track to install, newer or older.
 //! Releases are listed once for every track and kept, so switching tracks
 //! is instant; Check now lists them again. Spectrum also checks quietly
@@ -11,8 +11,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable, Icon, IconName, Selectable, Sizable, WindowExt,
+    Disableable, Icon, IconName, Sizable, WindowExt,
     button::{Button, ButtonVariants},
+    menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
     progress::Progress,
 };
@@ -179,119 +180,53 @@ impl Updates {
         cx.notify();
     }
 
+    /// The installed version, and the track it follows when there is a
+    /// choice.
     fn summary(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = spectrum_library::app_name();
-        let (headline, note) = match &self.current {
-            Some(version) => (
-                format!("{name} {version}"),
-                if updates::tracks().len() > 1 {
-                    format!("Following {}", self.track.label())
-                } else {
-                    "Following dev builds of open pull requests".into()
-                },
-            ),
-            None => (
-                format!("{name}, built from source"),
-                "Only an installed copy can update itself.".into(),
-            ),
+        let headline = match &self.current {
+            Some(version) => format!("{name} {version}"),
+            None => format!("{name}, built from source"),
         };
-        let mut card = card().child(
-            div()
-                .px_4()
-                .py_3p5()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(headline))
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(note)),
-                )
-                .child(
-                    Button::new("check-now")
-                        .ghost()
-                        .small()
-                        .icon(crate::icons::icon("refresh-cw"))
-                        .label(if self.loading {
-                            "Checking…"
-                        } else {
-                            "Check now"
-                        })
-                        .disabled(self.loading)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                ),
-        );
-        if updates::tracks().len() > 1 {
-            card = card.child(
+        div()
+            .h(px(ROW_HEIGHT))
+            .px_4()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
                 div()
-                    .px_4()
-                    .py_3p5()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(div().text_sm().child("Track"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .whitespace_normal()
-                                    .child(
-                                        "Stable gets releases first tested as nightlies. \
-                                         Nightly gets new builds sooner.",
-                                    ),
-                            ),
-                    )
-                    .child(self.track_picker(cx)),
-            );
-        }
-        card
+                    .font_weight(FontWeight::MEDIUM)
+                    .truncate()
+                    .child(headline),
+            )
+            .when(updates::tracks().len() > 1, |el| {
+                el.child(self.track_menu(cx))
+            })
     }
 
-    /// Stable and Nightly side by side, the chosen one raised.
-    fn track_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        updates::tracks().iter().fold(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .p(px(3.))
-                .gap(px(2.))
-                .rounded_lg()
-                .bg(rgb(BACKGROUND))
-                .border_1()
-                .border_color(rgb(BORDER)),
-            |row, &track| {
-                let on = track == self.track;
-                row.child(
-                    div()
-                        .id(track.name())
-                        .h(px(26.))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .text_sm()
-                        .text_color(rgb(if on { TEXT } else { MUTED }))
-                        .when(on, |el| el.bg(rgb(SELECTED)))
-                        .when(!on, |el| el.hover(|el| el.text_color(rgb(TEXT))))
-                        .child(track.label())
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_track(track, cx))),
-                )
-            },
-        )
+    /// The track followed, chosen from a menu.
+    fn track_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        Button::new("track")
+            .outline()
+            .small()
+            .label(self.track.label())
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
+                let current = view.read(cx).track;
+                updates::tracks().iter().fold(menu, |menu, &track| {
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::new(track.label())
+                            .checked(track == current)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| this.choose_track(track, cx))
+                            }),
+                    )
+                })
+            })
     }
 
     fn releases(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -319,18 +254,10 @@ impl Updates {
                 .map(|_| placeholder_row().into_any_element())
                 .collect(),
         };
-        let count = rows.len();
-        let mut list = card();
-        for (index, row) in rows.into_iter().enumerate() {
-            list = list.child(
-                div()
-                    .when(index + 1 < count, |el| {
-                        el.border_b_1().border_color(rgb(BORDER))
-                    })
-                    .child(row),
-            );
-        }
-        list
+        rows.into_iter()
+            .fold(card().child(self.summary(cx)), |list, row| {
+                list.child(div().border_t_1().border_color(rgb(BORDER)).child(row))
+            })
     }
 
     fn release_row(
@@ -427,15 +354,26 @@ impl Render for Updates {
             .flex()
             .flex_col()
             .gap_3()
-            .child(heading(
-                "Updates",
-                "Spectrum checks for new releases when it opens and every few hours.",
-            ))
-            .child(self.summary(cx))
-            .child(div().pt_4().child(heading(
-                "Releases",
-                "Install any release on this track, including an older one to go back.",
-            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Updates"))
+                    .child(
+                        Button::new("check-now")
+                            .ghost()
+                            .small()
+                            .icon(crate::icons::icon("refresh-cw"))
+                            .label(if self.loading {
+                                "Checking…"
+                            } else {
+                                "Check now"
+                            })
+                            .disabled(self.loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    ),
+            )
             .child(self.releases(cx))
             .children(problem.map(|text| {
                 div()
@@ -455,15 +393,6 @@ fn card() -> Div {
         .border_1()
         .border_color(rgb(BORDER))
         .bg(rgb(SIDEBAR))
-}
-
-fn heading(title: &'static str, detail: &'static str) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_0p5()
-        .child(div().font_weight(FontWeight::MEDIUM).child(title))
-        .child(div().text_xs().text_color(rgb(MUTED)).child(detail))
 }
 
 fn note_row(text: &'static str) -> impl IntoElement {
@@ -570,17 +499,6 @@ impl Workspace {
             .text_sm()
             .child(Icon::new(IconName::ArrowDown).small())
             .child("Updates")
-    }
-
-    /// The Settings button at the foot of Home's sidebar.
-    pub fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new("settings")
-            .outline()
-            .icon(IconName::Settings)
-            .label("Settings")
-            .w_full()
-            .selected(self.mode == Mode::Settings)
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
     }
 
     /// Checks every track after Spectrum opens and every few hours, keeps
