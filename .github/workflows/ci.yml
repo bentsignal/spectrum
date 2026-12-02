@@ -68,12 +68,18 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install FFmpeg
+        id: ffmpeg
         if: runner.os == 'macOS'
-        run: brew install ffmpeg pkg-config
+        # The build links against Homebrew's versioned Cellar path, so a cache
+        # built against another FFmpeg version fails to link: key on it.
+        run: |
+          brew install ffmpeg pkg-config
+          echo "version=$(brew list --versions ffmpeg | tr ' ' '-')" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: benchmark
+          key: ${{ steps.ffmpeg.outputs.version }}
           cache-workspace-crates: true
       - name: Ensure Metal compiler is available
         if: runner.os == 'macOS'
