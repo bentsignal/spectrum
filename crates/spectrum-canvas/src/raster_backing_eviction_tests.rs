@@ -2,11 +2,7 @@ use std::{
     fs::{self, File, FileTimes},
     path::{Path, PathBuf},
     process::Command,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
-    thread,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
 };
 
@@ -91,6 +87,7 @@ fn make_writable(path: &Path, metadata: &fs::Metadata) {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)]
 fn make_writable(path: &Path, metadata: &fs::Metadata) {
     let mut permissions = metadata.permissions();
     permissions.set_readonly(false);
@@ -390,7 +387,7 @@ fn child_spawn_cannot_inherit_a_live_cache_maintenance_lease() {
         crate::raster_backing_cache::prepare::with_full_raster_decode_permit_for_test(|| {
             let worker_root = cache_root.clone();
             let worker_source = first_source.clone();
-            let worker = thread::spawn(move || {
+            let worker = std::thread::spawn(move || {
                 DerivedBackingCache::new(worker_root, DerivedBackingLimits::default())
                     .prepare(&worker_source)
             });
@@ -410,8 +407,8 @@ fn child_spawn_cannot_inherit_a_live_cache_maintenance_lease() {
                 "sibling prepare changed live eviction metadata"
             );
 
-            let (spawn_started_tx, spawn_started_rx) = mpsc::channel();
-            let child = thread::spawn(move || {
+            let (spawn_started_tx, spawn_started_rx) = std::sync::mpsc::channel();
+            let child = std::thread::spawn(move || {
                 let mut command = Command::new(std::env::current_exe().unwrap());
                 command.args([
                     "--exact",
@@ -431,7 +428,7 @@ fn child_spawn_cannot_inherit_a_live_cache_maintenance_lease() {
                 child.wait().unwrap()
             });
             spawn_started_rx.recv().unwrap();
-            thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50));
 
             assert!(temporary.is_dir(), "sibling spawn touched a live build");
             assert!(
@@ -478,6 +475,7 @@ fn child_spawn_cannot_inherit_a_live_cache_maintenance_lease() {
 #[test]
 fn cache_spawn_exec_sentinel() {}
 
+#[cfg(unix)]
 fn wait_for_cache_temporary(root: &Path) -> PathBuf {
     // A whole-library stress run can have another cache test between this
     // worker and the CPU for several seconds. This waits only for a test hook;
@@ -495,7 +493,7 @@ fn wait_for_cache_temporary(root: &Path) -> PathBuf {
             std::time::Instant::now() < deadline,
             "cache worker did not publish its live temporary in time"
         );
-        thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

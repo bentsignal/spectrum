@@ -71,6 +71,7 @@ fn make_writable(path: &Path, metadata: &fs::Metadata) {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)]
 fn make_writable(path: &Path, metadata: &fs::Metadata) {
     let mut permissions = metadata.permissions();
     permissions.set_readonly(false);

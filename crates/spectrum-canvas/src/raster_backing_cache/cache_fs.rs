@@ -313,6 +313,7 @@ fn make_cache_path_writable(_path: &Path, _metadata: &fs::Metadata) -> io::Resul
 }
 
 #[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
 fn make_cache_path_writable(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
     let mut permissions = metadata.permissions();
     permissions.set_readonly(false);
