@@ -195,7 +195,8 @@ made in the background, one at a time at low priority, paused while playing.
 
 ## Performance checks
 
-Three layers keep interaction fast, and all run in CI:
+Three layers keep interaction fast. CI runs them for correctness; timing is
+judged against the previous release ([Development](DEVELOPMENT.md), "Releases").
 
 - `bash scripts/interaction-benchmark.sh` runs the desktop app itself
   (`spectrum-desktop --benchmark`) on a throwaway library: a 24-megapixel
@@ -211,8 +212,8 @@ Three layers keep interaction fast, and all run in CI:
   sharp, or an error shows. It also uses every canvas tool, the layer
   controls, and every image slider on a feature canvas and the photo, and
   fails when one does nothing, differs on disk from what is shown, will not
-  undo and redo, or is slow to be drawn and saved. Budgets are per profile:
-  `interactive` (a GPU), `software` (Linux with software rendering), and `ci`.
+  undo and redo, or is slow to be drawn and saved. Budgets, per profile
+  (`interactive`, `software`, `ci`), are targets; `--strict` fails on them.
   `--only <scenario,...>` runs a few while working on them. With
   `SPECTRUM_PERF_LOG=<file>` an ordinary session writes the same measurements.
   The terminal shows pass or fail and where the full report went: the
