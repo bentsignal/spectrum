@@ -459,9 +459,24 @@ fn long_date(date: &str) -> String {
     }
 }
 
+/// A part of the Settings page, listed in its sidebar.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Section {
+    Updates,
+}
+
+impl Section {
+    /// Where Settings opens when no section is asked for.
+    pub fn first() -> Self {
+        Self::Updates
+    }
+}
+
 impl Workspace {
-    /// Shows the Settings page and lists releases if they are not yet.
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the Settings page at `section`. There is one section for now,
+    /// so every section shows the same page.
+    pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        let Section::Updates = section;
         if self.mode != Mode::Settings || self.place != crate::workspace::Place::Home {
             self.go_home(Mode::Settings, window, cx);
         }
@@ -549,8 +564,13 @@ impl Workspace {
                                     .ghost()
                                     .label("Update…")
                                     .on_click(move |_, window, cx| {
-                                        workspace
-                                            .update(cx, |this, cx| this.open_settings(window, cx))
+                                        workspace.update(cx, |this, cx| {
+                                            this.open_settings(
+                                                crate::settings::Section::Updates,
+                                                window,
+                                                cx,
+                                            )
+                                        })
                                     })
                             }),
                             cx,

@@ -1,3 +1,5 @@
+// A release build on Windows is a windowed app: no console opens beside it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod audio_out;
 mod benchmark;
 mod brush;

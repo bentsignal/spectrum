@@ -59,7 +59,12 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_1p5()
-            .pr_6()
+            .pr(px(24.
+                + if self.sidebar_right {
+                    0.
+                } else {
+                    crate::titlebar::CONTROLS_WIDTH
+                }))
             .child(
                 self.drag_area("main-header", cx)
                     .flex_1()

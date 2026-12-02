@@ -821,6 +821,7 @@ impl Render for Workspace {
             }));
         let sidebar = self.sidebar(window, cx).into_any_element();
         self.zoom_actions(div(), cx)
+            .relative()
             .size_full()
             .flex()
             .bg(rgb(BACKGROUND))
@@ -848,6 +849,7 @@ impl Render for Workspace {
                     el.child(sidebar).child(main)
                 }
             })
+            .children(crate::titlebar::window_controls(window))
             .when(self.palette_open, |el| el.child(self.palette(cx)))
             .when(self.picker_open, |el| el.child(self.picker(cx)))
             .children(crate::controls::warm_sliders())

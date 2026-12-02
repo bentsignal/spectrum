@@ -124,7 +124,12 @@ impl Workspace {
                     } else {
                         TRAFFIC_LIGHTS
                     }))
-                    .pr_3()
+                    .pr(px(12.
+                        + if self.sidebar_right {
+                            crate::titlebar::CONTROLS_WIDTH
+                        } else {
+                            0.
+                        }))
                     .justify_end()
                     .child(
                         Button::new("sidebar-side")

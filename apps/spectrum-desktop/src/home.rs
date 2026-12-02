@@ -323,9 +323,9 @@ impl Workspace {
                     Button::new("library-updates")
                         .primary()
                         .label("Update Spectrum…")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(crate::settings::Section::Updates, window, cx)
+                        })),
                 )
                 .child(
                     Button::new("library-open-anyway")
