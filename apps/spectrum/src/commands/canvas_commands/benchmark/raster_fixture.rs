@@ -179,6 +179,14 @@ fn make_writable(path: &Path, metadata: &std::fs::Metadata) {
     let _ = std::fs::set_permissions(path, permissions);
 }
 
+#[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)]
+fn make_writable(path: &Path, metadata: &std::fs::Metadata) {
+    let mut permissions = metadata.permissions();
+    permissions.set_readonly(false);
+    let _ = std::fs::set_permissions(path, permissions);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,11 +209,4 @@ mod tests {
         assert_ne!(pixels.get_pixel(0, 0), pixels.get_pixel(0, 1));
         assert_eq!(fixture.max_region_pixels(), 48);
     }
-}
-
-#[cfg(not(unix))]
-fn make_writable(path: &Path, metadata: &std::fs::Metadata) {
-    let mut permissions = metadata.permissions();
-    permissions.set_readonly(false);
-    let _ = std::fs::set_permissions(path, permissions);
 }

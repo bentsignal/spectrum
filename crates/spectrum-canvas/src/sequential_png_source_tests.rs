@@ -1,6 +1,7 @@
+#[cfg(not(windows))]
+use std::io::{Seek, SeekFrom, Write};
 use std::{
     fs,
-    io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},

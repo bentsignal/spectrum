@@ -66,3 +66,15 @@ impl SyncCounted for std::fs::File {
         self.sync_all()
     }
 }
+
+/// Flushes the file at `path` to disk, counted. Windows' `FlushFileBuffers`
+/// needs a handle with write access, so a read-only open fails there with
+/// "Access is denied"; other systems sync through a read-only handle, which
+/// also works for files without write permission.
+pub(crate) fn sync_path_counted(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(path)?;
+    file.sync_all_counted()
+}

@@ -1,5 +1,6 @@
 //! The Command+K palette for projects, places, and assets, centered over the
 //! content area so it never covers the sidebar.
+use crate::settings::Section;
 use crate::{
     theme::*,
     tools::{TOOLS, Tool, tool_glyph},
@@ -31,6 +32,9 @@ enum Choice {
     VideoAction(usize),
     /// A branch: go to its newest revision.
     Branch(spectrum_document::RevisionId),
+    /// Settings at its first section.
+    Settings,
+    /// Settings at Updates.
     Updates,
 }
 
@@ -370,7 +374,8 @@ impl Workspace {
                         Choice::Place(LibraryView::Unassigned),
                     ),
                     (IconName::Delete, "Trash", Choice::Place(LibraryView::Trash)),
-                    (IconName::ArrowDown, "Updates…", Choice::Updates),
+                    (IconName::Settings, "Settings", Choice::Settings),
+                    (IconName::ArrowDown, "Updates", Choice::Updates),
                 ]
                 .into_iter()
                 .filter(|(_, label, _)| matches(label))
@@ -435,7 +440,8 @@ impl Workspace {
         self.close_palette(window, cx);
         match choice {
             Choice::Home => self.go_home(Mode::Projects, window, cx),
-            Choice::Updates => self.open_updates(window, cx),
+            Choice::Settings => self.open_settings(Section::first(), window, cx),
+            Choice::Updates => self.open_settings(Section::Updates, window, cx),
             Choice::Place(view) => {
                 self.go_home(Mode::Assets, window, cx);
                 self.show(view, window, cx);

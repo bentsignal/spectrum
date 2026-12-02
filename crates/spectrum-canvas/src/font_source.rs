@@ -452,7 +452,7 @@ fn require_windows_final_path_matches(intended: &Path, file: &File) -> Result<()
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn windows_proof_paths_match(intended: &str, final_path: &str) -> Result<bool> {
     // Do not expand aliases on the intended side. GetFinalPathNameByHandleW's
     // normalized long path must prove the same spelling after prefix/separator

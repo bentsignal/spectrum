@@ -76,6 +76,12 @@ export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE=30G   # in the shell profile
 `workspace-clean` removes `target/` from worktrees whose branch is merged or
 that nothing built in three days, and stale incremental caches elsewhere.
 
+**Windows build machine.** Winserve keeps the repository, tools, and build output on `S:`, set up without admin
+rights: Git, `gh`, rustup (MSVC), VS 2022 Build Tools (C++); libclang (`bin/libclang.dll`, `lib/clang/`) from LLVM's
+`clang+llvm-*-x86_64-pc-windows-msvc.tar.xz` in `S:\dev\tools\LLVM`; FFmpeg as `.github/actions/windows-ffmpeg` gets it,
+in `S:\dev\tools\ffmpeg`, with its `FFMPEG_DIR`, `LIBCLANG_PATH`, and `RUSTFLAGS` as user variables and `bin` on `Path`.
+Test fixtures need `ffmpeg` with libx264: put a GPL build's `bin` (gyan.dev essentials) first on `Path`.
+
 ## Releases
 
 Each GitHub release carries a download per system (`Spectrum-macOS.dmg`,
@@ -93,7 +99,7 @@ app updates from, such as `releases.nightly-osx.json`.
   publishes that nightly as "Spectrum 0.1.N" (tag `v0.1.N`), marked latest: the
   same bytes, with files renamed for the stable track.
 
-Spectrum's Updates (Command+K, "Updates…") lists its track's releases to
+Spectrum's Settings page (Command+3) lists its track's releases to
 install, newer or older, then restarts; Spectrum Dev lists open pull requests.
 New users download `Spectrum-macOS.dmg` or `Spectrum-Windows-Setup.exe` from
 the [latest release](https://github.com/bentsignal/spectrum/releases/latest).

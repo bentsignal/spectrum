@@ -54,6 +54,8 @@ pub enum Mode {
     Format,
     Media,
     Export,
+    /// Home's Settings page.
+    Settings,
 }
 
 impl Mode {
@@ -74,6 +76,7 @@ impl Mode {
             Mode::Format => "Video",
             Mode::Media => "Media",
             Mode::Export => "Export",
+            Mode::Settings => "Settings",
         }
     }
 
@@ -94,6 +97,7 @@ impl Mode {
             Mode::Layers => IconName::GalleryVerticalEnd,
             Mode::Overview => IconName::Inspector,
             Mode::Canvas => IconName::Frame,
+            Mode::Settings => IconName::Settings,
         };
         gpui_component::Icon::new(name)
     }
@@ -166,7 +170,7 @@ pub struct Workspace {
     pub canvas_ui: crate::editors::CanvasControls,
     pub export: Entity<crate::export::ExportSettings>,
     pub canvas_size: Entity<crate::canvas_size::CanvasSize>,
-    pub updates: Entity<crate::updates_view::Updates>,
+    pub updates: Entity<crate::settings::Updates>,
     /// The library was saved by a newer Spectrum, so it stays closed until
     /// the person opens it anyway.
     pub library_newer: Option<spectrum_library::format::NewerLibrary>,
@@ -452,7 +456,7 @@ impl Workspace {
             },
             export: crate::export::ExportSettings::new(window, cx),
             canvas_size: crate::canvas_size::CanvasSize::new(window, cx),
-            updates: crate::updates_view::Updates::new(cx),
+            updates: crate::settings::Updates::new(cx),
             library_newer,
             mode_menu: false,
             mode_switcher_bounds: Default::default(),
@@ -493,7 +497,7 @@ impl Workspace {
     /// Sidebar modes that apply to what is on screen, in shortcut order.
     pub fn modes(&self) -> Vec<Mode> {
         match (self.place, self.open) {
-            (Place::Home, _) => vec![Mode::Projects, Mode::Assets],
+            (Place::Home, _) => vec![Mode::Projects, Mode::Assets, Mode::Settings],
             (_, Open::Overview) => Vec::new(),
             (_, Open::Image(_)) => vec![Mode::Color, Mode::Crop, Mode::Info, Mode::History],
             (_, Open::Media(_)) => vec![Mode::Info],
@@ -532,6 +536,9 @@ impl Workspace {
         }
         if matches!(mode, Mode::Format | Mode::Export) {
             self.sync_video_settings(window, cx);
+        }
+        if mode == Mode::Settings {
+            self.updates.update(cx, |this, cx| this.ensure_listed(cx));
         }
         if mode == Mode::Assets && self.place == Place::Home {
             let view = match self.view {
@@ -722,7 +729,7 @@ impl Workspace {
                 }
                 this.dragging = None;
                 if event.pressed_button == Some(MouseButton::Left) {
-                    window.start_window_move();
+                    crate::titlebar::start_move(window);
                 }
             }))
     }
@@ -785,6 +792,7 @@ impl Render for Workspace {
             (Place::Home, _) if self.mode == Mode::Projects => {
                 self.projects_grid(area.width, cx).into_any_element()
             }
+            (Place::Home, _) if self.mode == Mode::Settings => self.settings_main(),
             (Place::Home, _) | (_, Open::Overview) => {
                 self.asset_grid(area.width, cx).into_any_element()
             }
@@ -813,6 +821,7 @@ impl Render for Workspace {
             }));
         let sidebar = self.sidebar(window, cx).into_any_element();
         self.zoom_actions(div(), cx)
+            .relative()
             .size_full()
             .flex()
             .bg(rgb(BACKGROUND))
@@ -840,6 +849,7 @@ impl Render for Workspace {
                     el.child(sidebar).child(main)
                 }
             })
+            .children(crate::titlebar::window_controls(window))
             .when(self.palette_open, |el| el.child(self.palette(cx)))
             .when(self.picker_open, |el| el.child(self.picker(cx)))
             .children(crate::controls::warm_sliders())

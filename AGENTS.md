@@ -26,7 +26,7 @@ worktree, and remote state. Never overwrite unrelated changes or force-push
    benchmark on the user's Mac. Never raise a benchmark budget without the
    user's approval.
 4. CI builds Spectrum Dev from the pull request (release `dev-pr-<number>`);
-   the user installs it from Spectrum Dev's Updates. Say when it is ready.
+   the user installs it from Spectrum Dev's Settings. Say when it is ready.
 5. Merge when CI passes and any review the user asked for is done, then
    report the merged commit. Cut a nightly or promote one to stable only when
    the user asks ([Development](docs/DEVELOPMENT.md), "Releases").

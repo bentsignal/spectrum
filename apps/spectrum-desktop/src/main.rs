@@ -1,3 +1,5 @@
+// A release build on Windows is a windowed app: no console opens beside it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod audio_out;
 mod benchmark;
 mod brush;
@@ -64,6 +66,7 @@ mod project;
 mod retire;
 mod rotate;
 mod selection_view;
+mod settings;
 mod shortcuts;
 mod sidebar;
 mod stand_ins;
@@ -76,7 +79,6 @@ mod tools;
 mod trash;
 mod unit_drag;
 mod updates;
-mod updates_view;
 mod video_adding;
 mod video_clips;
 mod video_export;

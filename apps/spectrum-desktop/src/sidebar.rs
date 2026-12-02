@@ -56,6 +56,7 @@ impl Workspace {
     pub fn sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match (self.place, self.mode) {
             (Place::Home, Mode::Projects) => self.projects_sidebar(cx).into_any_element(),
+            (Place::Home, Mode::Settings) => self.settings_sidebar().into_any_element(),
             (Place::Home, _) => self.library_sidebar(cx).into_any_element(),
             (_, _) if self.open == Open::Overview => self.project_sidebar(cx).into_any_element(),
 
@@ -123,7 +124,12 @@ impl Workspace {
                     } else {
                         TRAFFIC_LIGHTS
                     }))
-                    .pr_3()
+                    .pr(px(12.
+                        + if self.sidebar_right {
+                            crate::titlebar::CONTROLS_WIDTH
+                        } else {
+                            0.
+                        }))
                     .justify_end()
                     .child(
                         Button::new("sidebar-side")
