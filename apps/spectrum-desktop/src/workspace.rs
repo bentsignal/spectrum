@@ -729,7 +729,7 @@ impl Workspace {
                 }
                 this.dragging = None;
                 if event.pressed_button == Some(MouseButton::Left) {
-                    window.start_window_move();
+                    crate::titlebar::start_move(window);
                 }
             }))
     }

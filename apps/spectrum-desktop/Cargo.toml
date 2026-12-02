@@ -35,6 +35,14 @@ libc.workspace = true
 objc = "0.2.7"
 raw-window-handle = "0.6.2"
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"
 
