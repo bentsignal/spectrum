@@ -22,14 +22,17 @@ worktree, and remote state. Never overwrite unrelated changes or force-push
    storage costs, and the interaction benchmark's correctness on Linux and
    macOS. Fix every failure and push again; never merge a red pull request.
 3. CI does not judge timing: shared runners and a busy build machine are too
-   uneven. Timing is checked before a nightly is promoted, with the strict
-   benchmark on the user's Mac. Never raise a benchmark budget without the
-   user's approval.
+   uneven. Before a nightly is promoted, `scripts/compare-releases.sh` on the
+   user's Mac checks it is not slower than stable; the fixed budgets are
+   targets. Never change a budget or the threshold without the user's approval.
 4. CI builds Spectrum Dev from the pull request (release `dev-pr-<number>`);
    the user installs it from Spectrum Dev's Settings. Say when it is ready.
 5. Merge when CI passes and any review the user asked for is done, then
    report the merged commit. Cut a nightly or promote one to stable only when
    the user asks ([Development](docs/DEVELOPMENT.md), "Releases").
+   Tracks: stable is a tested nightly promoted as its own release (same bytes,
+   only stable files); Spectrum Dev is a separate app and library. Build and
+   test Windows work on Winserve through a T3 Code thread in its environment.
 
 End each run with `cargo run -p workspace-guardrails --bin workspace-clean`,
 which removes the build output of merged and idle worktrees. Never remove
@@ -85,7 +88,8 @@ check does (`crates/spectrum-assets/tests/interaction_costs.rs`). New editing
 features add their interaction to the benchmark, and new tools, layer
 controls, and sliders join its feature checks
 (`apps/spectrum-desktop/src/benchmark/features.rs`), which check that each
-works, is saved, undoes, and redoes. Run the strict benchmark locally when
-working on performance. For rendering changes, also run
-`spectrum images benchmark --strict` and `spectrum canvas benchmark --strict`.
+works, is saved, undoes, and redoes. When working on performance, compare
+your build with stable: `bash scripts/compare-releases.sh v0.1.N <your app>`.
+For rendering changes, also run `spectrum images benchmark --strict` and
+`spectrum canvas benchmark --strict`.
 Record outcomes in the relevant task only after CI passes.

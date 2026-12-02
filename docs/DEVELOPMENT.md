@@ -103,7 +103,6 @@ Spectrum's Settings page (Command+3) lists its track's releases to
 install, newer or older, then restarts; Spectrum Dev lists open pull requests.
 New users download `Spectrum-macOS.dmg` or `Spectrum-Windows-Setup.exe` from
 the [latest release](https://github.com/bentsignal/spectrum/releases/latest).
-Timing is checked only here, never in CI or on the shared build machine,
-whose load varies: before promoting, run the installed nightly's strict
-benchmark on the user's Mac with nothing else heavy running:
-`/Applications/Spectrum.app/Contents/MacOS/spectrum-desktop --benchmark --strict`.
+Timing is checked only here, never in CI or on the shared build machine: before
+promoting, run `bash scripts/compare-releases.sh` on the user's Mac with nothing
+heavy running. It fails when the nightly is over 25% and 20 ms slower than stable.
