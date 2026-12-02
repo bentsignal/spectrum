@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use crate::io_stats::SyncCounted as _;
 use std::{
     cell::{Cell, RefCell},
@@ -461,7 +462,7 @@ fn lock_directory(path: &Path) -> RevisionResult<File> {
 fn replace_with_copy(source: &Path, destination: &Path) -> RevisionResult<()> {
     let temporary = temporary_path(destination);
     if let Err(error) = copy_or_clone(source, &temporary).and_then(|_| {
-        File::open(&temporary)?.sync_all_counted()?;
+        crate::io_stats::sync_path_counted(&temporary)?;
         fs::rename(&temporary, destination)
     }) {
         let _ = fs::remove_file(&temporary);
@@ -522,7 +523,7 @@ fn atomic_publish_named(
         if let Some(permissions) = permissions {
             fs::set_permissions(&temporary, permissions)?;
         }
-        File::open(&temporary)?.sync_all_counted()?;
+        crate::io_stats::sync_path_counted(&temporary)?;
         if initial_no_replace {
             rename_no_replace(&temporary, destination)
         } else {

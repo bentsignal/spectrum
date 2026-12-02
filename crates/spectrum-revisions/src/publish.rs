@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use crate::io_stats::SyncCounted as _;
 use std::path::Path;
 
