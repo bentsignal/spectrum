@@ -78,8 +78,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: benchmark
-          key: ${{ steps.ffmpeg.outputs.version }}
+          # rust-cache ignores `key` beside `shared-key`, so the version goes here.
+          shared-key: benchmark-${{ steps.ffmpeg.outputs.version }}
           cache-workspace-crates: true
       - name: Ensure Metal compiler is available
         if: runner.os == 'macOS'
