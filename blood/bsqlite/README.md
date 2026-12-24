@@ -9,6 +9,7 @@ This is the `bsqlite` package that comes with Blood 0.0.22, changed so Spectrum 
 - **Windows shares WAL databases.** The original held the main file exclusively from open to close, so it could not open a file SQLite had open, nor the reverse. It now takes the locks SQLite's `os_win.c` takes, on the same bytes, in the main file and in `-shm`, and reads, writes, checkpoints, recovers, and rebuilds a `-shm` beside other connections. What Windows' locks need done differently is explained in `storage/snapshot_guard/windows.blood`.
 - **Waiting for the write lock lets go of an unneeded read mark** (`take_write_lock`), as SQLite does. Holding one made another connection's `TRUNCATE` checkpoint, and so both of them, wait until time ran out.
 - **`open_waiting`, `open_rw_waiting`**: opening waits for other connections, as `rusqlite` does with a busy timeout. **`open_immutable`** reads a file nobody writes, without locks. **`write_copy`** writes the committed database to a new file. **`in_place`** tells whether the open file is still the one its path names.
+- **Values, rows, and logs may be as large as SQLite's**: 1,000,000,000 bytes for a value or row, where the original stopped at 64 MiB; 2,000,000,000 for what one query holds in memory, and 16 GiB for a log.
 - **On Windows `PRAGMA locking_mode=EXCLUSIVE` is refused** for a WAL database; Spectrum does not use it.
 - **The package's own tests are left out**, as they take far longer than Spectrum's. `windows_tests.blood` and the tests of `sp.revisions` cover the sharing.
 

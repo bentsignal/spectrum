@@ -6,32 +6,42 @@ priv enum FillRule { EvenOdd, Winding }
 /// the region asked for.
 priv const PATH_TILE: u32 = 256
 
+/// One tile of a path: its corner, its size, and what it covers, if anything.
+priv struct PathTile { x: u32, y: u32, size: (u32, u32), cover: Option<Vec<u8>> }
+
 /// How much of each pixel of region `area` an outline covers, once scaled and moved by `offset`
 /// into something `full` pixels large.
 priv fn path_coverage(
     o: Outline, rule: FillRule, scale: (f32, f32), offset: (f32, f32), full: (u32, u32), area: sp.imaging.PixelRegion,
-) -> Vec<u8> {
-    let width = area.width.to_u64()
-    let out: Vec<u8> = Vec.filled(width * area.height.to_u64(), 0)
+) -> Vec<u8> needs { std.tasks.Tasks } {
     let right = area.x + area.width
     let bottom = area.y + area.height
+    let tiles: Vec<PathTile> = []
     let y0 = area.y / PATH_TILE * PATH_TILE
     while y0 < bottom {
         let x0 = area.x / PATH_TILE * PATH_TILE
         while x0 < right {
             let size = (std.num.min(PATH_TILE, full.0 - x0), std.num.min(PATH_TILE, full.1 - y0))
-            let placed = o.placed(scale, (offset.0 - x0.to_f32(), offset.1 - y0.to_f32()))
-            if tile_coverage(placed, rule, size.0, size.1) is .Some(tile) {
-                for y in std.num.max(y0, area.y)..std.num.min(y0 + size.1, bottom) {
-                    for x in std.num.max(x0, area.x)..std.num.min(x0 + size.0, right) {
-                        out[(y - area.y).to_u64() * width + (x - area.x).to_u64()] =
-                            tile[(y - y0).to_u64() * size.0.to_u64() + (x - x0).to_u64()]
-                    }
-                }
-            }
+            tiles.push(PathTile { x: x0, y: y0, size, cover: .None })
             x0 += PATH_TILE
         }
         y0 += PATH_TILE
+    }
+    std.tasks.par_for_chunks_mut(mut tiles, 1) { _, mut one =>
+        let (x, y, size) = (one[0].x, one[0].y, one[0].size)
+        one[0].cover = tile_coverage(o.placed(scale, (offset.0 - x.to_f32(), offset.1 - y.to_f32())), rule, size.0, size.1)
+    }
+    let width = area.width.to_u64()
+    let out: Vec<u8> = Vec.filled(width * area.height.to_u64(), 0)
+    for t in tiles {
+        let .Some(cover) = t.cover else { continue }
+        let left = std.num.max(t.x, area.x)
+        let count = (std.num.min(t.x + t.size.0, right) - left).to_u64()
+        for y in std.num.max(t.y, area.y)..std.num.min(t.y + t.size.1, bottom) {
+            let to = (y - area.y).to_u64() * width + (left - area.x).to_u64()
+            let from = (y - t.y).to_u64() * t.size.0.to_u64() + (left - t.x).to_u64()
+            let _ = std.slice.copy_from(mut out[to..to + count], cover[from..from + count])
+        }
     }
     out
 }
@@ -162,7 +172,7 @@ priv fn clipped_edges(o: Outline, right: f32, bottom: f32) -> Vec<Edge> {
 }
 
 /// `area` of a path layer's drawing area at a scale: its fill, then its stroke on top.
-priv fn render_path_region(layer: Layer, scale: (f32, f32), area: sp.imaging.PixelRegion) -> sp.imaging.Pixels fails { sp.base.Fault } {
+priv fn render_path_region(layer: Layer, scale: (f32, f32), area: sp.imaging.PixelRegion) -> sp.imaging.Pixels needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let .Path { geometry, color } = layer.kind else { fail fault("layer is not a path") }
     let .Some(bounds) = path_bounds(layer) else { fail fault("layer is not a path") }
     let full = bounds.raster_size(scale)?
@@ -186,20 +196,22 @@ priv fn render_path_region(layer: Layer, scale: (f32, f32), area: sp.imaging.Pix
     let sampler: Option<sp.imaging.GradientSampler> = if layer.shape_fill is .Some(.Gradient(gradient)) { .Some(gradient.sampler()) } else { .None }
     let size = (geometry.width.to_f32(), geometry.height.to_f32())
     let image = sp.imaging.Pixels.new(area.width, area.height)
-    let i: u64 = 0
-    for y in 0..area.height {
-        let local_y = ((area.y + y).to_f32() + 0.5) / scale.1 + bounds.origin
-        for x in 0..area.width {
+    let edge = layer.stroke.color.bytes()
+    let w = area.width.to_u64()
+    std.tasks.par_for_chunks_mut(mut image.data, w * 4) { row, mut line =>
+        let local_y = ((area.y + row.to_u32()).to_f32() + 0.5) / scale.1 + bounds.origin
+        for x in 0..w {
+            let i = row * w + x
+            let filled: u8 = if fill is .Some(f) { f[i] } else { 0 }
+            let stroked: u8 = if stroke is .Some(s) { s[i] } else { 0 }
+            if filled == 0 && stroked == 0 { continue }
             let inside = color.bytes()
             if sampler is .Some(s) {
-                let local_x = ((area.x + x).to_f32() + 0.5) / scale.0 + bounds.origin
+                let local_x = ((area.x + x.to_u32()).to_f32() + 0.5) / scale.0 + bounds.origin
                 inside = s.sample(sp.imaging.clamp(local_x, 0.0, size.0), sp.imaging.clamp(local_y, 0.0, size.1), size.0, size.1)
             }
-            let below = covered(inside, if fill is .Some(f) { f[i] } else { 0 })
-            let above = if stroke is .Some(s) { covered(layer.stroke.color.bytes(), s[i]) } else { [0u8, 0, 0, 0] }
-            let made = source_over(above, below)
-            for c in 0..4 { image.data[i * 4 + c] = made[c] }
-            i += 1
+            let made = source_over(covered(edge, stroked), covered(inside, filled))
+            for c in 0..4u64 { line[x * 4 + c] = made[c] }
         }
     }
     image

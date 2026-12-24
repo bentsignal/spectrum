@@ -1,0 +1,44 @@
+namespace sp.image
+
+// How large a picture may be, as in Spectrum's Rust version: by the bytes its samples take as the
+// file has them, not by its pixels.
+
+@derive(Copy)
+priv struct Limits { edge: u32, bytes: u64 }
+
+/// A photo's samples take 512 MiB at most.
+priv const PHOTO_LIMITS: Limits = Limits { edge: 4294967295, bytes: 536870912 }
+/// A canvas image is no longer than a canvas, and its samples take 2 GiB at most.
+priv const CANVAS_LIMITS: Limits = Limits { edge: 16384, bytes: 2147483648 }
+
+priv fn too_large(width: u64, height: u64) -> sp.base.Fault { sp.base.Fault.new("the image is too large: ${width}x$height") }
+
+/// Refuses a picture that is over the limits before anything is made for it.
+priv fn check_size(bytes: [u8], limits: Limits) fails { sp.base.Fault } {
+    // What is wrong with a file that has no size is for its decoder to say.
+    let .Some(h) = sp.codecs.probe(bytes, sp.codecs.Caps { max_pixels: u64.MAX }) else { return }
+    let pixels = h.w.to_u64() * h.h.to_u64()
+    if h.w > limits.edge || h.h > limits.edge || pixels > limits.bytes / stored_size(bytes, h) { fail too_large(h.w.to_u64(), h.h.to_u64()) }
+}
+
+/// Bytes a pixel takes in Rust once decoded.
+priv fn stored_size(bytes: [u8], h: sp.codecs.Header) -> u64 {
+    match h.format {
+        .Png => {
+            let gray = bytes[25] == 0 || bytes[25] == 4
+            let channels: u64 = (if gray { 1 } else { 3 }) + if h.has_alpha { 1 } else { 0 }
+            channels * if bytes[24] == 16 { 2 } else { 1 }
+        }
+        .Jpeg => if h.channels == 1 { 1 } else { 3 }
+        .Gif => 4
+        _ => if h.has_alpha { 4 } else { 3 }
+    }
+}
+
+/// What a TIFF file's picture may take while it is read, with `buffer` bytes of samples as the file
+/// has them and `shown` as they end up.
+priv fn tiff_room(limits: Limits, pixels: u64, buffer: u64, shown: u64) -> u64 {
+    if limits.bytes == PHOTO_LIMITS.bytes { return limits.bytes }
+    // Rust sets aside 4 bytes for each pixel, half as much again for a packed strip, and 64 KiB.
+    std.num.max(pixels * 10 + 65536, buffer) + shown
+}

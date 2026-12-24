@@ -31,7 +31,8 @@ pub struct WalInfo {
     pub valid: bool,
 }
 
-priv const MAX_WAL_PAGES: u64 = 262_144
+/// 16 GiB of 4 KiB pages in one log; SQLite sets no limit.
+priv const MAX_WAL_PAGES: u64 = 4_194_304
 
 @derive(Copy, Eq)
 pub struct Pair { pub a: u32, pub b: u32 }

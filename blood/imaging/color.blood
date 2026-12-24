@@ -211,11 +211,82 @@ priv fn developed(source: Rgb, g: Grade, factor: f32) -> Rgb {
     p
 }
 
+@inline
+priv fn eight(value: f32) -> simd<f32, 8> { std.simd.f32x8.splat(value) }
+
+@inline
+priv fn unit8(v: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.clamp(v, 0.0, 1.0) }
+
+@inline
+priv fn luminance8(p: [simd<f32, 8>; 3]) -> simd<f32, 8> { p[0] * eight(0.2126) + p[1] * eight(0.7152) + p[2] * eight(0.0722) }
+
+/// `evaluate_points` eight values at a time: of the lines that reach a value, the first counts.
+priv fn curved8(points: [CurvePoint], v: simd<f32, 8>) -> simd<f32, 8> {
+    if points.len == 0 { return v }
+    let input = unit8(v)
+    let out = eight(points[points.len - 1].y)
+    let i = points.len - 1
+    while i > 0 {
+        let a = points[i - 1]
+        let b = points[i]
+        let t = (input - eight(a.x)) / eight(std.f32.max(b.x - a.x, std.f32.EPSILON))
+        out = std.simd.f32x8.select(input <= eight(b.x), eight(a.y) + eight(b.y - a.y) * t, out)
+        i -= 1
+    }
+    out
+}
+
+/// `developed` for as many pixels of a row as make up whole blocks of eight, in the same steps and
+/// to the same bytes, where nothing works on hue or place. Returns how many it did.
+priv fn color_blocks(mut row: [u8], g: Grade, factor: f32) -> u64 {
+    let blocks = row.len() / 32
+    let gains = [g.red_gain, g.green_gain, g.blue_gain]
+    let one = eight(1.0)
+    let half = eight(0.5)
+    for block in 0..blocks {
+        let start = block * 32
+        let from = row[start..start + 32]
+        let p: [simd<f32, 8>; 3] = [one; 3]
+        for c in 0..3u64 {
+            let v: [f32; 8] = [0.0; 8]
+            for k in 0..8u64 { v[k] = from[k * 4 + c].to_f32() }
+            p[c] = std.simd.f32x8.from_array(v) / eight(255.0) * eight(gains[c])
+        }
+        let luma = luminance8(p)
+        let dark = one - luma
+        let tonal = eight(g.shadows * 0.32) * (dark * dark) + eight(g.highlights * 0.32) * (luma * luma)
+            + eight(g.blacks * 0.16) * dark + eight(g.whites * 0.16) * luma
+        for c in 0..3u64 { p[c] = p[c] + tonal }
+        luma = unit8(luminance8(p))
+        let midtones = eight(4.0) * luma * (one - luma)
+        for c in 0..3u64 {
+            let v = (p[c] - half) * eight(factor) + half
+            v = v + (v - luma) * eight(g.texture) * eight(0.18)
+            v = v + (v - half) * eight(g.clarity) * eight(0.22) * midtones
+            p[c] = (v - half) * eight(1.0 + g.dehaze * 0.55) + half - eight(g.dehaze * 0.025)
+        }
+        luma = luminance8(p)
+        let most = std.simd.f32x8.max(std.simd.f32x8.max(p[0], p[1]), p[2])
+        let least = std.simd.f32x8.min(std.simd.f32x8.min(p[0], p[1]), p[2])
+        let color = eight(1.0 + g.saturation) * (one + eight(g.vibrance) * (one - unit8(most - least)))
+        for c in 0..3u64 { p[c] = curved8(g.master, luma + (p[c] - luma) * color) }
+        p[0] = curved8(g.red, p[0])
+        p[1] = curved8(g.green, p[1])
+        p[2] = curved8(g.blue, p[2])
+        for c in 0..3u64 {
+            let bytes = std.simd.f32x8.to_array(unit8(p[c]) * eight(255.0) + half)
+            for k in 0..8u64 { row[start + k * 4 + c] = bytes[k].to_u8() }
+        }
+    }
+    blocks * 8
+}
+
 priv fn color_row(mut row: [u8], y: u64, at: Placement, g: Grade) {
     let factor = if g.contrast >= 0.0 { 1.0 + g.contrast * 1.5 } else { 1.0 + g.contrast * 0.85 }
     let width = std.num.max(at.full_width, 1).to_f32()
     let ny = ((at.y.to_u64() + y).to_f32() + 0.5) / std.num.max(at.full_height, 1).to_f32() * 2.0 - 1.0
-    for x in 0..row.len() / 4 {
+    let done = if g.hsl_active || g.grading_active || g.vignette != 0.0 { 0u64 } else { color_blocks(mut row, g, factor) }
+    for x in done..row.len() / 4 {
         let i = x * 4
         let source = Rgb { r: row[i].to_f32() / 255.0, g: row[i + 1].to_f32() / 255.0, b: row[i + 2].to_f32() / 255.0 }
         let p = developed(source, g, factor)

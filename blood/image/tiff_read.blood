@@ -3,18 +3,17 @@ namespace sp.image
 // Reading a TIFF file's samples: its strips or tiles are unpacked one after another, and each row
 // is put where it belongs.
 
-/// The most a picture may take while it is read, as in Spectrum's Rust version.
-const TIFF_ROOM: u64 = 536870912
-
 /// Reads a TIFF file's picture with its samples as the file has them.
-priv fn tiff_photo(d: [u8]) -> Photo fails { sp.base.Fault } {
+priv fn tiff_photo(d: [u8], limits: Limits) -> Photo fails { sp.base.Fault } {
     let l = tiff_layout(d)?
     let deep: u64 = match l.depth { .Eight => 1, .Sixteen => 2, .Float => 4 }
     let shown = if l.inked { 3 } else { l.used }
     let pixels = l.width * l.height
-    if pixels > TIFF_ROOM || pixels * deep * (shown + l.used) > TIFF_ROOM { fail sp.base.Fault.new("the image is too large: ${l.width}x${l.height}") }
+    if l.width > limits.edge.to_u64() || l.height > limits.edge.to_u64() || pixels > limits.bytes { fail too_large(l.width, l.height) }
+    let room = tiff_room(limits, pixels, pixels * deep * l.used, pixels * deep * shown)
+    if pixels * deep * (shown + l.used) > room { fail too_large(l.width, l.height) }
     if l.inked && l.planar { fail strange_tiff() }
-    let spare = TIFF_ROOM - pixels * deep * (shown + l.used)
+    let spare = room - pixels * deep * (shown + l.used)
     let data = tiff_samples(d, l, spare)?
     if l.planar && l.used > 1 { data = woven(data, pixels, l.used, deep) }
     if l.bits == 1 { data = tiff_bits(data, l.width, l.height) }
@@ -44,7 +43,7 @@ priv fn tiff_samples(d: [u8], l: TiffLayout, spare: u64) -> Vec<u8> fails { sp.b
         let width = (std.num.min(l.across, l.width - left) * l.bits * used + 7) / 8
         for plane in 0..planes {
             let k = i + plane * each
-            if l.sizes[k] > spare { fail sp.base.Fault.new("the image is too large: ${l.width}x${l.height}") }
+            if l.sizes[k] > spare { fail too_large(l.width, l.height) }
             let start = plane * line * l.height + top * line + left * l.bits * used / 8
             let bytes = unpacked(d, l, k, rows * packed, packed, mut held)?
             // Fractions kept as steps are put back together with all the file's samples, used or not.

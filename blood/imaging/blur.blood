@@ -27,21 +27,28 @@ priv fn gaussian(sigma: f32) -> Vec<u32> {
 @inline
 priv fn settled(sum: u32) -> u8 { std.num.min((sum + 16384) >> 15, 255).to_u8() }
 
-priv fn blur_row(source: [u8], mut out: [u8], kernel: [u32]) {
+priv fn blur_row(source: [u8], mut out: [u8], kernel: [u32], mut sums: [u32]) {
     let reach = (kernel.len() - 1) * 4
     let n = source.len()
     let last = n - 4
+    // Bytes `reach..inner` have the whole kernel inside the row.
+    let inner = if n > reach * 2 { n - reach } else { reach }
+    if inner > reach {
+        let middle = source[reach..inner]
+        for i in 0..middle.len { sums[i] = middle[i].to_u32() * kernel[0] }
+        for k in 1..kernel.len() {
+            add_rows(mut sums[0..inner - reach], source[reach - k * 4..inner - k * 4], source[reach + k * 4..inner + k * 4], kernel[k])
+        }
+        for i in 0..inner - reach { out[reach + i] = settled(sums[i]) }
+    }
     for i in 0..n {
+        if i >= reach && i < inner { continue }
         let c = i % 4
         let sum = source[i].to_u32() * kernel[0]
-        if i >= reach && i + reach < n {
-            for k in 1..kernel.len() { sum += (source[i - k * 4].to_u32() + source[i + k * 4].to_u32()) * kernel[k] }
-        } else {
-            for k in 1..kernel.len() {
-                let before = if i >= k * 4 { i - k * 4 } else { c }
-                let after = if i + k * 4 < n { i + k * 4 } else { last + c }
-                sum += (source[before].to_u32() + source[after].to_u32()) * kernel[k]
-            }
+        for k in 1..kernel.len() {
+            let before = if i >= k * 4 { i - k * 4 } else { c }
+            let after = if i + k * 4 < n { i + k * 4 } else { last + c }
+            sum += (source[before].to_u32() + source[after].to_u32()) * kernel[k]
         }
         out[i] = settled(sum)
     }
@@ -63,9 +70,10 @@ pub fn blur(image: Pixels, sigma: f32) -> Pixels needs { std.tasks.Tasks } {
     let across = Pixels.new(image.width, image.height)
     let rows: u64 = 8
     std.tasks.par_for_chunks_mut(mut across.data, stride * rows) { index, mut chunk =>
+        let sums: Vec<u32> = Vec.filled(stride, 0u32)
         for r in 0..chunk.len() / stride {
             let y = index * rows + r
-            blur_row(image.data[y * stride..(y + 1) * stride], mut chunk[r * stride..(r + 1) * stride], kernel)
+            blur_row(image.data[y * stride..(y + 1) * stride], mut chunk[r * stride..(r + 1) * stride], kernel, mut sums)
         }
     }
     let out = Pixels.new(image.width, image.height)
@@ -90,9 +98,10 @@ pub fn blur(image: Pixels, sigma: f32) -> Pixels needs { std.tasks.Tasks } {
 priv fn blend_toward(mut image: Pixels, blurred: Pixels, amount: f32) needs { std.tasks.Tasks } {
     std.tasks.par_for_chunks_mut(mut image.data, 32768) { index, mut chunk =>
         let other = blurred.data[index * 32768..index * 32768 + chunk.len()]
-        for i in 0..chunk.len() {
-            if i % 4 == 3 { continue }
-            chunk[i] = (chunk[i].to_f32() * (1.0 - amount) + other[i].to_f32() * amount + 0.5).to_u8()
+        for x in 0..chunk.len() / 4 {
+            for i in x * 4..x * 4 + 3 {
+                chunk[i] = (chunk[i].to_f32() * (1.0 - amount) + other[i].to_f32() * amount + 0.5).to_u8()
+            }
         }
     }
 }
@@ -101,10 +110,11 @@ priv fn blend_toward(mut image: Pixels, blurred: Pixels, amount: f32) needs { st
 priv fn unsharp(mut image: Pixels, blurred: Pixels, amount: f32) needs { std.tasks.Tasks } {
     std.tasks.par_for_chunks_mut(mut image.data, 32768) { index, mut chunk =>
         let other = blurred.data[index * 32768..index * 32768 + chunk.len()]
-        for i in 0..chunk.len() {
-            if i % 4 == 3 { continue }
-            let v = chunk[i].to_f32()
-            chunk[i] = clamp(v + (v - other[i].to_f32()) * amount, 0.0, 255.0).to_u8()
+        for x in 0..chunk.len() / 4 {
+            for i in x * 4..x * 4 + 3 {
+                let v = chunk[i].to_f32()
+                chunk[i] = clamp(v + (v - other[i].to_f32()) * amount, 0.0, 255.0).to_u8()
+            }
         }
     }
 }

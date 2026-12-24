@@ -1,0 +1,5 @@
+/// Reading and writing PNG, JPEG, GIF, WebP, BMP, QOI, and PPM files: our copy of Blood's `image` package.
+Package {
+    name: "sp.codecs"
+    deps: []
+}

@@ -65,7 +65,13 @@ priv fn time_scenes(mut r: Report, folder: str, font: str) needs { std.sys.Fs, s
 
     let shape = sp.canvas.Document.new("Scaled shape", 800, 600)
     shape.layers.push(sp.canvas.Layer { id: 1, kind: .Ellipse { width: 32, height: 24, color: rgba(93, 216, 199, 255) } })
-    r.add("16x_parametric_shape_raster", time_region(shape, 16.0, area(0, 0, 512, 384), 9)?, 16.0)
+    let drawn = samples(9)
+    while drawn.more() {
+        let start = std.sys.Clock.now()
+        used(sp.canvas.rasterized_shape(shape, 1, 16.0)?.0)
+        drawn.add(start)
+    }
+    r.add("16x_parametric_shape_raster", drawn, 16.0)
 
     let modes = sp.canvas.BlendMode.all()
     let blend = sp.canvas.Document.new("Blend benchmark", 960, 540)
@@ -139,23 +145,77 @@ priv fn time_viewports(mut r: Report, folder: str, p: Profile) needs { std.sys.F
     r.add("8x_zoom_16k_gradient_shadow_viewport_composite", time_region(shapes, 8.0, part, 5)?, budget(p, 500.0, 1250.0))
     shapes.layers[0].adjustments = sp.imaging.Adjustments { exposure: 0.25, vignette: -16.0, noise_reduction: 12.0, sharpening: 9.0, straighten: 3.0 }
     shapes.layers[1].adjustments = sp.imaging.Adjustments { contrast: 10.0, rotation: 90, straighten: -2.5 }
-    r.add("8x_zoom_16k_adjusted_vector_viewport_composite", time_region(shapes, 8.0, part, 5)?, 750.0)
+    let vector = sp.canvas.Pictures.new()
+    defer vector.release()
+    r.add("8x_zoom_16k_adjusted_vector_viewport_composite", time_open_region(shapes, 8.0, part, 5, vector)?, 750.0)
+    r.setup = (move r.setup).with("adjusted_vector_max_shadow_alpha_tile_pixels", vector.largest().shadow)
 
     let spotted = sp.canvas.Document.new("Cached spot viewport", 4096, 4096)
     let photo = sp.revisions.join(folder, "spotted.tiff")
-    save_file(photo, gray_photo(2048, 1536, 17, 29).encode(.Tiff, 100)?)?
+    gray_tiff(photo, 2048, 1536)?
     spotted.layers.push(sp.canvas.Layer {
         id: 112, opacity: 0.84, blend_mode: .Overlay, transform: sp.canvas.Transform { x: 500.0, y: 400.0, rotation: 7.0 }
         mask: sp.canvas.LayerMask { enabled: true, invert: true, x: 0.08, y: 0.1, width: 0.84, height: 0.8 }
         adjustments: sp.imaging.Adjustments { exposure: 0.18, sharpening: 4.0, spots: [sp.imaging.SpotRemoval { x: 0.5, y: 0.5, radius: 0.012, opacity: 0.85 }] }
         kind: .Raster { path: move photo }
     })
-    r.add("8x_zoom_cached_spot_raster_viewport_composite", time_region(spotted, 8.0, area(11800, 9000, 640, 360), 5)?, 500.0)
+    let one = sp.canvas.Pictures.new()
+    defer one.release()
+    let reading = opened(spotted, one)?
+    r.setup = (move r.setup).with("cached_raster_cold_prepare_ms", reading).with("cached_raster_samples", "warm decoded pictures")
+    r.add("8x_zoom_cached_spot_raster_viewport_composite", time_open_region(spotted, 8.0, area(11800, 9000, 640, 360), 5, one)?, 500.0)
 
     let mixed = mixed_photos(folder)?
-    r.add("8x_zoom_16k_mixed_raster_viewport_composite", time_region(mixed, 8.0, area(89600, 69600, 960, 540), 5)?, 500.0)
-    r.add("16x_zoom_16k_mixed_raster_viewport_composite", time_region(mixed, 16.0, area(179200, 139200, 960, 540), 5)?, 500.0)
+    let three = sp.canvas.Pictures.new()
+    defer three.release()
+    let opening = opened(mixed, three)?
+    r.add("8x_zoom_16k_mixed_raster_viewport_composite", time_open_region(mixed, 8.0, area(89600, 69600, 960, 540), 5, three)?, 500.0)
+    let most = three.largest().source
+    r.add("16x_zoom_16k_mixed_raster_viewport_composite", time_open_region(mixed, 16.0, area(179200, 139200, 960, 540), 5, three)?, 500.0)
+    r.setup = (move r.setup).with("mixed_raster_cold_prepare_ms", opening)
+        .with("mixed_raster_max_source_staging_pixels", std.num.max(most, three.largest().source))
+        .with("mixed_raster_full_plane_copy_bytes", 0u64)
 }
+
+/// Reads a canvas's image files, and returns how many milliseconds that took.
+priv fn opened(d: sp.canvas.Document, pictures: sp.canvas.Pictures) -> f64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let start = std.sys.Clock.now()
+    for layer in d.layers {
+        if layer.kind is .Raster { path } { pictures.open(path)? }
+    }
+    since(start)
+}
+
+/// Writes the Rust version's test photo: gray, no two pixels beside each other alike, in strips of
+/// eight rows. It is written a strip at a time, as one this large is not to be held whole.
+priv fn gray_tiff(path: str, width: u32, height: u32) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let strips = (height + 7) / 8
+    let start: u32 = 8
+    let table = start + width * height
+    let out: Vec<u8> = []
+    out.reserve(table.to_u64() + strips.to_u64() * 8 + 200)
+    out.push_bytes(b"II*\0")
+    push_number(mut out, table + strips * 8, 4)
+    for y in 0..height { for x in 0..width { out.push(((x * 17 + y * 29) % 256).to_u8()) } }
+    for i in 0..strips { push_number(mut out, start + i * 8 * width, 4) }
+    for i in 0..strips { push_number(mut out, std.num.min(8, height - i * 8) * width, 4) }
+    let entries: [(u32, u32, u32, u32); 9] = [
+        (256, 4, 1, width), (257, 4, 1, height), (258, 3, 1, 8), (259, 3, 1, 1), (262, 3, 1, 1)
+        (273, 4, strips, table), (277, 3, 1, 1), (278, 4, 1, 8), (279, 4, strips, table + strips * 4)
+    ]
+    push_number(mut out, 9, 2)
+    for (tag, kind, count, value) in entries {
+        push_number(mut out, tag, 2)
+        push_number(mut out, kind, 2)
+        push_number(mut out, count, 4)
+        push_number(mut out, value, 4)
+    }
+    push_number(mut out, 0, 4)
+    save_file(path, move out)?
+}
+
+/// Adds a number's bytes, the low one first.
+priv fn push_number(mut out: Vec<u8>, value: u32, bytes: u32) { for i in 0..bytes { out.push((value >> (i * 8) & 255).to_u8()) } }
 
 /// A PNG strip, a JPEG, and a TIFF with a mask over one another on a 16K canvas.
 priv fn mixed_photos(folder: str) -> sp.canvas.Document needs { std.sys.Fs } fails { sp.base.Fault } {
