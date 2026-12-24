@@ -17,6 +17,8 @@ pub struct FieldLook {
     pub focus_bordered: bool = true
     /// Offers a button that empties it.
     pub cleanable: bool = false
+    /// A turning mark at the end, in place of the button that empties it.
+    pub loading: bool = false
     pub prefix: Option<El> = .None
     pub suffix: Option<El> = .None
     /// Room inside the edge instead of its own. The right side keeps its own beside a suffix or a clear button.
@@ -28,7 +30,7 @@ priv const DISABLED: u32 = 0x1f1f1f
 /// A field on the screen. It fills the width it is given; set `w` on it for another.
 pub fn field(ui: Ui, key: FieldKey, move look: FieldLook) -> El {
     let (id, disabled, empty) = if ui.fields.get_view(key) is .Some(i) { (i.id, i.disabled, i.value.is_empty()) } else { (0u64, false, true) }
-    let FieldLook { size, appearance, bordered, focus_bordered, cleanable, prefix, suffix, pad } = move look
+    let FieldLook { size, appearance, bordered, focus_bordered, cleanable, loading, prefix, suffix, pad } = move look
     let gap = match size { .Small => 4.0f32, .Large => 8.0, _ => 6.0 }
     let side = match size { .Large => 16.0f32, .Medium => 12.0, .Small => 8.0, .XSmall => 4.0 }
     let above = match size { .Large => 10.0f32, .Medium => 8.0, .Small => 2.0, .XSmall => 0.0 }
@@ -48,10 +50,11 @@ pub fn field(ui: Ui, key: FieldKey, move look: FieldLook) -> El {
     }
     e = e.maybe(move prefix)
     e = e.child(div().id("input-state").flex_1().overflow_x_hidden().child(line_field(key, part)))
-    let clears = cleanable && !empty
-    if clears || suffix.is_some() {
+    let clears = cleanable && !empty && !loading
+    if clears || loading || suffix.is_some() {
         let after = h_flex().id("suffix").gap(gap)
         if appearance { after = after.bg(fill) }
+        if loading { after = after.child(div().child(icon_of(.Loader, .Medium).text_color(rgb(KIT_MUTED)))) }
         if clears { after = after.child(clear_button(key)) }
         e = e.pr(side).child(after.maybe(move suffix))
     }

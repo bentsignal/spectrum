@@ -16,7 +16,6 @@ pub fn add_fields(mut a: App) {
     a.ui.add_field(.Slider, "")
     add_export_fields(mut a)
     add_canvas_fields(mut a)
-    add_color_fields(mut a)
     add_video_fields(mut a)
 }
 

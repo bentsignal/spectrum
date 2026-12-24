@@ -45,7 +45,8 @@ pub fn Menu.separator(move m: Menu) -> Menu {
     m
 }
 
-/// What floats over the screen: one thing at a time.
+/// Something that floats over the screen. Opening another closes it, unless it is a popover that
+/// keeps itself open or whose field's menu opens.
 pub struct OpenMenu {
     /// The mark of what it hangs from, or 0 for a menu at the pointer.
     pub id: u64
@@ -57,6 +58,8 @@ pub struct OpenMenu {
     pub turn: u64 = 0
     /// The text field it is the menu of. That field keeps the keyboard, and has it again after.
     pub field: Option<FieldKey> = .None
+    /// A press outside leaves it open, and so does whatever opens next.
+    pub keep: bool = false
 }
 
 pub enum Floating {
@@ -80,7 +83,7 @@ pub const FLOATING: u64 = 1
 
 /// Opens a menu. It takes the keyboard, so a field being typed in is left.
 pub fn open_menu(mut a: App, move m: Menu, at: MenuAt) needs { Outside } {
-    close_menu(mut a)
+    make_room(mut a)
     if m.items.is_empty() { return }
     let id = if at is .Under(n) { n } else { 0 }
     a.ui.menu = .Some(OpenMenu { id, what: .List(m), x: a.ui.mouse.0, y: a.ui.mouse.1, turn: a.ui.turn })
@@ -90,7 +93,9 @@ pub fn open_menu(mut a: App, move m: Menu, at: MenuAt) needs { Outside } {
 
 /// The menu of a text field, where the pointer pressed.
 pub fn open_field_menu(mut a: App, key: FieldKey, x: f32, y: f32) needs { Outside } {
-    close_menu(mut a)
+    // The Rust app crashes when this menu opens in a popover. Here the popover stays, under it. A
+    // popover the press was outside of has closed by now.
+    if a.ui.menu is .Some(m) && m.what is .Panel { .. } { a.ui.set_aside() } else { make_room(mut a) }
     let .Some(i) = a.ui.fields.get_view(key) else { return }
     let (can, some) = (!i.disabled, i.has_selection())
     let paste = can && a.ui.win.clipboard().is_some()
@@ -108,28 +113,80 @@ pub fn open_field_menu(mut a: App, key: FieldKey, x: f32, y: f32) needs { Outsid
 /// How gpui-component writes the main modifier with a letter.
 priv fn shortcut(letter: str) -> str { if std.os.target() is .MacOs { "⌘$letter" } else { "Ctrl+$letter" } }
 
-pub fn open_panel(mut a: App, id: u64, move shut: Msg) needs { Outside } {
-    close_menu(mut a)
-    a.ui.menu = .Some(OpenMenu { id, what: .Panel { shut }, turn: a.ui.turn })
+pub fn open_panel(mut a: App, id: u64, keep: bool, move shut: Msg) needs { Outside } {
+    make_room(mut a)
+    a.ui.menu = .Some(OpenMenu { id, what: .Panel { shut }, turn: a.ui.turn, keep })
     set_focus(mut a, .On(FLOATING))
     a.ui.stale = true
 }
 
-/// Closes whatever floats. The keyboard goes to the workspace, as it does in GPUI once what had it
+/// Closes what floats, or sets it aside if it is to stay, before something else opens.
+pub fn make_room(mut a: App) needs { Outside } {
+    if a.ui.menu is .Some(m) && m.keep { a.ui.set_aside() } else { close_menu(mut a) }
+}
+
+/// Leaves the popover on top open under what opens next.
+priv fn Ui.set_aside(mut ui: Ui) {
+    let .Some(open) = std.mem.take(mut ui.menu) else { return }
+    open.turn = ui.turn
+    ui.kept.push(open)
+}
+
+/// Brings back the popover under what just closed.
+pub fn Ui.uncover(mut ui: Ui) {
+    ui.menu = .None
+    if ui.kept.len() > 0 && move (try ui.kept.remove(ui.kept.len() - 1)).ok() is .Some(open) {
+        open.turn = ui.turn
+        ui.menu = .Some(open)
+    }
+    ui.stale = true
+}
+
+/// Has a popover stay open whatever is pressed or opened outside it, or not any more.
+pub fn Ui.keep_panel(mut ui: Ui, id: u64, keep: bool) {
+    if std.mem.take(mut ui.menu) is .Some(open) {
+        if open.id == id { open.keep = keep }
+        ui.menu = .Some(open)
+    }
+    for i in 0..ui.kept.len() { if ui.kept[i].id == id { ui.kept[i].keep = keep } }
+    ui.stale = true
+}
+
+/// Closes what is on top. The keyboard goes to the workspace, as it does in GPUI once what had it
 /// is gone.
 pub fn close_menu(mut a: App) needs { Outside } {
     let .Some(open) = std.mem.take(mut a.ui.menu) else { return }
-    a.ui.stale = true
+    a.ui.uncover()
     match open.what {
         .List(_) => {}
-        .Panel { shut } => {
-            let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
-            update(mut a, move shut, mut ev)
-        }
+        .Panel { shut } => tell_shut(mut a, move shut)
         .Choices => a.ui.forget_choice(open.id)
     }
     if open.field is .Some(key) { back_to_field(mut a, key) } else { leave_floating(mut a, open.id) }
 }
+
+/// Closes the menu or popover hung from `id`, on top or not. A menu at the pointer has no `id`: 0.
+pub fn close_floating(mut a: App, id: u64) needs { Outside } {
+    if a.ui.menu is .Some(m) && m.id == id { close_menu(mut a); return }
+    for i in 0..a.ui.kept.len() {
+        if a.ui.kept[i].id != id { continue }
+        let gone = (try a.ui.kept.remove(i)).ok()
+        a.ui.stale = true
+        if move gone is .Some(open) && open.what is .Panel { shut } { tell_shut(mut a, shut.clone()) }
+        return
+    }
+}
+
+priv fn tell_shut(mut a: App, move shut: Msg) needs { Outside } {
+    let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
+    update(mut a, move shut, mut ev)
+}
+
+/// What a popover under another is marked with, and has the keyboard as.
+pub fn kept_mark(id: u64) -> u64 { mixed(id, 2) }
+
+/// The mark of what hangs from `id`: `FLOATING` is what is on top.
+pub fn Ui.floating_mark(ui: Ui, id: u64) -> u64 { if ui.kept.any({ k => k.id == id }) { kept_mark(id) } else { FLOATING } }
 
 priv fn back_to_field(mut a: App, key: FieldKey) needs { Outside } {
     a.ui.caret.menu = .None
@@ -144,7 +201,7 @@ pub fn leave_floating(mut a: App, id: u64) needs { Outside } {
 /// Whether the menu or popover hung from `name` is open, for the look of what it hangs from.
 pub fn Ui.menu_open(ui: Ui, name: str) -> bool { ui.floats(named(name)) }
 
-pub fn Ui.floats(ui: Ui, id: u64) -> bool { if ui.menu is .Some(m) { m.id == id } else { false } }
+pub fn Ui.floats(ui: Ui, id: u64) -> bool { (if ui.menu is .Some(m) { m.id == id } else { false }) || ui.kept.any({ k => k.id == id }) }
 
 /// Whether an item can be picked with the keyboard.
 priv fn Menu.takes(m: Menu, i: u64) -> bool {
@@ -196,8 +253,7 @@ pub fn pick_from_menu(mut a: App, i: u64) needs { Outside } {
     }
     let .Some(does) = msg else { return }
     let field: Option<FieldKey> = if a.ui.menu is .Some(open) { open.field } else { .None }
-    a.ui.menu = .None
-    a.ui.stale = true
+    a.ui.uncover()
     let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
     update(mut a, move does, mut ev)
     // What the item opened may have the keyboard by now.

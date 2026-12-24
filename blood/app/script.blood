@@ -72,6 +72,8 @@ pub fn Script.step(mut s: Script, mut a: App) -> bool needs { Outside, std.sys.S
     if s.shot != "" {
         let path = std.mem.take(mut s.shot)
         let wrong = problem(try shoot(a.ui, path))
+        // The time a picture takes is not the app's.
+        s.turned = std.sys.Clock.now().to_i64()
         say_line(if wrong == "" { "shot $path" } else { "shot $path: $wrong" })
         s.due = now + 16 * MS
         return true

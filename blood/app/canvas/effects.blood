@@ -190,6 +190,8 @@ pub fn sync_effects(mut a: App) {
     let .Some(i) = a.canvas.selected_index() else { return }
     for e in EFFECTS {
         let now = e.read(a.canvas.doc.layers[i].style)
+        // A layer's gray shows at the hue the effect starts with.
+        start_picker(mut a, named(e.name()), e.read(sp.canvas.LayerStyle {}).color)
         show_color(mut a, e.name(), now.color)
         for k in 0..now.values.len() { a.ui.settle_slider(e.name(), k) }
     }

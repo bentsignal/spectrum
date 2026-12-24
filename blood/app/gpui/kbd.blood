@@ -9,9 +9,9 @@ pub enum UiMsg {
     /// The pointer came to an item of the menu, or left it.
     MenuPoint(u64)
     MenuPick(u64)
-    /// Closes whatever floats.
-    MenuAway
-    PanelOpen { id: u64, shut: Box<Msg> }
+    /// Closes the menu or popover hung from this, or for 0 the one at the pointer.
+    MenuAway(u64)
+    PanelOpen { id: u64, keep: bool, shut: Box<Msg> }
     /// A right press beside an open menu, for what is behind it; then the same, once the event
     /// that brought it is over.
     PressBehind
@@ -36,8 +36,8 @@ pub fn ui_update(mut a: App, move m: UiMsg, mut ev: Ev) needs { Outside } {
         .Slid { range, on } => slide_to_pointer(mut a, range, on.get(), mut ev)
         .MenuPoint(i) => point_in_menu(mut a, i, ev.over)
         .MenuPick(i) => { pick_from_menu(mut a, i); ev.stop = true }
-        .MenuAway => close_menu(mut a)
-        .PanelOpen { id, shut } => open_panel(mut a, id, shut.get())
+        .MenuAway(id) => close_floating(mut a, id)
+        .PanelOpen { id, keep, shut } => open_panel(mut a, id, keep, shut.get())
         .PressBehind => { let _ = a.ui.after(0, .Ui(.PressBehindNow { x: ev.x, y: ev.y })) }
         .PressBehindNow { x, y } => press_behind(mut a, x, y)
         .SelectOpen(id) => { open_choices(mut a, id); ev.stop = true }
@@ -58,12 +58,15 @@ pub fn ui_update(mut a: App, move m: UiMsg, mut ev: Ev) needs { Outside } {
 /// Settles the widgets before the elements of a frame are made: drops a menu whose button is no
 /// longer drawn, takes in searches, and says whether something moves.
 pub fn settle_widgets(mut a: App) needs { Outside } {
+    let turn = a.ui.turn
+    let drawn = a.ui.kept.map({ k => k.turn >= turn || a.ui.frame.spots.any({ s => s.node.mark == kept_mark(k.id) }) })
+    for back in 0..drawn.len() { if !drawn[drawn.len() - 1 - back] { let _ = try a.ui.kept.remove(drawn.len() - 1 - back) } }
     if a.ui.menu is .Some(m) {
         let id = m.id
         let list = m.what is .List(_) && m.field.is_none()
         if a.ui.turn > m.turn && !a.ui.frame.spots.any({ s => s.node.mark == FLOATING }) {
             if m.what is .Choices { a.ui.forget_choice(id) }
-            a.ui.menu = .None
+            a.ui.uncover()
             a.ui.caret.menu = .None
             leave_floating(mut a, id)
         } else if list && a.ui.focus != .On(FLOATING) {
@@ -88,6 +91,9 @@ pub fn overlay_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
         if m.what is .List(_) && (m.field.is_none() || a.ui.focus == .On(FLOATING)) { return plain && menu_key(mut a, k.key) }
         if m.what is .Choices { return choices_key(mut a, id, k.key, plain) }
         if plain && k.key == "escape" && a.ui.focus_inside(FLOATING) && !a.ui.in_a_box() { close_menu(mut a); return true }
+        if plain && k.key == "escape" && !a.ui.in_a_box() {
+            for one in a.ui.kept { if a.ui.focus_inside(kept_mark(one.id)) { close_floating(mut a, one.id); return true } }
+        }
     }
     if plain && a.ui.dialogs.len() > 0 {
         let top = dialog_id(a.ui.dialogs.len() - 1)
@@ -173,12 +179,12 @@ pub fn Ui.tab_stops(ui: Ui) -> Vec<Focus> {
     let end = 0u64
     for i in 0..ui.frame.spots.len() {
         let s = ui.frame.spots[i]
-        let group = s.node.mark == FLOATING || ui.is_dialog(s.node.mark)
+        let group = ui.is_floating(s.node.mark) || ui.is_dialog(s.node.mark)
         if group { end = std.num.max(end, s.end.to_u64()) }
         if s.node.skin.hidden { continue }
         let stop = match s.node.focus {
             .Field(_) => true
-            .On(id) => id != FLOATING && !ui.is_dialog(id)
+            .On(id) => !ui.is_floating(id) && !ui.is_dialog(id)
             _ => false
         }
         if !stop { continue }
@@ -187,6 +193,8 @@ pub fn Ui.tab_stops(ui: Ui) -> Vec<Focus> {
     outside.append_move(move grouped)
     outside
 }
+
+priv fn Ui.is_floating(ui: Ui, mark: u64) -> bool { mark == FLOATING || ui.kept.any({ k => kept_mark(k.id) == mark }) }
 
 priv fn Ui.is_dialog(ui: Ui, id: u64) -> bool {
     for i in 0..ui.dialogs.len() { if dialog_id(i) == id { return true } }
