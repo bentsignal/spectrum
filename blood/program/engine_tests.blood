@@ -113,18 +113,23 @@ test "looping stays between In and Out, and without it playing stops at the end"
                 e.player.set_volume(2.0)
                 assert e.player.volume() == 1.0
                 e.player.play(1)
+                // On a busy machine, a time around may show no frame.
                 let around = 0u64
-                let seen = watch(mut e, 2500000000)
-                for i in 0..seen.len() {
-                    assert seen[i].0 >= 5 && seen[i].0 <= 20
-                    if i > 0 && seen[i].0 < seen[i - 1].0 { around += 1 }
+                let last = 0i64
+                for _ in 0..20u64 {
+                    for (index, _) in watch(mut e, 500000000) {
+                        assert index >= 5 && index <= 20
+                        if index < last { around += 1 }
+                        last = index
+                    }
+                    if around >= 2 { break }
                 }
-                assert around >= 1
+                assert around >= 2
                 assert e.player.playing()
                 e.player.looping = false
                 e.player.seek(at(50))
                 e.player.play(1)
-                let _ = watch(mut e, 1500000000)
+                for _ in 0..20u64 { if e.player.playing() { let _ = watch(mut e, 500000000) } }
                 assert !e.player.playing()
                 assert e.player.now() == at(59)
                 assert e.player.shown_index() == .Some(59)

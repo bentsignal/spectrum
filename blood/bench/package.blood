@@ -10,7 +10,7 @@ Package {
         Dep { name: "sp.library", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.assets", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] }
     ]
     ffi: Ffi {
-        symbols: ["GetCurrentProcess", "K32GetProcessMemoryInfo", "GetProcessTimes"]
-        windows: Link { libs: ["kernel32"] }
+        symbols: ["GetCurrentProcess", "K32GetProcessMemoryInfo", "GetProcessTimes", "CreateWindowExW", "PeekMessageW", "DispatchMessageW", "DestroyWindow"]
+        windows: Link { libs: ["kernel32", "user32"] }
     }
 }

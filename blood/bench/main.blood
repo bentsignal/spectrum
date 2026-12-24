@@ -1,6 +1,7 @@
-/// `bench FOLDER FOOTAGE PHOTO SONG [SCENARIO...]`: imports the files into a library made in FOLDER
+/// `bench [--window] FOLDER FOOTAGE PHOTO SONG [SCENARIO...]`: imports the files into a library made in FOLDER
 /// (used again when it is there), makes the footage's playback copy and the edit, runs the
-/// scenarios, and prints each measure beside its budget as JSON lines. Sound goes nowhere.
+/// scenarios, and prints each measure beside its budget as JSON lines. Sound goes nowhere. With
+/// `--window` a small window shows meanwhile, which Windows needs to schedule it like the app.
 ///
 /// The Rust app's own footage is six seconds of 3840x2160 10-bit HEVC at 59.94 fps with grain; see
 /// `apps/spectrum-desktop/src/benchmark/footage.rs`.
@@ -8,8 +9,10 @@ namespace sp.bench
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Random } {
     let a = std.os.args()
+    let windowed = a.len() > 0 && a[0] == "--window"
+    if windowed { let _ = a.try_remove(0) }
     if a.len() < 4 {
-        std.sys.Stdio.eprintln("usage: bench FOLDER FOOTAGE PHOTO SONG [SCENARIO...]")
+        std.sys.Stdio.eprintln("usage: bench [--window] FOLDER FOOTAGE PHOTO SONG [SCENARIO...]")
         return 2
     }
     provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native, sp.media.Native, sp.program.Wave, Machine } {
@@ -17,6 +20,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.En
             let made = prepare(a[0], a[1], a[2], a[3])?
             let only: Vec<str> = []
             for i in 4..a.len() { only.push(a[i].clone()) }
+            let window = if windowed { show_window() } else { 0u64 }
+            defer { if window != 0 { let _ = Machine.window_close(window) } }
             if measure(a[0], made, only)? { 0 } else { 1 }
         } catch {
             e => {

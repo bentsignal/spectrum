@@ -23,7 +23,39 @@ pub extern service Machine {
     @target(os = "windows")
     priv fn memory(process: u64, mut used: MemoryUse, size: u32) -> i32 = "K32GetProcessMemoryInfo"
     @target(os = "windows")
+    priv fn window_new(style_more: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, program: u64, data: u64) -> u64 = "CreateWindowExW"
+    @target(os = "windows")
+    priv fn window_message(@ptr mut message: [u64], window: u64, first: u32, last: u32, take: u32) -> i32 = "PeekMessageW"
+    @target(os = "windows")
+    priv fn window_handle(@ptr mut message: [u64]) -> i64 = "DispatchMessageW"
+    @target(os = "windows")
+    priv fn window_close(window: u64) -> i32 = "DestroyWindow"
+    @target(os = "windows")
     priv fn times(process: u64, mut created: u64, mut exited: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+}
+
+/// Shows a small window, without taking the focus. Windows gives a program with a window its turn
+/// at a busy processor much sooner than one without, so times taken without one say little about
+/// the app. Returns 0 where there is none.
+priv fn show_window() -> u64 needs { Machine } {
+    if std.os.target_os() != 2 { return 0 }
+    // Always on top, no focus; visible, with a title bar.
+    Machine.window_new(0x08000008, wide("STATIC"), wide("Spectrum video benchmark"), 0x10C00000, 40, 40, 360, 120, 0, 0, 0, 0)
+}
+
+priv fn wide(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let bytes: [u8] = text
+    for b in bytes { out.push(b.to_u16()) }
+    out.push(0)
+    out
+}
+
+/// Answers Windows, which otherwise takes the window for stuck.
+priv fn mind_window() needs { Machine } {
+    if std.os.target_os() != 2 { return }
+    let message: Vec<u64> = Vec.filled(8, 0u64)
+    while Machine.window_message(mut message, 0, 0, 0, 1) != 0 { let _ = Machine.window_handle(mut message) }
 }
 
 /// Megabytes only this process holds, and in physical memory.

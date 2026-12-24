@@ -30,6 +30,7 @@ priv fn pass(mut e: sp.program.Engine, mut r: Run) needs { std.sys.Clock, std.sy
     let _ = e.step()
     let frame = e.player.take_frame()
     r.held.push(since(start))
+    mind_window()
     if frame is .Some(f) { r.seen.push(f.index) }
     if r.held.len() % 8 == 0 {
         let (private, working) = memory_used()
