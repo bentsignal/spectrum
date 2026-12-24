@@ -12,7 +12,13 @@ pub struct Placement {
     turned: bool
     sin: f32
     cos: f32
+    /// What the image turns around, for text; anything else turns around its center.
+    pivot: Option<Pivot> = .None
 }
+
+/// A point of the scaled image, and the corner of the box around the image once turned about it.
+@derive(Copy)
+priv struct Pivot { at: sp.imaging.Point, corner: sp.imaging.Point }
 
 pub fn Placement.new(size: (u32, u32), t: Transform) -> Placement {
     let scaled = (scaled_dimension(size.0, t.scale_x), scaled_dimension(size.1, t.scale_y))
@@ -46,17 +52,27 @@ priv fn turned_size(size: (u32, u32), sin: f32, cos: f32) -> (u32, u32) {
 @inline
 pub fn Placement.scaled_at(p: Placement, x: u32, y: u32) -> Option<(u32, u32)> {
     if !p.turned { return .Some((x, y)) }
-    let w = p.scaled.0.to_f32()
-    let h = p.scaled.1.to_f32()
+    let (sx, sy) = p.unturned(x, y)
+    nearest_pixel(sx, sy, p.scaled.0.to_f32(), p.scaled.1.to_f32())
+}
+
+/// Where a pixel of the output box lies in the scaled image, before rounding.
+@inline
+pub fn Placement.unturned(p: Placement, x: u32, y: u32) -> (f32, f32) {
+    if p.pivot is .Some(turn) {
+        let dx = turn.corner.x + x.to_f32() + 0.5 - turn.at.x
+        let dy = turn.corner.y + y.to_f32() + 0.5 - turn.at.y
+        return (p.cos * dx + p.sin * dy + turn.at.x - 0.5, -p.sin * dx + p.cos * dy + turn.at.y - 0.5)
+    }
     let dx = x.to_f32() - (p.output.0 - 1).to_f32() * 0.5
     let dy = y.to_f32() - (p.output.1 - 1).to_f32() * 0.5
-    nearest_pixel(p.cos * dx + p.sin * dy + (w - 1.0) * 0.5, -p.sin * dx + p.cos * dy + (h - 1.0) * 0.5, w, h)
+    (p.cos * dx + p.sin * dy + (p.scaled.0.to_f32() - 1.0) * 0.5, -p.sin * dx + p.cos * dy + (p.scaled.1.to_f32() - 1.0) * 0.5)
 }
 
 @inline
 priv fn nearest_pixel(x: f32, y: f32, width: f32, height: f32) -> Option<(u32, u32)> {
     if x < 0.0 || y < 0.0 || x >= width || y >= height { return .None }
-    .Some((std.f32.min(std.f32.round(x), width - 1.0).to_u32(), std.f32.min(std.f32.round(y), height - 1.0).to_u32()))
+    .Some((std.num.min(nearest_whole(x), width.to_u32() - 1), std.num.min(nearest_whole(y), height.to_u32() - 1)))
 }
 
 /// The image pixels that make up a canvas pixel, across and down.

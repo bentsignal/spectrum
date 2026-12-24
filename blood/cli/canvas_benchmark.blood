@@ -46,12 +46,78 @@ priv fn perform(mut d: sp.canvas.Document, c: sp.canvas.Command) needs { std.sys
 /// Draws part of a canvas as many times as asked, and notes how long each took.
 priv fn time_region(d: sp.canvas.Document, scale: f32, part: sp.imaging.PixelRegion, count: u64) -> Samples needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let s = samples(count)
+    let most = staging_budget(d, scale, part)?
     while s.more() {
         let start = std.sys.Clock.now()
-        used(sp.canvas.render_document_region(d, scale, part)?)
+        let pictures = sp.canvas.Pictures.new()
+        defer pictures.release()
+        used(sp.canvas.render_document_region_with(d, scale, part, pictures)?)
         s.add(start)
+        check_staging(pictures, most)?
     }
     s
+}
+
+/// `time_region` for a canvas whose image files were read before, as they are while it is open.
+priv fn time_open_region(
+    d: sp.canvas.Document, scale: f32, part: sp.imaging.PixelRegion, count: u64, pictures: sp.canvas.Pictures,
+) -> Samples needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let s = samples(count)
+    let most = staging_budget(d, scale, part)?
+    pictures.measure_afresh()
+    while s.more() {
+        let start = std.sys.Clock.now()
+        used(sp.canvas.render_document_region_with(d, scale, part, pictures)?)
+        s.add(start)
+        check_staging(pictures, most)?
+    }
+    s
+}
+
+/// Fails when more of a layer's source was drawn than what the window sees is made from.
+priv fn check_staging(pictures: sp.canvas.Pictures, most: u64) fails { sp.base.Fault } {
+    if pictures.largest().source > most { fail sp.base.Fault.new("a layer drew ${pictures.largest().source} pixels of its source, and $most are enough") }
+}
+
+/// The most pixels of a layer's source that drawing `part` may take.
+priv fn staging_budget(d: sp.canvas.Document, scale: f32, part: sp.imaging.PixelRegion) -> u64 fails { sp.base.Fault } {
+    let most: u64 = 0
+    for layer in d.layers {
+        if !layer.visible || layer.opacity <= 0.0 { continue }
+        let grown = sp.canvas.source_scale(d, layer, scale)?
+        // A shadow in the window can be cast from outside it.
+        let around: f32 = if layer.style.drop_shadow is .Some(shadow) {
+            (std.f32.max(std.f32.abs(shadow.offset_x), std.f32.abs(shadow.offset_y)) + shadow.blur_radius * 3.0) * scale * 2.0
+        } else {
+            0.0
+        }
+        let (w, h) = turned_box((part.width.to_f32() + around).to_f64(), (part.height.to_f32() + around).to_f64(), layer.transform.rotation)
+        // Turning keeps up to 3 pixels more on every side for rounding.
+        let slack: f64 = if layer.transform.rotation == 0.0 { 0.0 } else { 6.0 }
+        let (w, h) = (resized_extent(w + slack, grown.0), resized_extent(h + slack, grown.1))
+        // Denoising reads 4 pixels around, sharpening 2 more, and straightening one between two. A
+        // spot reads all of the ring it is mended from.
+        let a = layer.adjustments
+        let rings: f64 = 0.0
+        for spot in a.spots { rings += std.f64.ceil((spot.radius * 1.9).to_f64() * std.num.min(d.width, d.height).to_f64()) * 2.0 }
+        let (sw, sh) = turned_box(w + 12.0 + rings, h + 12.0 + rings, a.straighten)
+        let between: f64 = if std.f32.abs(a.straighten) > 0.01 { 2.0 } else { 0.0 }
+        let source = (std.f64.ceil(sw) + between) * (std.f64.ceil(sh) + between)
+        most = std.num.max(most, std.f64.max(w * h, source).to_u64())
+    }
+    most
+}
+
+/// The size of the box around a `width` by `height` one once turned.
+priv fn turned_box(width: f64, height: f64, degrees: f32) -> (f64, f64) {
+    let (sin, cos) = std.f64.sin_cos(degrees.to_f64() * 0.017453292519943295)
+    (width * std.f64.abs(cos) + height * std.f64.abs(sin), width * std.f64.abs(sin) + height * std.f64.abs(cos))
+}
+
+/// How many source pixels resizing reads for this many resized ones.
+priv fn resized_extent(resized: f64, scale: f32) -> f64 {
+    let shrunk = 1.0 / std.f64.max(std.f32.abs(scale).to_f64(), 0.00000011920929)
+    std.f64.ceil(resized * shrunk + std.f64.max(shrunk, 1.0) * 2.0 + 2.0)
 }
 
 /// Time to change selections, delete through one, and trace one.
@@ -64,7 +130,10 @@ priv fn time_selections(mut r: Report, folder: str, p: Profile) needs { std.sys.
     if wide.selection != .Some(sp.canvas.Selection.Rectangle { x: 0, y: 0, width: 4096, height: 4096 }) {
         fail sp.base.Fault.new("the magic wand did not select the whole canvas")
     }
-    r.add("4096_square_contiguous_magic_wand", wand, budget(p, 5000.0, 15000.0))
+    // The drawn canvas, its distance from the picked color, what is joined, and what is selected take
+    // 7 bytes a pixel, and the pixels to go on from 8 MiB more, as Rust counts it.
+    let planes: u64 = 4096 * 4096 * 7
+    r.add("4096_square_contiguous_magic_wand", wand, budget(p, 5000.0, 15000.0), planes <= 112 << 20 && planes + (8 << 20) <= 120 << 20)
 
     let fill = samples(17)
     while fill.more() {
@@ -95,7 +164,7 @@ priv fn time_selections(mut r: Report, folder: str, p: Profile) needs { std.sys.
     lasso.add(start)
     let bounded = if d.selection is .Some(s) { s.bounds() == area(8000, 8000, 192, 192) && s.alpha_len() == 192 * 192 } else { false }
     if !bounded { fail sp.base.Fault.new("the lasso's mask is not as small as the lasso") }
-    r.add("16384_canvas_bounded_lasso_selection", lasso, 500.0)
+    r.add("16384_canvas_bounded_lasso_selection", lasso, 500.0, d.selection is .Some(s) && s.alpha_len() <= 192 * 192)
 }
 
 /// Deletes everything of a straightened image through a mask.
@@ -229,6 +298,8 @@ priv fn time_text(mut r: Report, font: str, p: Profile) needs { std.sys.Fs, std.
     let edited = text_canvas(repeated("Cold imported text edit ", 128), 96.0, sp.canvas.TextTypography { font_id: .Some(911), shaping: .Some(english.clone()) }, .Some(asset.clone()))
     r.add("cold_imported_text_edit_geometry", time_measuring(edited, 9)?, 100.0)
 
+    time_long_text(mut r, font, english)?
+
     let numbers = repeated("1111 ", 3000)
     let wrapped = text_canvas(numbers.trim().clone(), 20.0, sp.canvas.TextTypography { box_width: .Some(1_000_000.0), shaping: .Some(english.clone()) }, .None)
     r.add("common_only_14999_grapheme_3000_break_wide_shaped_wrap", time_measuring(wrapped, 7)?, budget(p, 250.0, 750.0))
@@ -241,6 +312,27 @@ priv fn time_text(mut r: Report, font: str, p: Profile) needs { std.sys.Fs, std.
     let whole = area(0, 0, 760, 420)
     used(sp.canvas.render_document_region(styled, 1.0, whole)?)
     r.add("portable_harfbuzz_v1_typography_effect_raster", time_region(styled, 1.0, whole, 7)?, 75.0)
+}
+
+/// Whether a frame of dragging a million letters around does nothing about them. Their font's file is
+/// gone, so looking at it would fail.
+priv fn time_long_text(mut r: Report, font: str, shaping: sp.canvas.TextShaping) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read(font) catch { e => fail sp.base.io(e, "could not read $font") }
+    let gone = "$font-gone.ttf"
+    save_file(gone, move bytes)?
+    let asset = sp.canvas.FontAsset.import(911, gone)?
+    std.sys.Fs.remove(gone) catch { e => fail sp.base.io(e, "could not remove $gone") }
+    let d = text_canvas(repeated("Cold imported preview geometry ", 32768), 96.0, sp.canvas.TextTypography { font_id: .Some(911), shaping: .Some(shaping.clone()) }, .Some(move asset))
+    let kept: sp.canvas.TextPreviews<(u32, u32)> = sp.canvas.TextPreviews.new()
+    kept.put(1, (2048, 512))
+    let s = samples(240)
+    while s.more() {
+        let start = std.sys.Clock.now()
+        let frame = kept.schedule(d.layers[0], true, true, false, { => d.layers[0].kind.clone() })
+        s.add(start)
+        if !(frame is .ReuseText) { fail sp.base.Fault.new("dragging text that did not change looked at the text again") }
+    }
+    r.add("gui_long_text_cold_face_cached_preview_frame", s, 0.05)
 }
 
 priv fn repeated(text: str, count: u64) -> str {

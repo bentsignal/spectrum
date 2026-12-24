@@ -16,9 +16,14 @@ priv fn apply_vector_path(
     if !m.enabled { return }
     let scale = (full.0.to_f32() / m.path.width.to_f32(), full.1.to_f32() / m.path.height.to_f32())
     let covered = path_coverage(m.path.outline(), .EvenOdd, scale, (0.0, 0.0), full, area)
-    for i in 0..covered.len() {
-        let c = if m.invert { 255 - covered[i] } else { covered[i] }
-        image.data[i * 4 + 3] = multiply_alpha(image.data[i * 4 + 3], c)
+    let w = area.width.to_u64()
+    if w == 0 { return }
+    std.tasks.par_for_chunks_mut(mut image.data, w * 4) { row, mut line =>
+        let own = covered[row * w..(row + 1) * w]
+        for x in 0..w {
+            let c = if m.invert { 255 - own[x] } else { own[x] }
+            line[x * 4 + 3] = multiply_alpha(line[x * 4 + 3], c)
+        }
     }
 }
 

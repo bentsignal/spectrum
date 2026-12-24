@@ -1,6 +1,6 @@
 /// Files a document uses (photos, fonts) are kept inside it by content. A stored document or
 /// command names one `spectrum-asset:<sha256>.<ext>`; in memory it names a copy unpacked in the
-/// document's cache, which is made again whenever it is missing.
+/// document's cache, which is made again whenever it is missing or changed.
 namespace sp.document
 
 const PREFIX: str = "spectrum-asset:"
@@ -100,21 +100,34 @@ priv fn embed(file: FileUse) -> (Reference, sp.revisions.File) needs { std.sys.F
     (Reference { sha256: kept.sha256.clone(), extension }, kept)
 }
 
-/// Unpacks a file into `dir` unless a whole copy is there, and returns its path. The copy is written
-/// under another name and renamed, so one that exists with the right length is whole.
+/// Unpacks a file into `dir` unless a good copy is there, and returns its path.
 priv fn unpack(dir: str, r: Reference, bytes: [u8]) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
     std.sys.Fs.make_dir_all(dir) catch { e => fail sp.base.io(e, "could not make $dir") }
+    if is_intact(dir, r) { return sp.revisions.join(dir, file_name(r)) }
     let path = sp.revisions.join(dir, file_name(r))
-    if has_length(path, bytes.len()) { return path }
     let written = try std.sys.Fs.write_durable(path, bytes, .Stable)
     // Another program unpacking the same file, or showing it, can stop the rename; its copy serves.
-    if written is .Err(e) && !has_length(path, bytes.len()) { fail sp.base.io(e.clone(), "could not write $path") }
-    path
+    if is_intact(dir, r) { return path }
+    if written is .Err(e) { fail sp.base.io(e.clone(), "could not write $path") }
+    fail sp.base.Fault.new("the unpacked file $path does not match its recorded content")
 }
 
-priv fn has_length(path: str, len: u64) -> bool needs { std.sys.Fs } {
-    let st = try std.sys.Fs.stat(path)
-    if st is .Ok(found) { found.kind is .File && found.len == len } else { false }
+/// Whether the unpacked copy of a file still is that file. Its bytes are read and hashed once; what
+/// the copy looked like then is noted beside it, so that a large photo is not hashed at every edit
+/// but one that changed since is.
+priv fn is_intact(dir: str, r: Reference) -> bool needs { std.sys.Fs } {
+    let path = sp.revisions.join(dir, file_name(r))
+    // This looks at the copy itself: a link to somewhere else is not one.
+    let .Ok(found) = (try std.sys.Fs.stat(path)) else { return false }
+    if !(found.kind is .File) { return false }
+    let looks = "${found.len} ${found.modified.ns} ${found.changed.ns} ${found.dev} ${found.inode} ${found.inode_hi}"
+    let note = sp.revisions.join(dir, ".${file_name(r)}.checked")
+    let noted: Option<str> = try std.sys.Fs.read_text(note)
+    if noted is .Some(text) && text == looks { return true }
+    let .Ok(bytes) = (try std.sys.Fs.read(path)) else { return false }
+    if std.crypto.sha256(bytes) != r.sha256 { return false }
+    let _ = try std.sys.Fs.write_atomic(note, looks)
+    true
 }
 
 /// Points stored references at unpacked copies.
@@ -126,8 +139,7 @@ priv fn unpack_all(mut s: sp.revisions.Store, dir: str, files: Vec<FileUse>) -> 
             continue
         }
         let path = sp.revisions.join(dir, file_name(r))
-        let .Some(len) = s.file_length(r.sha256)? else { fail sp.base.Fault.new("embedded file ${hex(r.sha256)} is missing") }
-        if !has_length(path, len) {
+        if !is_intact(dir, r) {
             let .Some(kept) = s.file(r.sha256)? else { fail sp.base.Fault.new("embedded file ${hex(r.sha256)} is missing") }
             let _ = unpack(dir, r, kept.bytes)?
         }
