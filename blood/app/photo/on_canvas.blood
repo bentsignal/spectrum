@@ -1,0 +1,27 @@
+/// Where the photo editor's controls meet the canvas: the selected layer's color, and the header's
+/// zoom. The canvas editor fills these in.
+namespace sp.app
+
+/// What Color edits on a canvas: the selected layer.
+pub struct ColorLayer {
+    pub id: u64
+    pub name: str
+    /// The image it shows, for an image layer.
+    pub image: Option<sp.revisions.Id> = .None
+    /// Edits change that image everywhere instead of only this layer.
+    pub everywhere: bool = false
+    pub adjustments: sp.imaging.Adjustments = sp.imaging.Adjustments {}
+}
+
+/// The selected layer, if there is one.
+pub fn App.color_layer(a: App) -> Option<ColorLayer> { .None }
+
+/// Whether edits to the selected image layer change its image everywhere.
+pub fn set_color_everywhere(mut a: App, yes: bool) needs { Outside } {}
+
+/// Gives a layer its adjustments, shown and saved as every other canvas edit.
+pub fn color_a_layer(mut a: App, id: u64, edits: sp.imaging.Adjustments) needs { Outside } {}
+
+/// Shows an image behind the canvas's layers with `edits` before they are saved; `None` once its new
+/// look can be read from the library again.
+pub fn show_shared_edits(mut a: App, image: sp.revisions.Id, edits: Option<sp.imaging.Adjustments>) needs { Outside } {}
