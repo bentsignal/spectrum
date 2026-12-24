@@ -1,0 +1,359 @@
+/// The canvas open in the editor, `App.canvas`, and how to change it.
+///
+/// `canvas.doc` is the document as it is on screen: with every edit, ahead of what is saved. Change it
+/// only with commands, the ones the command line has:
+///
+///     canvas_commands(mut a, [.SetOpacity { id, opacity: 0.5 }])
+///     on_selected(mut a) { id => .RemoveLayer { id } }
+///
+/// `canvas_commands` changes the document at once, draws it, and saves it in the background when no
+/// other edit comes for 300 ms, as one step for undo. So a slider sends its command for every value
+/// it passes through: that is the preview, only the last value is saved, and undo takes back the whole
+/// drag. Undo and redo are commands too (`step_canvas_history`); the document they lead to is read back
+/// from the library.
+///
+/// What shows without being an edit is a draft, kept beside the document:
+/// - `font_preview`: a text layer in a font that is only being looked at.
+/// - `shared_edit`: edits to a library image that layers show, before they are saved.
+/// - `live`, `drag`, `drag_preview`: a stroke or a layer under the pointer.
+/// After changing one of the first two, call `redraw_canvas` or `rerender_canvas`.
+///
+/// `selected` is the layer whose controls show; `select_layer` changes it.
+namespace sp.app
+
+/// Edits closer together than this are saved as one step.
+priv const PAUSE: i64 = 300
+
+pub struct CanvasState {
+    /// None while no canvas is open.
+    pub id: Option<sp.revisions.Id> = .None
+    /// Counts openings, so that work for a canvas closed since is dropped.
+    pub token: u64 = 0
+    pub doc: sp.canvas.Document = sp.canvas.Document {}
+    /// The saved document has arrived; until then `doc` is a placeholder.
+    pub loaded: bool = false
+    /// The revision the saved document is at. Saves go on from it, so an agent's work elsewhere in the
+    /// history never changes this canvas.
+    pub revision: Option<sp.revisions.Id> = .None
+    pub selected: Option<u64> = .None
+    /// Where each layer lies on the canvas.
+    pub bounds: Map<u64, sp.canvas.Box> = Map.new()
+
+    /// A text layer shown in an installed font, by its file, that is not applied yet.
+    pub font_preview: Option<(u64, str)> = .None
+    /// Image layers: edit the shared image rather than this placement.
+    pub global: bool = false
+    pub shared_edit: Option<SharedEdit> = .None
+    /// Where a dragged layer row would land in the list, top first, or the row it would go inside.
+    pub drop_slot: Option<u64> = .None
+    pub drop_inside: Option<u64> = .None
+    /// A text layer being edited on the canvas.
+    pub editing: Option<u64> = .None
+
+    /// Counts changes to the document; a reload counts only if none happened while it loaded.
+    pub edits: u64 = 0
+    pub edited_at: Option<i64> = .None
+    /// Counts reasons to draw: edits, a new size on screen, a shared image's change.
+    pub version: u64 = 0
+
+    /// Commands that `doc` has and the library does not yet.
+    pub queue: Vec<sp.canvas.Command> = []
+    pub saving: bool = false
+    pub save_waiting: bool = false
+    pub changed_at: Option<i64> = .None
+    /// Read the canvas again once saving finishes, as after undo or redo.
+    pub reload: bool = false
+    pub loading: bool = false
+}
+
+/// A library image being edited from the canvas. Layers that show it draw its original file with
+/// these edits until they are saved.
+pub struct SharedEdit { pub asset: str, pub original: str, pub edits: sp.imaging.Adjustments }
+
+/// What saving gives back: the revision made, and the document file as it then was.
+pub struct SavedCanvas { pub revision: sp.revisions.Id, pub stamp: Option<(i64, u64)> }
+
+pub fn CanvasState.is_open(c: CanvasState) -> bool { c.id.is_some() }
+
+/// Where a layer is in the stack, counting from the bottom.
+pub fn CanvasState.index_of(c: CanvasState, id: u64) -> Option<u64> {
+    for i in 0..c.doc.layers.len() { if c.doc.layers[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The selected layer's place in `doc.layers`.
+pub fn CanvasState.selected_index(c: CanvasState) -> Option<u64> { if c.selected is .Some(id) { c.index_of(id) } else { .None } }
+
+/// The open canvas's name and what the header says beside it.
+pub fn canvas_title(a: App) -> (str, str) {
+    let name = if a.canvas.id is .Some(id) { a.asset_name(id) } else { "" }
+    (name, if a.canvas.loaded { "Canvas · ${a.canvas.doc.width} × ${a.canvas.doc.height}" } else { "Canvas" })
+}
+
+// Opening and reading.
+
+pub fn load_canvas(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    close_canvas(mut a)
+    a.canvas.id = .Some(id)
+    reload_canvas(mut a)
+}
+
+/// Saves what is waiting and lets go of the open canvas.
+pub fn close_canvas(mut a: App) needs { Outside } {
+    if a.canvas.id is .Some(id) && !a.canvas.queue.is_empty() {
+        let commands = std.mem.take(mut a.canvas.queue)
+        // One save at a time, or the second would not go on from the first.
+        if a.canvas.saving { a.canvas_ui.parting.push((a.canvas.token, commands)) } else {
+            a.send(.Now, .Canvas(.Save { token: a.canvas.token, id, base: a.canvas.revision, commands }))
+        }
+    }
+    let token = a.canvas.token + 1
+    a.canvas = CanvasState { token }
+    a.ui.stale = true
+}
+
+/// Reads the open canvas again: an agent saved it.
+pub fn show_saved_canvas(mut a: App) needs { Outside } {
+    a.canvas.reload = true
+    reload_canvas(mut a)
+}
+
+/// Replaces the document with the saved one, once nothing is waiting to save.
+priv fn reload_canvas(mut a: App) {
+    let .Some(id) = a.canvas.id else { return }
+    if a.canvas.saving || !a.canvas.queue.is_empty() { a.canvas.reload = true; return }
+    a.canvas.reload = false
+    a.canvas.loading = true
+    a.send(.Now, .Canvas(.Load { token: a.canvas.token, id, edits: a.canvas.edits }))
+}
+
+priv fn read_canvas_view(root: str, id: sp.revisions.Id) -> sp.assets.CanvasView needs { Away } fails { sp.base.Fault } {
+    sp.assets.Service.open(root)?.canvas_view(id)?
+}
+
+priv fn canvas_loaded(mut a: App, token: u64, edits: u64, move view: std.Result<sp.assets.CanvasView, sp.base.Fault>) needs { Outside } {
+    if a.canvas.token != token { return }
+    a.canvas.loading = false
+    // Edits made while it loaded were saved on top of it, so what is saved now is read again: an undo
+    // followed quickly by another change is never lost from the screen.
+    if view.is_ok() && a.canvas.edits != edits { a.canvas.reload = true; reload_canvas(mut a); return }
+    match view {
+        .Err(e) => a.say_error(e.message)
+        .Ok(v) => {
+            a.canvas.revision = .Some(v.revision)
+            follow_moves(mut a.canvas, v.canvas)
+            a.canvas.doc = v.canvas.clone()
+            keep_selected(mut a.canvas)
+            a.canvas.edits += 1
+            a.canvas.version += 1
+            a.canvas.loaded = true
+            draw_canvas(mut a)
+            sync_layer_controls(mut a)
+        }
+    }
+}
+
+/// Forgets the selection when its layer is gone.
+priv fn keep_selected(mut c: CanvasState) { if c.selected_index().is_none() { c.selected = .None } }
+
+/// Before `doc` replaces the document, moves each layer's bounds by how far the layer moved, so layers
+/// that only moved are in place at once.
+priv fn follow_moves(mut c: CanvasState, doc: sp.canvas.Document) {
+    for l in doc.layers {
+        let .Some(i) = c.index_of(l.id) else { continue }
+        let (t, o) = (l.transform, c.doc.layers[i].transform)
+        let (dx, dy) = (t.x - o.x, t.y - o.y)
+        if t.scale_x != o.scale_x || t.scale_y != o.scale_y || t.rotation != o.rotation || dx == 0.0 && dy == 0.0 { continue }
+        c.move_bounds(l.id, dx, dy)
+    }
+}
+
+pub fn CanvasState.move_bounds(mut c: CanvasState, id: u64, dx: f32, dy: f32) {
+    if c.bounds.get_cloned(id) is .Some(b) { c.bounds.insert(id, moved_box(b, dx, dy)) }
+}
+
+pub fn moved_box(b: sp.canvas.Box, dx: f32, dy: f32) -> sp.canvas.Box {
+    sp.canvas.Box { min: sp.imaging.Point.new(b.min.x + dx, b.min.y + dy), max: sp.imaging.Point.new(b.max.x + dx, b.max.y + dy) }
+}
+
+// Changing.
+
+/// Applies commands to the open canvas now, and saves them in a moment.
+pub fn canvas_commands(mut a: App, move commands: Vec<sp.canvas.Command>) needs { Outside } {
+    if !a.canvas.loaded || commands.is_empty() { return }
+    let history = commands.any({ c => is_history(c) })
+    if !history {
+        let first_new = a.canvas.doc.next_id
+        let r = try sp.canvas.apply_all(mut a.canvas.doc, commands)
+        if r is .Err(e) { a.say_error(e.message); return }
+        // What was just added is selected, ready to style.
+        for l in a.canvas.doc.layers { if l.id >= first_new && (a.canvas.selected ?? 0) < l.id { a.canvas.selected = .Some(l.id) } }
+        keep_selected(mut a.canvas)
+        a.canvas.edits += 1
+        a.canvas.version += 1
+        a.canvas.edited_at = .Some(a.ui.now)
+    }
+    a.canvas.changed_at = .Some(a.ui.now)
+    if history { a.canvas.reload = true }
+    for c in move commands { queue_command(mut a.canvas.queue, move c) }
+    draw_canvas(mut a)
+    save_canvas(mut a)
+    sync_layer_controls(mut a)
+    a.ui.stale = true
+}
+
+/// Runs one command on the selected layer, if there is one.
+pub fn on_selected(mut a: App, command: (u64) -> sp.canvas.Command) needs { Outside } {
+    if a.canvas.selected is .Some(id) { canvas_commands(mut a, [command(id)]) }
+}
+
+/// Shows a layer's controls, or none.
+pub fn select_layer(mut a: App, id: Option<u64>) needs { Outside } {
+    a.canvas.selected = id
+    a.ui.stale = true
+    sync_layer_controls(mut a)
+}
+
+pub fn remove_selected_layer(mut a: App) needs { Outside } { on_selected(mut a) { id => .RemoveLayer { id } } }
+
+pub fn step_canvas_history(mut a: App, forward: bool) needs { Outside } { canvas_commands(mut a, [if forward { .Redo } else { .Undo }]) }
+
+priv fn is_history(c: sp.canvas.Command) -> bool { c is .Undo || c is .Redo }
+
+/// Adds a command to those waiting. A newer value for something just set takes the older one's place,
+/// so a slider's drag saves only where it ended.
+priv fn queue_command(mut queue: Vec<sp.canvas.Command>, move c: sp.canvas.Command) {
+    if set_by(c) is .Some(what) {
+        // Not past a command of another sort, whose result may depend on the value it found.
+        let i = queue.len()
+        while i > 0 {
+            i -= 1
+            let .Some(other) = set_by(queue[i]) else { break }
+            if other == what { let _ = try queue.remove(i); break }
+        }
+    }
+    queue.push(move c)
+}
+
+/// What a command sets, whatever it was before: a number for the property, and whose.
+priv fn set_by(c: sp.canvas.Command) -> Option<(u32, u64)> {
+    match c {
+        .RenameLayer { id, .. } => .Some((0, id))
+        .SetVisibility { id, .. } => .Some((1, id))
+        .SetLocked { id, .. } => .Some((2, id))
+        .SetOpacity { id, .. } => .Some((3, id))
+        .SetBlendMode { id, .. } => .Some((4, id))
+        .SetTransform { id, .. } => .Some((5, id))
+        .SetRotation { id, .. } => .Some((6, id))
+        .MoveGuide { id, .. } => .Some((7, id))
+        .SetLayerAdjustments { id, .. } => .Some((8, id))
+        .SetVectorMask { id, .. } => .Some((9, id))
+        .SetShapeStroke { id, .. } => .Some((10, id))
+        .SetLayerStyle { id, .. } => .Some((11, id))
+        .SetShapeFill { id, .. } => .Some((12, id))
+        .UpdateText { id, .. } => .Some((13, id))
+        .SetTextTypography { id, .. } => .Some((14, id))
+        .UpdateRectangle { id, .. } => .Some((15, id))
+        .UpdateEllipse { id, .. } => .Some((16, id))
+        .LinkImage { id, .. } => .Some((17, id))
+        _ => .None
+    }
+}
+
+// Saving.
+
+/// Saves the commands waiting, one batch at a time, once edits pause.
+priv fn save_canvas(mut a: App) {
+    let .Some(id) = a.canvas.id else { return }
+    if a.canvas.saving || a.canvas.queue.is_empty() { return }
+    // Undo and redo show once saved, so they never wait.
+    let history = is_history(a.canvas.queue[a.canvas.queue.len() - 1])
+    let quiet = if a.canvas.changed_at is .Some(at) { (a.ui.now - at) / MS } else { PAUSE }
+    if quiet < PAUSE && !history {
+        if !a.canvas.save_waiting {
+            a.canvas.save_waiting = true
+            let _ = a.ui.after((PAUSE - quiet).to_u32(), .Canvas(.SaveSoon))
+        }
+        return
+    }
+    a.canvas.saving = true
+    let commands = std.mem.take(mut a.canvas.queue)
+    a.send(.Now, .Canvas(.Save { token: a.canvas.token, id, base: a.canvas.revision, commands }))
+}
+
+priv fn write_canvas(root: str, id: sp.revisions.Id, base: Option<sp.revisions.Id>, commands: Vec<sp.canvas.Command>) -> SavedCanvas needs { Away } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root)?
+    let (_, revision) = service.edit_canvas_from(id, base, commands)?
+    SavedCanvas { revision, stamp: service.document_stamp(id) }
+}
+
+priv fn canvas_saved(mut a: App, token: u64, id: sp.revisions.Id, saved: std.Result<SavedCanvas, sp.base.Fault>) needs { Outside } {
+    if saved is .Err(e) { a.say_error(e.message) }
+    forget_thumbnail(mut a, id)
+    if saved is .Ok(s) { saved_stamp(mut a, id, s.stamp) }
+    if a.canvas.token != token {
+        // The last edits to a canvas closed while it was being saved.
+        for i in 0..a.canvas_ui.parting.len() {
+            if a.canvas_ui.parting[i].0 != token { continue }
+            let commands = a.canvas_ui.parting[i].1.clone()
+            let _ = try a.canvas_ui.parting.remove(i)
+            if saved is .Ok(s) { a.send(.Now, .Canvas(.Save { token, id, base: .Some(s.revision), commands })) }
+            break
+        }
+        return
+    }
+    a.canvas.saving = false
+    match saved {
+        .Ok(s) => a.canvas.revision = .Some(s.revision)
+        .Err(_) => {
+            // Show what the library really holds.
+            a.canvas.reload = true
+            a.canvas.queue.clear()
+        }
+    }
+    let reload = a.canvas.reload
+    save_canvas(mut a)
+    if reload { reload_canvas(mut a) }
+}
+
+/// The open canvas and the revision shown, unless something is waiting to save or under way.
+pub fn App.canvas_settled(a: App) -> Option<(sp.revisions.Id, Option<sp.revisions.Id>)> {
+    let c = a.canvas
+    let .Some(id) = c.id else { return .None }
+    if c.saving || !c.queue.is_empty() || c.reload || c.loading || !c.loaded || c.editing.is_some() { return .None }
+    .Some((id, c.revision))
+}
+
+// Images from the library.
+
+/// Adds images as layers that show them as they are edited.
+pub fn place_images(mut a: App, ids: Vec<sp.revisions.Id>) needs { Outside } {
+    if a.canvas.is_open() { a.send(.Now, .Canvas(.Place { token: a.canvas.token, ids: ids.clone() })) }
+}
+
+priv fn commands_to_place(root: str, ids: Vec<sp.revisions.Id>) -> Vec<sp.canvas.Command> needs { Away } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root)?
+    let out: Vec<sp.canvas.Command> = []
+    for id in ids { out.push(.AddLinkedImage { path: service.preview(id)?, name: service.asset(id)?.name, asset: "$id" }) }
+    out
+}
+
+/// Swaps the image behind a layer.
+pub fn link_image(mut a: App, layer: u64, asset: sp.revisions.Id) needs { Outside } {
+    canvas_commands(mut a, [.LinkImage { id: layer, asset: "$asset" }])
+}
+
+// Drawing.
+
+/// Draws what changed: called after every edit.
+pub fn draw_canvas(mut a: App) needs { Outside } { a.ui.stale = true }
+
+/// Draws again after a linked image's picture changed, keeping what is on screen until then.
+pub fn redraw_canvas(mut a: App) needs { Outside } {
+    a.canvas.version += 1
+    draw_canvas(mut a)
+}
+
+/// Draws every layer again after something outside the document changed, such as a shared image's
+/// edits.
+pub fn rerender_canvas(mut a: App) needs { Outside } { redraw_canvas(mut a) }
