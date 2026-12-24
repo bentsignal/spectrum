@@ -134,6 +134,9 @@ priv fn measure(folder: str, made: Made, only: Vec<str>) -> bool needs { std.sys
     provide { sp.assets.LibraryFiles(folder) } {
         sp.program.run(sp.program.Options { bgra: true, output: .Silent }) { mut e =>
             e.player.set_size(SIZE)
+            // The app has been running for a while when something opens.
+            let idle = begin(mut e, "idle")
+            go_on(mut e, mut idle, 1000)
             let ok = true
             let wants = Wants { only: only.clone() }
             ok = footage(mut e, clip, wants) && ok
