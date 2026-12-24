@@ -71,3 +71,10 @@ priv fn text_of(d: [u8]) -> str {
     while end < d.len() && d[end] != 0 { end += 1 }
     std.bytes.to_str(d[0..end]) ?? "!!!INVALID UTF8!!!"
 }
+
+/// Where `needle` first is.
+pub fn place_of(d: [u8], needle: [u8]) -> Option<u64> {
+    if needle.len() > d.len() { return .None }
+    for i in 0..d.len() - needle.len() + 1 { if d[i] == needle[0] && d[i..i + needle.len()] == needle { return .Some(i) } }
+    .None
+}

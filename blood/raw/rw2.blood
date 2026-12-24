@@ -75,7 +75,7 @@ pub fn rw2_notes(root: Ifd) -> Notes fails { sp.base.Fault } {
             let q = LensQuery.camera(camera)
             q.olympus = "${hex2(make.u16(0) & 0xff)} ${hex2(model.u16(0) & 0xff)} ${hex2(model.u16(0) >> 8)}"
             q.mounts = ["MFT-mount"]
-            if root.first_with(MAKER_NOTE) is .Some(x) && x.get(0x920a) is .Some(f) && f.kind == SHORT && f.count > 1 { q.focal = .Some(Rational { n: f.u32(1), d: 1 }) }
+            q.focal = second_focal(root)
             lens = find_lens(q)
         }
     }

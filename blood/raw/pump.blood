@@ -75,7 +75,8 @@ pub fn Bits.zeros_and_one(mut p: Bits, src: [u8]) -> u32 {
     if p.count < 32 { refill(mut p, src) }
     if p.bits != 0 {
         let z = p.bits.leading_zeros().to_u32()
-        p.skip(z + 1)
+        p.skip(z)
+        p.skip(1)
         return z
     }
     let n: u32 = 0
@@ -86,7 +87,8 @@ pub fn Bits.zeros_and_one(mut p: Bits, src: [u8]) -> u32 {
         if p.count == 0 { p.over = true; return n }
     }
     let z = p.bits.leading_zeros().to_u32()
-    p.skip(z + 1)
+    p.skip(z)
+    p.skip(1)
     n + z
 }
 

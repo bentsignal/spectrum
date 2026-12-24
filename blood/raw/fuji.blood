@@ -169,7 +169,7 @@ priv fn FujiStrip.read(mut s: FujiStrip, all: [u8], f: FujiForm, bases: u64) {
         if s.broken || s.bits.over { s.broken = true; return }
         for m in [(RED, 3u64), (GREEN, 6u64), (BLUE, 3u64)] {
             let from = (m.0 + m.1) * stride
-            let _ = std.slice.copy_within(mut s.lines, from, m.0 * stride, 2 * stride)
+            let _ = std.slice.copy_within(mut s.lines, m.0 * stride, from, 2 * stride)
         }
         s.write(f, block)
         for m in [(RED, 3u64), (GREEN, 6u64), (BLUE, 3u64)] {

@@ -7,23 +7,51 @@ namespace sp.raw
 pub enum Size { Thumbnail, Preview, Full }
 
 @derive(std.Copy, std.Eq)
-priv enum Form { Dng, Arw, Cr2, Cr3, Nef, Raf, Rw2 }
+priv enum Form { Dng, Arw, Cr2, Cr3, Nef, Raf, Rw2, Orf, Pef, Srw, Tfr, Mef, Erf, Kdc, Mrw, Ari, Qtk, Crw, Iiq, Dcs, Dcr, Mos, Naked }
 
-/// A file as its maker's reader needs it.
+/// A file as its maker's reader needs it. Some have no directory, and an empty one stands for it.
 priv struct File { form: Form, root: Ifd }
 
+priv fn File.bare(form: Form) -> File { File { form, root: Ifd { offset: 0, base: 0, corr: 0, next: 0, big: false, entries: [], subs: [], chain: [] } } }
+
+/// Who made the camera, as its file has it.
+priv fn maker(root: Ifd) -> str { if root.root_get(0x010f) is .Some(e) { (e.text() ?? "").trim_end() } else { "" } }
+
 priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
+    if has_at(d, 0, b"\x00MRM") { return File.bare(.Mrw) }
     if has_at(d, 0, b"FUJIFILM") { return File { form: .Raf, root: raf_root(d)? } }
+    if has_at(d, 0, b"ARRI") { return File.bare(.Ari) }
+    if has_at(d, 0, b"qktk") || has_at(d, 0, b"qktn") { return File.bare(.Qtk) }
+    if has_at(d, 6, b"HEAPCCDR") { return File.bare(.Crw) }
+    if has_at(d, 0, b"\xff\xd8\xff\xe1") {
+        let (at, _) = exif_segment(d)?
+        if maker(read_exif(d, at)?) == "Konica Minolta Photo Imaging, Inc." { return File.bare(.Mrw) }
+    }
+    if has_at(d, 0, b"FOVb") { fail sp.base.Fault.new("Spectrum cannot read Sigma's X3F files") }
     if is_cr3(d) { return File { form: .Cr3, root: cr3_root(d)? } }
-    let root = read_tiff(d, [])?
+    let root = try { read_tiff(d, [])? } catch { _ => { return File.bare(.Naked) } }
     if root.root_get(0xc612) is .Some(_) { return File { form: .Dng, root: move root } }
-    let make = if root.root_get(0x010f) is .Some(e) { (e.text() ?? "").trim_end() } else { "" }
+    let make = maker(root)
     if root.root_get(0x0110) is .Some(e) && (e.text() ?? "").trim_end() == "DCS560C" { make = "Canon" }
+    if make.is_empty() && root.root_get(0x010f) is .None {
+        let by = if root.root_get(0x0131) is .Some(e) { e.text() ?? "" } else { "" }
+        return File { form: if by == "Camera Library" { .Mos } else { .Naked }, root: move root }
+    }
     let form: Form = match make {
         "SONY" => .Arw
         "Canon" => .Cr2
         "NIKON" | "Nikon" | "NIKON CORPORATION" => .Nef
         "Panasonic" | "LEICA" | "LEICA CAMERA AG" => .Rw2
+        "OLYMPUS IMAGING CORP." | "OLYMPUS CORPORATION" | "OLYMPUS OPTICAL CO.,LTD" | "OM Digital Solutions" => .Orf
+        "PENTAX" | "PENTAX Corporation" | "RICOH IMAGING COMPANY, LTD." => .Pef
+        "SAMSUNG" => .Srw
+        "Hasselblad" => .Tfr
+        "Mamiya-OP Co.,Ltd." => .Mef
+        "SEIKO EPSON CORP." => .Erf
+        "EASTMAN KODAK COMPANY" | "Eastman Kodak Company" => .Kdc
+        "KODAK" => .Dcs
+        "Kodak" => .Dcr
+        "Phase One" | "Phase One A/S" | "Leaf" => .Iiq
         _ => { fail sp.base.Fault.new("Spectrum does not know RAW files of this kind (make \"$make\")") }
     }
     // Some makers keep more directories under a tag of their own.
@@ -42,6 +70,22 @@ pub fn decode(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails 
         .Nef => nef_image(d, f.root, dummy)?
         .Raf => raf_image(d, f.root, dummy)?
         .Rw2 => rw2_image(d, f.root, dummy)?
+        .Orf => orf_image(d, f.root, dummy)?
+        .Pef => pef_image(d, f.root, dummy)?
+        .Srw => srw_image(d, f.root, dummy)?
+        .Tfr => tfr_image(d, f.root, dummy)?
+        .Mef => mef_image(d, f.root, dummy)?
+        .Erf => erf_image(d, f.root, dummy)?
+        .Kdc => kdc_image(d, f.root, dummy)?
+        .Mrw => mrw_image(d, dummy)?
+        .Ari => ari_image(d, dummy)?
+        .Qtk => qtk_image(d, dummy)?
+        .Crw => crw_image(d, dummy)?
+        .Iiq => iiq_image(d, f.root, dummy)?
+        .Dcs => dcs_image(d, f.root, dummy)?
+        .Dcr => dcr_image(d, f.root, dummy)?
+        .Mos => mos_image(d, f.root, dummy)?
+        .Naked => naked_image(d, dummy)?
     }
 }
 
@@ -55,6 +99,18 @@ priv fn notes_of(d: [u8]) -> Notes needs { std.tasks.Tasks } fails { sp.base.Fau
         .Nef => nef_notes(d, f.root)?
         .Raf => raf_notes(d, f.root)?
         .Rw2 => rw2_notes(f.root)?
+        .Orf => orf_notes(d, f.root)?
+        .Pef => pef_notes(d, f.root)?
+        .Srw => srw_notes(d, f.root)?
+        .Tfr => tfr_notes(f.root)?
+        .Mef | .Erf | .Kdc | .Dcs | .Dcr => plain_notes(f.root)?
+        .Mrw => mrw_notes(d)?
+        .Ari => ari_notes(d)?
+        .Qtk => Notes { camera: qtk_camera(d)?, exif: Exif {} }
+        .Crw => Notes { camera: crw_camera(d)?, exif: Exif {} }
+        .Iiq => iiq_notes(d, f.root)?
+        .Mos => Notes { camera: mos_camera(f.root)?, exif: Exif.read(f.root) }
+        .Naked => Notes { camera: naked_camera(d)?, exif: Exif {} }
     }
 }
 
@@ -68,6 +124,20 @@ priv fn made_picture(d: [u8], f: File, size: Size) -> Option<Picture> needs { st
         .Nef => nef_picture(d, f.root, size)?
         .Raf => raf_picture(d, f.root, size)?
         .Rw2 => rw2_picture(f.root, size)?
+        .Orf => { let _ = orf_open(d, f.root)?; .None }
+        .Pef => pef_picture(d, f.root, size)?
+        .Srw => { let _ = srw_open(d, f.root)?; .None }
+        .Tfr => tfr_picture(d, f.root, size)?
+        .Mef | .Kdc | .Dcs => { let _ = named_camera(f.root, "")?; .None }
+        .Dcr => { let _ = dcr_open(d, f.root)?; .None }
+        .Mrw => { let _ = mrw_open(d)?; .None }
+        .Ari => { let _ = ari_camera(d)?; .None }
+        .Qtk => { let _ = qtk_camera(d)?; .None }
+        .Crw => { let _ = crw_open(d)?; .None }
+        .Iiq => { let _ = iiq_open(d, f.root)?; .None }
+        .Mos => { let _ = mos_camera(f.root)?; .None }
+        .Naked => { let _ = naked_camera(d)?; .None }
+        .Erf => { let _ = erf_open(d, f.root)?; .None }
     }
 }
 

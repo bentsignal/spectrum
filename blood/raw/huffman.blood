@@ -36,7 +36,20 @@ pub fn Huff.new(counts: [u32], lengths: [u32], shifts: [u32], long_max: bool) ->
         }
     }
     while slow.len() < size { slow.push(0) }
-    let h = Huff { fast: Vec.filled(8192u64, 0u32), slow: move slow, width, long_max }
+    Huff.quick(Huff { fast: Vec.filled(8192u64, 0u32), slow: move slow, width, long_max })
+}
+
+/// Codes in the order of their bits: how long each is, and its difference.
+pub fn Huff.listed(codes: [(u32, u32)], width: u32) -> Huff fails { sp.base.Fault } {
+    let slow: Vec<u32> = []
+    for c in codes { for _ in 0..1u64 << (width - c.0) { slow.push(c.0 | (c.1 << 8)) } }
+    if slow.len() != 1u64 << width { fail cut_short() }
+    Huff.quick(Huff { fast: Vec.filled(8192u64, 0u32), slow: move slow, width, long_max: false })
+}
+
+/// Fills the table for short codes from the one for all.
+priv fn Huff.quick(move h: Huff) -> Huff {
+    let (width, long_max) = (h.width, h.long_max)
     for i in 0..8192u64 {
         // Tried on data that is only these 13 bits; what needs more is left to the slow way.
         let top = i << 51

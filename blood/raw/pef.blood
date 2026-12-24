@@ -1,0 +1,138 @@
+namespace sp.raw
+
+// Pentax's and Ricoh's PEF.
+
+priv fn pef_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let exif = root.first_with(MAKER_NOTE) ?? { fail missing(MAKER_NOTE) }
+    let read = exif.maker_note(d, false, [])?
+    let .Some(notes) = move read else { fail missing(MAKER_NOTE) }
+    (move camera, move notes)
+}
+
+pub fn pef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (camera, notes) = pef_open(d, root)?
+    let raw = root.first_with(STRIPS) ?? { fail missing(STRIPS) }
+    let width = raw.need(0x0100)?.uint(0)
+    let height = raw.need(0x0101)?.uint(0)
+    let src = rest(d, raw.need(STRIPS)?.uint(0))?
+    let samples = match raw.need(0x0103)?.u32(0) {
+        1 => unpack16(src, true, width, height, dummy)?
+        32773 => unpack12(src, true, width, height, dummy)?
+        65535 => {
+            if notes.get(0x0220) is .Some(e) {
+                if e.kind != UNDEFINED { fail unknown_packing() }
+                pentax_unpack(src, pentax_codes(e.data, root.big)?, width, height, dummy)?
+            } else { pentax_unpack(src, pentax_usual()?, width, height, dummy)? }
+        }
+        _ => { fail unknown_packing() }
+    }
+    let wb: [f32; 4] = [NO_WB; 4]
+    if notes.get(0x0201) is .Some(e) { wb = canon_balance([e.u16(0).to_f32(), e.u16(1).to_f32(), e.u16(2).to_f32(), e.u16(3).to_f32()]) }
+    let black: Option<Black> = .None
+    let mono = camera.cfa.len() == 0
+    if notes.get(0x0200) is .Some(e) {
+        black = .Some(if mono { Black.flat(e.u16(0), 1) } else { cfa_black(camera, [e.u16(0), e.u16(1), e.u16(2), e.u16(3)])? })
+    }
+    if mono { return RawImage.new(camera, move samples, 1, wb, .Linear, Cfa.new("")?, move black, .None, dummy)? }
+    mosaic(camera, wb, move black, .None, move samples, dummy)?
+}
+
+/// The codes a file brings along: for each length of difference, a code and how many bits it has.
+@overflow(wrap)
+priv fn pentax_codes(d: [u8], big: bool) -> Huff fails { sp.base.Fault } {
+    let depth = ((read16(d, 0, big) + 12) & 15).to_u64()
+    if d.len() < 14 + depth * 3 { fail cut_short() }
+    let counts: [u32; 17] = [0; 17]
+    let codes: Vec<u32> = []
+    for i in 0..depth {
+        let n = byte(d, 14 + depth * 2 + i)
+        if n > 12 { fail misfit() }
+        codes.push(read16(d, 14 + i * 2, big) >> (12 - n))
+        counts[n.to_u64()] += 1
+    }
+    let lengths: Vec<u32> = []
+    for _ in 0..depth {
+        let least: u32 = 0xfffffff
+        let which: u64 = 0xff
+        for j in 0..depth { if codes[j] <= least { which = j; least = codes[j] } }
+        if which == 0xff { fail misfit() }
+        lengths.push(which.to_u32())
+        codes[which] = 0xffff_ffff
+    }
+    Huff.new(counts, lengths, [], false)?
+}
+
+/// The codes of cameras whose files do not say.
+priv fn pentax_usual() -> Huff fails { sp.base.Fault } {
+    Huff.new([0, 0, 2, 3, 1, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0], [3, 4, 2, 5, 1, 6, 0, 7, 8, 9, 10, 11, 12], [], false)?
+}
+
+/// Each sample is a step from the one of its color to its left; the first of a row from two rows up.
+@overflow(wrap)
+pub fn pentax_unpack(src: [u8], h: Huff, width: u64, height: u64, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    if width < 2 || width & 1 != 0 { fail misfit() }
+    let p = Bits {}
+    let up: [[i32; 2]; 2] = [[0; 2]; 2]
+    for row in 0..height {
+        let k = row & 1
+        up[k][0] += h.next(mut p, src)
+        up[k][1] += h.next(mut p, src)
+        let (a, b) = (up[k][0], up[k][1])
+        let at = row * width
+        s.data[at] = a.to_u16()
+        s.data[at + 1] = b.to_u16()
+        for col in 1..width / 2 {
+            a += h.next(mut p, src)
+            b += h.next(mut p, src)
+            s.data[at + col * 2] = a.to_u16()
+            s.data[at + col * 2 + 1] = b.to_u16()
+        }
+        if p.over { fail cut_short() }
+    }
+    move s
+}
+
+pub fn pef_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
+    let (camera, notes) = pef_open(d, root)?
+    let lens: Option<Lens> = .None
+    if notes.get(0x003f) is .Some(e) && e.kind == BYTE {
+        if e.count < 2 { fail cut_short() }
+        if byte(e.data, 0) > 2 {
+            let q = LensQuery.camera(camera)
+            q.id = .Some((byte(e.data, 0), byte(e.data, 1)))
+            q.mounts = ["k-mount"]
+            lens = find_lens(q)
+        }
+    }
+    Notes { camera: move camera, exif: Exif.read(root), lens: move lens }
+}
+
+pub fn pef_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> fails { sp.base.Fault } {
+    let (_, notes) = pef_open(d, root)?
+    if size != .Full { return .None }
+    let _ = notes.need(0x0002)?
+    let len = notes.need(0x0003)?.u32(0).to_u64()
+    let at = notes.need(0x0004)?.u32(0).to_u64()
+    if len == 0 || at == 0 { fail missing(0x0004) }
+    let start = if root.first_with(MAKER_NOTE) is .Some(x) && x.get(MAKER_NOTE) is .Some(e) { e.offset.to_u64() } else { 0 }
+    // The place counts from the notes, or in some files from the start.
+    let read = try jpeg_picture(part(d, start + at, len)?)
+    let p = match move read { .Ok(p) => move p, .Err(_) => jpeg_picture(part(d, at, len)?)? }
+    if notes.get(0x003e) is .Some(e) && e.kind == BYTE {
+        if e.count < 4 { fail cut_short() }
+        let (y, bottom, x, right) = (byte(e.data, 0).to_u64(), byte(e.data, 1).to_u64(), byte(e.data, 2).to_u64(), byte(e.data, 3).to_u64())
+        if x + right > p.width || y + bottom > p.height { fail misfit() }
+        return .Some(p.cut(x, y, p.width - x - right, p.height - y - bottom))
+    }
+    .Some(move p)
+}
+
+/// A part of a picture that lies within it.
+pub fn Picture.cut(p: Picture, x: u64, y: u64, w: u64, h: u64) -> Picture {
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for row in y..y + h { for v in p.rgba[(row * p.width + x) * 4..(row * p.width + x + w) * 4] { out.push(v) } }
+    Picture { width: w, height: h, rgba: move out }
+}
