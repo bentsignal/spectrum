@@ -20,8 +20,8 @@ pub fn LayerDrag.reshapes(d: LayerDrag) -> bool { d.corner.is_some() || d.rotate
 /// How near a corner counts as on it, on screen.
 priv const CORNER_REACH: f32 = 8.0
 
-/// `b` while it is resized: the corner opposite the one held stays put, and the layer scales evenly
-/// from it. The last answer is by how much.
+/// `b` while it is resized: the corner held stays put, and the layer scales evenly about it, larger as
+/// the pointer moves out and smaller as it moves in. The last answer is by how much.
 pub fn resized_box(b: sp.canvas.Box, corner: (bool, bool), start: (f32, f32), now: (f32, f32)) -> (sp.canvas.Box, f32) {
     let width = std.f32.max(box_width(b), 1.0)
     let height = std.f32.max(box_height(b), 1.0)
@@ -29,8 +29,8 @@ pub fn resized_box(b: sp.canvas.Box, corner: (bool, bool), start: (f32, f32), no
     let fy = (height + (if corner.1 { 1.0 } else { -1.0 }) * (now.1 - start.1)) / height
     let factor = std.f32.max(if std.f32.abs(fx - 1.0) > std.f32.abs(fy - 1.0) { fx } else { fy }, 0.02)
     let (w, h) = (width * factor, height * factor)
-    let left = if corner.0 { b.min.x } else { b.max.x - w }
-    let top = if corner.1 { b.min.y } else { b.max.y - h }
+    let left = if corner.0 { b.max.x - w } else { b.min.x }
+    let top = if corner.1 { b.max.y - h } else { b.min.y }
     (box_of(left, top, left + w, top + h), factor)
 }
 
@@ -150,12 +150,12 @@ pub fn nudge(mut a: App, x: f32, y: f32) needs { Outside } {
     move_layer_by(mut a, id, x, y)
 }
 
-test "resizing keeps the corner opposite the one held" {
+test "resizing keeps the corner held where it was" {
     let b = box_of(10.0, 20.0, 110.0, 70.0)
     let (out, by) = resized_box(b, (true, true), (110.0, 70.0), (210.0, 70.0))
-    assert by == 2.0 && out == box_of(10.0, 20.0, 210.0, 120.0)
+    assert by == 2.0 && out == box_of(-90.0, -30.0, 110.0, 70.0)
     let (left, half) = resized_box(b, (false, false), (10.0, 20.0), (60.0, 20.0))
-    assert half == 0.5 && left == box_of(60.0, 45.0, 110.0, 70.0)
+    assert half == 0.5 && left == box_of(10.0, 20.0, 60.0, 45.0)
     // It never turns inside out.
     let (_, least) = resized_box(b, (true, true), (110.0, 70.0), (-900.0, 70.0))
     assert least == 0.02
