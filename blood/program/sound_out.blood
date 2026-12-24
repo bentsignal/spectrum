@@ -36,7 +36,7 @@ priv struct SoundDesk {
     /// Frames heard since playing began, and when that was so.
     heard: u64
     heard_ns: u64
-    /// No output could be opened.
+    /// No output could be opened for what plays now.
     unavailable: bool
     /// The player is gone: the threads here ring each other, so their bells alone never say.
     closed: bool
@@ -57,6 +57,8 @@ pub fn SoundDesk.restart(mut d: SoundDesk, from: Option<(sp.time.Time, u64)>) {
     d.waiting.clear()
     d.taken = 0
     d.heard = 0
+    // An output may be there by now.
+    d.unavailable = false
     d.start = if from is .Some(f) { .Some(SoundStart { from: f.0, track: f.1, generation: d.generation }) } else { .None }
 }
 

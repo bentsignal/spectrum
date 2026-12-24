@@ -72,11 +72,15 @@ priv linear struct Speaker {
     written: u64
     /// When a silent output's first block came.
     began_ns: u64
+    /// Frames heard when last asked.
+    last: u64
+    /// The device is gone, as headphones pulled out: nothing more is heard from it.
+    lost: bool
 }
 
 /// Opens the output. Without one, it is not `ready`.
 priv fn Speaker.open(output: Output) -> Speaker needs { Wave } {
-    let s = Speaker { output, device: 0, blocks: [], written: 0, began_ns: 0 }
+    let s = Speaker { output, device: 0, blocks: [], written: 0, began_ns: 0, last: 0, lost: false }
     if output == .Silent || std.os.target_os() != 2 { return s }
     if Wave.open(mut s.device, ANY_DEVICE, WaveFormat {}, 0, 0, 0) != 0 {
         s.device = 0
@@ -119,21 +123,23 @@ priv fn Speaker.play(mut s: Speaker, i: u64, samples: [f32]) needs { Wave, std.s
     } else {
         let (at, _) = s.blocks[i]
         Wave.store_samples(at + HEADER_SIZE.to_u64(), samples, BLOCK_FRAMES * 8)
-        if Wave.write(s.device, at, HEADER_SIZE) == 0 { s.blocks[i] = (at, true) }
+        if Wave.write(s.device, at, HEADER_SIZE) != 0 { s.lost = true; return }
+        s.blocks[i] = (at, true)
     }
     s.written += BLOCK_FRAMES
 }
 
 /// Frames heard since playing began.
-priv fn Speaker.heard(s: Speaker) -> u64 needs { Wave, std.sys.Clock } {
+priv fn Speaker.heard(mut s: Speaker) -> u64 needs { Wave, std.sys.Clock } {
     if s.output == .Silent {
         if s.written == 0 { return 0 }
         return std.num.min((std.sys.Clock.now() - s.began_ns) * 48 / 1000000, s.written)
     }
     let t = WaveTime {}
-    if s.device == 0 || Wave.position(s.device, mut t, 12) != 0 { return 0 }
+    if s.device == 0 || Wave.position(s.device, mut t, 12) != 0 { s.lost = true; return s.last }
     // Some drivers answer in bytes.
-    if t.kind == 4 { t.value.to_u64() / 8 } else { t.value.to_u64() }
+    s.last = std.num.max(if t.kind == 4 { t.value.to_u64() / 8 } else { t.value.to_u64() }, s.last)
+    s.last
 }
 
 /// Stops at once, dropping what waits.
@@ -141,6 +147,7 @@ priv fn Speaker.stop(mut s: Speaker) needs { Wave } {
     if s.device != 0 { let _ = Wave.reset(s.device) }
     for i in 0..s.blocks.len() { s.blocks[i] = (s.blocks[i].0, false) }
     s.written = 0
+    s.last = 0
 }
 
 priv fn Speaker.close(move s: Speaker) needs { Wave } {
@@ -159,6 +166,10 @@ priv fn play_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.s
     let speakers: Vec<Speaker> = Vec.new_linear()
     let generation = 0u64
     let playing = false
+    // Frames heard from outputs lost while this generation played.
+    let before = 0u64
+    // The generation no output could be opened for. The next one tries again.
+    let without: Option<u64> = .None
     let piece: Vec<f32> = Vec.filled(BLOCK_FRAMES * 2, 0.0f32)
     loop {
         // An output left open keeps the sound hardware awake, so it closes after a while unused.
@@ -166,32 +177,42 @@ priv fn play_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.s
         if woken == .Closed { break }
         let (newest, plays) = std.sync.Shared.with_mutex(desk) { mut d => (d.generation, d.playing) }
         if newest != generation {
-            if playing { speakers[0].stop() }
+            if playing && speakers.len() > 0 { speakers[0].stop() }
             generation = newest
             playing = false
+            before = 0
         }
         if !plays {
             if woken == .Rested && !playing { while speakers.try_pop() is .Some(s) { s.close() } }
             continue
         }
+        if without == .Some(generation) { continue }
         if speakers.len() == 0 { speakers.push_linear(Speaker.open(output)) }
         if !speakers[0].ready() {
             while speakers.try_pop() is .Some(s) { s.close() }
-            std.sync.Shared.with_mutex(desk) { mut d => d.unavailable = true }
+            without = .Some(generation)
+            playing = false
+            std.sync.Shared.with_mutex(desk) { mut d => if d.generation == generation { d.unavailable = true } }
             continue
         }
         playing = true
         while speakers[0].free_block() is .Some(i) {
             if !next_block(desk, generation, mut piece) { break }
             speakers[0].play(i, piece)
+            if speakers[0].lost { break }
         }
-        let heard = speakers[0].heard()
+        let heard = before + speakers[0].heard()
         let at = std.sys.Clock.now()
         std.sync.Shared.with_mutex(desk) { mut d =>
             if d.generation == generation && (heard != d.heard || d.heard == 0) {
                 d.heard = heard
                 d.heard_ns = at
             }
+        }
+        if speakers[0].lost {
+            // The sound goes on from the system's output now, without what the lost one had yet to play.
+            before += speakers[0].written
+            while speakers.try_pop() is .Some(s) { s.close() }
         }
         ring(maker)
     }

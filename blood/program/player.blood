@@ -447,7 +447,10 @@ pub fn Player.step(mut p: Player) -> bool needs { std.sys.Clock } {
     if p.arrived is .Some(_) && p.speed == 0 {
         let clip = std.mem.take(mut p.arrived)
         let at = p.anchor
+        // The same footage in another file: its sound stays on the track chosen.
+        let track = p.track
         if clip is .Some(c) { p.open_clip_at(c, at) }
+        p.track = track
     }
     let before = p.shown_generation
     p.take_stills()

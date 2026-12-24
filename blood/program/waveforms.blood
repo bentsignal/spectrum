@@ -1,4 +1,5 @@
-/// The shapes of sounds, read in the background and held while something plays.
+/// The shapes of sounds, read in the background. A timeline's are held while something plays; an open
+/// sound's own shape is not, or it would stay blank.
 namespace sp.program
 
 /// How finely a waveform is cut.
@@ -67,11 +68,11 @@ pub fn Waveforms.close(move w: Waveforms) {
 }
 
 /// Whether to read on, waiting while it is held.
-priv fn may_read_on(desk: std.sync.Shared<std.sync.Mutex<WaveformDesk>>, bell: std.sync.Channel<u8>) -> bool {
+priv fn may_read_on(desk: std.sync.Shared<std.sync.Mutex<WaveformDesk>>, bell: std.sync.Channel<u8>, holds: bool) -> bool {
     loop {
         let (held, stop) = std.sync.Shared.with_mutex(desk) { mut d => (d.held, d.stop) }
         if stop || bell.is_closed() { return false }
-        if !held { return true }
+        if !held || !holds { return true }
         let _ = wait_for_bell(bell, .Some(50000000))
     }
 }
@@ -79,8 +80,9 @@ priv fn may_read_on(desk: std.sync.Shared<std.sync.Mutex<WaveformDesk>>, bell: s
 priv fn read_levels(desk: std.sync.Shared<std.sync.Mutex<WaveformDesk>>, bell: std.sync.Channel<u8>, ask: WaveformAsk) -> Vec<f32> needs { sp.media.Native, Files } fails { sp.base.Fault } {
     let path = Files.find(ask.asset, 0)?.path
     let length = sp.media.probe(path)?.duration
+    let holds = ask.levels is .PerSecond(_)
     let count = match ask.levels { .Count(n) => n, .PerSecond(n) => std.f64.ceil(length.seconds() * n.to_f64()).to_u64() }
-    sp.media.waveform_with(path, ask.track, length, std.num.max(count, 1)) { => may_read_on(desk, bell) }?
+    sp.media.waveform_with(path, ask.track, length, std.num.max(count, 1)) { => may_read_on(desk, bell, holds) }?
 }
 
 /// Reads what is asked at `desk` until nobody will ring `bell` again.
