@@ -29,7 +29,7 @@ priv struct Shapes { data: Vec<f32> = [], keys: Vec<u64> = [] }
 priv struct Outline { order: u32, from: u32, to: u32, clip: Rect, fill: Fill }
 
 @derive(Copy)
-priv struct Icon { order: u32, bounds: Rect, clip: Rect, key: u32, color: Hsla }
+priv struct Icon { order: u32, bounds: Rect, clip: Rect, key: u32, color: Hsla, turn: f32 }
 
 @derive(Copy)
 priv struct Picture { order: u32, at: Rect, clip: Rect, corners: Corners, id: ImageId, opacity: f32, gray: bool }
@@ -167,15 +167,16 @@ priv fn icon_box(over: Rect, mask_w: f32, mask_h: f32) -> Rect {
     Rect { x, y, w: std.f32.ceil(w), h: std.f32.ceil(h) }
 }
 
-/// An icon in one color: the mask given to `Window.mask` as `svg_key`, of `mask_size`.
-pub fn Scene.icon(mut s: Scene, bounds: Rect, clip: Rect, svg_key: u32, color: Color) {
+/// An icon in one color: the mask given to `Window.mask` as `svg_key`, of `mask_size`. It is
+/// drawn `turn` radians clockwise about its middle.
+pub fn Scene.icon(mut s: Scene, bounds: Rect, clip: Rect, svg_key: u32, color: Color, turn: f32 = 0.0) {
     let (mask_w, mask_h) = s.mask_size(bounds)
     let over = bounds.scaled(s.scale)
     let at = icon_box(over, mask_w.to_f32(), mask_h.to_f32())
     let cut = clip.scaled(s.scale)
     let order = s.order(at.intersect(cut))
     if order == 0 || color.a <= 0.0 { return }
-    s.icons.push(Icon { order, bounds: over, clip: cut, key: svg_key, color: to_hsla(color) })
+    s.icons.push(Icon { order, bounds: over, clip: cut, key: svg_key, color: to_hsla(color), turn })
 }
 
 /// A line of text in a row `line_height` tall whose top left corner is `x`, `y`.

@@ -150,7 +150,7 @@ pub fn image_work(root: str, move w: ImageWork) -> ImageDone needs { Away } {
         .Save { does, from } => .Saved(save_photo(root, does, from))
         .Shared { image, edits } => .Shared { image, wrong: save_everywhere(root, image, edits) }
         .FullPreview { canvas, image } => {
-            let from = std.sys.Clock.now()
+            let from = std.sys.Clock.now().to_i64()
             .FullPreview { canvas, image, wrong: make_full_preview(root, image), ms: ms_since(from) }
         }
     }

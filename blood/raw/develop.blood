@@ -32,10 +32,7 @@ pub fn develop(raw: RawImage) -> Picture needs { std.tasks.Tasks } fails { sp.ba
             let cfa = raw.cfa.shift(area.x, area.y)
             if raw.cfa.is_rgb() {
                 if cfa.is_bayer() { develop_bayer(raw, level, cfa, area, out, balance) }
-                else {
-                    let full = develop_any(raw, level, cfa, area)
-                    finish(full, 3, area.w, out, balance)
-                }
+                else { develop_any(raw, level, cfa, area, out, balance) }
             } else if raw.cfa.color_count() == 4 && raw.planes.len() == 4 {
                 let full = four_colors(raw, level, cfa, area)?
                 finish(full, 4, area.w, out, balance)

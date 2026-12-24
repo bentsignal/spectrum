@@ -67,7 +67,10 @@ pub fn read_photo(bytes: [u8]) -> Photo fails { sp.base.Fault } {
     Photo.of(decode(bytes)?, alpha)
 }
 
-priv fn is_tiff(d: [u8]) -> bool { d.len() >= 4 && ((d[0] == 'I' && d[1] == 'I' && d[2] == 42 && d[3] == 0) || (d[0] == 'M' && d[1] == 'M' && d[2] == 0 && d[3] == 42)) }
+/// A TIFF file, or a BigTIFF one, whose places are 64 bits.
+priv fn is_tiff(d: [u8]) -> bool {
+    d.len() >= 4 && ((d[0] == 'I' && d[1] == 'I' && (d[2] == 42 || d[2] == 43) && d[3] == 0) || (d[0] == 'M' && d[1] == 'M' && d[2] == 0 && (d[3] == 42 || d[3] == 43)))
+}
 
 /// The photo with its edits, no larger than `max_size` if that is not 0. Unless they touch its
 /// colors its samples stay as deep as they were.

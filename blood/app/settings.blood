@@ -17,6 +17,8 @@ pub struct Updates {
     pub failed: str = ""
     /// The release downloading, and how far along, from 0 to 100.
     pub installing: Option<(Release, i32)> = .None
+    /// The release downloaded, until the app is replaced.
+    pub ready: Option<sp.velopack.Asset> = .None
     pub wrong: str = ""
     /// The newest version already spoken of.
     pub announced: str = ""
@@ -38,7 +40,7 @@ pub enum SettingsWork { List { quiet: bool }, Download { release: Release, track
 pub enum SettingsDone {
     Listed { all: Option<Vec<(Track, Vec<Release>)>>, wrong: str, quiet: bool }
     Step(i32)
-    Downloaded { wrong: str }
+    Downloaded { ready: Option<sp.velopack.Asset>, wrong: str }
 }
 
 pub fn settings_work(root: str, move w: SettingsWork) -> SettingsDone needs { Away } {
@@ -49,7 +51,13 @@ pub fn settings_work(root: str, move w: SettingsWork) -> SettingsDone needs { Aw
                 .Err(e) => .Listed { all: .None, wrong: e.message.clone(), quiet }
             }
         }
-        .Download { release, track } => .Downloaded { wrong: problem(try download_release(release, track) { step => Desk.tell(.Settings(.Step(step))) }) }
+        .Download { release, track } => {
+            let got = try download_release(release, track) { step => Desk.tell(.Settings(.Step(step))) }
+            match got {
+                .Ok(ready) => .Downloaded { ready: .Some(ready), wrong: "" }
+                .Err(e) => .Downloaded { ready: .None, wrong: e.message.clone() }
+            }
+        }
     }
 }
 
@@ -63,8 +71,9 @@ pub fn settings_done(mut a: App, move d: SettingsDone) needs { Outside } {
             if quiet { announce(mut a); watch_again(mut a) }
         }
         .Step(n) => { if a.updates.installing is .Some((r, _)) { a.updates.installing = .Some((r.clone(), n)) } }
-        .Downloaded { wrong } => {
+        .Downloaded { ready, wrong } => {
             if wrong != "" { a.updates.installing = .None; a.updates.wrong = wrong; return }
+            a.updates.ready = ready
             // Close any editor so its waiting edits save, then give the saves a moment before the
             // app is replaced.
             go_home(mut a, .Settings)
@@ -97,9 +106,11 @@ pub fn settings_update(mut a: App, move m: SettingsMsg, mut ev: Ev) needs { Outs
         }
         .Look => a.send(.Behind, .Settings(.List { quiet: true }))
         .Apply => {
-            let .Some((r, _)) = a.updates.installing else { return }
-            let wrong = problem(try apply_release(r))
-            if wrong != "" { a.updates.installing = .None; a.updates.wrong = wrong }
+            let .Some(asset) = a.updates.ready else { return }
+            let wrong = problem(try apply_release(asset))
+            if wrong == "" { a.ui.closing = true; return }
+            a.updates.installing = .None
+            a.updates.wrong = wrong
         }
     }
 }

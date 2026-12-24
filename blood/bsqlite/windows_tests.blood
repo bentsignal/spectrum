@@ -1,0 +1,92 @@
+namespace bsqlite
+
+// Sharing a WAL database on Windows. Another program's SQLite is stood in for by its locks, on the
+// bytes os_win.c names; the test of `sp.revisions` and Spectrum's own programs use the real one.
+
+priv fn shared_run(mut db: Database, sql: str) needs { std.sys.Fs } fails { Error } { let _ = db.exec(sql)? }
+
+priv fn shared_sum(mut db: Database) -> i64 needs { std.sys.Fs } fails { Error } {
+    let rows = db.query("SELECT coalesce(sum(x), 0) FROM t")?
+    let .Int(n) = rows.rows[0].vals[0] else { fail Error.Corrupt }
+    n
+}
+
+/// Takes a one-byte lock on `path`, whose file must be kept open for as long as it is wanted.
+priv fn shared_hold(path: str, at: u64, len: u64, exclusive: bool) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    errdefer std.sys.close_quiet(move fd)
+    std.sys.Fs.lock(fd, if exclusive { .RangeExclusive { start: at, len } } else { .RangeShared { start: at, len } })?
+    fd
+}
+
+priv fn shared_free(path: str, at: u64) -> bool needs { std.sys.Fs } {
+    match try shared_hold(path, at, 1, true) {
+        .Ok(fd) => { std.sys.close_quiet(move fd); true }
+        .Err(_) => false
+    }
+}
+
+test "two connections write to and read one WAL database in turn, and the last one tidies up" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("shared-wal")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/db"
+        {
+            let a = Database.open_rw_waiting(path, 5000)?
+            defer Database.close(move a)
+            shared_run(mut a, "PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES(1)")?
+            let b = Database.open_rw_waiting(path, 5000)?
+            defer Database.close(move b)
+            for i in 0..20 {
+                shared_run(mut a, "INSERT INTO t VALUES(${i * 2})")?
+                shared_run(mut b, "INSERT INTO t VALUES(${i * 2 + 1})")?
+                if i % 5 == 4 { shared_run(mut a, "PRAGMA wal_checkpoint(TRUNCATE)")? }
+                let n = i.to_i64() * 2 + 2
+                assert shared_sum(mut a)? == 1 + n * (n - 1) / 2
+                assert shared_sum(mut b)? == 1 + n * (n - 1) / 2
+            }
+            // What is not committed is not seen, and does not come back.
+            shared_run(mut a, "BEGIN IMMEDIATE; INSERT INTO t VALUES(1000)")?
+            assert shared_sum(mut b)? == 781
+            shared_run(mut a, "ROLLBACK")?
+            assert shared_sum(mut a)? == 781
+        }
+        assert !std.sys.Fs.exists("$path-wal")? && !std.sys.Fs.exists("$path-shm")?
+        let c = Database.open_waiting(path, 0)?
+        defer Database.close(move c)
+        assert shared_sum(mut c)? == 781
+    }
+}
+
+test "another program's locks are kept to on Windows" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("shared-wal-locks")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/db"
+        let db = Database.open_rw_waiting(path, 0)?
+        defer Database.close(move db)
+        shared_run(mut db, "PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES(1)")?
+        // An open connection: a shared lock on the main file's range and on the index's last byte.
+        let main = shared_hold(path, 0x4000_0002, 510, false)?
+        defer std.sys.close_quiet(move main)
+        let open = shared_hold("$path-shm", 128, 1, false)?
+        defer std.sys.close_quiet(move open)
+        shared_run(mut db, "INSERT INTO t VALUES(2)")?
+        {
+            let writing = shared_hold("$path-shm", 120, 1, true)?
+            defer std.sys.close_quiet(move writing)
+            assert (try db.exec("INSERT INTO t VALUES(4)")) is .Err(.Busy)
+            assert shared_sum(mut db)? == 3
+        }
+        shared_run(mut db, "INSERT INTO t VALUES(4)")?
+        assert shared_sum(mut db)? == 7
+        // The other way round: while this one writes, the byte is taken, and is let go of after.
+        shared_run(mut db, "BEGIN IMMEDIATE; INSERT INTO t VALUES(8)")?
+        assert !shared_free("$path-shm", 120)
+        shared_run(mut db, "COMMIT")?
+        assert shared_free("$path-shm", 120)
+        assert (try db.exec("PRAGMA locking_mode=EXCLUSIVE")) is .Err(.Unsupported)
+        assert shared_sum(mut db)? == 15
+    }
+}

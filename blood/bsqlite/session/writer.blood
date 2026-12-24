@@ -475,6 +475,8 @@ priv fn engage_exclusive(mut s: Session) needs { std.sys.Fs } fails { Error } {
         return
     }
     if !(s.pager.lease.access is .SharedWriter) { return }
+    // Keeping a shared WAL database to one connection is not worked out for Windows' locks.
+    if on_windows() { fail Error.Unsupported }
     let deadline = guard_deadline(s.pager)
     let owned = !s.pager.tx_write_lock
     acquire_wal_write_lock_until(mut s.pager, deadline)?

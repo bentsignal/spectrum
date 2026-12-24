@@ -1,0 +1,302 @@
+namespace sp.raw
+
+// What a JPEG XL frame says about itself, and where its sections are.
+
+pub const FRAME_USUAL: u32 = 0
+/// Holds only averages of 8 by 8 samples, for the frame after it.
+pub const FRAME_MEANS: u32 = 1
+/// Only for other frames to take parts from.
+pub const FRAME_HIDDEN: u32 = 2
+
+pub const MIX_REPLACE: u32 = 0
+pub const MIX_ADD: u32 = 1
+pub const MIX_BLEND: u32 = 2
+pub const MIX_ADD_ALPHA: u32 = 3
+pub const MIX_MULTIPLY: u32 = 4
+
+/// How a frame is laid over an earlier one.
+@derive(std.Copy)
+pub struct JxlMixing { mode: u32 = MIX_REPLACE, alpha: u32 = 0, clamp: bool = false, below: u32 = 0 }
+
+/// How edges are kept while the rest is smoothed.
+@derive(std.Copy)
+pub struct JxlSmooth {
+    rounds: u32 = 2
+    levels: [f32; 8] = usual_levels()
+    scale: [f32; 3] = [40.0, 5.0, 3.5]
+    fineness: f32 = 0.46
+    first: f32 = 0.9
+    last: f32 = 6.5
+    border: f32 = 0.6666667
+    /// For frames without blocks, which have one strength everywhere.
+    whole: f32 = 1.0
+}
+
+priv fn usual_levels() -> [f32; 8] { [0.0, 1.0 / 7.0, 2.0 / 7.0, 3.0 / 7.0, 4.0 / 7.0, 5.0 / 7.0, 6.0 / 7.0, 1.0] }
+priv fn one_pass() -> Vec<(i32, i32)> { [(0, 3)] }
+
+priv fn usual_blur() -> Option<[[f32; 2]; 3]> { .Some([USUAL_BLUR, USUAL_BLUR, USUAL_BLUR]) }
+priv fn usual_smooth() -> Option<JxlSmooth> { .Some(JxlSmooth {}) }
+
+const USUAL_BLUR: [f32; 2] = [0.115169525, 0.061248592]
+
+pub struct JxlFrameHeader {
+    kind: u32 = FRAME_USUAL
+    /// Written sample by sample instead of as blocks of frequencies.
+    plain: bool = false
+    noise: bool = false
+    patches: bool = false
+    splines: bool = false
+    /// The averages are in an earlier frame.
+    borrows: bool = false
+    rough_means: bool = false
+    /// In the colors of JPEG: blue difference, luma, red difference.
+    ycc: bool = false
+    colors: u64 = 3
+    thin: JxlThin = JxlThin {}
+    /// How many times smaller, as powers of two, the frame is written than it is.
+    grow: u32 = 0
+    extra_grow: Vec<u32> = []
+    /// Samples across and down in a group.
+    group: u64 = 256
+    x_fine: u32 = 2
+    b_fine: u32 = 2
+    shifts: Vec<u32> = [0]
+    /// For each pass, which channels it has: those halved at least and less than so many times.
+    halvings: Vec<(i32, i32)> = one_pass()
+    /// For a frame of averages, 8 to what power it is smaller than the picture.
+    level: u32 = 0
+    left: i32 = 0
+    top: i32 = 0
+    wide: u32
+    high: u32
+    mixing: JxlMixing = JxlMixing {}
+    extra_mixing: Vec<JxlMixing> = []
+    lasts: u32 = 0
+    last: bool = true
+    slot: u32 = 0
+    /// Whether it covers the picture and hides all before it.
+    covers: bool = true
+    /// Whether later frames take from it before its colors are converted.
+    unconverted: bool = false
+    blur: Option<[[f32; 2]; 3]> = usual_blur()
+    smooth: Option<JxlSmooth> = usual_smooth()
+}
+
+const SPOT_FORMS: [(u32, u32); 4] = [(0, 8), (256, 11), (2304, 14), (18688, 30)]
+const POWER_FORMS: [(u32, u32); 4] = [(0, 0), (1, 0), (2, 0), (3, 0)]
+
+priv fn JxlMixing.read(src: [u8], mut b: JxlBits, extras: bool, whole: bool, first: Option<u32>) -> JxlMixing fails { sp.base.Fault } {
+    let m = JxlMixing { mode: b.pick(src, [(0, 0), (1, 0), (2, 0), (3, 2)]) }
+    if m.mode > MIX_MULTIPLY { fail jxl_damaged() }
+    let by_alpha = extras && (m.mode == MIX_BLEND || m.mode == MIX_ADD_ALPHA)
+    if by_alpha { m.alpha = b.pick(src, [(0, 0), (1, 0), (2, 0), (3, 3)]) }
+    if by_alpha || m.mode == MIX_MULTIPLY { m.clamp = b.flag(src) }
+    if (first ?? m.mode) != MIX_REPLACE || !whole { m.below = b.take(src, 2) }
+    m
+}
+
+priv fn read_blur(src: [u8], mut b: JxlBits) -> Option<[[f32; 2]; 3]> fails { sp.base.Fault } {
+    if !b.flag(src) { return .None }
+    let w = [USUAL_BLUR, USUAL_BLUR, USUAL_BLUR]
+    if !b.flag(src) { return .Some(w) }
+    for c in 0..3u64 {
+        w[c] = [b.half(src)?, b.half(src)?]
+        if (1.0 + (w[c][0] + w[c][1]) * 4.0).abs() < 1.1920929e-7 { fail jxl_damaged() }
+    }
+    .Some(w)
+}
+
+priv fn read_smooth(src: [u8], mut b: JxlBits, plain: bool) -> Option<JxlSmooth> fails { sp.base.Fault } {
+    let rounds = b.take(src, 2)
+    if rounds == 0 { return .None }
+    let s = JxlSmooth { rounds }
+    if !plain && b.flag(src) { for i in 0..8u64 { s.levels[i] = b.half(src)? } }
+    if b.flag(src) {
+        for i in 0..3u64 { s.scale[i] = b.half(src)? }
+        b.skip(src, 32)
+    }
+    if b.flag(src) {
+        if !plain { s.fineness = b.half(src)? }
+        s.first = b.half(src)?
+        s.last = b.half(src)?
+        s.border = b.half(src)?
+    }
+    if plain { s.whole = b.half(src)? }
+    .Some(s)
+}
+
+/// Reads a frame's header, which starts at a whole byte.
+pub fn JxlFrameHeader.read(src: [u8], mut b: JxlBits, of: JxlHeader) -> JxlFrameHeader fails { sp.base.Fault } {
+    b.to_byte(src)?
+    let f = JxlFrameHeader { wide: of.wide, high: of.high }
+    for _ in of.extras { f.extra_grow.push(0) }
+    if of.xyb { f.x_fine = 3 }
+    if b.flag(src) {
+        f.check(of)?
+        return f
+    }
+    f.kind = b.take(src, 2)
+    f.plain = b.flag(src)
+    if f.plain { f.x_fine = 2 }
+    let flags = b.long(src)
+    f.noise = flags & 1 != 0
+    f.patches = flags & 2 != 0
+    f.splines = flags & 16 != 0
+    f.borrows = flags & 32 != 0
+    f.rough_means = flags & 128 != 0
+    if !of.xyb { f.ycc = b.flag(src) }
+    if f.plain && !f.ycc && !of.xyb && of.color.space == JXL_GRAY { f.colors = 1 }
+    if !f.borrows {
+        if f.ycc { f.thin = JxlThin { how: [b.take(src, 2), b.take(src, 2), b.take(src, 2)] } }
+        f.grow = b.take(src, 2)
+        for i in 0..of.extras.len() { f.extra_grow[i] = b.take(src, 2) }
+    }
+    if f.plain { f.group = 128u64 << b.take(src, 2).to_u64() }
+    if of.xyb && !f.plain {
+        f.x_fine = b.take(src, 3)
+        f.b_fine = b.take(src, 3)
+    }
+    if f.kind != FRAME_HIDDEN { f.read_passes(src, mut b)? }
+    if f.kind == FRAME_MEANS { f.level = 1 + b.take(src, 2) }
+    f.read_place(src, mut b, of)?
+    if f.kind == FRAME_HIDDEN || (f.covers && f.keeps()) { f.unconverted = b.flag(src) } else { f.unconverted = f.kind == FRAME_MEANS }
+    skip_name(src, mut b)?
+    if !b.flag(src) {
+        f.blur = read_blur(src, mut b)?
+        f.smooth = read_smooth(src, mut b, f.plain)?
+        skip_additions(src, mut b)?
+    }
+    skip_additions(src, mut b)?
+    f.check(of)?
+    f
+}
+
+priv fn JxlFrameHeader.read_passes(mut f: JxlFrameHeader, src: [u8], mut b: JxlBits) fails { sp.base.Fault } {
+    let count = b.pick(src, [(1, 0), (2, 0), (3, 0), (4, 3)])
+    if count == 1 { return }
+    let steps = b.pick(src, [(0, 0), (1, 0), (2, 0), (3, 1)])
+    f.shifts = []
+    for _ in 1..count { f.shifts.push(b.take(src, 2)) }
+    f.shifts.push(0)
+    let smaller: Vec<u32> = []
+    for _ in 0..steps { smaller.push(b.take(src, 2)) }
+    f.halvings = Vec.filled(count.to_u64(), (0i32, 0i32))
+    let most: i32 = 3
+    for i in 0..steps.to_u64() {
+        let pass = b.pick(src, [(0, 0), (1, 0), (2, 0), (0, 3)]).to_u64()
+        let least = smaller[i].to_i32()
+        if pass < count.to_u64() { f.halvings[pass] = (least, most) }
+        most = least
+    }
+    f.halvings[count.to_u64() - 1] = (0, most)
+}
+
+/// Reads where the frame goes, how it is laid over others, and how long it shows.
+priv fn JxlFrameHeader.read_place(mut f: JxlFrameHeader, src: [u8], mut b: JxlBits, of: JxlHeader) fails { sp.base.Fault } {
+    let cropped = f.kind != FRAME_MEANS && b.flag(src)
+    if cropped {
+        if f.kind != FRAME_HIDDEN {
+            f.left = jxl_signed(b.pick(src, SPOT_FORMS))
+            f.top = jxl_signed(b.pick(src, SPOT_FORMS))
+        }
+        f.wide = b.pick(src, SPOT_FORMS)
+        f.high = b.pick(src, SPOT_FORMS)
+    }
+    let covers = f.left <= 0 && f.top <= 0 && f.left.to_i64() + f.wide.to_i64() >= of.wide.to_i64() && f.top.to_i64() + f.high.to_i64() >= of.high.to_i64()
+    let whole = !cropped || covers
+    let shown = f.kind != FRAME_MEANS && f.kind != FRAME_HIDDEN
+    f.last = f.kind == FRAME_USUAL
+    if shown {
+        let extras = of.extras.len() > 0
+        f.mixing = JxlMixing.read(src, mut b, extras, whole, .None)?
+        for _ in of.extras { f.extra_mixing.push(JxlMixing.read(src, mut b, extras, whole, .Some(f.mixing.mode))?) }
+        if of.moving {
+            f.lasts = b.pick(src, [(0, 0), (1, 0), (0, 8), (0, 32)])
+            if of.timed { b.skip(src, 32) }
+        }
+        f.last = b.flag(src)
+    }
+    f.covers = f.mixing.mode == MIX_REPLACE && whole
+    if f.kind != FRAME_MEANS && !f.last { f.slot = b.take(src, 2) }
+}
+
+/// Whether later frames may take from this one.
+pub fn JxlFrameHeader.keeps(f: JxlFrameHeader) -> bool { !f.last && (f.lasts == 0 || f.slot != 0) && f.kind != FRAME_MEANS }
+/// Whether it is laid over others and shown.
+pub fn JxlFrameHeader.shows(f: JxlFrameHeader) -> bool { f.kind != FRAME_MEANS && f.kind != FRAME_HIDDEN }
+
+/// The size its color samples are written in.
+pub fn JxlFrameHeader.size(f: JxlFrameHeader) -> (u64, u64) {
+    let shift = f.grow.to_u64()
+    let small = 3 * f.level.to_u64()
+    let w = (f.wide.to_u64() + (1 << shift) - 1) >> shift
+    let h = (f.high.to_u64() + (1 << shift) - 1) >> shift
+    ((w + (1 << small) - 1) >> small, (h + (1 << small) - 1) >> small)
+}
+
+pub fn JxlFrameHeader.groups(f: JxlFrameHeader) -> (u64, u64) {
+    let (w, h) = f.size()
+    ((w + f.group - 1) / f.group, (h + f.group - 1) / f.group)
+}
+
+/// Groups of 8 by 8 groups.
+pub fn JxlFrameHeader.parts(f: JxlFrameHeader) -> (u64, u64) {
+    let (w, h) = f.groups()
+    ((w + 7) / 8, (h + 7) / 8)
+}
+
+priv fn JxlFrameHeader.check(f: JxlFrameHeader, of: JxlHeader) fails { sp.base.Fault } {
+    let (w, h) = (f.wide.to_u64(), f.high.to_u64())
+    if w == 0 || h == 0 || w > 1 << 30 || h > 1 << 30 || w * h > 1 << 40 { fail jxl_damaged() }
+    // A picture of nothing takes hardly any bytes, so its size says nothing about the file's.
+    if w * h > 1 << 31 { fail sp.base.Fault.new("the JPEG XL picture is too large") }
+    if f.borrows && f.level >= 4 { fail jxl_damaged() }
+    if f.extra_mixing.len() > 0 {
+        by_alpha(f.mixing, of)?
+        for m in f.extra_mixing { by_alpha(m, of)? }
+    }
+    for i in 0..of.extras.len() {
+        let shift = f.extra_grow[i] + of.extras[i].shift
+        if shift < f.grow || shift > 6 || shift - f.grow > f.group.trailing_zeros() { fail jxl_damaged() }
+    }
+}
+
+priv fn by_alpha(m: JxlMixing, of: JxlHeader) fails { sp.base.Fault } {
+    if m.mode != MIX_BLEND && m.mode != MIX_ADD_ALPHA { return }
+    let i = m.alpha.to_u64()
+    if i >= of.extras.len() || of.extras[i].kind != JXL_ALPHA { fail jxl_damaged() }
+}
+
+/// Reads where a frame's sections are, in the order they have in the format: the start of each
+/// and its size, in bytes.
+pub fn JxlFrameHeader.sections(f: JxlFrameHeader, src: [u8], mut b: JxlBits) -> Vec<(u64, u64)> fails { sp.base.Fault } {
+    let (gw, gh) = f.groups()
+    let (pw, ph) = f.parts()
+    let passes = f.shifts.len()
+    let count = if gw * gh == 1 && passes == 1 { 1 } else { 2 + pw * ph + gw * gh * passes }
+    if count > 65536 { fail jxl_damaged() }
+    let order: Vec<u32> = []
+    if b.flag(src) {
+        let codes = JxlCodes.read(src, mut b, 8)?
+        let s = codes.begin(src, mut b)
+        order = codes.order(src, mut b, mut s, count.to_u32(), 0)?
+        codes.finish(s)?
+    }
+    b.to_byte(src)?
+    let sizes: Vec<u64> = []
+    for _ in 0..count { sizes.push(b.pick(src, [(0, 10), (1024, 14), (17408, 22), (4211712, 30)]).to_u64()) }
+    b.to_byte(src)?
+    let at = b.at / 8
+    let out: Vec<(u64, u64)> = []
+    for size in sizes {
+        out.push((at, size))
+        at += size
+    }
+    if at > src.len() { fail jxl_damaged() }
+    b.at = at * 8
+    if order.len() == 0 { return out }
+    let sorted: Vec<(u64, u64)> = []
+    for i in order { sorted.push(out[i.to_u64()]) }
+    sorted
+}

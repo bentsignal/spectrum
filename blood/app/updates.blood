@@ -9,6 +9,9 @@ pub fn Track.name(t: Track) -> str { match t { .Stable => "stable", .Nightly => 
 
 pub fn Track.label(t: Track) -> str { match t { .Stable => "Stable", .Nightly => "Nightly", .Dev => "Dev builds" } }
 
+/// The Velopack channel: the track on this operating system.
+pub fn Track.channel(t: Track) -> str { "${t.name()}-${match std.os.target_os() { 2 => "win", 1 => "osx", _ => "linux" }}" }
+
 /// The tracks this app can follow.
 pub fn tracks() -> Vec<Track> { if sp.library.is_dev() { [.Dev] } else { [.Stable, .Nightly] } }
 
@@ -30,14 +33,115 @@ pub struct Release {
     pub base: str
 }
 
+/// What this app says when it asks for something, and all it says.
+priv fn headers() -> Vec<sp.net.Header> { [sp.net.Header { name: "User-Agent", value: "Spectrum-updater" }, sp.net.Header { name: "Accept", value: "application/vnd.github+json" }] }
+
+/// Whether the installer started the app only to tell it something, so that it should end at once.
+/// Runs before anything else.
+pub fn updates_startup() -> bool needs { sp.velopack.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } { sp.velopack.startup(std.os.args()) }
+
 /// The version installed, or none when this copy was not installed from a release.
-pub fn current_version() -> Option<str> { .None }
+pub fn current_version() -> Option<str> needs { sp.velopack.Native, std.sys.Clock, std.sys.Fs } {
+    if (try sp.velopack.Install.here()) is .Ok(here) { .Some(here.manifest.version.to_str()) } else { .None }
+}
 
-pub fn is_newer(r: Release, current: Option<str>) -> bool { false }
+pub fn is_newer(r: Release, current: Option<str>) -> bool {
+    let .Some(now) = current else { return false }
+    let ours = semver.Version.parse(now) catch { _ => return false }
+    let theirs = semver.Version.parse(r.version) catch { _ => return false }
+    theirs > ours
+}
 
-pub fn all_releases() -> Vec<(Track, Vec<Release>)> needs { Away } fails { sp.base.Fault } { fail sp.base.Fault.new("not here yet") }
+/// The releases on every track this app follows, each newest first, from one listing of the
+/// repository's releases.
+pub fn all_releases() -> Vec<(Track, Vec<Release>)> needs { Away } fails { sp.base.Fault } {
+    let text = sp.net.get("https://api.github.com/repos/$REPOSITORY/releases?per_page=100", headers())?
+    let listed = std.json.Value.parse(text) catch { e => fail sp.base.json(e, "could not read GitHub's release list") }
+    if !(listed is .List { .. }) { fail sp.base.Fault.new("GitHub sent no release list") }
+    let out: Vec<(Track, Vec<Release>)> = []
+    for t in tracks() { out.push((t, with_versions(on_track(listed, t), t))) }
+    out
+}
 
-pub fn download_release(r: Release, track: Track, progress: i32 -> ()) needs { Away } fails { sp.base.Fault } { fail sp.base.Fault.new("not here yet") }
+priv const REPOSITORY: str = "bentsignal/spectrum"
 
-/// Replaces the app with the release downloaded and starts it.
-pub fn apply_release(r: Release) needs { Outside } fails { sp.base.Fault } { fail sp.base.Fault.new("not here yet") }
+/// The newest 30 listed releases that carry the track's feed, whose versions are not known yet.
+pub fn on_track(listed: std.json.Value, track: Track) -> Vec<Release> {
+    let feed = "releases.${track.channel()}.json"
+    let out: Vec<Release> = []
+    for i in 0..listed.len() {
+        let .Some(r) = listed.at_view(i) else { continue }
+        if out.len() == 30 { break }
+        if r.get_view("draft") is .Some(d) && d.as_bool() == .Some(true) { continue }
+        let .Some(assets) = r.get_view("assets") else { continue }
+        let has = false
+        for j in 0..assets.len() { if assets.at_view(j) is .Some(a) && words(a, "name") == .Some(feed.clone()) { has = true } }
+        if !has { continue }
+        let tag = words(r, "tag_name") ?? ""
+        let date = words(r, "published_at") ?? ""
+        out.push(Release {
+            title: words(r, "name") ?? tag, version: "", base: "https://github.com/$REPOSITORY/releases/download/$tag/", tag
+            date: if date.len() > 10 { date[..10].clone() } else { date }
+        })
+    }
+    out
+}
+
+priv fn words(v: std.json.Value, name: str) -> Option<str> { if v.get_view(name) is .Some(w) { w.as_str() } else { .None } }
+
+/// Each release's feed names its version; they are read together. A release whose feed cannot be
+/// read is left out.
+priv fn with_versions(found: Vec<Release>, track: Track) -> Vec<Release> needs { Away } {
+    let out: Vec<Release> = []
+    scope(max_concurrency = 8) {
+        let reads: Vec<std.tasks.Task<Option<str>, std.tasks.NoError>> = Vec.new_linear()
+        for i in 0..found.len() { reads.push_linear(fork { feed_version(found[i].base, track) }) }
+        let i = 0u64
+        Vec.drain_with(move reads) { move t =>
+            if t.join_ok() is .Some(version) {
+                let r = found[i].clone()
+                r.version = version.clone()
+                out.push(r)
+            }
+            i += 1
+        }
+    }
+    newest_first(mut out)
+    out
+}
+
+pub fn newest_first(mut all: Vec<Release>) {
+    all.sort_by() { a, b =>
+        match (try semver.Version.parse(a.version), try semver.Version.parse(b.version)) {
+            (.Ok(x), .Ok(y)) => y.cmp(x)
+            (.Ok(_), .Err(_)) => .Less
+            (.Err(_), .Ok(_)) => .Greater
+            _ => .Equal
+        }
+    }
+}
+
+/// The full release's version in one release's feed.
+priv fn feed_version(base: str, track: Track) -> Option<str> needs { sp.net.Native } {
+    let text = sp.net.get("${base}releases.${track.channel()}.json", headers()) catch { _ => return .None }
+    let assets = sp.velopack.read_feed(text) catch { _ => return .None }
+    for a in assets { if a.kind == "Full" { return .Some(a.version.clone()) } }
+    .None
+}
+
+/// Downloads `r`, reporting progress from 0 to 100, and returns what to apply.
+pub fn download_release(r: Release, track: Track, progress: i32 -> ()) -> sp.velopack.Asset needs { Away } fails { sp.base.Fault } {
+    let here = sp.velopack.Install.here() catch { e => fail e.because("this copy of Spectrum was not installed from a release, so it cannot update itself") }
+    match sp.velopack.check(here, r.base, track.channel(), headers())? {
+        .Package(asset) => {
+            sp.velopack.fetch(here, r.base, asset, headers(), progress)?
+            asset.clone()
+        }
+        .Same => fail sp.base.Fault.new("Spectrum ${r.version} is already installed")
+        .Nothing => fail sp.base.Fault.new("${r.title} has no package for this computer")
+    }
+}
+
+/// Starts the updater on the release downloaded. The app has to end right after, and is started
+/// again as the new version.
+pub fn apply_release(asset: sp.velopack.Asset) needs { Outside } fails { sp.base.Fault } { sp.velopack.apply(sp.velopack.Install.here()?, asset)? }

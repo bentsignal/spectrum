@@ -1,0 +1,74 @@
+/// Reading single files out of a package, which is a ZIP archive of about 100 MB: only its list of
+/// files and the one wanted are read.
+namespace sp.velopack
+
+/// No file read here is near this. The updater, the largest, is a few megabytes.
+priv const LARGEST: u64 = 256 * 1024 * 1024
+
+priv const LIST_END: u32 = 0x06054b50
+priv const LISTED: u32 = 0x02014b50
+priv const HELD: u32 = 0x04034b50
+
+/// The first file whose name ends with `ending`, or none.
+pub fn read_from_package(path: str, ending: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail sp.base.io(e, "could not open $path") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd) catch { e => fail sp.base.io(e, "could not read $path") }
+    // The end of the list is the archive's last 22 bytes, unless a comment follows it.
+    let tail_len = if size < 65535 + 22 { size } else { 65535 + 22 }
+    let tail = part(fd, size, size - tail_len, tail_len)?
+    let .Some(end) = list_end(tail) else { fail invalid("it is not an archive") }
+    let list = part(fd, size, u32_at(tail, end + 16).to_u64(), u32_at(tail, end + 12).to_u64())?
+    let at = 0u64
+    while at + 46 <= list.len() {
+        if u32_at(list, at) != LISTED { break }
+        let name_end = at + 46 + u16_at(list, at + 28).to_u64()
+        if name_end > list.len() { break }
+        if std.text.from_utf8_lossy(list[at + 46..name_end]).ends_with(ending) { return .Some(read_held(fd, size, list[at..at + 46])?) }
+        at = name_end + u16_at(list, at + 30).to_u64() + u16_at(list, at + 32).to_u64()
+    }
+    .None
+}
+
+/// The file that `listed`, its line in the list, is about.
+priv fn read_held(fd: std.os.Fd, size: u64, listed: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let packed = u32_at(listed, 20).to_u64()
+    let whole = u32_at(listed, 24).to_u64()
+    let at = u32_at(listed, 42).to_u64()
+    if packed > LARGEST || whole > LARGEST { fail invalid("a file in it is too large") }
+    let head = part(fd, size, at, 30)?
+    if u32_at(head, 0) != HELD { fail invalid("its list of files is wrong") }
+    let data = part(fd, size, at + 30 + u16_at(head, 26).to_u64() + u16_at(head, 28).to_u64(), packed)?
+    let out: Vec<u8> = match u16_at(listed, 10) {
+        0 => data
+        8 => std.compress.deflate.inflate_raw(data, whole) catch { _ => fail invalid("a file in it is damaged") }
+        _ => fail invalid("a file in it is compressed in an unknown way")
+    }
+    if out.len() != whole || std.hash.crc32(out) != u32_at(listed, 16) { fail invalid("a file in it is damaged") }
+    out
+}
+
+/// Exactly `len` bytes from `at` of a file of `size` bytes.
+priv fn part(fd: std.os.Fd, size: u64, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { sp.base.Fault } {
+    if at + len > size { fail invalid("it ends too soon") }
+    let out = std.bytes.Bytes.new()
+    while out.len() < len {
+        let n = std.sys.Fs.read_at(fd, at + out.len(), len - out.len(), mut out) catch { e => fail sp.base.io(e, "could not read the package") }
+        if n == 0 { fail invalid("it ends too soon") }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn list_end(tail: [u8]) -> Option<u64> {
+    if tail.len() < 22 { return .None }
+    let at = tail.len() - 22
+    loop {
+        if u32_at(tail, at) == LIST_END { return .Some(at) }
+        if at == 0 { return .None }
+        at -= 1
+    }
+}
+
+priv fn u16_at(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) }
+
+priv fn u32_at(b: [u8], at: u64) -> u32 { u16_at(b, at) | (u16_at(b, at + 2) << 16) }
