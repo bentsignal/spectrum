@@ -1,0 +1,237 @@
+/// Outlines as triangles: lyon's stroke tessellator for one width, flat ends, and pointed joins. Its
+/// triangles lie over each other at some joins, which shows in see-through strokes, so the same ones
+/// are made here.
+namespace sp.window
+
+/// A corner may be this many times as long as the stroke is wide before it is cut off.
+priv const MITER_LIMIT: f32 = 4.0
+
+/// The left (0) and right (1) edge of the stroke at a corner: where it arrives, where it leaves, and
+/// whether both are one point. `came` and `went` are those places as they are drawn.
+@derive(Copy)
+priv struct Edge { prev: Vec2 = Vec2 {}, next: Vec2 = Vec2 {}, one: bool = false, came: Vec2 = Vec2 {}, went: Vec2 = Vec2 {} }
+
+@derive(Copy)
+priv struct Corner { p: Vec2 = Vec2 {}, bend: bool = false, left: Edge = Edge {}, right: Edge = Edge {}, fold_left: bool = false, fold_right: bool = false }
+
+priv struct Stroker { half: f32, near: f32, prev: Corner = Corner {}, last: Corner = Corner {}, count: u64 = 0, one: Corner = Corner {}, two: Corner = Corner {}, out: Vec<Vec2> = [] }
+
+priv fn stroked(steps: [Step], width: f32) -> Vec<Vec2> {
+    let near = std.f32.max(std.f32.min(TOLERANCE * TOLERANCE * 0.5, width * width * 0.05), 1.0e-8)
+    let s = Stroker { half: width * 0.5, near }
+    let now = Vec2 {}
+    for step in steps {
+        match step {
+            .Begin(p) => s.step(Corner { p })
+            .Line(p) => s.step(Corner { p })
+            .Quad { c, to } => s.quad(now, c, to)
+            .Cubic { a, b, to } => {
+                for q in cubic_pieces(now, a, b, to, TOLERANCE) { s.step(Corner { p: q.to, bend: q.t != 1.0 }) }
+            }
+            .End(closed) => s.end(closed)
+        }
+        if step.to() is .Some(p) { now = p }
+    }
+    std.mem.take(mut s.out)
+}
+
+priv fn Stroker.quad(mut s: Stroker, from: Vec2, c: Vec2, to: Vec2) {
+    // A curve that turns back on itself is cut at its tip, so the tip is not rounded away.
+    if sharp_turn(from, c, to) is .Some(t) {
+        let tip = quad_at(from, c, to, t)
+        for q in quad_pieces(from, from.toward(c, t), tip, TOLERANCE) { s.step(Corner { p: q.to, bend: q.t != 1.0 }) }
+        for q in quad_pieces(tip, c.toward(to, t), to, TOLERANCE) { s.step(Corner { p: q.to, bend: q.t != 1.0 }) }
+        return
+    }
+    for q in quad_pieces(from, c, to, TOLERANCE) { s.step(Corner { p: q.to, bend: q.t != 1.0 }) }
+}
+
+priv fn sharp_turn(from: Vec2, c: Vec2, to: Vec2) -> Option<f32> {
+    let base = to.minus(from)
+    let v = c.minus(from)
+    let along = v.dot(base)
+    let away = v.dot(at(-base.y, base.x))
+    let axis = base
+    if (along >= 0.0 && along <= base.dot(base)) || std.f32.abs(away) * 2.0 >= std.f32.abs(along) {
+        if base.square() * 30.0 > v.square() { return .None }
+        axis = v
+    }
+    let turn = -axis.angle()
+    let cx = v.turned(turn).x
+    let div = 0.0 - 2.0 * cx + base.turned(turn).x
+    if div == 0.0 { return .None }
+    let t = (0.0 - cx) / div
+    if t > 0.0 && t < 1.0 { .Some(t) } else { .None }
+}
+
+priv fn Stroker.triangle(mut s: Stroker, a: Vec2, b: Vec2, c: Vec2) {
+    s.out.push(a)
+    s.out.push(b)
+    s.out.push(c)
+}
+
+/// Goes on to the next corner, and draws up to the last one. False when it is too near to count.
+priv fn Stroker.step(mut s: Stroker, next: Corner) -> bool {
+    if s.count > 0 {
+        if s.last.p.minus(next.p).square() < s.near { return false }
+        if s.count == 1 {
+            let along = next.p.minus(s.last.p)
+            let side = across(along.over(along.length())).times(s.half)
+            s.last.left.next = s.last.p.plus(side)
+            s.last.right.next = s.last.p.minus(side)
+        }
+    }
+    if s.count > 1 {
+        let prev = s.prev
+        let join = s.last
+        if join.bend && join.p.minus(prev.p).dot(next.p.minus(join.p)) > 0.0 { s.bend(prev, mut join, next) } else { s.turn(prev, mut join, next) }
+        if s.count > 2 { s.edge(prev, join) }
+        s.fill_join(join)
+        if s.count == 2 {
+            s.one = prev
+            s.two = join
+        }
+        s.last = join
+    }
+    s.prev = s.last
+    s.last = next
+    s.count += 1
+    true
+}
+
+priv fn across(v: Vec2) -> Vec2 { at(-v.y, v.x) }
+
+/// The way out of a corner between two directions, as long as it takes to stay one away from both.
+priv fn corner_normal(v1: Vec2, v2: Vec2) -> Vec2 {
+    let both = v1.plus(v2)
+    if both.square() < 1.0e-4 { return Vec2 {} }
+    let n = across(both.unit())
+    let k = n.dot(across(v1))
+    if std.f32.abs(k) < 1.0e-4 { return across(v1) }
+    n.over(k)
+}
+
+/// A point of the outline as lyon stores it: a direction from the corner, then back to a place.
+priv fn Stroker.drawn(s: Stroker, corner: Vec2, p: Vec2) -> Vec2 { corner.plus(p.minus(corner).over(s.half).times(s.half)) }
+
+/// A corner inside a curve, which is always pointed.
+priv fn Stroker.bend(s: Stroker, prev: Corner, mut join: Corner, next: Corner) {
+    let normal = corner_normal(join.p.minus(prev.p).unit(), next.p.minus(join.p).unit())
+    let l = join.p.plus(normal.times(s.half))
+    let r = join.p.minus(normal.times(s.half))
+    join.left = Edge { prev: l, next: l, one: true, came: l, went: l }
+    join.right = Edge { prev: r, next: r, one: true, came: r, went: r }
+}
+
+priv fn Stroker.turn(s: Stroker, prev: Corner, mut join: Corner, next: Corner) {
+    let in_length = join.p.minus(prev.p).length()
+    let out_length = next.p.minus(join.p).length()
+    let coming = join.p.minus(prev.p).over(in_length)
+    let going = next.p.minus(join.p).over(out_length)
+    let normal = corner_normal(coming, going)
+    let front_right = coming.cross(going) >= 0.0
+    let front = if front_right { normal.times(-1.0) } else { normal }
+    let pointed = front.square() <= MITER_LIMIT * MITER_LIMIT * 4.0
+    let fold = false
+    if !pointed && going.dot(coming) < 0.0 {
+        let reach = front.times(s.half)
+        let past_next = reach.dot(going.times(-1.0)) - out_length
+        let past_prev = reach.dot(coming) - in_length
+        fold = std.f32.min(past_next, past_prev) > 0.0 || normal.square() < 1.0e-5
+    }
+    if fold { if front_right { join.fold_right = true } else { join.fold_left = true } }
+    let n0 = across(coming).times(s.half)
+    let n1 = across(going).times(s.half)
+    join.left = Edge { prev: join.p.plus(n0), next: join.p.plus(n1) }
+    join.right = Edge { prev: join.p.minus(n0), next: join.p.minus(n1) }
+    if !fold {
+        let l = join.p.plus(normal.times(s.half))
+        let r = join.p.minus(normal.times(s.half))
+        if front_right || pointed { join.left = Edge { prev: l, next: l, one: true } }
+        if !front_right || pointed { join.right = Edge { prev: r, next: r, one: true } }
+    }
+    join.left.came = s.drawn(join.p, join.left.prev)
+    join.left.went = s.drawn(join.p, join.left.next)
+    join.right.came = s.drawn(join.p, join.right.prev)
+    join.right.went = s.drawn(join.p, join.right.next)
+}
+
+/// The stroke between two corners.
+priv fn Stroker.edge(mut s: Stroker, a: Corner, b: Corner) {
+    let a_right = if a.fold_left { a.left.came } else { a.right.went }
+    let a_left = if a.fold_right { a.right.came } else { a.left.went }
+    let b_right = if b.fold_left { b.left.went } else { b.right.came }
+    let b_left = if b.fold_right { b.right.went } else { b.left.came }
+    if a_right == b_left { return }
+    if a_right != a_left && a_left != b_left { s.triangle(a_right, a_left, b_left) }
+    if a_right != b_right && b_left != b_right { s.triangle(a_right, b_left, b_right) }
+}
+
+/// What is left open where two edges meet.
+priv fn Stroker.fill_join(mut s: Stroker, c: Corner) {
+    if c.fold_left || c.fold_right { return }
+    if !c.left.one && !c.right.one {
+        s.triangle(c.left.came, c.left.went, c.right.went)
+        s.triangle(c.left.came, c.right.went, c.right.came)
+    } else if !c.right.one {
+        s.triangle(c.right.came, c.left.came, c.right.went)
+    } else if !c.left.one {
+        s.triangle(c.right.came, c.left.came, c.left.went)
+    }
+}
+
+priv fn Stroker.end(mut s: Stroker, closed: bool) {
+    if closed && s.count > 2 { s.join_ends() } else if s.count >= 2 { s.cap_ends() }
+    s.count = 0
+}
+
+priv fn Stroker.join_ends(mut s: Stroker) {
+    let one = s.one
+    let two = s.two
+    if !s.step(one) { s.last.p = one.p }
+    let _ = s.step(two)
+    let a = s.prev
+    a.left.went = s.drawn(a.p, a.left.next)
+    a.right.went = s.drawn(a.p, a.right.next)
+    let b = s.last
+    s.edge(a, b)
+}
+
+priv fn Stroker.cap_ends(mut s: Stroker) {
+    let a = s.prev
+    let b = s.last
+    let normal = b.p.minus(a.p).unit()
+    let side = across(normal).times(s.half)
+    b.left.prev = cut_flat(b.p, normal, b.p.plus(side), a.left.next)
+    b.right.prev = cut_flat(b.p, normal, b.p.minus(side), a.right.next)
+    b.left.came = s.drawn(b.p, b.left.prev)
+    b.right.came = s.drawn(b.p, b.right.prev)
+    if s.count > 2 {
+        s.edge(a, b)
+        a = s.one
+        b = s.two
+    }
+    let back = a.p.minus(b.p).unit()
+    a.left.went = s.drawn(a.p, cut_flat(a.p, back, a.left.next, b.left.prev))
+    a.right.went = s.drawn(a.p, cut_flat(a.p, back, a.right.next, b.right.prev))
+    s.edge(a, b)
+}
+
+/// Where the stroke's side meets the line straight across its end.
+priv fn cut_flat(end: Vec2, normal: Vec2, side: Vec2, from: Vec2) -> Vec2 {
+    let px = end.x.to_f64()
+    let py = end.y.to_f64()
+    let vx = (-normal.y).to_f64()
+    let vy = normal.x.to_f64()
+    let w = side.minus(from)
+    let qx = side.x.to_f64()
+    let qy = side.y.to_f64()
+    let wx = w.x.to_f64()
+    let wy = w.y.to_f64()
+    let det = vx * wy - vy * wx
+    if std.f64.abs(det) <= 2.220446049250313e-16 { return side }
+    let k = 1.0 / det
+    let a = px * (py + vy) - py * (px + vx)
+    let b = qx * (qy + wy) - qy * (qx + wx)
+    at(((b * vx - a * wx) * k).to_f32(), ((b * vy - a * wy) * k).to_f32())
+}

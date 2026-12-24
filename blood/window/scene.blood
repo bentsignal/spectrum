@@ -1,0 +1,236 @@
+/// One frame's shapes in the order they are drawn. Each is laid out as shaders.hlsl reads it, in
+/// device pixels, scaled and rounded as GPUI's paint_* functions do.
+namespace sp.window
+
+/// What the window shows: cleared and filled again for each frame. `clip` cuts a shape off.
+pub struct Scene {
+    priv scale: f32 = 1.0
+    priv tree: BoundsTree = BoundsTree {}
+    /// The order everything inside the open layers gets; 0 where there is none.
+    priv layers: Vec<u32> = []
+    priv shadows: Shapes = Shapes {}
+    priv quads: Shapes = Shapes {}
+    priv underlines: Shapes = Shapes {}
+    priv points: Vec<Point> = []
+    priv paths: Vec<Outline> = []
+    priv icons: Vec<Icon> = []
+    priv images: Vec<Picture> = []
+    priv words: Vec<Words> = []
+}
+
+/// Shapes of one kind: their numbers, and `order << 32 | place` of each.
+priv struct Shapes { data: Vec<f32> = [], keys: Vec<u64> = [] }
+
+/// A path's triangles are `points[from..to]`.
+@derive(Copy)
+priv struct Outline { order: u32, from: u32, to: u32, clip: Rect, fill: Fill }
+
+@derive(Copy)
+priv struct Icon { order: u32, bounds: Rect, clip: Rect, key: u32, color: Hsla }
+
+@derive(Copy)
+priv struct Picture { order: u32, at: Rect, clip: Rect, corners: Corners, id: ImageId, opacity: f32, gray: bool }
+
+/// A line of text in logical pixels; its baseline is that far below its top.
+@derive(Copy)
+priv struct Words { order: u32, line: TextLine, x: f32, top: f32, baseline: f32, clip: Rect, color: Hsla }
+
+/// How many numbers each kind of shape takes.
+priv const SHADOW: u64 = 18
+priv const QUAD: u64 = 40
+priv const UNDERLINE: u64 = 16
+priv const SPRITE: u64 = 28
+priv const PICTURE: u64 = 24
+priv const PATH: u64 = 22
+
+pub fn Scene.new() -> Scene { Scene {} }
+
+pub fn Scene.clear(mut s: Scene, scale: f32) {
+    s.scale = scale
+    s.tree.clear()
+    s.layers.truncate(0)
+    s.shadows.clear()
+    s.quads.clear()
+    s.underlines.clear()
+    s.points.truncate(0)
+    s.paths.truncate(0)
+    s.icons.truncate(0)
+    s.images.truncate(0)
+    s.words.truncate(0)
+}
+
+priv fn Shapes.clear(mut s: Shapes) {
+    s.data.truncate(0)
+    s.keys.truncate(0)
+}
+
+priv fn Shapes.add(mut s: Shapes, order: u32) { s.keys.push((order.to_u64() << 32) | s.keys.len()) }
+
+/// The order of a shape that shows at `seen`; 0 when none of it does.
+priv fn Scene.order(mut s: Scene, seen: Rect) -> u32 {
+    if seen.is_empty() { return 0 }
+    let n = s.layers.len()
+    if n > 0 && s.layers[n - 1] != 0 { return s.layers[n - 1] }
+    s.tree.insert(seen)
+}
+
+/// Draws everything until `end_layer` as one, whatever lies over what inside it: shadows, boxes,
+/// paths, underlines, letters and icons, then pictures.
+pub fn Scene.layer(mut s: Scene, bounds: Rect) {
+    let n = s.layers.len()
+    let order = if !bounds.is_empty() { s.tree.insert(bounds.scaled(s.scale)) } else if n > 0 { s.layers[n - 1] } else { 0 }
+    s.layers.push(order)
+}
+
+pub fn Scene.end_layer(mut s: Scene) { let _ = s.layers.try_pop() }
+
+/// A box with rounded corners, an edge, or both.
+pub fn Scene.quad(mut s: Scene, bounds: Rect, clip: Rect, corners: Corners, fill: Fill, borders: Sides, border: Color, dashed: bool) {
+    let at = bounds.scaled(s.scale)
+    let cut = clip.scaled(s.scale)
+    let order = s.order(at.intersect(cut))
+    if order == 0 || (border.a <= 0.0 && fill.is_unseen()) { return }
+    s.quads.add(order)
+    let k = s.scale
+    put_whole(mut s.quads.data, order)
+    put_whole(mut s.quads.data, if dashed { 1 } else { 0 })
+    put_rect(mut s.quads.data, at)
+    put_rect(mut s.quads.data, cut)
+    put_fill(mut s.quads.data, fill)
+    put_color(mut s.quads.data, to_hsla(border))
+    put4(mut s.quads.data, corners.tl * k, corners.tr * k, corners.br * k, corners.bl * k)
+    put4(mut s.quads.data, borders.top * k, borders.right * k, borders.bottom * k, borders.left * k)
+}
+
+/// A box's shadow. `bounds` is the box already moved and spread.
+pub fn Scene.shadow(mut s: Scene, bounds: Rect, clip: Rect, corners: Corners, blur: f32, color: Color) {
+    let at = bounds.scaled(s.scale)
+    let cut = clip.scaled(s.scale)
+    let order = s.order(at.intersect(cut))
+    if order == 0 || color.a <= 0.0 { return }
+    let k = s.scale
+    s.shadows.add(order)
+    put_whole(mut s.shadows.data, order)
+    s.shadows.data.push(blur * k)
+    put_rect(mut s.shadows.data, at)
+    put4(mut s.shadows.data, corners.tl * k, corners.tr * k, corners.br * k, corners.bl * k)
+    put_rect(mut s.shadows.data, cut)
+    put_color(mut s.shadows.data, to_hsla(color))
+}
+
+/// A straight line under text, or through it.
+pub fn Scene.underline(mut s: Scene, x: f32, y: f32, w: f32, thickness: f32, clip: Rect, color: Color) {
+    let at = Rect { x, y, w, h: thickness }.scaled(s.scale)
+    let cut = clip.scaled(s.scale)
+    let order = s.order(at.intersect(cut))
+    if order == 0 || color.a <= 0.0 { return }
+    s.underlines.add(order)
+    put_whole(mut s.underlines.data, order)
+    put_whole(mut s.underlines.data, 0)
+    put_rect(mut s.underlines.data, at)
+    put_rect(mut s.underlines.data, cut)
+    put_color(mut s.underlines.data, to_hsla(color))
+    s.underlines.data.push(thickness * s.scale)
+    put_whole(mut s.underlines.data, 0)
+}
+
+/// A picture the window holds, stretched over `bounds`.
+pub fn Scene.image(mut s: Scene, bounds: Rect, clip: Rect, corners: Corners, image: ImageId, opacity: f32, gray: bool) {
+    let k = s.scale
+    let b = bounds.scaled(k)
+    let at = Rect { x: std.f32.floor(b.x), y: std.f32.floor(b.y), w: std.f32.ceil(b.w), h: std.f32.ceil(b.h) }
+    let cut = clip.scaled(k)
+    let order = s.order(at.intersect(cut))
+    if order == 0 || opacity <= 0.0 { return }
+    let round = Corners { tl: corners.tl * k, tr: corners.tr * k, br: corners.br * k, bl: corners.bl * k }
+    s.images.push(Picture { order, at, clip: cut, corners: round, id: image, opacity, gray })
+}
+
+/// GPUI draws its icons twice as large and lets the graphics card shrink them.
+priv const ICON_SCALE: f32 = 2.0
+
+/// How many pixels wide and tall the mask of an icon drawn over `bounds` is.
+pub fn Scene.mask_size(s: Scene, bounds: Rect) -> (u32, u32) {
+    (std.f32.ceil(bounds.w * s.scale * ICON_SCALE).to_u32(), std.f32.ceil(bounds.h * s.scale * ICON_SCALE).to_u32())
+}
+
+/// Where a mask of that size is drawn: in the middle of `over`.
+priv fn icon_box(over: Rect, mask_w: f32, mask_h: f32) -> Rect {
+    let w = mask_w / ICON_SCALE
+    let h = mask_h / ICON_SCALE
+    let x = std.f32.round(over.x + over.w / 2.0 - w / 2.0)
+    let y = std.f32.round(over.y + over.h / 2.0 - h / 2.0)
+    Rect { x, y, w: std.f32.ceil(w), h: std.f32.ceil(h) }
+}
+
+/// An icon in one color: the mask given to `Window.mask` as `svg_key`, of `mask_size`.
+pub fn Scene.icon(mut s: Scene, bounds: Rect, clip: Rect, svg_key: u32, color: Color) {
+    let (mask_w, mask_h) = s.mask_size(bounds)
+    let over = bounds.scaled(s.scale)
+    let at = icon_box(over, mask_w.to_f32(), mask_h.to_f32())
+    let cut = clip.scaled(s.scale)
+    let order = s.order(at.intersect(cut))
+    if order == 0 || color.a <= 0.0 { return }
+    s.icons.push(Icon { order, bounds: over, clip: cut, key: svg_key, color: to_hsla(color) })
+}
+
+/// A line of text in a row `line_height` tall whose top left corner is `x`, `y`.
+pub fn Scene.glyphs(mut s: Scene, line: TextLine, x: f32, y: f32, line_height: f32, clip: Rect, color: Color) {
+    let row = Rect { x, y, w: line.width, h: line_height }
+    let order = s.order(row.intersect(clip).scaled(s.scale))
+    if order == 0 || color.a <= 0.0 { return }
+    let above = (line_height - line.ascent - line.descent) / 2.0
+    s.words.push(Words { order, line, x, top: y, baseline: above + line.ascent, clip, color: to_hsla(color) })
+}
+
+/// A shape made with `PathBuilder`.
+pub fn Scene.path(mut s: Scene, p: Path, clip: Rect, fill: Fill) {
+    let cut = clip.scaled(s.scale)
+    let at = p.bounds.scaled(s.scale)
+    let order = s.order(at.intersect(cut))
+    if order == 0 || p.points.is_empty() || fill.is_unseen() { return }
+    let from = s.points.len().to_u32()
+    let k = s.scale
+    s.points.reserve(p.points.len())
+    for q in p.points { s.points.push(Point { x: q.x * k, y: q.y * k, path: 0 }) }
+    s.paths.push(Outline { order, from, to: s.points.len().to_u32(), clip: at.intersect(cut), fill })
+}
+
+priv fn Fill.is_unseen(f: Fill) -> bool {
+    match f {
+        .Clear => true
+        .Solid(c) => c.a <= 0.0
+        .Gradient { from, to, .. } => from.a <= 0.0 && to.a <= 0.0
+    }
+}
+
+priv fn put4(mut v: Vec<f32>, a: f32, b: f32, c: f32, d: f32) {
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+}
+
+/// A whole number among the fractions, bit for bit.
+priv fn put_whole(mut v: Vec<f32>, n: u32) { v.push(std.f32.from_bits(n)) }
+priv fn put_rect(mut v: Vec<f32>, r: Rect) { put4(mut v, r.x, r.y, r.w, r.h) }
+priv fn put_color(mut v: Vec<f32>, c: Hsla) { put4(mut v, c.h, c.s, c.l, c.a) }
+
+/// `Background` in shader_common.hlsl.
+priv fn put_fill(mut v: Vec<f32>, f: Fill) {
+    let none = Hsla {}
+    let (tag, solid, angle, from, from_at, to, to_at) = match f {
+        .Clear => (0u32, none, 0.0f32, none, 0.0f32, none, 0.0f32)
+        .Solid(c) => (0u32, to_hsla(c), 0.0f32, none, 0.0f32, none, 0.0f32)
+        .Gradient { angle, from, from_at, to, to_at } => (1u32, none, angle, to_hsla(from), from_at, to_hsla(to), to_at)
+    }
+    put_whole(mut v, tag)
+    put_whole(mut v, 0)
+    put_color(mut v, solid)
+    v.push(angle)
+    put_color(mut v, from)
+    v.push(from_at)
+    put_color(mut v, to)
+    v.push(to_at)
+    put_whole(mut v, 0)
+}

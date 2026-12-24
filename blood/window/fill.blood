@@ -1,0 +1,407 @@
+/// Filled shapes as triangles, where an odd number of outlines go around. The shape is swept from top
+/// to bottom and cut into pieces that never turn back upward, which are easy to fill. Triangles only
+/// use the shape's own corners and its crossings, so they share whole edges: no pixel between two of
+/// them is missed or drawn twice.
+namespace sp.window
+
+/// A side of the shape, from its upper end down. `room` is the piece to its right, if inside.
+@derive(Copy)
+priv struct Wall { a: Vec2, b: Vec2, room: u32 = OUTSIDE }
+
+priv const OUTSIDE: u32 = 0xffffffff
+
+/// Corners still waiting for their triangles, on the left or the right side of a piece.
+@derive(std.Default)
+priv struct Chain { points: Vec<Vec2> = [], left: bool = true }
+
+/// The inside between two walls. It has two chains while a corner that pointed down into it waits
+/// for the next corner below to be joined to. `last` is the lowest corner so far.
+@derive(std.Default)
+priv struct Region { one: Chain = Chain {}, two: Option<Chain> = .None, last: Vec2 = Vec2 {}, last_left: bool = true }
+
+priv struct Sweep { walls: Vec<Wall> = [], regions: Vec<Region> = [], spare: Vec<u32> = [], out: Vec<Vec2> = [] }
+
+/// Whether `a` comes after `b` on the way down, and to the right in a row.
+priv fn is_below(a: Vec2, b: Vec2) -> bool { a.y > b.y || (a.y == b.y && a.x > b.x) }
+
+/// Which side of the line down from `a` to `b` a point is on: more than 0 to the left.
+priv fn side_of(a: Vec2, b: Vec2, p: Vec2) -> f64 {
+    let ax = a.x.to_f64()
+    let ay = a.y.to_f64()
+    (b.x.to_f64() - ax) * (p.y.to_f64() - ay) - (b.y.to_f64() - ay) * (p.x.to_f64() - ax)
+}
+
+priv fn filled(steps: [Step]) -> Vec<Vec2> {
+    let walls = walls_of(steps)
+    crossed(mut walls)
+    if walls.is_empty() { return [] }
+    if swept(walls) is .Some(out) { return out }
+    in_bands(walls)
+}
+
+priv fn add_wall(mut walls: Vec<Wall>, from: Vec2, to: Vec2) {
+    // Adding 0 makes a -0 a 0, so that equal places are equal.
+    let a = at(from.x + 0.0, from.y + 0.0)
+    let b = at(to.x + 0.0, to.y + 0.0)
+    if a == b || !(a.x + a.y + b.x + b.y).is_finite() { return }
+    walls.push(if is_below(a, b) { Wall { a: b, b: a } } else { Wall { a, b } })
+}
+
+priv fn walls_of(steps: [Step]) -> Vec<Wall> {
+    let walls: Vec<Wall> = []
+    let now = Vec2 {}
+    let first = Vec2 {}
+    for s in steps {
+        match s {
+            .Begin(p) => { first = p }
+            .Line(p) => add_wall(mut walls, now, p)
+            .Quad { c, to } => {
+                // Curves are always cut from the top down, so that two outlines along the same
+                // curve have the same corners.
+                let up = is_below(now, to)
+                let from = if up { to } else { now }
+                for q in quad_pieces(from, c, if up { now } else { to }, TOLERANCE) {
+                    add_wall(mut walls, from, q.to)
+                    from = q.to
+                }
+            }
+            .Cubic { a, b, to } => {
+                let up = is_below(now, to)
+                let from = if up { to } else { now }
+                let pieces = if up { cubic_pieces(to, b, a, now, TOLERANCE) } else { cubic_pieces(now, a, b, to, TOLERANCE) }
+                for q in pieces {
+                    add_wall(mut walls, from, q.to)
+                    from = q.to
+                }
+            }
+            .End(_) => add_wall(mut walls, now, first)
+        }
+        now = s.to() ?? first
+    }
+    walls
+}
+
+/// Cuts walls where they cross or touch, and drops those that lie on each other in pairs.
+priv fn crossed(mut walls: Vec<Wall>) {
+    // A few rounds: rounding a crossing to a place may move a wall over a corner near it.
+    for _ in 0..4u32 { if !cut_once(mut walls) { break } }
+    walls.sort_unstable_by({ p, q => in_order(p, q) })
+    let kept: Vec<Wall> = Vec.with_capacity(walls.len())
+    for w in walls {
+        let n = kept.len()
+        if n > 0 && kept[n - 1].a == w.a && kept[n - 1].b == w.b { kept.truncate(n - 1) } else { kept.push(w) }
+    }
+    walls = kept
+}
+
+priv fn in_order(p: Wall, q: Wall) -> Ordering {
+    if p.a != q.a { return if is_below(q.a, p.a) { .Less } else { .Greater } }
+    if p.b != q.b { return if is_below(q.b, p.b) { .Less } else { .Greater } }
+    .Equal
+}
+
+priv fn by_size(a: f32, b: f32) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+priv struct Cut { wall: u64, p: Vec2 }
+
+priv fn cut_once(mut walls: Vec<Wall>) -> bool {
+    let low = Vec2 { x: 3.0e38, y: 3.0e38 }
+    let high = Vec2 { x: -3.0e38, y: -3.0e38 }
+    for w in walls {
+        low = at(std.f32.min(low.x, std.f32.min(w.a.x, w.b.x)), std.f32.min(low.y, w.a.y))
+        high = at(std.f32.max(high.x, std.f32.max(w.a.x, w.b.x)), std.f32.max(high.y, w.b.y))
+    }
+    // Only walls that overlap along the shape's longer way are compared.
+    let wide = high.x - low.x > high.y - low.y
+    walls.sort_unstable_by({ p, q => if wide { by_size(std.f32.min(p.a.x, p.b.x), std.f32.min(q.a.x, q.b.x)) } else { by_size(p.a.y, q.a.y) } })
+    let cuts: Vec<Cut> = []
+    for i in 0..walls.len() {
+        let p = walls[i]
+        let p_low = std.f32.min(p.a.x, p.b.x)
+        let p_high = std.f32.max(p.a.x, p.b.x)
+        let j = i + 1
+        while j < walls.len() {
+            let q = walls[j]
+            j += 1
+            let q_low = std.f32.min(q.a.x, q.b.x)
+            if wide { if q_low > p_high { break } } else if q.a.y > p.b.y { break }
+            if q_low > p_high || std.f32.max(q.a.x, q.b.x) < p_low || q.a.y > p.b.y || q.b.y < p.a.y { continue }
+            meet(p, i, q, j - 1, mut cuts)
+        }
+    }
+    if cuts.is_empty() { return false }
+    cuts.sort_unstable_by({ c, d => if c.wall != d.wall { c.wall.cmp(d.wall) } else if c.p == d.p { .Equal } else if is_below(d.p, c.p) { .Less } else { .Greater } })
+    let more: Vec<Wall> = []
+    let k: u64 = 0
+    while k < cuts.len() {
+        let i = cuts[k].wall
+        let end = walls[i].b
+        let from = walls[i].a
+        let whole = true
+        while k < cuts.len() && cuts[k].wall == i {
+            let p = cuts[k].p
+            k += 1
+            if p == from { continue }
+            if whole { walls[i].b = p } else { add_wall(mut more, from, p) }
+            whole = false
+            from = p
+        }
+        if !whole { add_wall(mut more, from, end) }
+    }
+    walls.append_copy(more)
+    true
+}
+
+/// Notes where two walls have to be cut to share a corner.
+priv fn meet(p: Wall, i: u64, q: Wall, j: u64, mut cuts: Vec<Cut>) {
+    let qa = side_of(p.a, p.b, q.a)
+    let qb = side_of(p.a, p.b, q.b)
+    if (qa > 0.0 && qb > 0.0) || (qa < 0.0 && qb < 0.0) { return }
+    let pa = side_of(q.a, q.b, p.a)
+    let pb = side_of(q.a, q.b, p.b)
+    if (pa > 0.0 && pb > 0.0) || (pa < 0.0 && pb < 0.0) { return }
+    // A corner that lies on the other wall.
+    if qa == 0.0 && is_between(q.a, p) { cuts.push(Cut { wall: i, p: q.a }) }
+    if qb == 0.0 && is_between(q.b, p) { cuts.push(Cut { wall: i, p: q.b }) }
+    if pa == 0.0 && is_between(p.a, q) { cuts.push(Cut { wall: j, p: p.a }) }
+    if pb == 0.0 && is_between(p.b, q) { cuts.push(Cut { wall: j, p: p.b }) }
+    if qa == 0.0 || qb == 0.0 || pa == 0.0 || pb == 0.0 { return }
+    let t = pa / (pa - pb)
+    let x = p.a.x.to_f64() + (p.b.x.to_f64() - p.a.x.to_f64()) * t
+    let y = p.a.y.to_f64() + (p.b.y.to_f64() - p.a.y.to_f64()) * t
+    let c = at(x.to_f32(), y.to_f32())
+    if is_between(c, p) { cuts.push(Cut { wall: i, p: c }) }
+    if is_between(c, q) { cuts.push(Cut { wall: j, p: c }) }
+}
+
+priv fn is_between(p: Vec2, w: Wall) -> bool { is_below(p, w.a) && is_below(w.b, p) }
+
+/// Sweeps down over the corners. None when rounding has put the walls in an order that cannot be.
+priv fn swept(walls: [Wall]) -> Option<Vec<Vec2>> {
+    let corners: Vec<Vec2> = Vec.with_capacity(walls.len() * 2)
+    for w in walls {
+        corners.push(w.a)
+        corners.push(w.b)
+    }
+    corners.sort_unstable_by({ p, q => if p == q { .Equal } else if is_below(q, p) { .Less } else { .Greater } })
+    let s = Sweep {}
+    let next: u64 = 0
+    let below: Vec<Wall> = []
+    for i in 0..corners.len() {
+        let v = corners[i]
+        if i > 0 && corners[i - 1] == v { continue }
+        below.truncate(0)
+        while next < walls.len() && walls[next].a == v {
+            below.push(walls[next])
+            next += 1
+        }
+        // From left to right, by the way they go down.
+        below.sort_unstable_by({ p, q => {
+            let side = side_of(p.a, p.b, q.b)
+            if side < 0.0 { .Less } else if side > 0.0 { .Greater } else { .Equal }
+        } })
+        if !s.corner(v, below) { return .None }
+    }
+    if !s.walls.is_empty() { return .None }
+    .Some(std.mem.take(mut s.out))
+}
+
+priv fn Sweep.corner(mut s: Sweep, v: Vec2, below: [Wall]) -> bool {
+    // The first wall that is not to the left of the corner.
+    let lo: u64 = 0
+    let hi = s.walls.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let w = s.walls[mid]
+        if w.b != v && side_of(w.a, w.b, v) < 0.0 { lo = mid + 1 } else { hi = mid }
+    }
+    let end = lo
+    while end < s.walls.len() && s.walls[end].b == v { end += 1 }
+    let above = end - lo
+    if (above + below.len()) % 2 != 0 { return false }
+    if end < s.walls.len() && side_of(s.walls[end].a, s.walls[end].b, v) <= 0.0 { return false }
+    let left = if lo > 0 { s.walls[lo - 1].room } else { OUTSIDE }
+    let right = if above > 0 { s.walls[end - 1].room } else { left }
+    if above > 0 {
+        if left != OUTSIDE { s.touch(left, v, false) }
+        if right != OUTSIDE { s.touch(right, v, true) }
+        for i in lo..end - 1 { if s.walls[i].room != OUTSIDE { s.finish(s.walls[i].room, v) } }
+    }
+    let n = below.len()
+    if n == 0 {
+        if left != OUTSIDE && above > 0 { s.merge(left, right, v) }
+        if left != OUTSIDE && above > 0 { s.walls[lo - 1].room = left }
+        s.replace(lo, end, below)
+        return true
+    }
+    let new: Vec<Wall> = []
+    for w in below { new.push(w) }
+    let inside = left != OUTSIDE
+    if inside && above == 0 { right = s.split(left, v) }
+    for i in 0..n {
+        inside = !inside
+        if !inside { continue }
+        new[i].room = if i + 1 < n { s.start(v) } else { right }
+        if new[i].room == OUTSIDE { return false }
+    }
+    s.replace(lo, end, new)
+    true
+}
+
+/// Puts `new` where walls `from..to` were.
+priv fn Sweep.replace(mut s: Sweep, from: u64, to: u64, new: [Wall]) {
+    let had = to - from
+    let same = std.num.min(had, new.len())
+    for i in 0..same { s.walls[from + i] = new[i] }
+    if had > same {
+        s.walls.copy_within(from + same, to, s.walls.len() - to)
+        s.walls.truncate(s.walls.len() - (had - same))
+    } else if new.len() > same {
+        let more = new.len() - same
+        let len = s.walls.len()
+        for i in same..new.len() { s.walls.push(new[i]) }
+        s.walls.copy_within(from + new.len(), from + same, len - (from + same))
+        for i in same..new.len() { s.walls[from + i] = new[i] }
+        s.walls.truncate(len + more)
+    }
+}
+
+priv fn Sweep.start(mut s: Sweep, v: Vec2) -> u32 {
+    let r = Region { one: Chain { points: [v] }, last: v }
+    if s.spare.try_pop() is .Some(i) {
+        s.regions[i.to_u64()] = r
+        return i
+    }
+    s.regions.push(r)
+    s.regions.len().to_u32() - 1
+}
+
+/// A corner on the left or the right wall of a piece.
+priv fn Sweep.touch(mut s: Sweep, room: u32, v: Vec2, left: bool) {
+    let r = std.mem.take(mut s.regions[room.to_u64()])
+    if std.mem.take(mut r.two) is .Some(two) {
+        // The corner that waited is joined to this one, which ends the chain on this side.
+        if left {
+            finish_chain(r.one, v, mut s.out)
+            r.one = two
+        } else {
+            finish_chain(two, v, mut s.out)
+        }
+    }
+    add_corner(mut r.one, v, left, mut s.out)
+    r.last = v
+    r.last_left = left
+    s.regions[room.to_u64()] = r
+}
+
+/// The last corner of a piece.
+priv fn Sweep.finish(mut s: Sweep, room: u32, v: Vec2) {
+    let r = std.mem.take(mut s.regions[room.to_u64()])
+    finish_chain(r.one, v, mut s.out)
+    if r.two is .Some(two) { finish_chain(two, v, mut s.out) }
+    s.spare.push(room)
+}
+
+/// Two pieces that become one below the corner where they met.
+priv fn Sweep.merge(mut s: Sweep, left: u32, right: u32, v: Vec2) {
+    let r = std.mem.take(mut s.regions[right.to_u64()])
+    let l = std.mem.take(mut s.regions[left.to_u64()])
+    l.two = .Some(std.mem.take(mut r.one))
+    l.last = v
+    s.regions[left.to_u64()] = l
+    s.spare.push(right)
+}
+
+/// A corner inside a piece with walls below it: the piece goes on to its left, and a new one to its
+/// right.
+priv fn Sweep.split(mut s: Sweep, room: u32, v: Vec2) -> u32 {
+    let l = std.mem.take(mut s.regions[room.to_u64()])
+    let r = Region { last: v, last_left: true }
+    if std.mem.take(mut l.two) is .Some(two) {
+        r.one = two
+    } else if l.last_left {
+        r.one = std.mem.take(mut l.one)
+        l.one = Chain { points: [l.last], left: true }
+    } else {
+        r.one = Chain { points: [l.last], left: false }
+    }
+    add_corner(mut l.one, v, false, mut s.out)
+    add_corner(mut r.one, v, true, mut s.out)
+    l.last = v
+    l.last_left = false
+    s.regions[room.to_u64()] = l
+    if s.spare.try_pop() is .Some(i) {
+        s.regions[i.to_u64()] = r
+        return i
+    }
+    s.regions.push(r)
+    s.regions.len().to_u32() - 1
+}
+
+priv fn add_corner(mut c: Chain, v: Vec2, left: bool, mut out: Vec<Vec2>) {
+    let n = c.points.len()
+    if n > 1 && c.left != left {
+        finish_chain(c, v, mut out)
+        let last = c.points[n - 1]
+        c.points.truncate(0)
+        c.points.push(last)
+    } else {
+        // Corners that bulge out can be cut off now.
+        while n > 1 {
+            let turn = side_of(c.points[n - 2], c.points[n - 1], v)
+            if if left { turn >= 0.0 } else { turn <= 0.0 } { break }
+            add_triangle(c.points[n - 2], c.points[n - 1], v, mut out)
+            n -= 1
+        }
+        c.points.truncate(n)
+    }
+    c.points.push(v)
+    c.left = left
+}
+
+priv fn finish_chain(c: Chain, v: Vec2, mut out: Vec<Vec2>) {
+    for i in 1..c.points.len() { add_triangle(c.points[i - 1], c.points[i], v, mut out) }
+}
+
+priv fn add_triangle(a: Vec2, b: Vec2, c: Vec2, mut out: Vec<Vec2>) {
+    if side_of(a, b, c) == 0.0 { return }
+    out.push(a)
+    out.push(b)
+    out.push(c)
+}
+
+/// The plain way: rows between one corner and the next, each cut into pieces from wall to wall.
+priv fn in_bands(walls: [Wall]) -> Vec<Vec2> {
+    let rows: Vec<f32> = []
+    for w in walls {
+        rows.push(w.a.y)
+        rows.push(w.b.y)
+    }
+    rows.sort_unstable_by({ a, b => by_size(a, b) })
+    rows.dedup()
+    let out: Vec<Vec2> = []
+    let here: Vec<(f32, f32)> = []
+    for i in 1..rows.len() {
+        let top = rows[i - 1]
+        let bottom = rows[i]
+        here.truncate(0)
+        for w in walls { if w.a.y <= top && w.b.y >= bottom { here.push((wall_x(w, top), wall_x(w, bottom))) } }
+        here.sort_unstable_by({ a, b => by_size(a.0 + a.1, b.0 + b.1) })
+        let k: u64 = 1
+        while k < here.len() {
+            let l = here[k - 1]
+            let r = here[k]
+            add_triangle(at(l.0, top), at(r.0, top), at(l.1, bottom), mut out)
+            add_triangle(at(r.0, top), at(r.1, bottom), at(l.1, bottom), mut out)
+            k += 2
+        }
+    }
+    out
+}
+
+priv fn wall_x(w: Wall, y: f32) -> f32 {
+    if y <= w.a.y { return w.a.x }
+    if y >= w.b.y { return w.b.x }
+    let t = (y.to_f64() - w.a.y.to_f64()) / (w.b.y.to_f64() - w.a.y.to_f64())
+    (w.a.x.to_f64() + (w.b.x.to_f64() - w.a.x.to_f64()) * t).to_f32()
+}

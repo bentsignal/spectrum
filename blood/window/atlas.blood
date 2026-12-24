@@ -1,0 +1,226 @@
+/// Where glyphs, icons, and pictures live on the graphics card: many to a texture. Places are found
+/// the way GPUI's atlas finds them, with a port of etagere's bucketed allocator, because a glyph's
+/// neighbors in the texture bleed into its edges when it is drawn between pixels.
+namespace sp.window
+
+/// A piece of a texture. `texture` is the graphics layer's number for it.
+@derive(Copy)
+pub struct Tile { sheet: u32 = 0, texture: i32 = 0, bucket: u32 = 0, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
+
+/// One texture and what is free in it. `tiles` counts the pieces in use.
+priv struct Sheet { texture: i32, spots: Buckets, tiles: u32 }
+
+/// Every texture of one kind.
+pub struct Atlas { kind: i32, sheets: Vec<Option<Sheet>> = [] }
+
+/// Mask and color textures, as window.h numbers them.
+priv const ALPHA: i32 = 0
+priv const RGBA: i32 = 1
+
+priv const SHEET: i32 = 1024
+priv const LARGEST: i32 = 16384
+/// A picture this wide or tall gets a texture of its own size, which is freed with it.
+priv const ALONE: i32 = 512
+
+/// Room for `w` by `h` pixels, or none when the graphics card has no more.
+pub fn Atlas.place(mut a: Atlas, w: i32, h: i32) -> Option<Tile> needs { Native } {
+    if w <= 0 || h <= 0 || w > LARGEST || h > LARGEST { return .None }
+    let alone = a.kind == RGBA && (w >= ALONE || h >= ALONE)
+    if !alone {
+        let i = a.sheets.len()
+        while i > 0 {
+            i -= 1
+            if a.sheets[i].is_none() { continue }
+            if a.place_in(i, w, h) is .Some(tile) { return .Some(tile) }
+        }
+    }
+    let wide = if alone { w } else { std.num.max(w, SHEET) }
+    let tall = if alone { h } else { std.num.max(h, SHEET) }
+    let texture = Native.texture(a.kind, wide, tall)
+    if texture < 0 { return .None }
+    let sheet = Sheet { texture, spots: Buckets.new(wide, tall), tiles: 0 }
+    let free = a.sheets.find_index({ s => s.is_none() })
+    let at = free ?? a.sheets.len()
+    if at < a.sheets.len() { a.sheets[at] = .Some(sheet) } else { a.sheets.push(.Some(sheet)) }
+    a.place_in(at, w, h)
+}
+
+pub fn Atlas.place_in(mut a: Atlas, i: u64, w: i32, h: i32) -> Option<Tile> {
+    let .Some(sheet) = std.mem.take(mut a.sheets[i]) else { return .None }
+    let spot = sheet.spots.allocate(w, h)
+    let texture = sheet.texture
+    if spot.is_some() { sheet.tiles += 1 }
+    a.sheets[i] = .Some(sheet)
+    let .Some(s) = spot else { return .None }
+    .Some(Tile { sheet: i.to_u32(), texture, bucket: s.bucket, x: s.x, y: s.y, w, h })
+}
+
+/// Gives the place back, and the texture when nothing else is in it.
+pub fn Atlas.free(mut a: Atlas, t: Tile) needs { Native } {
+    let i = t.sheet.to_u64()
+    if i >= a.sheets.len() { return }
+    let .Some(sheet) = std.mem.take(mut a.sheets[i]) else { return }
+    if sheet.tiles <= 1 {
+        Native.free(sheet.texture)
+        return
+    }
+    sheet.tiles -= 1
+    sheet.spots.release(t.bucket)
+    a.sheets[i] = .Some(sheet)
+}
+
+@derive(Copy)
+priv struct Shelf { y: u16, height: u16, bucket_width: u16, first: u16 }
+
+@derive(Copy)
+priv struct Bucket { x: u16, free: u16, next: u16, tiles: u16 = 0, shelf: u16 }
+
+@derive(Copy)
+priv struct Spot { bucket: u32, x: i32, y: i32 }
+
+/// etagere's BucketedAtlasAllocator with its default options. Shelves of buckets; a bucket fills
+/// from left to right and is free again once everything in it is.
+priv struct Buckets { shelves: Vec<Shelf> = [], buckets: Vec<Bucket> = [], room: u16, width: u16, height: u16, spare: u16 = NO_BUCKET }
+
+priv const NO_BUCKET: u16 = 0xffff
+priv const MOST_BUCKETS: u64 = 4095
+
+priv fn Buckets.new(w: i32, h: i32) -> Buckets { Buckets { room: h.to_u16(), width: w.to_u16(), height: h.to_u16() } }
+
+priv fn Buckets.allocate(mut b: Buckets, wide: i32, tall: i32) -> Option<Spot> {
+    if wide > b.width.to_i32() || tall > b.height.to_i32() { return .None }
+    let w = wide.to_u16()
+    let h = tall.to_u16()
+    let can_add = b.room >= h && b.buckets.len() < MOST_BUCKETS
+    let shelf: u64 = 0
+    let bucket = NO_BUCKET
+    let best: u16 = 0xffff
+    for i in 0..b.shelves.len() {
+        let s = b.shelves[i]
+        if s.height < h || s.bucket_width < w { continue }
+        let waste = s.height - h
+        if waste > best || (can_add && waste > h) { continue }
+        let at = s.first
+        let exact = false
+        while at != NO_BUCKET {
+            let k = b.buckets[at.to_u64()]
+            if k.free >= w {
+                exact = waste == 0 && k.free == w
+                if exact || waste < best {
+                    best = waste
+                    shelf = i
+                    bucket = at
+                    break
+                }
+            }
+            at = k.next
+        }
+        if exact { break }
+    }
+    if bucket == NO_BUCKET {
+        if can_add {
+            shelf = b.shelves.len()
+            b.add_shelf(w, h)
+            bucket = b.shelves[shelf].first
+        } else if b.merge(w, h) is .Some(i) {
+            shelf = i
+            bucket = b.shelves[i].first
+        }
+    }
+    if bucket == NO_BUCKET { return .None }
+    let s = b.shelves[shelf]
+    let i = bucket.to_u64()
+    let k = b.buckets[i]
+    b.buckets[i] = Bucket { free: k.free - w, tiles: k.tiles + 1, ..k }
+    .Some(Spot { bucket: bucket.to_u32(), x: (k.x + (s.bucket_width - k.free)).to_i32(), y: s.y.to_i32() })
+}
+
+priv fn Buckets.add_shelf(mut b: Buckets, w: u16, h: u16) {
+    let height = std.num.min(shelf_height(h), b.room)
+    let left = (MOST_BUCKETS - b.buckets.len()).to_u16()
+    let count = std.num.min(bucket_count(b.width / std.num.max(w, height)), left)
+    let wide = b.width / count
+    let shelf = Shelf { y: b.height - b.room, height, bucket_width: wide, first: NO_BUCKET }
+    b.room -= height
+    let x: u16 = 0
+    for _ in 0..count {
+        let k = Bucket { x, free: wide, next: shelf.first, shelf: b.shelves.len().to_u16() }
+        x += wide
+        if b.spare == NO_BUCKET {
+            shelf.first = b.buckets.len().to_u16()
+            b.buckets.push(k)
+        } else {
+            shelf.first = b.spare
+            b.spare = b.buckets[shelf.first.to_u64()].next
+            b.buckets[shelf.first.to_u64()] = k
+        }
+    }
+    b.shelves.push(shelf)
+}
+
+/// Joins two or three empty shelves that lie next to each other into one tall enough.
+priv fn Buckets.merge(mut b: Buckets, w: u16, h: u16) -> Option<u64> {
+    let n = b.shelves.len()
+    for i in 0..n {
+        if b.shelves[i].bucket_width < w || !b.is_empty_shelf(i) { continue }
+        let height = b.shelves[i].height
+        for k in 1..3u64 {
+            if i + k >= n { return .None }
+            if !b.is_empty_shelf(i + k) { break }
+            height += b.shelves[i + k].height
+            if height < h { continue }
+            let below = b.shelves[i].y + height
+            for j in i + 1..i + k + 1 {
+                b.shelves[j].y = below
+                b.shelves[j].height = 0
+            }
+            b.shelves[i].height = height
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn Buckets.is_empty_shelf(b: Buckets, i: u64) -> bool {
+    let at = b.shelves[i].first
+    while at != NO_BUCKET {
+        let k = b.buckets[at.to_u64()]
+        if k.tiles != 0 { return false }
+        at = k.next
+    }
+    true
+}
+
+priv fn Buckets.release(mut b: Buckets, bucket: u32) {
+    let i = bucket.to_u64()
+    let k = b.buckets[i]
+    b.buckets[i].tiles = k.tiles - 1
+    if k.tiles > 1 { return }
+    b.buckets[i].free = b.shelves[k.shelf.to_u64()].bucket_width
+    // Empty shelves at the end become room for any height again.
+    while b.shelves.len() > 0 && b.is_empty_shelf(b.shelves.len() - 1) {
+        let s = b.shelves[b.shelves.len() - 1]
+        let last = s.first
+        while b.buckets[last.to_u64()].next != NO_BUCKET { last = b.buckets[last.to_u64()].next }
+        b.buckets[last.to_u64()].next = b.spare
+        b.spare = s.first
+        b.room += s.height
+        b.shelves.truncate(b.shelves.len() - 1)
+    }
+}
+
+priv fn bucket_count(fits: u16) -> u16 {
+    if fits <= 4 { return 1 }
+    if fits <= 16 { return 2 }
+    if fits <= 32 { return 4 }
+    let want = fits / 16 - 1
+    let n: u16 = 1
+    while n < want { n *= 2 }
+    n
+}
+
+/// Heights are rounded up so that shelves can be used again for others like them.
+priv fn shelf_height(h: u16) -> u16 {
+    let step: u16 = if h < 32 { 8 } else if h < 128 { 16 } else if h < 512 { 32 } else { 64 }
+    (h + step - 1) / step * step
+}

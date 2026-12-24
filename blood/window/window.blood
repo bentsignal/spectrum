@@ -1,90 +1,262 @@
+/// The app's window and everything that happens in it.
 namespace sp.window
 
-pub shareable extern service Native {
-    @target(os = "windows")
-    fn attach(host: u64, button_w: f32, button_h: f32) -> i32 = "sp_window_attach"
-    @target(os = "windows")
-    fn center(width: f32, height: f32) = "sp_window_center"
-    @target(os = "windows")
-    fn next(mut out: [i32]) -> i32 = "sp_window_next"
-    @target(os = "windows")
-    fn file(n: u32, mut out: [u8]) -> i32 = "sp_window_file"
-    @target(os = "windows")
-    fn act(what: i32) = "sp_window_do"
-    @target(os = "windows")
-    fn zoomed() -> i32 = "sp_window_is_zoomed"
-    @target(os = "windows")
-    fn double_click_ms() -> i32 = "sp_window_double_click_ms"
+/// A program has one window at a time.
+pub struct Window {
+    priv drawing: Drawing = Drawing {}
+    priv now: State = State {}
+    priv waiting: Vec<Event> = []
+    priv picking: bool = false
+    priv picked: Option<Vec<str>> = .None
+    priv clicks: Clicks = Clicks {}
 }
 
-/// Something the window did that the UI library does not say. Places are in points.
-pub enum News {
-    /// The held modifier keys changed.
-    Mods(ui.Mods)
-    /// A key was let go: Windows' own number for it.
-    KeyUp(u32)
-    /// Files from another program are over the window, not let go yet.
-    FilesOver { x: f32, y: f32 }
-    FilesGone
-    Files { paths: Vec<str>, x: f32, y: f32 }
-    Zoomed(bool)
-    Active(bool)
+/// The last press, to tell a double click by.
+@derive(Copy)
+priv struct Clicks { button: i32 = -1, ms: u32 = 0, x: i32 = 0, y: i32 = 0, count: u32 = 0 }
+
+pub fn Window.open(o: Options) -> Window needs { Native } fails { sp.base.Fault } {
+    let raw = RawOptions { w: o.w, h: o.h, min_w: o.min_w, min_h: o.min_h, hidden: if o.hidden_run { 1 } else { 0 } }
+    let code = Native.open(o.title, o.icon, raw)
+    if code != 0 { fail sp.base.Fault.new("The window could not be opened (error $code)") }
+    let w = Window {}
+    Native.state(mut w.now)
+    w
 }
 
-/// What Windows calls the space bar.
-pub const SPACE: u32 = 0x20
+/// A window that was never opened, for tests of what holds one. It has no size and hears nothing.
+pub fn Window.none() -> Window { Window {} }
 
-@derive(Copy, std.Eq)
-pub enum Act { Minimize, ToggleZoom, Close, Move }
-
-/// Puts the app's own title bar on the open window. `button_w` by `button_h` points is each of the
-/// three caption buttons, at the top right corner.
-pub fn attach(sh: ui.Window, button_w: f32, button_h: f32, width: f32, height: f32) -> bool needs { Native } {
-    if std.os.target_os() != 2 { return false }
-    if Native.attach(sh.host_handle(), button_w, button_h) == 0 { return false }
-    Native.center(width, height)
-    true
+pub fn Window.close(mut w: Window) needs { Native } {
+    w.drawing.forget()
+    Native.close()
 }
 
-/// The next thing that happened since the last call.
-pub fn next() -> Option<News> needs { Native } {
-    if std.os.target_os() != 2 { return .None }
-    let raw: Vec<i32> = [0, 0, 0, 0]
-    if Native.next(mut raw) == 0 { return .None }
-    let x = raw[1].to_f32() / 16.0
-    let y = raw[2].to_f32() / 16.0
-    match raw[0] {
-        1 => .Some(.Mods(ui.engine.mac_mods(raw[1].to_u32())))
-        2 => .Some(.KeyUp(raw[1].to_u32()))
-        3 => .Some(.FilesOver { x, y })
-        4 => .Some(.FilesGone)
-        5 => .Some(.Files { paths: dropped(raw[3].to_u32()), x, y })
-        6 => .Some(.Zoomed(raw[1] != 0))
-        7 => .Some(.Active(raw[1] != 0))
+/// The inside of the window, in logical pixels.
+pub fn Window.size(w: Window) -> (f32, f32) { (w.now.w.to_f32() / w.scale(), w.now.h.to_f32() / w.scale()) }
+
+/// How many of the screen's pixels a logical one is wide.
+pub fn Window.scale(w: Window) -> f32 { w.now.dpi.to_f32() / 96.0 }
+
+pub fn Window.maximized(w: Window) -> bool { w.now.maximized != 0 }
+pub fn Window.minimized(w: Window) -> bool { w.now.minimized != 0 }
+pub fn Window.active(w: Window) -> bool { w.now.active != 0 }
+
+/// The keys held now.
+pub fn Window.mods(w: Window) -> Mods { mods_of(w.now.mods) }
+
+/// Waits until something happens, but no longer than `wait_ms`, and says what did. While the person
+/// drags the window's edge it still returns, with `Resized` and `Redraw`.
+pub fn Window.poll(mut w: Window, wait_ms: u32) -> Vec<Event> needs { Native } {
+    let out = std.mem.take(mut w.waiting)
+    let _ = Native.poll(if out.is_empty() { wait_ms } else { 0 })
+    w.gather(mut out)
+    out
+}
+
+/// Waits as long as it takes.
+pub const FOREVER: u32 = 0xffffffff
+
+/// Ends `poll` early with a `Wake`. Any thread may call it.
+pub fn wake() needs { Native } { Native.wake() }
+
+priv fn Window.gather(mut w: Window, mut out: Vec<Event>) needs { Native } {
+    let raw = Raw {}
+    // The last event and what was held in it, when it was a move that a newer one can replace.
+    let moved: Option<(i32, u32)> = .None
+    while Native.next(mut raw) != 0 {
+        let held = raw.a
+        let same = raw.kind == 3 && moved == .Some((held, raw.mods))
+        moved = if raw.kind == 3 { .Some((held, raw.mods)) } else { .None }
+        let .Some(e) = w.event(raw) else { continue }
+        if same { out.truncate(out.len() - 1) }
+        out.push(e)
+    }
+    Native.state(mut w.now)
+}
+
+priv fn button_of(n: i32) -> Button {
+    match n {
+        0 => .Left
+        1 => .Right
+        2 => .Middle
+        3 => .Back
+        _ => .Forward
+    }
+}
+
+priv fn Window.event(mut w: Window, r: Raw) -> Option<Event> needs { Native } {
+    if r.kind == 6 || r.kind == 7 || r.kind == 12 { Native.state(mut w.now) }
+    let k = w.scale()
+    let x = r.x.to_f32() / k
+    let y = r.y.to_f32() / k
+    let mods = mods_of(r.mods)
+    match r.kind {
+        1 => .Some(.Down { button: button_of(r.a), x, y, mods, clicks: w.press(r) })
+        2 => .Some(.Up { button: button_of(r.a), x, y, mods, clicks: if r.b != 0 { 1 } else { w.clicks.count } })
+        3 => .Some(.Move { x, y, mods, pressed: if r.a >= 0 { .Some(button_of(r.a)) } else { .None } })
+        4 => .Some(.Left)
+        5 => {
+            let notches = r.a.to_f32() / 120.0
+            let chars = r.v.to_f32()
+            let (dx, dy) = if r.b != 0 { (-notches * chars, 0.0f32) } else if mods.shift { (notches * chars, 0.0f32) } else { (0.0f32, notches * r.u.to_f32()) }
+            .Some(.Wheel { x, y, dx, dy, lines: true, mods, phase: .Moved })
+        }
+        6 | 7 => {
+            let typed = waiting_text(r.text)
+            let .Some((key, spent)) = key_name(r.a.to_u32(), r.u, r.v, mods.shift) else { return .None }
+            if spent { mods.shift = false }
+            if r.kind == 6 { .Some(.Key { key, mods, repeat: r.b != 0, text: typed }) } else { .Some(.KeyUp { key, mods }) }
+        }
+        8 => .Some(.Mods(mods))
+        9 => .Some(.Composing { text: waiting_text(r.text), sel: if r.a >= 0 { .Some(r.a.to_u32()) } else { .None } })
+        10 => .Some(.Committed(waiting_text(r.text)))
+        11 => .Some(.Resized)
+        12 => .Some(.Scale)
+        13 => .Some(.Moved)
+        14 => .Some(.Active(r.a != 0))
+        15 => .Some(.FilesOver { x, y, count: r.a.to_u32() })
+        16 => .Some(.FilesGone)
+        17 => .Some(.Dropped { paths: waiting_names(r.text), x, y })
+        18 => .Some(.Close)
+        19 => .Some(.Redraw)
+        20 => .Some(.Wake)
+        21 => {
+            w.drawing.forget()
+            .Some(.Lost)
+        }
+        22 => {
+            let paths = waiting_names(r.text)
+            if w.picking {
+                w.picking = false
+                w.picked = .Some(paths)
+                return .None
+            }
+            .Some(.Picked(paths))
+        }
         _ => .None
     }
 }
 
-priv fn dropped(count: u32) -> Vec<str> needs { Native } {
-    let out: Vec<str> = []
-    for n in 0..count {
-        let none: Vec<u8> = []
-        let need = Native.file(n, mut none)
-        if need <= 1 { continue }
-        let bytes: Vec<u8> = Vec.filled(need.to_u64(), 0u8)
-        let _ = Native.file(n, mut bytes)
-        out.push(std.text.from_utf8_lossy(bytes[0..need.to_u64() - 1]))
+/// Counts a press: one more when it is the same button, soon and near enough.
+priv fn Window.press(mut w: Window, r: Raw) -> u32 needs { Native } {
+    let near: [i32; 3] = [500, 4, 4]
+    Native.double_click(mut near)
+    let c = w.clicks
+    let again = c.button == r.a && r.ms.wrapping_sub(c.ms) < near[0].to_u32() && is_near(r.x - c.x, near[1]) && is_near(r.y - c.y, near[2])
+    w.clicks = Clicks { button: r.a, ms: r.ms, x: r.x, y: r.y, count: if again { c.count + 1 } else { 1 } }
+    w.clicks.count
+}
+
+priv fn is_near(d: i32, most: i32) -> bool { d <= most && d >= -most }
+
+/// Shows a frame. The lines of text in `scene` come from `text`, which then starts its next frame.
+pub fn Window.present(mut w: Window, mut text: Text, scene: Scene) needs { Native } {
+    if w.drawing.show(mut text, scene) { let _ = Native.present() }
+    text.next_frame()
+}
+
+/// The last frame that was shown, read back from the graphics card: rows of RGBA, and how many
+/// pixels wide and tall it is.
+pub fn Window.picture(w: Window) -> (Vec<u8>, u32, u32) needs { Native } {
+    let none: Vec<u8> = []
+    let len = Native.picture(mut none)
+    let out: Vec<u8> = Vec.filled(len, 0u8)
+    let _ = Native.picture(mut out)
+    (out, w.now.w.to_u32(), w.now.h.to_u32())
+}
+
+/// Hands the window a picture: `wide` by `tall` pixels of straight RGBA. It draws nothing when the
+/// graphics card has no room for it.
+pub fn Window.image(mut w: Window, pixels: [u8], wide: u32, tall: u32) -> ImageId needs { Native } {
+    w.drawing.picture(.None, wide.to_i32(), tall.to_i32(), pixels)
+}
+
+/// Another picture under the same number. One of the same size is quickest.
+pub fn Window.replace_image(mut w: Window, id: ImageId, pixels: [u8], wide: u32, tall: u32) needs { Native } {
+    let _ = w.drawing.picture(.Some(id), wide.to_i32(), tall.to_i32(), pixels)
+}
+
+pub fn Window.free_image(mut w: Window, id: ImageId) needs { Native } { w.drawing.free_picture(id) }
+
+/// The shape of an icon for `Scene.icon`: how much each pixel is covered. `Scene.mask_size` says how
+/// large it has to be.
+pub fn Window.mask(mut w: Window, key: u32, wide: u32, tall: u32, alpha: [u8]) needs { Native } {
+    w.drawing.mask(key, wide.to_i32(), tall.to_i32(), alpha)
+}
+
+pub fn Window.has_mask(w: Window, key: u32) -> bool { w.drawing.has_mask(key) }
+pub fn Window.free_mask(mut w: Window, key: u32) needs { Native } { w.drawing.free_mask(key) }
+
+/// Where the app draws its three title bar buttons, so that the system knows them.
+pub fn Window.set_caption(w: Window, minimize: Rect, maximize: Rect, close: Rect) needs { Native } {
+    let out: Vec<i32> = []
+    for r in [minimize, maximize, close] {
+        let b = r.scaled(w.scale())
+        out.push(std.f32.round(b.x).to_i32())
+        out.push(std.f32.round(b.y).to_i32())
+        out.push(std.f32.round(b.x + b.w).to_i32())
+        out.push(std.f32.round(b.y + b.h).to_i32())
     }
-    out
+    Native.caption(out)
 }
 
-pub fn act(what: Act) needs { Native } {
-    if std.os.target_os() != 2 { return }
-    Native.act(match what { .Minimize => 1, .ToggleZoom => 2, .Close => 3, .Move => 4 })
+pub fn Window.minimize(w: Window) needs { Native } { Native.act(1) }
+pub fn Window.toggle_maximized(w: Window) needs { Native } { Native.act(2) }
+/// Moves the window with the mouse until the button is let go.
+pub fn Window.start_move(w: Window) needs { Native } { Native.act(3) }
+pub fn Window.set_cursor(w: Window, c: Cursor) needs { Native } { Native.cursor(c.native()) }
+
+/// Where the caret is, for the input method's own window. None when no field has the keyboard, and
+/// keys are then never kept for composing.
+pub fn Window.ime(w: Window, at: Option<Rect>) needs { Native } {
+    let .Some(r) = at else {
+        Native.ime(0, 0, 0, 0)
+        return
+    }
+    let b = r.scaled(w.scale())
+    Native.ime(1, std.f32.round(b.x).to_i32(), std.f32.round(b.y).to_i32(), std.f32.round(b.h).to_i32())
 }
 
-/// The time in nanoseconds a second press may take to be a double click.
-pub fn double_click_ns() -> i64 needs { Native } {
-    if std.os.target_os() != 2 { return 500000000 }
-    Native.double_click_ms().to_i64() * 1000000
+pub fn Window.clipboard(w: Window) -> Option<str> needs { Native } {
+    let len = Native.clipboard()
+    if len < 0 { .None } else { .Some(waiting_text(len.to_u32())) }
+}
+
+pub fn Window.set_clipboard(w: Window, text: str) needs { Native } { let _ = Native.set_clipboard(text) }
+pub fn Window.open_url(w: Window, url: str) needs { Native } { Native.open_url(url) }
+/// Shows a file in the system's file manager.
+pub fn Window.reveal(w: Window, path: str) needs { Native } { Native.reveal(path) }
+
+/// Asks the person for files, or for folders: Windows cannot ask for both at once. `Picked` follows,
+/// and frames go on meanwhile. False when they are being asked already.
+pub fn Window.ask_files(w: Window, files: bool, folders: bool, multiple: bool, prompt: str) -> bool needs { Native } {
+    Native.pick(if folders { 1 } else { 0 }, if multiple { 1 } else { 0 }, prompt, "", "") != 0
+}
+
+/// Asks where to save, starting in `folder` with `name`. `Picked` follows.
+pub fn Window.ask_save(w: Window, folder: str, name: str) -> bool needs { Native } { Native.pick(2, 0, "", folder, name) != 0 }
+
+/// The same as `ask_files`, but waits for the answer. The window keeps its last frame; what happens
+/// to it is told by the next `poll`.
+pub fn Window.pick_files(mut w: Window, files: bool, folders: bool, multiple: bool, prompt: str) -> Vec<str> needs { Native } {
+    if !w.ask_files(files, folders, multiple, prompt) { return [] }
+    w.answer()
+}
+
+pub fn Window.pick_save(mut w: Window, folder: str, name: str) -> Option<str> needs { Native } {
+    if !w.ask_save(folder, name) { return .None }
+    for p in w.answer() { return .Some(p.clone()) }
+    .None
+}
+
+priv fn Window.answer(mut w: Window) -> Vec<str> needs { Native } {
+    w.picking = true
+    while w.picked.is_none() {
+        let _ = Native.poll(FOREVER)
+        let more = std.mem.take(mut w.waiting)
+        w.gather(mut more)
+        w.waiting = more
+    }
+    std.mem.take(mut w.picked) ?? []
 }

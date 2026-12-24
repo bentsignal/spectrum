@@ -1,0 +1,210 @@
+/// Curves as straight pieces, cut where lyon cuts them, so that a curve here has the very corners it
+/// has in GPUI.
+namespace sp.window
+
+@derive(Copy, std.Eq)
+/// A place or a direction. Only this package makes them.
+pub struct Vec2 { x: f32 = 0.0, y: f32 = 0.0 }
+
+priv fn at(x: f32, y: f32) -> Vec2 { Vec2 { x, y } }
+pub fn Vec2.plus(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn Vec2.minus(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn Vec2.times(a: Vec2, k: f32) -> Vec2 { Vec2 { x: a.x * k, y: a.y * k } }
+pub fn Vec2.over(a: Vec2, k: f32) -> Vec2 { Vec2 { x: a.x / k, y: a.y / k } }
+pub fn Vec2.dot(a: Vec2, b: Vec2) -> f32 { a.x * b.x + a.y * b.y }
+pub fn Vec2.cross(a: Vec2, b: Vec2) -> f32 { a.x * b.y - a.y * b.x }
+pub fn Vec2.square(a: Vec2) -> f32 { a.x * a.x + a.y * a.y }
+pub fn Vec2.length(a: Vec2) -> f32 { std.f32.sqrt(a.x * a.x + a.y * a.y) }
+pub fn Vec2.unit(a: Vec2) -> Vec2 { a.over(a.length()) }
+pub fn Vec2.toward(a: Vec2, b: Vec2, t: f32) -> Vec2 {
+    let rest = 1.0 - t
+    Vec2 { x: rest * a.x + t * b.x, y: rest * a.y + t * b.y }
+}
+pub fn Vec2.turned(a: Vec2, angle: f32) -> Vec2 {
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    Vec2 { x: a.x * c - a.y * s, y: a.y * c + a.x * s }
+}
+
+/// The angle from the x axis, as roughly as euclid works it out.
+pub fn Vec2.angle(v: Vec2) -> f32 {
+    let wide = std.f32.abs(v.x)
+    let tall = std.f32.abs(v.y)
+    let a = std.f32.min(wide, tall) / std.f32.max(wide, tall)
+    let s = a * a
+    let out = ((-0.0464964749f32 * s + 0.15931422) * s - 0.327622764) * s * a + a
+    if tall > wide { out = PI / 2.0 - out }
+    if v.x < 0.0 { out = PI - out }
+    if v.y < 0.0 { out = -out }
+    out
+}
+
+priv const PI: f32 = 3.14159265358979
+
+/// How far a straight piece may stray from its curve.
+priv const TOLERANCE: f32 = 0.1
+
+/// One step of a path. A path is any number of rows of steps, each from `Begin` to `End`.
+@derive(Copy)
+pub enum Step {
+    Begin(Vec2)
+    Line(Vec2)
+    Quad { c: Vec2, to: Vec2 }
+    Cubic { a: Vec2, b: Vec2, to: Vec2 }
+    End(bool)
+}
+
+/// Where the step ends, if it has a place.
+pub fn Step.to(s: Step) -> Option<Vec2> {
+    match s {
+        .Begin(p) => .Some(p)
+        .Line(p) => .Some(p)
+        .Quad { to, .. } => .Some(to)
+        .Cubic { to, .. } => .Some(to)
+        .End(_) => .None
+    }
+}
+
+/// How many straight pieces keep a curve within the tolerance, by Wang's formula. The fraction only
+/// matters past 24, where lyon divides by it as it is.
+priv fn pieces(bend: f32, tolerance: f32) -> f32 {
+    let d = 1.0 / (8.0 * tolerance)
+    let err = bend * d * d
+    if err <= 331776.0 {
+        for i in 1..25u32 {
+            let n = i.to_f32()
+            if err <= n * n * n * n { return n }
+        }
+    }
+    std.f32.max(std.f32.sqrt(std.f32.sqrt(err)), 1.0)
+}
+
+/// The end of each straight piece of a curve, and how far along the curve it is.
+priv struct Piece { to: Vec2, t: f32 }
+
+priv fn quad_pieces(from: Vec2, c: Vec2, to: Vec2, tolerance: f32) -> Vec<Piece> {
+    let l = from.minus(c.times(2.0)).plus(to).times(2.0)
+    let n = pieces(l.dot(l), tolerance)
+    let a1 = c.minus(from).times(2.0)
+    let a2 = from.plus(to).minus(c.times(2.0))
+    let out: Vec<Piece> = []
+    let step = 1.0 / n
+    let t: f32 = 0.0
+    for _ in 1..n.to_u32() {
+        t += step
+        out.push(Piece { to: from.plus(a1.times(t)).plus(a2.times(t * t)), t })
+    }
+    out.push(Piece { to, t: 1.0 })
+    out
+}
+
+priv fn cubic_pieces(from: Vec2, a: Vec2, b: Vec2, to: Vec2, tolerance: f32) -> Vec<Piece> {
+    let v1 = from.minus(a.times(2.0)).plus(b).times(6.0)
+    let v2 = a.minus(b.times(2.0)).plus(to).times(6.0)
+    let n = pieces(std.f32.max(v1.dot(v1), v2.dot(v2)), tolerance)
+    let a1 = a.minus(from).times(3.0)
+    let a2 = from.times(3.0).minus(a.times(6.0)).plus(b.times(3.0))
+    let a3 = to.minus(from).plus(a.minus(b).times(3.0))
+    let out: Vec<Piece> = []
+    let step = 1.0 / n
+    let t: f32 = 0.0
+    for _ in 1..n.to_u32() {
+        t += step
+        out.push(Piece { to: from.plus(a1.times(t)).plus(a2.times(t * t)).plus(a3.times(t * t * t)), t })
+    }
+    out.push(Piece { to, t: 1.0 })
+    out
+}
+
+priv fn quad_at(from: Vec2, c: Vec2, to: Vec2, t: f32) -> Vec2 {
+    let rest = 1.0 - t
+    from.times(rest * rest).plus(c.times(2.0).times(rest).times(t)).plus(to.times(t * t))
+}
+
+priv fn cubic_at(from: Vec2, a: Vec2, b: Vec2, to: Vec2, t: f32) -> Vec2 {
+    let t2 = t * t
+    let rest = 1.0 - t
+    let rest2 = rest * rest
+    from.times(rest2 * rest).plus(a.times(3.0).times(rest2).times(t)).plus(b.times(3.0).times(rest).times(t2)).plus(to.times(t2 * t))
+}
+
+/// The part of a step between `t0` and `t1`: where it starts, and the step.
+priv fn part_of(from: Vec2, s: Step, t0: f32, t1: f32) -> (Vec2, Step) {
+    match s {
+        .Quad { c, to } => {
+            let start = quad_at(from, c, to, t0)
+            let a = c.minus(from)
+            let b = to.minus(c)
+            let slope = a.times(1.0 - t0).plus(b.times(t0))
+            (start, .Quad { c: start.plus(slope.times(t1 - t0)), to: quad_at(from, c, to, t1) })
+        }
+        .Cubic { a, b, to } => {
+            let start = cubic_at(from, a, b, to, t0)
+            let end = cubic_at(from, a, b, to, t1)
+            let d0 = a.minus(from)
+            let d1 = b.minus(a)
+            let d2 = to.minus(b)
+            let dt = t1 - t0
+            (start, .Cubic { a: start.plus(quad_at(d0, d1, d2, t0).times(dt)), b: end.minus(quad_at(d0, d1, d2, t1).times(dt)), to: end })
+        }
+        .Line(to) => (from.toward(to, t0), .Line(from.toward(to, t1)))
+        _ => (from, s)
+    }
+}
+
+/// An ellipse's arc by its middle, as SVG's arc command describes it by its ends.
+pub struct Arc { center: Vec2, radii: Vec2, sweep: f32, turn: f32 }
+
+priv fn arc_between(from: Vec2, to: Vec2, radii: Vec2, rotation: f32, large: bool, sweep: bool) -> Arc {
+    let rx = std.f32.abs(radii.x)
+    let ry = std.f32.abs(radii.y)
+    let turn = remainder(rotation, 2.0 * PI)
+    let cos = std.f32.cos(turn)
+    let sin = std.f32.sin(turn)
+    let hd = at((from.x - to.x) / 2.0, (from.y - to.y) / 2.0)
+    let hs = at((from.x + to.x) / 2.0, (from.y + to.y) / 2.0)
+    let p = at(cos * hd.x + sin * hd.y, -sin * hd.x + cos * hd.y)
+    // Radii too small to reach both ends grow until they do.
+    let short = p.x * p.x / (rx * rx) + p.y * p.y / (ry * ry)
+    if short > 1.0 {
+        rx *= std.f32.sqrt(short)
+        ry *= std.f32.sqrt(short)
+    }
+    let both = rx * ry
+    let xy = rx * p.y
+    let yx = ry * p.x
+    let sum = xy * xy + yx * yx
+    let sign: f32 = if large == sweep { -1.0 } else { 1.0 }
+    let k = sign * std.f32.sqrt(std.f32.abs((both * both - sum) / sum))
+    let cx = k * xy / ry
+    let cy = -k * yx / rx
+    let center = at(cos * cx - sin * cy + hs.x, sin * cx + cos * cy + hs.y)
+    let start = at((p.x - cx) / rx, (p.y - cy) / ry).angle()
+    let end = at((-p.x - cx) / rx, (-p.y - cy) / ry).angle()
+    let angle = remainder(end - start, 2.0 * PI)
+    if sweep && angle < 0.0 { angle += 2.0 * PI } else if !sweep && angle > 0.0 { angle -= 2.0 * PI }
+    Arc { center, radii: at(rx, ry), sweep: angle, turn: rotation }
+}
+
+priv fn remainder(a: f32, b: f32) -> f32 { a - b * std.f32.trunc(a / b) }
+
+/// The arc from the angle `start` as curves of an eighth of a turn at most.
+priv fn arc_steps(arc: Arc, start: f32) -> Vec<Step> {
+    let sign: f32 = if arc.sweep < 0.0 { -1.0 } else { 1.0 }
+    let sweep = std.f32.min(std.f32.abs(arc.sweep), 2.0 * PI)
+    let n = std.f32.ceil(sweep / (PI / 4.0))
+    let step = sweep / n * sign
+    let alpha = std.f32.tan(step * 0.5)
+    let out: Vec<Step> = []
+    for i in 0..n.to_u32() {
+        let a1 = start + step * i.to_f32()
+        let from = arc.at(a1)
+        let slope = at(-arc.radii.x * std.f32.sin(a1), arc.radii.y * std.f32.cos(a1)).turned(arc.turn)
+        out.push(.Quad { c: from.plus(slope.times(alpha)), to: arc.at(start + step * (i + 1).to_f32()) })
+    }
+    out
+}
+
+pub fn Arc.at(arc: Arc, angle: f32) -> Vec2 {
+    arc.center.plus(at(arc.radii.x * std.f32.cos(angle), arc.radii.y * std.f32.sin(angle)).turned(arc.turn))
+}

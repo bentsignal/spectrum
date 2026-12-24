@@ -1,0 +1,127 @@
+/// The C interface in window.h, which says what each call does.
+namespace sp.window
+
+@derive(Copy)
+@repr(C)
+priv struct RawOptions { w: f32, h: f32, min_w: f32, min_h: f32, hidden: i32 }
+
+@derive(Copy)
+@repr(C)
+priv struct State { w: i32 = 0, h: i32 = 0, dpi: i32 = 96, maximized: i32 = 0, minimized: i32 = 0, active: i32 = 0, mods: u32 = 0 }
+
+@derive(Copy)
+@repr(C)
+priv struct Raw { kind: i32 = 0, a: i32 = 0, b: i32 = 0, x: i32 = 0, y: i32 = 0, mods: u32 = 0, u: u32 = 0, v: u32 = 0, ms: u32 = 0, text: u32 = 0 }
+
+@derive(Copy)
+@repr(C)
+priv struct Point { x: f32, y: f32, path: u32 }
+
+@derive(Copy)
+@repr(C)
+priv struct RawLine { width: f32 = 0.0, ascent: f32 = 0.0, descent: f32 = 0.0, glyphs: i32 = 0 }
+
+/// One drawn shape of a line of text: where it stands, which font it is from, its number there, and
+/// the byte of the text it begins at.
+@derive(Copy)
+@repr(C)
+pub struct Glyph { pub x: f32 = 0.0, pub font: u32 = 0, pub id: u32 = 0, pub at: u32 = 0, pub emoji: i32 = 0 }
+
+@derive(Copy)
+@repr(C)
+priv struct Raster { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
+
+/// Calls into the operating system. A program provides it once, at its root.
+pub shareable extern service Native {
+    @target(os = "windows")
+    priv fn open(title: [u8], icon: [u8], o: RawOptions) -> i32 = "sp_window_open"
+    @target(os = "windows")
+    priv fn close() = "sp_window_close"
+    @target(os = "windows")
+    priv fn state(mut out: State) = "sp_window_state"
+    @target(os = "windows")
+    priv fn poll(wait_ms: u32) -> i32 = "sp_window_poll"
+    @target(os = "windows")
+    priv fn next(mut out: Raw) -> i32 = "sp_window_next"
+    @target(os = "windows")
+    priv fn text(mut out: [u8]) -> i32 = "sp_window_text"
+    @target(os = "windows")
+    priv fn wake() = "sp_window_wake"
+    @target(os = "windows")
+    priv fn double_click(mut out: [i32]) = "sp_window_double_click"
+    @target(os = "windows")
+    priv fn caption(rects: [i32]) = "sp_window_caption"
+    @target(os = "windows")
+    priv fn act(what: i32) = "sp_window_act"
+    @target(os = "windows")
+    priv fn cursor(kind: i32) = "sp_window_cursor"
+    @target(os = "windows")
+    priv fn ime(on: i32, x: i32, y: i32, h: i32) = "sp_window_ime"
+
+    @target(os = "windows")
+    priv fn clipboard() -> i32 = "sp_window_clipboard"
+    @target(os = "windows")
+    priv fn set_clipboard(text: [u8]) -> i32 = "sp_window_set_clipboard"
+    @target(os = "windows")
+    priv fn open_url(url: [u8]) = "sp_window_open_url"
+    @target(os = "windows")
+    priv fn reveal(path: [u8]) = "sp_window_reveal"
+    @target(os = "windows")
+    priv fn pick(what: i32, many: i32, prompt: [u8], folder: [u8], name: [u8]) -> i32 = "sp_window_pick"
+
+    @target(os = "windows")
+    priv fn texture(kind: i32, w: i32, h: i32) -> i32 = "sp_gfx_texture"
+    @target(os = "windows")
+    priv fn upload(texture: i32, x: i32, y: i32, w: i32, h: i32, pixels: [u8]) = "sp_gfx_upload"
+    @target(os = "windows")
+    priv fn free(texture: i32) = "sp_gfx_free"
+    @target(os = "windows")
+    priv fn begin() -> i32 = "sp_gfx_begin"
+    @target(os = "windows")
+    priv fn draw(what: i32, texture: i32, stride: u32, data: [f32]) = "sp_gfx_draw"
+    @target(os = "windows")
+    priv fn paths(points: [Point], stride: u32, styles: [f32], boxes: [f32]) = "sp_gfx_paths"
+    @target(os = "windows")
+    priv fn present() -> i32 = "sp_gfx_present"
+    @target(os = "windows")
+    priv fn picture(mut out: [u8]) -> u64 = "sp_gfx_picture"
+
+    @target(os = "windows")
+    priv fn font(family: [u8], weight: i32, italic: i32) -> i32 = "sp_text_font"
+    @target(os = "windows")
+    priv fn font_box(font: i32, mut out: [f32]) = "sp_text_font_box"
+    @target(os = "windows")
+    priv fn shape(text: [u8], font: i32, size: f32, mut out: RawLine) -> i32 = "sp_text_shape"
+    @target(os = "windows")
+    priv fn glyphs(mut out: [Glyph]) = "sp_text_glyphs"
+    @target(os = "windows")
+    priv fn bounds(font: i32, glyph: u32, size: f32, shift: i32, scale: f32, mut out: Raster) -> i32 = "sp_text_bounds"
+    @target(os = "windows")
+    priv fn raster(font: i32, glyph: u32, size: f32, shift: i32, scale: f32, emoji: i32, at: Raster, mut out: [u8]) -> i32 = "sp_text_raster"
+    @target(os = "windows")
+    priv fn add_font(data: [u8]) -> i32 = "sp_text_add_font"
+    @target(os = "windows")
+    priv fn families() -> i32 = "sp_text_families"
+}
+
+/// The text that belongs to the last call that answered with a length.
+priv fn waiting_text(len: u32) -> str needs { Native } {
+    let bytes: Vec<u8> = Vec.filled(len.to_u64(), 0u8)
+    let _ = Native.text(mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Text that holds names one after another, each ended by a zero.
+priv fn waiting_names(len: u32) -> Vec<str> needs { Native } {
+    let bytes: Vec<u8> = Vec.filled(len.to_u64(), 0u8)
+    let _ = Native.text(mut bytes)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 {
+            out.push(std.text.from_utf8_lossy(bytes[from..i]))
+            from = i + 1
+        }
+    }
+    out
+}

@@ -1,14 +1,15 @@
-/// What Blood's UI library leaves out of its window: a title bar the app draws, the right and
-/// middle buttons, dropped files, and keys being let go.
+/// The app's window: what it shows, what is typed and clicked in it, and its text. It draws the way
+/// GPUI 0.2.2 does, pixel for pixel; README.md says which parts come from there.
 Package {
     name: "sp.window"
-    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
+    deps: [Dep { name: "sp.base" }]
+    test_caps: [.Clock]
     ffi: Ffi {
-        symbols: ["sp_window_*"]
+        symbols: ["sp_window_*", "sp_gfx_*", "sp_text_*"]
         windows: Link {
-            c_sources: ["window_win.c"]
-            c_flags: ["-std=c23"]
-            libs: ["user32", "comctl32", "ole32", "shell32", "dwmapi"]
+            c_sources: ["window_win.cpp", "input_win.cpp", "shell_win.cpp", "gfx_win.cpp", "text_win.cpp"]
+            c_flags: ["-std=c++20", "-O2"]
+            libs: ["user32", "gdi32", "imm32", "ole32", "shell32", "dwmapi", "d3d11", "dxgi", "dcomp", "dwrite", "uuid"]
         }
     }
 }

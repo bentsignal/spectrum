@@ -1,0 +1,353 @@
+/// Puts a scene on the graphics card: glyphs, icons, and pictures find their textures, and shapes are
+/// drawn in GPUI's order with as few calls as that allows.
+namespace sp.window
+
+/// A glyph as it was drawn once: where its pixels lie around its origin, and in which texture.
+/// Nothing to see when `w` is 0.
+@derive(Copy)
+priv struct Stamp { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, tile: Tile = Tile {}, color: bool = false }
+
+/// Shapes of one kind on their way to the card. A key is the order, the texture, and the place in
+/// `data`, from high to low.
+priv struct Queue { keys: Vec<u64> = [], data: Vec<f32> = [], sorted: Vec<f32> = [], size: u64 }
+
+/// What `Window.present` works with, kept from frame to frame.
+pub struct Drawing {
+    priv masks: Atlas = Atlas { kind: ALPHA }
+    priv colors: Atlas = Atlas { kind: RGBA }
+    priv stamps: Map<u64, Stamp> = Map.new()
+    priv stamps_scale: f32 = 0.0
+    priv icons: Map<u32, Tile> = Map.new()
+    priv pictures: Map<u32, Tile> = Map.new()
+    priv next_picture: u32 = 1
+    priv shadows: Queue = Queue { size: SHADOW }
+    priv quads: Queue = Queue { size: QUAD }
+    priv underlines: Queue = Queue { size: UNDERLINE }
+    priv letters: Queue = Queue { size: SPRITE }
+    priv images: Queue = Queue { size: PICTURE }
+    priv path_keys: Vec<u64> = []
+    priv pixels: Vec<u8> = []
+}
+
+priv const PLACE_BITS: u32 = 24
+priv const TEXTURE_BITS: u32 = 14
+
+priv fn key_of(order: u32, texture: i32, place: u64) -> u64 {
+    (order.to_u64() << (PLACE_BITS + TEXTURE_BITS)) | ((texture.to_u64() & 0x3fff) << PLACE_BITS) | place
+}
+
+priv fn order_in(key: u64) -> u32 { (key >> (PLACE_BITS + TEXTURE_BITS)).to_u32() }
+priv fn texture_in(key: u64) -> i32 { ((key >> PLACE_BITS) & 0x3fff).to_i32() }
+
+priv fn Queue.clear(mut q: Queue) {
+    q.keys.truncate(0)
+    q.data.truncate(0)
+    q.sorted.truncate(0)
+}
+
+/// Sorts what `data` holds. Shapes of one order keep the order they were added in.
+priv fn Queue.sort(mut q: Queue, data: [f32]) {
+    std.slice.sort_u64(mut q.keys)
+    let n = q.size
+    q.sorted.reserve(q.keys.len() * n)
+    for key in q.keys {
+        let i = (key & 0xffffff) * n
+        for v in data[i..i + n] { q.sorted.push(v) }
+    }
+}
+
+priv fn Queue.take(mut q: Queue, s: Shapes) {
+    q.clear()
+    for k in s.keys { q.keys.push(key_of((k >> 32).to_u32(), 0, k & 0xffffffff)) }
+    q.sort(s.data)
+}
+
+/// Everything the card was given is gone; its textures went with it.
+pub fn Drawing.forget(mut d: Drawing) {
+    d.masks = Atlas { kind: ALPHA }
+    d.colors = Atlas { kind: RGBA }
+    d.stamps = Map.new()
+    d.icons = Map.new()
+    d.pictures = Map.new()
+}
+
+/// Draws a frame. False when there was nothing to draw on.
+pub fn Drawing.show(mut d: Drawing, mut text: Text, s: Scene) -> bool needs { Native } {
+    if s.scale != d.stamps_scale {
+        let old = std.mem.take(mut d.stamps)
+        for t in old.values_view() { if t.w > 0 { if t.color { d.colors.free(t.tile) } else { d.masks.free(t.tile) } } }
+        d.stamps_scale = s.scale
+    }
+    d.letters.clear()
+    d.images.clear()
+    d.add_words(mut text, s)
+    d.add_icons(s)
+    d.add_pictures(s)
+    if Native.begin() == 0 { return false }
+    d.shadows.take(s.shadows)
+    d.quads.take(s.quads)
+    d.underlines.take(s.underlines)
+    let letters = std.mem.take(mut d.letters.data)
+    d.letters.sort(letters)
+    d.letters.data = letters
+    let images = std.mem.take(mut d.images.data)
+    d.images.sort(images)
+    d.images.data = images
+    d.path_keys.truncate(0)
+    for i in 0..s.paths.len() { d.path_keys.push(key_of(s.paths[i].order, 0, i)) }
+    std.slice.sort_u64(mut d.path_keys)
+    d.draw_all(s)
+    true
+}
+
+/// The kinds of shapes from the bottom up, where they share an order.
+priv const SHADOWS: u64 = 0
+priv const QUADS: u64 = 1
+priv const PATHS: u64 = 2
+priv const UNDERLINES: u64 = 3
+priv const LETTERS: u64 = 4
+priv const PICTURES: u64 = 5
+
+priv const DONE: u64 = 0xffffffffffffffff
+
+priv fn Drawing.keys(d: Drawing, kind: u64) -> [u64] {
+    if kind == SHADOWS { return d.shadows.keys }
+    if kind == QUADS { return d.quads.keys }
+    if kind == PATHS { return d.path_keys }
+    if kind == UNDERLINES { return d.underlines.keys }
+    if kind == LETTERS { return d.letters.keys }
+    d.images.keys
+}
+
+priv fn Drawing.draw_all(d: Drawing, s: Scene) needs { Native } {
+    let at: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    loop {
+        // The lowest kind is drawn as far as the next lowest lets it.
+        let first = DONE
+        let second = DONE
+        for kind in 0..6u64 {
+            let keys = d.keys(kind)
+            if at[kind] >= keys.len() { continue }
+            let rank = (order_in(keys[at[kind]]).to_u64() << 3) | kind
+            if rank < first {
+                second = first
+                first = rank
+            } else if rank < second { second = rank }
+        }
+        if first == DONE { return }
+        let kind = first & 7
+        let keys = d.keys(kind)
+        let from = at[kind]
+        let to = from + 1
+        while to < keys.len() && ((order_in(keys[to]).to_u64() << 3) | kind) < second { to += 1 }
+        at[kind] = to
+        if kind == SHADOWS {
+            Native.draw(0, 0, 72, d.shadows.sorted[from * SHADOW..to * SHADOW])
+        } else if kind == QUADS {
+            Native.draw(1, 0, 160, d.quads.sorted[from * QUAD..to * QUAD])
+        } else if kind == PATHS {
+            draw_paths(s, d.path_keys[from..to])
+        } else if kind == UNDERLINES {
+            Native.draw(2, 0, 64, d.underlines.sorted[from * UNDERLINE..to * UNDERLINE])
+        } else if kind == LETTERS {
+            draw_sprites(3, d.letters, from, to)
+        } else {
+            draw_sprites(4, d.images, from, to)
+        }
+    }
+}
+
+/// Sprites side by side in one texture go in one call.
+priv fn draw_sprites(what: i32, q: Queue, start: u64, to: u64) needs { Native } {
+    let from = start
+    while from < to {
+        let texture = texture_in(q.keys[from])
+        let end = from + 1
+        while end < to && texture_in(q.keys[end]) == texture { end += 1 }
+        Native.draw(what, texture, (q.size * 4).to_u32(), q.sorted[from * q.size..end * q.size])
+        from = end
+    }
+}
+
+priv fn draw_paths(s: Scene, keys: [u64]) needs { Native } {
+    let points: Vec<Point> = []
+    let styles: Vec<f32> = Vec.with_capacity(keys.len() * PATH)
+    let boxes: Vec<f32> = []
+    let same = order_in(keys[0]) == order_in(keys[keys.len() - 1])
+    let whole = s.paths[keys[0] & 0xffffff].clip
+    for i in 0..keys.len() {
+        let p = s.paths[keys[i] & 0xffffff]
+        points.reserve((p.to - p.from).to_u64())
+        for q in s.points[p.from.to_u64()..p.to.to_u64()] { points.push(Point { x: q.x, y: q.y, path: i.to_u32() }) }
+        put_fill(mut styles, p.fill)
+        put_rect(mut styles, p.clip)
+        whole = whole.union(p.clip)
+        if same { put_rect(mut boxes, p.clip) }
+    }
+    // Paths that may lie over each other are laid over the frame as one, or it would be done twice
+    // where they do.
+    if !same { put_rect(mut boxes, whole) }
+    Native.paths(points, (PATH * 4).to_u32(), styles, boxes)
+}
+
+priv fn Drawing.add_words(mut d: Drawing, mut text: Text, s: Scene) needs { Native } {
+    let k = s.scale
+    for w in s.words {
+        text.keep(w.line)
+        let count = text.glyphs_of(w.line).len()
+        let clip = w.clip.scaled(k)
+        let x = w.x
+        let before = w.line.from
+        let size = w.line.size
+        let y = (w.top + w.baseline) * k
+        let last_font = 0xffffffffu32
+        let (box_w, box_h) = (0.0f32, 0.0f32)
+        for i in 0..count {
+            let g = text.glyphs_of(w.line)[i]
+            x += g.x - before
+            before = g.x
+            if g.font != last_font {
+                let b = text.box_of(g.font)
+                box_w = b.0 * size
+                box_h = b.1 * size
+                last_font = g.font
+            }
+            // GPUI leaves out letters whose box, set at the top of the row, is cut off entirely.
+            if !(Rect { x, y: w.top, w: box_w, h: box_h }.touches(w.clip)) { continue }
+            let gx = x * k
+            let shift: u32 = if g.emoji != 0 { 0 } else { std.f32.floor(std.f32.fract(gx) * 4.0).to_u32() }
+            let stamp = d.stamp(g, size, shift, k)
+            if stamp.w == 0 { continue }
+            let at = Rect { x: std.f32.floor(gx) + stamp.x.to_f32(), y: std.f32.floor(y) + stamp.y.to_f32(), w: stamp.w.to_f32(), h: stamp.h.to_f32() }
+            if at.intersect(clip).is_empty() { continue }
+            if g.emoji == 0 {
+                put_letter(mut d.letters, w.order, at, clip, w.color, stamp.tile)
+            } else {
+                put_picture(mut d.images, w.order, at, clip, Corners {}, w.color.a, false, stamp.tile)
+            }
+        }
+    }
+}
+
+/// The glyph's pixels, drawn the first time it is needed.
+priv fn Drawing.stamp(mut d: Drawing, g: Glyph, size: f32, shift: u32, scale: f32) -> Stamp needs { Native } {
+    let key = (size.to_bits().to_u64() << 32) | ((g.id & 0xffff).to_u64() << 16) | ((g.font & 0x1fff).to_u64() << 3) | (shift.to_u64() << 1) | g.emoji.to_u64()
+    if d.stamps.lookup(key) is .Some(s) { return s }
+    let r = Raster {}
+    let font = g.font.to_i32()
+    let out = Stamp {}
+    if Native.bounds(font, g.id, size, shift.to_i32(), scale, mut r) != 0 && r.w > 0 && r.h > 0 {
+        let deep: u64 = if g.emoji != 0 { 4 } else { 1 }
+        let pixels: Vec<u8> = Vec.filled(r.w.to_u64() * r.h.to_u64() * deep, 0u8)
+        if Native.raster(font, g.id, size, shift.to_i32(), scale, g.emoji, r, mut pixels) != 0 {
+            let spot = if g.emoji != 0 { d.colors.place(r.w, r.h) } else { d.masks.place(r.w, r.h) }
+            if spot is .Some(tile) {
+                Native.upload(tile.texture, tile.x, tile.y, tile.w, tile.h, pixels)
+                out = Stamp { x: r.x, y: r.y, w: r.w, h: r.h, tile, color: g.emoji != 0 }
+            }
+        }
+    }
+    d.stamps.insert(key, out)
+    out
+}
+
+priv fn Drawing.add_icons(mut d: Drawing, s: Scene) {
+    for i in s.icons {
+        let .Some(tile) = d.icons.lookup(i.key) else { continue }
+        // A mask keeps its drawing's shape, so it may be less tall than was asked.
+        put_letter(mut d.letters, i.order, icon_box(i.bounds, tile.w.to_f32(), tile.h.to_f32()), i.clip, i.color, tile)
+    }
+}
+
+priv fn Drawing.add_pictures(mut d: Drawing, s: Scene) {
+    for p in s.images { if d.pictures.lookup(p.id.n) is .Some(tile) { put_picture(mut d.images, p.order, p.at, p.clip, p.corners, p.opacity, p.gray, tile) } }
+}
+
+priv fn put_letter(mut q: Queue, order: u32, at: Rect, clip: Rect, color: Hsla, t: Tile) {
+    q.keys.push(key_of(order, t.texture, q.keys.len()))
+    put_whole(mut q.data, order)
+    put_whole(mut q.data, 0)
+    put_rect(mut q.data, at)
+    put_rect(mut q.data, clip)
+    put_color(mut q.data, color)
+    put_tile(mut q.data, t)
+    // It is neither turned nor moved.
+    put4(mut q.data, 1.0, 0.0, 0.0, 1.0)
+    q.data.push(0.0)
+    q.data.push(0.0)
+}
+
+priv fn put_picture(mut q: Queue, order: u32, at: Rect, clip: Rect, corners: Corners, opacity: f32, gray: bool, t: Tile) {
+    q.keys.push(key_of(order, t.texture, q.keys.len()))
+    put_whole(mut q.data, order)
+    put_whole(mut q.data, 0)
+    put_whole(mut q.data, if gray { 1 } else { 0 })
+    q.data.push(opacity)
+    put_rect(mut q.data, at)
+    put_rect(mut q.data, clip)
+    put4(mut q.data, corners.tl, corners.tr, corners.br, corners.bl)
+    put_tile(mut q.data, t)
+}
+
+/// `AtlasTile` in shader_common.hlsl; only its place in the texture is read.
+priv fn put_tile(mut v: Vec<f32>, t: Tile) {
+    put_whole(mut v, 0)
+    put_whole(mut v, 0)
+    put_whole(mut v, 0)
+    put_whole(mut v, 0)
+    put_whole(mut v, t.x.to_u32())
+    put_whole(mut v, t.y.to_u32())
+    put_whole(mut v, t.w.to_u32())
+    put_whole(mut v, t.h.to_u32())
+}
+
+/// Gives a mask or a picture a place in a texture, its old one if it has the same size.
+pub fn Drawing.settle(mut d: Drawing, old: Option<Tile>, color: bool, w: i32, h: i32, pixels: [u8]) -> Option<Tile> needs { Native } {
+    let need = w.to_u64() * h.to_u64() * if color { 4u64 } else { 1u64 }
+    let fits = w > 0 && h > 0 && pixels.len() >= need
+    let spot = old
+    if old is .Some(t) {
+        if !fits || t.w != w || t.h != h {
+            if color { d.colors.free(t) } else { d.masks.free(t) }
+            spot = .None
+        }
+    }
+    if !fits { return .None }
+    if spot.is_none() { spot = if color { d.colors.place(w, h) } else { d.masks.place(w, h) } }
+    let .Some(t) = spot else { return .None }
+    Native.upload(t.texture, t.x, t.y, t.w, t.h, pixels[0..need])
+    .Some(t)
+}
+
+pub fn Drawing.mask(mut d: Drawing, key: u32, w: i32, h: i32, alpha: [u8]) needs { Native } {
+    let tile = d.settle(d.icons.lookup(key), false, w, h, alpha)
+    if tile is .Some(t) { d.icons.insert(key, t) } else { let _ = d.icons.take_or(key, Tile {}) }
+}
+
+pub fn Drawing.free_mask(mut d: Drawing, key: u32) needs { Native } {
+    if d.icons.lookup(key) is .Some(t) {
+        d.masks.free(t)
+        let _ = d.icons.take_or(key, Tile {})
+    }
+}
+
+pub fn Drawing.has_mask(d: Drawing, key: u32) -> bool { d.icons.contains(key) }
+
+pub fn Drawing.picture(mut d: Drawing, id: Option<ImageId>, w: i32, h: i32, pixels: [u8]) -> ImageId needs { Native } {
+    let n = d.next_picture
+    if id is .Some(i) { n = i.n } else { d.next_picture += 1 }
+    let old = d.pictures.lookup(n)
+    if d.settle(old, true, w, h, pixels) is .Some(t) {
+        d.pictures.insert(n, t)
+    } else if old.is_some() {
+        let _ = d.pictures.take_or(n, Tile {})
+    }
+    ImageId { n }
+}
+
+pub fn Drawing.free_picture(mut d: Drawing, id: ImageId) needs { Native } {
+    if d.pictures.lookup(id.n) is .Some(t) {
+        d.colors.free(t)
+        let _ = d.pictures.take_or(id.n, Tile {})
+    }
+}

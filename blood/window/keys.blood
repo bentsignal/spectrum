@@ -1,0 +1,26 @@
+/// Keys by the names GPUI gives them.
+namespace sp.window
+
+/// Windows' numbers for keys that type nothing.
+priv const NAMED: [(u32, str); 18] = [
+    (0x20, "space"), (0x08, "backspace"), (0x0d, "enter"), (0x09, "tab"), (0x26, "up"), (0x28, "down"), (0x27, "right"), (0x25, "left"), (0x24, "home"), (0x23, "end"),
+    (0x21, "pageup"), (0x22, "pagedown"), (0xa6, "back"), (0xa7, "forward"), (0x1b, "escape"), (0x2d, "insert"), (0x2e, "delete"), (0x5d, "menu")
+]
+
+/// A key's name, and whether shift is part of it: shift and 1 is "!". None for keys with no name.
+/// `plain` and `shifted` are the characters it types without and with shift.
+priv fn key_name(code: u32, plain: u32, shifted: u32, shift: bool) -> Option<(str, bool)> {
+    for k in NAMED { if k.0 == code { return .Some((k.1.clone(), false)) } }
+    if code >= 0x70 && code <= 0x87 { return .Some(("f${code - 0x6f}", false)) }
+    if shift && has_symbols(code) {
+        if shifted == 0 { return .None }
+        return .Some((std.text.from_scalar(shifted), true))
+    }
+    if plain == 0 { return .None }
+    .Some((std.text.ascii_lower_str(std.text.from_scalar(plain)), false))
+}
+
+/// Digits, and the keys whose place on the keyboard is up to its language.
+priv fn has_symbols(code: u32) -> bool {
+    (code >= 0x30 && code <= 0x39) || (code >= 0xba && code <= 0xc1) || (code >= 0xdb && code <= 0xdf) || code == 0xe2
+}

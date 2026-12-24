@@ -1,0 +1,315 @@
+/// Lines of text, shaped once and kept while they are in use: a line lives through the frame it was
+/// asked for in and the one after, as in GPUI's line cache.
+namespace sp.window
+
+/// The fonts and the shaped lines of one window.
+pub struct Text {
+    priv fonts: Vec<Face> = []
+    priv lines: Vec<Line> = []
+    priv spare: Vec<u32> = []
+    priv known: Map<u64, u32> = Map.new()
+    priv widths: Vec<Widths> = []
+    /// The box around any glyph of each font at a size of 1.
+    priv boxes: Vec<(f32, f32)> = []
+    priv nothing: Vec<Glyph> = []
+    priv frame: u32 = 1
+}
+
+priv struct Face { font: Font, id: u32 }
+
+priv struct Line { text: str, font: u32, size: f32, width: f32, ascent: f32, descent: f32, glyphs: Vec<Glyph>, seen: u32, stamp: u32, key: u64 }
+
+/// How wide each character is on its own, for one font and size.
+priv struct Widths { font: u32, size: f32, plain: Vec<f32>, other: Map<u32, f32> }
+
+/// A shaped line, or one row of a line that was wrapped. It is a number for something `Text` keeps:
+/// ask for it again each frame. `start` and `end` are the bytes of the text it covers.
+@derive(Copy)
+pub struct TextLine {
+    pub width: f32
+    pub ascent: f32
+    pub descent: f32
+    pub size: f32
+    pub start: u32
+    pub end: u32
+    priv slot: u32
+    priv stamp: u32
+    priv first: u32
+    priv last: u32
+    priv from: f32
+}
+
+pub fn Text.open() -> Text { Text {} }
+
+/// Shapes one line; `text` has no line breaks.
+pub fn Text.shape(mut t: Text, text: str, font: Font, size: f32) -> TextLine needs { Native } {
+    let face = t.face(font)
+    t.shape_with(text, face, size)
+}
+
+priv fn Text.shape_with(mut t: Text, text: str, face: u32, size: f32) -> TextLine needs { Native } {
+    let key = std.hash.xxh64(text, (face.to_u64() << 32) | size.to_bits().to_u64())
+    if t.known.lookup(key) is .Some(slot) {
+        let line = t.lines[slot.to_u64()]
+        if line.font == face && line.size == size && line.text == text {
+            t.lines[slot.to_u64()].seen = t.frame
+            return t.whole(slot)
+        }
+    }
+    let raw = RawLine {}
+    let _ = Native.shape(text, face.to_i32(), size, mut raw)
+    let glyphs: Vec<Glyph> = Vec.filled(raw.glyphs.to_u64(), Glyph {})
+    if raw.glyphs > 0 { Native.glyphs(mut glyphs) }
+    let line = Line { text: text.clone(), font: face, size, width: raw.width, ascent: raw.ascent, descent: raw.descent, glyphs, seen: t.frame, stamp: 1, key }
+    let slot = t.lines.len().to_u32()
+    if t.spare.try_pop() is .Some(free) {
+        slot = free
+        line.stamp = t.lines[free.to_u64()].stamp + 1
+        t.lines[free.to_u64()] = line
+    } else {
+        t.lines.push(line)
+    }
+    t.known.insert(key, slot)
+    t.whole(slot)
+}
+
+priv fn Text.whole(t: Text, slot: u32) -> TextLine {
+    let l = t.lines[slot.to_u64()]
+    TextLine {
+        width: l.width
+        ascent: l.ascent
+        descent: l.descent
+        size: l.size
+        start: 0
+        end: l.text.len().to_u32()
+        slot
+        stamp: l.stamp
+        first: 0
+        last: l.glyphs.len().to_u32()
+        from: 0.0
+    }
+}
+
+/// The glyphs of a line; none once it has been let go.
+pub fn Text.glyphs_of(t: Text, line: TextLine) -> [Glyph] {
+    let i = line.slot.to_u64()
+    if i >= t.lines.len() || t.lines[i].stamp != line.stamp || t.lines[i].glyphs.len() < line.last.to_u64() { return t.nothing[0..0] }
+    t.lines[i].glyphs[line.first.to_u64()..line.last.to_u64()]
+}
+
+/// Keeps a line that is being drawn for the next frame.
+pub fn Text.keep(mut t: Text, line: TextLine) {
+    let i = line.slot.to_u64()
+    if i < t.lines.len() && t.lines[i].stamp == line.stamp { t.lines[i].seen = t.frame }
+}
+
+/// Where the character at `byte` of the text begins, from the start of this line.
+pub fn Text.x_at(t: Text, line: TextLine, byte: u32) -> f32 {
+    for g in t.glyphs_of(line) { if g.at >= byte { return g.x - line.from } }
+    line.width
+}
+
+/// The place between two characters nearest to `x`, as a byte of the text.
+pub fn Text.byte_at(t: Text, line: TextLine, x: f32) -> u32 {
+    let before = line.start
+    let before_x: f32 = 0.0
+    for g in t.glyphs_of(line) {
+        let at = g.x - line.from
+        if at >= x { return if at - x < x - before_x { g.at } else { before } }
+        before = g.at
+        before_x = at
+    }
+    if line.end - line.start == 1 && x <= line.width / 2.0 { return line.start }
+    line.end
+}
+
+/// The character under `x`, as a byte of the text; none past the end.
+pub fn Text.byte_under(t: Text, line: TextLine, x: f32) -> Option<u32> {
+    if x >= line.width { return .None }
+    let glyphs = t.glyphs_of(line)
+    let i = glyphs.len()
+    while i > 0 {
+        i -= 1
+        if glyphs[i].x - line.from <= x { return .Some(glyphs[i].at) }
+    }
+    .Some(line.start)
+}
+
+/// Breaks a shaped line into rows no wider than `width`, where GPUI breaks it. The last row takes
+/// all that is left after `most` rows; 0 is as many as it takes.
+pub fn Text.wrap(t: Text, line: TextLine, width: f32, most: u32) -> Vec<TextLine> {
+    let glyphs = t.glyphs_of(line)
+    let rows: Vec<TextLine> = []
+    if glyphs.is_empty() { return [line] }
+    let text = t.lines[line.slot.to_u64()].text
+    let row: u64 = 0
+    let row_x = line.from
+    let word: u64 = 0
+    let word_x = line.from
+    let begun = false
+    let last: u32 = 0
+    for i in 0..glyphs.len() {
+        let g = glyphs[i]
+        let (c, _) = char_at(text, g.at.to_u64())
+        if c == '\n' { continue }
+        let breaks = if is_word_char(c) { last == ' ' } else { c != ' ' }
+        if breaks && begun {
+            word = i
+            word_x = g.x
+        }
+        if c != ' ' { begun = true }
+        let next_x = if i + 1 < glyphs.len() { glyphs[i + 1].x } else { line.from + line.width }
+        if next_x - row_x > width && i > row {
+            if most > 0 && rows.len() + 1 >= most.to_u64() { break }
+            let at = if word > 0 { word } else { i }
+            let x = if word > 0 { word_x } else { g.x }
+            rows.push(row_of(line, glyphs, row, at, row_x, x))
+            row = at
+            row_x = x
+            word = 0
+        }
+        last = c
+    }
+    rows.push(row_of(line, glyphs, row, glyphs.len(), row_x, line.from + line.width))
+    rows
+}
+
+/// The row that covers the bytes `start..end` of the text of a line that is shaped already, for
+/// callers that decide themselves where to break it.
+pub fn Text.part(t: Text, line: TextLine, start: u32, end: u32) -> TextLine {
+    let glyphs = t.glyphs_of(line)
+    let from: u64 = 0
+    while from < glyphs.len() && glyphs[from].at < start { from += 1 }
+    let to = from
+    while to < glyphs.len() && glyphs[to].at < end { to += 1 }
+    let line_end = line.from + line.width
+    let x = if from < glyphs.len() { glyphs[from].x } else { line_end }
+    let end_x = if to < glyphs.len() { glyphs[to].x } else { line_end }
+    TextLine { width: end_x - x, start, end, first: line.first + from.to_u32(), last: line.first + to.to_u32(), from: x, ..line }
+}
+
+priv fn row_of(line: TextLine, glyphs: [Glyph], from: u64, to: u64, x: f32, end_x: f32) -> TextLine {
+    let end = if to < glyphs.len() { glyphs[to].at } else { line.end }
+    TextLine { width: end_x - x, start: if from == 0 { line.start } else { glyphs[from].at }, end, first: line.first + from.to_u32(), last: line.first + to.to_u32(), from: x, ..line }
+}
+
+/// `text` cut off so that it and `ending` fit in `width`; all of it when it fits as it is.
+pub fn Text.truncate(mut t: Text, text: str, font: Font, size: f32, width: f32, ending: str) -> str needs { Native } {
+    let face = t.face(font)
+    let i = t.widths_of(face, size)
+    let ending_w: f32 = 0.0
+    let at: u64 = 0
+    while at < ending.len() {
+        let (c, n) = char_at(ending, at)
+        ending_w += t.width_of(i, c)
+        at += n
+    }
+    let cut: u64 = 0
+    let so_far: f32 = 0.0
+    at = 0
+    while at < text.len() {
+        let (c, n) = char_at(text, at)
+        if so_far + ending_w < width { cut = at }
+        so_far += t.width_of(i, c)
+        if std.f32.floor(so_far) > width {
+            let out = std.text.from_utf8_lossy(text[0..cut])
+            out.push(ending)
+            return out
+        }
+        at += n
+    }
+    text.clone()
+}
+
+/// How wide a character is on its own.
+pub fn Text.char_width(mut t: Text, c: u32, font: Font, size: f32) -> f32 needs { Native } {
+    let face = t.face(font)
+    let i = t.widths_of(face, size)
+    t.width_of(i, c)
+}
+
+priv fn Text.widths_of(mut t: Text, face: u32, size: f32) -> u64 {
+    if t.widths.find_index({ w => w.font == face && w.size == size }) is .Some(i) { return i }
+    // Zooming asks for many sizes; the oldest are easy to measure again.
+    if t.widths.len() >= 32 { t.widths.drop_front(16) }
+    t.widths.push(Widths { font: face, size, plain: Vec.filled(128, -1.0f32), other: Map.new() })
+    t.widths.len() - 1
+}
+
+priv fn Text.width_of(mut t: Text, i: u64, c: u32) -> f32 needs { Native } {
+    if c < 128 {
+        let w = t.widths[i].plain[c.to_u64()]
+        if w >= 0.0 { return w }
+    } else if t.widths[i].other.lookup(c) is .Some(w) { return w }
+    let raw = RawLine {}
+    let _ = Native.shape(std.text.from_scalar(c), t.widths[i].font.to_i32(), t.widths[i].size, mut raw)
+    if c < 128 { t.widths[i].plain[c.to_u64()] = raw.width } else { t.widths[i].other.insert(c, raw.width) }
+    raw.width
+}
+
+/// The names of every font family the system has, and those that were added.
+pub fn Text.families(t: Text) -> Vec<str> needs { Native } {
+    let len = Native.families()
+    if len <= 0 { return [] }
+    let names = waiting_names(len.to_u32())
+    names.sort_unstable()
+    names.dedup()
+    names
+}
+
+/// Makes the fonts in a font file usable by name.
+pub fn Text.add_font(mut t: Text, file: [u8]) -> bool needs { Native } {
+    if Native.add_font(file) == 0 { return false }
+    // A family that was missing may be there now.
+    t.fonts.clear()
+    true
+}
+
+priv fn Text.face(mut t: Text, font: Font) -> u32 needs { Native } {
+    for f in t.fonts { if f.font.weight == font.weight && f.font.italic == font.italic && f.font.family == font.family { return f.id } }
+    let id = Native.font(font.family, font.weight.to_i32(), if font.italic { 1 } else { 0 }).to_u32()
+    t.fonts.push(Face { font: Font { family: font.family.clone(), weight: font.weight, italic: font.italic }, id })
+    id
+}
+
+/// The size of the box that holds any glyph of a font at a size of 1.
+pub fn Text.box_of(mut t: Text, font: u32) -> (f32, f32) needs { Native } {
+    while t.boxes.len() <= font.to_u64() {
+        let out: [f32; 2] = [0.0, 0.0]
+        Native.font_box(t.boxes.len().to_i32(), mut out)
+        t.boxes.push((out[0], out[1]))
+    }
+    t.boxes[font.to_u64()]
+}
+
+/// Lets go of the lines nobody asked for or drew in this frame.
+pub fn Text.next_frame(mut t: Text) {
+    for i in 0..t.lines.len() {
+        let l = t.lines[i]
+        if l.seen == 0 || l.seen >= t.frame { continue }
+        if t.known.lookup(l.key) == .Some(i.to_u32()) { let _ = t.known.take_or(l.key, 0) }
+        t.lines[i] = Line { text: "", font: 0, size: 0.0, width: 0.0, ascent: 0.0, descent: 0.0, glyphs: [], seen: 0, stamp: l.stamp, key: 0 }
+        t.spare.push(i.to_u32())
+    }
+    t.frame += 1
+}
+
+/// The character that starts at `i`, and how many bytes it takes.
+priv fn char_at(text: [u8], i: u64) -> (u32, u64) {
+    let a = text[i].to_u32()
+    if a < 0x80 { return (a, 1) }
+    let n: u64 = if a < 0xe0 { 2 } else if a < 0xf0 { 3 } else { 4 }
+    if i + n > text.len() { return (0xfffd, text.len() - i) }
+    let c = if n == 2 { a & 0x1f } else if n == 3 { a & 0x0f } else { a & 0x07 }
+    for k in 1..n { c = (c << 6) | (text[i + k].to_u32() & 0x3f) }
+    (c, n)
+}
+
+/// Characters a word is not broken at.
+priv fn is_word_char(c: u32) -> bool {
+    if c < 128 {
+        if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { return true }
+        return c == '-' || c == '_' || c == '.' || c == '\'' || c == '$' || c == '%' || c == '@' || c == '#' || c == '^' || c == '~' || c == ',' || c == '=' || c == ':'
+    }
+    (c >= 0xc0 && c <= 0x24f) || (c >= 0x400 && c <= 0x4ff) || c == 0x22ef
+}
