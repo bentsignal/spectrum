@@ -1,0 +1,61 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-5
+wait 700
+shot settings
+click 740 253
+click 240 253
+wait 600
+shot size-dialog
+click 540 203
+wait 300
+key ctrl-a
+text 600
+wait 300
+shot size-typed
+key enter
+wait 1200
+shot size-done
+key ctrl-z
+wait 1000
+shot size-undone
+click 77 409
+wait 700
+click 208 409
+wait 700
+shot guides-added
+move 784 300
+wait 200
+shot guide-hover
+down 784 300
+drag 900 300
+wait 200
+shot guide-moving
+up 900 300
+wait 800
+shot guide-moved
+move 700 431
+down 700 431
+drag 700 10
+up 700 10
+wait 800
+shot guide-removed
+move 750 319
+down 750 319
+drag 800 340
+drag 834 350
+wait 300
+shot guide-snapping
+up 834 350
+wait 800
+key ctrl-shift-;
+wait 500
+shot snapping-off
+key ctrl-;
+wait 400
+shot guides-hidden
+click 77 446
+wait 400
+shot guides-shown
