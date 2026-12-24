@@ -209,3 +209,37 @@ test "an older library is backed up, then upgraded step by step" {
         assert sp.revisions.exists(at_path(l.root, "images/a.spectrum"))
     }
 }
+
+test "a look at the library is what each question answers alone" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.path())?
+        let a = add(l, .Image, "a")?.id
+        let b = add(l, .Image, "b")?.id
+        let c = add(l, .Image, "c")?.id
+        let trip = l.create_project("Trip")?.id
+        let empty = l.create_project("Empty")?.id
+        l.add_to_project(trip, [b, a])?
+        let batch = l.record_import([a, b, c])?
+        let _ = l.trash(c, .None)?
+
+        let inside = l.look(.Project(trip))?
+        assert inside.projects == l.projects()?
+        assert inside.assets == l.project_assets(trip)?
+        assert inside.covers == [(trip, inside.assets[0].id)]
+        let joined = l.project_added(trip)?
+        assert inside.added.len() == 3 + joined.len()
+        assert inside.added[3..] == joined[..]
+        assert inside.added[0..3].all({ one => one.1 == batch.created })
+
+        assert l.look(.All)?.assets == l.list()?
+        assert l.look(.Unassigned)?.assets == l.unassigned()?
+        let trash = l.look(.Trash)?
+        assert trash.assets.is_empty()
+        assert trash.trashed.len() == 1 && trash.trashed[0].asset.id == c
+        // A project that is gone shows everything instead.
+        l.delete_project(empty)?
+        assert l.look(.Project(empty))?.shelf == .All
+    }
+}

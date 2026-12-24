@@ -66,13 +66,15 @@ pub fn Library.get(l: Library, id: sp.revisions.Id) -> Asset needs { std.sys.Fs,
 pub fn Library.lookup(l: Library, id: sp.revisions.Id) -> Asset needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { reading(l) { mut x => try lookup(mut x, id) }? }
 
 /// Live assets by name.
-pub fn Library.list(l: Library) -> Vec<Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
-    reading(l) { mut x => try assets_where(mut x, "WHERE $LIVE ORDER BY a.name,a.id", []) }?
-}
+pub fn Library.list(l: Library) -> Vec<Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { reading(l) { mut x => try live_assets(mut x) }? }
+
+priv fn live_assets(mut x: Index) -> Vec<Asset> needs { std.sys.Fs } fails { sp.base.Fault } { assets_where(mut x, "WHERE $LIVE ORDER BY a.name,a.id", [])? }
 
 /// Live assets that are in no project.
-pub fn Library.unassigned(l: Library) -> Vec<Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
-    reading(l) { mut x => try assets_where(mut x, "WHERE $LIVE AND a.id NOT IN (SELECT asset FROM project_assets) ORDER BY a.name,a.id", []) }?
+pub fn Library.unassigned(l: Library) -> Vec<Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { reading(l) { mut x => try unassigned_assets(mut x) }? }
+
+priv fn unassigned_assets(mut x: Index) -> Vec<Asset> needs { std.sys.Fs } fails { sp.base.Fault } {
+    assets_where(mut x, "WHERE $LIVE AND a.id NOT IN (SELECT asset FROM project_assets) ORDER BY a.name,a.id", [])?
 }
 
 /// The full path of an asset's document, which must exist in the library.

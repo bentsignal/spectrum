@@ -97,8 +97,12 @@ priv fn remove_members(mut x: Index, project: sp.revisions.Id, assets: Vec<sp.re
 pub fn Library.project_assets(l: Library, project: sp.revisions.Id) -> Vec<Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
     reading(l) { mut x => try {
         let _ = project_in(mut x, project)?
-        assets_where(mut x, "JOIN project_assets m ON m.asset=a.id WHERE m.project=?1 AND $LIVE ORDER BY m.added DESC, a.name, a.id", [key(project)])?
+        assets_of(mut x, project)?
     } }?
+}
+
+priv fn assets_of(mut x: Index, project: sp.revisions.Id) -> Vec<Asset> needs { std.sys.Fs } fails { sp.base.Fault } {
+    assets_where(mut x, "JOIN project_assets m ON m.asset=a.id WHERE m.project=?1 AND $LIVE ORDER BY m.added DESC, a.name, a.id", [key(project)])?
 }
 
 /// When each asset joined a project, in Unix seconds.

@@ -56,34 +56,19 @@ pub fn Store.entry(s: Store, id: sp.revisions.Id) -> Option<sp.library.Asset> {
 /// Reads projects and the assets in `view` again. Gives back the view shown, which is all assets
 /// when a project is gone.
 pub fn Store.load(mut s: Store, view: LibraryView) -> LibraryView needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
-    s.projects = s.service.projects()?
+    let found = s.service.look(match view { .All => .All, .Unassigned => .Unassigned, .Trash => .Trash, .Project(id) => .Project(id) })?
+    s.projects = found.projects.clone()
     s.covers.clear()
-    for p in s.projects {
-        let inside = s.service.project_assets(p.id) catch { _ => [] }
-        if inside.len() > 0 { s.covers.insert(p.id, inside[0].id) }
-    }
+    for c in found.covers { s.covers.insert(c.0, c.1) }
+    // In a project, "recently added" means added to the project, which comes after the imports here.
     let added: Map<sp.revisions.Id, i64> = Map.new()
-    for batch in s.service.imports()? { for id in batch.assets { added.insert(id, batch.created) } }
-    let shown = view
-    if view is .Project(id) && !s.projects.any({ p => p.id == id }) { shown = .All }
+    for one in found.added { added.insert(one.0, one.1) }
     let entries: Vec<Entry> = []
-    match shown {
-        .All => { for a in s.service.assets()? { entries.push(Entry { added: added.get_cloned(a.id) ?? 0, asset: a.clone() }) } }
-        .Unassigned => { for a in s.service.unassigned()? { entries.push(Entry { added: added.get_cloned(a.id) ?? 0, asset: a.clone() }) } }
-        .Trash => {
-            for t in s.service.trashed()? {
-                entries.push(Entry { added: added.get_cloned(t.asset.id) ?? 0, asset: t.asset.clone(), purge_after: .Some(t.purge_after) })
-            }
-        }
-        .Project(id) => {
-            // In a project, "recently added" means added to the project.
-            for j in s.service.project_added(id)? { added.insert(j.0, j.1) }
-            for a in s.service.project_assets(id)? { entries.push(Entry { added: added.get_cloned(a.id) ?? 0, asset: a.clone() }) }
-        }
-    }
+    for a in found.assets { entries.push(Entry { added: added.get_cloned(a.id) ?? 0, asset: a.clone() }) }
+    for t in found.trashed { entries.push(Entry { added: added.get_cloned(t.asset.id) ?? 0, asset: t.asset.clone(), purge_after: .Some(t.purge_after) }) }
     entries.retain({ e => e.asset.kind != .Music })
     s.entries = entries
-    shown
+    if view is .Project(_) && found.shelf == .All { .All } else { view }
 }
 
 /// Files and folders as the files inside them that Spectrum can import.
