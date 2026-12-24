@@ -1,0 +1,35 @@
+/// The open photo in the main area: fitted or zoomed, or beside itself without edits.
+namespace sp.app
+
+pub fn image_view(a: App) -> El {
+    let picture: Option<Shown> = .None
+    let original: Option<Shown> = .None
+    let failed = false
+    if a.image.preview is .Some(p) {
+        picture = p.picture
+        original = p.original
+        failed = p.failed
+    }
+    if a.image.compare {
+        return div().size_full().p(u(8.0)).pb(24.0).flex().gap(u(6.0)).child(compare_half(original, "Original")).child(compare_half(picture, "Edited"))
+    }
+    if failed { return div().size_full().flex().items_center().justify_center().text_sm().text_color(rgb(FAINT)).say("This image could not be rendered.") }
+    let area = a.ui.at("image-area")
+    let e = div().id("image-view").relative().size_full().overflow_hidden().child(div().absolute().size_full().mark("image-area"))
+    if a.image.view.zoom.is_some() { e = e.cursor(.Grab) }
+    if picture is .Some(s) && a.photo_rect() is .Some((r, _)) { e = e.child(placed_picture(s, r, area)) }
+    if a.image.view.detail is .Some(d) && a.detail_rect() is .Some(r) { e = e.child(placed_picture(d.shown, r, area)) }
+    e.on_wheel(.Image(.Wheel)).on_mouse_down(.Left, .Image(.Grab)).on_mouse_move(.Image(.Drag)).on_mouse_up(.Left, .Image(.Release))
+}
+
+priv fn placed_picture(s: Shown, at: sp.window.Rect, area: sp.window.Rect) -> El {
+    img(s.image, s.w.to_f32(), s.h.to_f32()).absolute().left(at.x - area.x).top(at.y - area.y).w(at.w).h(at.h).object_fit(.Fill)
+}
+
+/// One labeled half of the comparison.
+priv fn compare_half(s: Option<Shown>, label: str) -> El {
+    let picture = if s is .Some(p) { img(p.image, p.w.to_f32(), p.h.to_f32()).size_full().object_fit(.Contain) } else { div() }
+    div().flex_1().min_w(0.0).h_full().flex().flex_col().items_center().gap(u(3.0))
+        .child(div().flex_1().min_h(0.0).w_full().flex().items_center().justify_center().child(picture))
+        .child(div().text_xs().text_color(rgb(FAINT)).say(label.clone()))
+}

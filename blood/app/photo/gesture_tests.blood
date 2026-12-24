@@ -1,0 +1,24 @@
+namespace sp.app
+
+priv fn scrolled(mut g: Gestures, dx: f32, dy: f32, started: bool) -> Option<Gesture> {
+    if g.read(Ev { dx, dy, started }, 0) is .Some(s) { .Some(s.gesture) } else { .None }
+}
+
+test "a gesture keeps the mode it started with until the fingers lift" {
+    let g = Gestures {}
+    assert scrolled(mut g, 8.0, 1.0, true) == .Some(.Pan)
+    // Turning to move up and down keeps panning.
+    assert scrolled(mut g, 0.0, 9.0, false) == .Some(.Pan)
+    assert scrolled(mut g, 1.0, 12.0, false) == .Some(.Pan)
+    // A new gesture decides again.
+    assert scrolled(mut g, 0.0, 6.0, true) == .Some(.Zoom)
+    assert scrolled(mut g, 9.0, 0.0, false) == .Some(.Zoom)
+}
+
+test "a mouse wheel decides at every notch" {
+    let g = Gestures {}
+    let up = g.read(Ev { lines: .Some((0.0, 3.0)) }, 0)
+    assert up is .Some(s) && s.gesture == .Zoom && s.factor > 1.33 && s.factor < 1.332
+    let held = g.read(Ev { lines: .Some((0.0, 3.0)), mods: sp.window.Mods { ctrl: true } }, 10 * MS)
+    assert held is .Some(s) && s.gesture == .Pan && s.dy == 120.0
+}
