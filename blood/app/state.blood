@@ -89,6 +89,7 @@ pub enum LibraryView { All, Unassigned, Trash, Project(sp.revisions.Id) }
 /// Everything the app remembers. The screen is drawn from it and changes only through `update`.
 pub struct App {
     pub ui: Ui
+    pub perf: Perf = Perf {}
     /// The library's folder.
     pub root: str
     pub place: Place = .Home
