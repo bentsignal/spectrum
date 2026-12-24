@@ -42,11 +42,9 @@ pub fn show_shared_edits(mut a: App, image: sp.revisions.Id, edits: Option<sp.im
         return
     }
     let original: Option<str> = .None
-    if a.store is .Some(s) { original = (try original_of(s.service, image)).ok() }
+    if a.store is .Some(s) && (try s.service.image(image)).ok() is .Some(i) { original = .Some(i.path.clone()) }
     let .Some(path) = original else { return }
     a.canvas.shared_edit = .Some(SharedEdit { asset: "$image", original: path, edits: e.clone() })
     a.canvas.version += 1
     draw_canvas(mut a)
 }
-
-priv fn original_of(s: sp.assets.Service, image: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.path(s.asset(image)?)? }

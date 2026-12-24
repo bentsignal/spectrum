@@ -101,7 +101,7 @@ priv fn crop_up(mut a: App) needs { Outside } {
 }
 
 /// Gives the crop a shape: the largest centered box that has it.
-priv fn set_shape(mut a: App, which: u64) needs { Outside } {
+priv fn set_crop_shape(mut a: App, which: u64) needs { Outside } {
     a.image.shape = which
     if CROP_RATIOS[which] == 0.0 { return }
     let (fw, fh) = a.frame_size()

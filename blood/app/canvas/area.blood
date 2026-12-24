@@ -6,12 +6,11 @@
 /// and `canvas.bounds` where each layer is on it.
 namespace sp.app
 
-pub const STYLE_SECTIONS: u64 = 4
-
 /// What stays when another canvas opens: the tools' settings and what the sidebar shows.
 pub struct CanvasControls {
     /// The section of Style shown.
     pub style_section: u64 = 0
+    pub side: CanvasSide = CanvasSide {}
     pub guides_visible: bool = true
     /// New layers take the foreground color; gradients run from it to the background color.
     pub fore: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 }
@@ -45,6 +44,7 @@ pub enum CanvasMsg {
     Around
 
     // After a moment.
+    Side(SideMsg)
     /// Edits have had a moment to go on: save them unless more came.
     SaveSoon
     /// A change may have been the last of several: draw sharp what was drawn as a draft.
@@ -111,6 +111,8 @@ pub enum CanvasWork {
     Flat { token: u64, key: u64, doc: sp.canvas.Document }
     /// Reads one color.
     Sample { token: u64, doc: sp.canvas.Document, x: u32, y: u32, background: bool }
+    /// Finds the installed fonts.
+    Fonts(Vec<str>)
 }
 
 pub enum CanvasDone {
@@ -122,6 +124,7 @@ pub enum CanvasDone {
     Wanded { token: u64, made: std.Result<Wanded, sp.base.Fault> }
     FlatDrawn { token: u64, key: u64, made: std.Result<sp.imaging.Pixels, sp.base.Fault> }
     Sampled { token: u64, color: std.Result<sp.imaging.Rgba, sp.base.Fault>, background: bool }
+    Fonts(Vec<FontFamily>)
 }
 
 @derive(Copy, std.Eq, std.Hash)
@@ -180,6 +183,7 @@ pub fn canvas_update(mut a: App, move m: CanvasMsg, mut ev: Ev) needs { Outside 
         .SizePresets => open_canvas_sizes(mut a)
         .SizePreset { width, height } => write_canvas_size(mut a, width, height)
         .Resize => resize_canvas(mut a, mut ev)
+        .Side(m) => side_update(mut a, m, mut ev)
     }
 }
 
@@ -196,6 +200,7 @@ pub fn canvas_work(root: str, move w: CanvasWork) -> CanvasDone needs { Away } {
         .Wand { token, ask } => .Wanded { token, made: try work_wand(root, move ask) }
         .Flat { token, key, doc } => .FlatDrawn { token, key, made: try draw_flat(root, move doc) }
         .Sample { token, doc, x, y, background } => .Sampled { token, color: try sample_canvas(root, move doc, x, y), background }
+        .Fonts(folders) => .Fonts(installed_families(folders))
     }
 }
 
@@ -203,6 +208,7 @@ pub fn canvas_done(mut a: App, move d: CanvasDone) needs { Outside } {
     match move d {
         .Loaded { token, edits, view } => canvas_loaded(mut a, token, edits, move view)
         .Saved { token, id, saved } => canvas_saved(mut a, token, id, saved)
+        .Fonts(all) => fonts_found(mut a, all)
         .Placed { token, commands } => {
             if a.canvas.token != token { return }
             match move commands { .Ok(c) => canvas_commands(mut a, c), .Err(e) => a.say_error(e.message) }

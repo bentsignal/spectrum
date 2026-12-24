@@ -1,0 +1,16 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-2
+click 100 289
+key ctrl-3
+wait 500
+click 142 309
+wait 300
+shot blend
+key escape
+wait 200
+click 143 501
+wait 3000
+shot fonts
