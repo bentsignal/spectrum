@@ -68,6 +68,8 @@ pub enum Event {
     Skipped(i64)
     /// Decoding fell so far behind that it skipped ahead.
     CaughtUp
+    /// Playback showed a frame rendered ahead.
+    Rendered
 }
 
 pub linear struct Player {
@@ -570,6 +572,7 @@ priv fn Player.advance(mut p: Player) -> bool needs { std.sys.Clock } {
         }
     }
     if move newest is .Some(frame) {
+        if p.measure && frame.rendered { p.events.push(.Rendered) }
         p.shown_generation = std.num.max(frame.generation, p.shown_generation)
         p.replace(move frame, !p.copied && !p.refines)
     }

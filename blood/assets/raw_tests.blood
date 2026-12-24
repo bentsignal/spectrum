@@ -1,0 +1,46 @@
+namespace sp.assets
+
+/// A camera's file of 24 x 16 pixels.
+priv const SMALL_RAW: [u8; 514] = [
+    73, 73, 42, 0, 156, 0, 0, 0, 255, 10, 3, 7, 0, 19, 136, 2, 0, 36, 2, 181, 159, 32, 0, 0, 21, 42, 163, 140, 27, 188, 156, 235
+    249, 242, 67, 135, 197, 180, 141, 235, 12, 109, 181, 109, 97, 9, 99, 179, 189, 48, 72, 72, 56, 131, 118, 249, 206, 164, 172, 249, 4, 230, 35, 67
+    183, 50, 216, 199, 109, 222, 152, 61, 68, 125, 21, 214, 169, 133, 13, 17, 242, 49, 195, 212, 67, 211, 0, 0, 21, 82, 32, 17, 64, 221, 54, 74
+    140, 49, 178, 34, 21, 25, 99, 36, 154, 72, 144, 64, 200, 178, 104, 80, 90, 57, 213, 206, 34, 210, 161, 203, 228, 99, 174, 233, 67, 208, 0, 227
+    8, 133, 110, 206, 189, 75, 206, 78, 177, 95, 122, 38, 165, 125, 86, 192, 62, 186, 169, 137, 47, 160, 212, 252, 110, 6, 152, 5, 19, 0, 254, 0
+    4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 1, 0, 0, 0, 24, 0, 0, 0, 1, 1, 4, 0, 1, 0, 0, 0, 16, 0
+    0, 0, 2, 1, 3, 0, 3, 0, 0, 0, 134, 1, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0, 66, 205, 0, 0, 6, 1, 3, 0, 1, 0
+    0, 0, 76, 136, 0, 0, 15, 1, 2, 0, 5, 0, 0, 0, 140, 1, 0, 0, 16, 1, 2, 0, 4, 0, 0, 0, 79, 110, 101, 0, 17, 1
+    4, 0, 1, 0, 0, 0, 8, 0, 0, 0, 18, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 21, 1, 3, 0, 1, 0, 0, 0, 3, 0
+    0, 0, 22, 1, 4, 0, 1, 0, 0, 0, 16, 0, 0, 0, 23, 1, 4, 0, 1, 0, 0, 0, 148, 0, 0, 0, 18, 198, 1, 0, 4, 0
+    0, 0, 1, 7, 1, 0, 20, 198, 2, 0, 9, 0, 0, 0, 146, 1, 0, 0, 29, 198, 3, 0, 3, 0, 0, 0, 156, 1, 0, 0, 33, 198
+    10, 0, 9, 0, 0, 0, 162, 1, 0, 0, 40, 198, 5, 0, 3, 0, 0, 0, 234, 1, 0, 0, 90, 198, 3, 0, 1, 0, 0, 0, 21, 0
+    0, 0, 0, 0, 0, 0, 8, 0, 8, 0, 8, 0, 65, 99, 109, 101, 0, 0, 65, 99, 109, 101, 32, 79, 110, 101, 0, 0, 255, 0, 255, 0
+    255, 0, 88, 27, 0, 0, 16, 39, 0, 0, 48, 248, 255, 255, 16, 39, 0, 0, 12, 254, 255, 255, 16, 39, 0, 0, 96, 240, 255, 255, 16, 39
+    0, 0, 224, 46, 0, 0, 16, 39, 0, 0, 152, 8, 0, 0, 16, 39, 0, 0, 168, 253, 255, 255, 16, 39, 0, 0, 220, 5, 0, 0, 16, 39
+    0, 0, 112, 23, 0, 0, 16, 39, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0
+    0, 0
+]
+
+test "a camera's RAW file imports and exports with all its depth" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = sp.revisions.join(tmp.path(), "shot.ARW")
+        std.sys.Fs.write(path, SMALL_RAW.to_vec())?
+        let s = Service.open(library_in(tmp.path()))?
+        let id = s.import_files([path])?.assets[0].id
+        assert s.export_size(id)? == (24, 16)
+        assert s.image(id)?.metadata.camera_model == .Some("One")
+        // Lists show the picture the camera put in the file, and this one has none.
+        assert (try s.thumbnail(id, 12)).is_err()
+        let out = sp.revisions.join(tmp.path(), "out.tif")
+        s.export(id, out)?
+        let photo = sp.image.read_photo(std.sys.Fs.read(out)?)?
+        assert photo.width == 24 && photo.height == 16 && photo.channels == 3
+        // A TIFF goes back in and comes out as the same file.
+        let again = s.import_files([out.clone()])?.assets[0].id
+        let copy = sp.revisions.join(tmp.path(), "copy.tif")
+        s.export(again, copy)?
+        assert std.sys.Fs.read(copy)? == std.sys.Fs.read(out)?
+    }
+}

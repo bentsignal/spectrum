@@ -51,6 +51,8 @@ pub struct Playback {
     /// How much of a preview render is done, while one runs, and how many frames are rendered.
     pub rendering: Option<f32> = .None
     pub rendered: u64 = 0
+    /// How many frames came from a render so far.
+    pub from_render: u64 = 0
     /// How much of an export is written, while one runs.
     pub exporting: Option<f32> = .None
     /// Sounds' levels, 50 a second, by `sound_key`: empty while they are being read.
@@ -175,4 +177,14 @@ pub fn Playback.close(mut p: Playback) {
     p.levels.clear()
     p.reading = 0
     p.ask(.Close)
+}
+
+/// Where playing is, in a line, for scripts.
+pub fn played_state(a: App) -> str {
+    let p = a.playback
+    let shown = if p.picture is .Some(f) { "frame ${f.index}${if f.sharp { ", sharp" } else { "" }}" } else { "no frame" }
+    let saying: Vec<str> = []
+    for n in a.ui.notices { saying.push(n.message.clone()) }
+    let work = if p.exporting is .Some(share) { ", exporting ${fixed(share * 100.0, 0)}%" } else if p.rendering is .Some(share) { ", rendering ${fixed(share * 100.0, 0)}%" } else { "" }
+    "at ${fixed(p.now.seconds().to_f32(), 3)} of ${fixed(p.end().seconds().to_f32(), 3)}, speed ${p.speed}, $shown${if p.uses_copy { ", from the copy" } else { "" }}$work ${std.text.join(saying, " / ")}"
 }

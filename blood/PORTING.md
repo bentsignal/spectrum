@@ -212,3 +212,12 @@ and checked against the running Rust app. A file not listed is not done.
 
 | Rust file | Blood file | Checked |
 | --- | --- | --- |
+| color.rs, color_fields.rs | photo/color, color_sidebar, color_table | photo-sections, photo-sliders, photo-mixer |
+| curves.rs | photo/curves | photo-curves |
+| histogram.rs | photo/histogram | every photo script |
+| compare.rs | photo/view | photo-sections, photo-more, photo-small, photo-large |
+| crop.rs | photo/crop, crop_view | photo-crop |
+| preview.rs | photo/preview, saves | photo-sliders, photo-more; timed with photo-drag, photo-drag-heavy |
+| image_zoom.rs, gesture.rs | photo/zoom, zoom_control, zoom_anim, detail, gesture | photo-zoom; two-finger scrolls only by tests |
+| info.rs | photo/info | photo-more, photo-small, photo-large |
+| export.rs | export/area | photo-export, photo-grid; not the system's save dialog |

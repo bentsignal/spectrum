@@ -315,6 +315,13 @@ test "a select chooses with the keyboard and escape takes it back" {
         assert a.key("enter")
         assert a.ui.choice("size") == .Some("Large")
         assert a.ui.menu.is_none()
+        let _ = a.key("enter")
+        a.show(with_select(a))
+        for c in ["d", "d"] { key_down(mut a, KeyIn { key: c.clone(), text: c.clone() }) }
+        assert a.ui.value(.Find(id)) == "dd"
+        a.show(with_select(a))
+        key_down(mut a, KeyIn { key: "enter" })
+        assert a.ui.choice("size") == .Some("Middle")
     }
 }
 
@@ -332,6 +339,17 @@ test "a tooltip goes after the pointer, or before it at the window's edge" {
     assert near(beside(100.0, 50.0, 1000.0), 101.0)
     assert near(beside(980.0, 50.0, 1000.0), 929.0)
     assert near(beside(30.0, 50.0, 60.0), 0.0)
+}
+
+test "a field in a popover hears the keyboard before the shortcuts do" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.add_field(.Color(.Hex), "")
+        open_panel(mut a, 7, .Nothing)
+        set_focus(mut a, .Field(.Color(.Hex)))
+        for c in ["f", "0", "a"] { key_down(mut a, KeyIn { key: c.clone(), text: c.clone() }) }
+        assert a.ui.value(.Color(.Hex)) == "f0a"
+    }
 }
 
 test "moving from one tooltip to the next element makes that one's wait at once" {

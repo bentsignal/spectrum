@@ -60,3 +60,8 @@ shot all-out
 wheel 700 400 0 30
 wait 1500
 shot all-in
+key ctrl-0
+wait 1500
+key ctrl-alt-0
+wait 1500
+shot actual

@@ -41,6 +41,8 @@ priv struct Made {
     /// Answers a request for a paused frame, rather than being one of playback.
     still: bool
     fine: bool
+    /// Taken from the rendered preview.
+    rendered: bool = false
     hardware: Option<str>
 }
 
@@ -244,6 +246,7 @@ priv fn Stage.make(mut s: Stage, desk: std.sync.Shared<std.sync.Mutex<PictureDes
     let (width, height) = shown_size(video, ask.size)
     let key = preview_key(video, width, height, index)
     let ready = previewed(previews, key)
+    let rendered = ready.is_some()
     let picture = if move ready is .Some(p) { p } else {
         let at = video.rate.time_of(index)
         find_showing(mut s.program, mut s.stills, video, at, std.num.max(width, height), true)
@@ -251,7 +254,7 @@ priv fn Stage.make(mut s: Stage, desk: std.sync.Shared<std.sync.Mutex<PictureDes
         if s.program.problem() is .Some(e) { report(desk, e) }
         drawn
     }
-    .Some(Made { picture: move picture, index, generation: ask.generation, still, fine: ask.fine, hardware: .None })
+    .Some(Made { picture: move picture, index, generation: ask.generation, still, fine: ask.fine, rendered, hardware: .None })
 }
 
 /// The next frame of playback, moving `playing` on.

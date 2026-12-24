@@ -124,7 +124,9 @@ priv fn keyboard_problems(mut a: App, mut e: sp.program.Engine, w: Works, video:
     set_mode(mut a, .Format)
     pause(mut a, mut e, w, 100)
     let began = clock_now()
-    video_commands(mut a, [.SetBackground { color: sp.video.Color { red: 0x20, green: 0x30, blue: 0x40 } }])
+    let shown = seen_background(a.edit_now())
+    open_color_picker(mut a, named("video-background"), shown, .Video(.Format(.Background)))
+    take_color(mut a, sp.imaging.Rgba { r: 0x20, g: 0x30, b: 0x40, a: 255 })
     if check_edit(mut a, mut e, w, video, before, began) is .Some(p) { out.push("Background: $p") } else {
         let b = a.edit_now().background
         if b.red != 0x20 || b.green != 0x30 || b.blue != 0x40 { out.push("Background: the color did not take") }
