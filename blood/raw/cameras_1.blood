@@ -1,0 +1,654 @@
+namespace sp.raw
+
+/// Cameras, part 1 of 2. Made from rawler 0.7.2's data; see `cameras.blood`.
+priv const CAMERAS_1: str = r#"Apple		Apple	QuickTake 100	cfa GRBG	white 1023	black 0	matrix 21 2.1392 -0.5653 -0.3353 0.2406 0.801 -0.0415 0.7166 0.1427 0.2078
+Apple		Apple	QuickTake 150	cfa GRBG	white 16383	black 0	matrix 21 2.1392 -0.5653 -0.3353 0.2406 0.801 -0.0415 0.7166 0.1427 0.2078
+ARRI		ARRI	ALEXA	cfa RGGB	white 4095	black 0	matrix 21 3.24045 -1.53713 -0.49853 -0.96926 1.87601 0.04155 0.05564 -0.20402 1.05722
+ARRI		ARRI	ALEXA65=ALEXA 65	cfa GBRG	white 4095	black 0	matrix 21 3.24045 -1.53713 -0.49853 -0.96926 1.87601 0.04155 0.05564 -0.20402 1.05722
+ARRI		ARRI	ALEXALF=ALEXA LF	cfa GBRG	white 4095	black 0	matrix 21 3.24045 -1.53713 -0.49853 -0.96926 1.87601 0.04155 0.05564 -0.20402 1.05722
+ARRI		ARRI	A-MINI=ALEXA Mini	cfa BGGR	white 4095	black 0	hint little-endian	matrix 21 3.24045 -1.53713 -0.49853 -0.96926 1.87601 0.04155 0.05564 -0.20402 1.05722
+Canon		Canon	Canon EOS 1000D=EOS 1000D|Canon EOS DIGITAL REBEL XS=EOS Digital Rebel XS|Canon EOS REBEL XS=EOS Rebel XS|Canon EOS Kiss Digital F=EOS Kiss F|Canon EOS Kiss F=EOS Kiss F	cfa RGGB	columns 0 41	active 42 18 0 2	hint invalid_blacklevel	matrix 21 0.6772 -0.0114 -0.0977 -0.7818 1.5123 0.2927 -0.1244 0.1437 0.7533
+Canon		Canon	Canon EOS 100D=EOS 100D|Canon EOS DIGITAL REBEL SL1=EOS Rebel SL1|Canon EOS REBEL SL1=EOS Rebel SL1|Canon EOS Kiss Digital X7=EOS Kiss X7|Canon EOS Kiss X7=EOS Kiss X7	cfa RGGB	rows 8 44	columns 0 72	active 72 52 0 0	matrix 21 0.6602 -0.0841 -0.0939 -0.4472 1.2458 0.2247 -0.0975 0.2039 0.6148
+Canon		Canon	Canon EOS 10D=EOS 10D	cfa RGGB	white 4000	black 124	active 64 12 0 0	param wb_offset 1	matrix 21 0.825 -0.2044 -0.1127 -0.8092 1.5606 0.2664 -0.2893 0.3453 0.8348
+Canon		Canon	Canon EOS 1100D=EOS 1100D|Canon EOS DIGITAL REBEL T3=EOS Rebel T3|Canon EOS REBEL T3=EOS Rebel T3|Canon EOS Kiss Digital X50=EOS Kiss X50|Canon EOS Kiss X50=EOS Kiss X50	cfa RGGB	columns 0 58	active 62 18 0 0	matrix 21 0.6444 -0.0904 -0.0893 -0.4563 1.2308 0.2535 -0.0903 0.2016 0.6728
+Canon		Canon	Canon EOS 1200D=EOS 1200D|Canon EOS DIGITAL REBEL T5=EOS Rebel T5|Canon EOS REBEL T5=EOS Rebel T5|Canon EOS Kiss Digital X70=EOS Kiss X70|Canon EOS Kiss X70=EOS Kiss X70|Canon EOS Hi=EOS Hi	cfa GBRG	rows 4 44	columns 0 140	active 142 51 0 0	matrix 21 0.6461 -0.0907 -0.0882 -0.43 1.2184 0.2378 -0.0819 0.1944 0.5931
+Canon		Canon	Canon EOS 1300D=EOS 1300D|Canon EOS DIGITAL REBEL T6=EOS Rebel T6|Canon EOS REBEL T6=EOS Rebel T6|Canon EOS Rebel T6=EOS Rebel T6|Canon EOS Kiss Digital X80=EOS Kiss X80|Canon EOS Kiss X80=EOS Kiss X80	cfa GBRG	columns 0 140	active 142 51 0 0	matrix 21 0.6939 -0.1016 -0.0866 -0.4428 1.2473 0.2177 -0.1175 0.2178 0.6162
+Canon		Canon	Canon EOS-1D=EOS-1D	cfa GRBG	white 3588	black 0	hint double_line	matrix 21 0.6806 -0.0179 -0.102 -0.8097 1.6415 0.1687 -0.3267 0.4236 0.769
+Canon		Canon	Canon EOS-1D Mark II=EOS-1D Mark II	cfa RGGB	white 3700	columns 0 72	active 74 12 0 0	param wb_offset 34	matrix 21 0.6264 -0.0582 -0.0724 -0.8312 1.5948 0.2505 -0.1743 0.1919 0.8664
+Canon		Canon	Canon EOS-1D Mark II N=EOS-1D Mark II N	cfa RGGB	white 3700	columns 0 72	active 74 12 0 0	matrix 21 0.6241 -0.0466 -0.0822 -0.818 1.5825 0.25 -0.1801 0.1937 0.8042
+Canon		Canon	Canon EOS-1D Mark III=EOS-1D Mark III	cfa RGGB	white 15100	columns 2 74	active 78 20 0 2	matrix 21 0.629 -0.054 -0.0976 -0.835 1.6145 0.2311 -0.1714 0.1858 0.7326
+Canon		Canon	Canon EOS-1D Mark IV=EOS-1D Mark IV	cfa GBRG	columns 0 140	active 142 45 62 0	matrix 21 0.6014 -0.022 -0.0795 -0.4109 1.2014 0.2361 -0.0561 0.1824 0.5787
+Canon	sRaw1	Canon	Canon EOS-1D Mark IV=EOS-1D Mark IV	cfa GBRG	white 65535	columns 0 140	active 142 45 62 0	matrix 21 0.6014 -0.022 -0.0795 -0.4109 1.2014 0.2361 -0.0561 0.1824 0.5787
+Canon	sRaw2	Canon	Canon EOS-1D Mark IV=EOS-1D Mark IV	cfa GBRG	white 65535	columns 0 140	active 142 45 62 0	matrix 21 0.6014 -0.022 -0.0795 -0.4109 1.2014 0.2361 -0.0561 0.1824 0.5787
+Canon		Canon	Canon EOS-1DS=EOS-1Ds	cfa GRBG	white 3500	black 0	hint double_line	matrix 21 0.4374 0.3631 -0.1743 -0.752 1.5212 0.2472 -0.2892 0.3632 0.8161
+Canon		Canon	Canon EOS-1Ds Mark II=EOS-1Ds Mark II	cfa GBRG	white 4060	columns 0 96	active 98 13 0 0	param wb_offset 34	matrix 21 0.6517 -0.0602 -0.0867 -0.8181 1.5926 0.2378 -0.1618 0.1771 0.7633
+Canon		Canon	Canon EOS-1Ds Mark III=EOS-1Ds Mark III	cfa RGGB	columns 0 60	active 62 20 10 2	matrix 21 0.5858 -0.0211 -0.093 -0.8254 1.6018 0.2354 -0.1732 0.1888 0.7448
+Canon		Canon	Canon EOS-1D X=EOS-1D X	cfa RGGB	rows 0 98	columns 0 120	active 126 100 0 2	matrix 21 0.6847 -0.0614 -0.1014 -0.4669 1.2737 0.2139 -0.1197 0.2488 0.6846
+Canon		Canon	Canon EOS-1D X Mark II=EOS-1D X Mark II	cfa RGGB	rows 0 36	columns 0 70	active 72 38 0 0	matrix 21 0.7596 -0.0978 -0.0967 -0.4808 1.2571 0.2503 -0.1398 0.2567 0.5752
+Canon	sRaw1	Canon	Canon EOS-1D X Mark II=EOS-1D X Mark II	cfa RGGB	white 65535	rows 0 36	columns 0 70	active 72 38 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7596 -0.0978 -0.0967 -0.4808 1.2571 0.2503 -0.1398 0.2567 0.5752
+Canon	sRaw2	Canon	Canon EOS-1D X Mark II=EOS-1D X Mark II	cfa RGGB	white 65535	rows 0 36	columns 0 70	active 72 38 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7596 -0.0978 -0.0967 -0.4808 1.2571 0.2503 -0.1398 0.2567 0.5752
+Canon		Canon	Canon EOS-1D X Mark III=EOS-1D X Mark III	cfa RGGB	matrix 21 0.8971 -0.2022 -0.1242 -0.5405 1.3249 0.238 -0.128 0.2483 0.6072
+Canon	raw	Canon	Canon EOS-1D X Mark III=EOS-1D X Mark III	cfa RGGB	matrix 21 0.8971 -0.2022 -0.1242 -0.5405 1.3249 0.238 -0.128 0.2483 0.6072
+Canon	craw	Canon	Canon EOS-1D X Mark III=EOS-1D X Mark III	cfa RGGB	matrix 21 0.8971 -0.2022 -0.1242 -0.5405 1.3249 0.238 -0.128 0.2483 0.6072
+Canon	crm	Canon	Canon EOS-1D X Mark III=EOS-1D X Mark III	cfa RGGB	matrix 21 0.8971 -0.2022 -0.1242 -0.5405 1.3249 0.238 -0.128 0.2483 0.6072
+Canon		Canon	Canon EOS 2000D=EOS 2000D|Canon EOS 1500D=EOS 1500D|Canon EOS REBEL T7=EOS Rebel T7|Canon EOS Rebel T7=EOS Rebel T7|Canon EOS Kiss X90=EOS Kiss X90	cfa GBRG	active 88 47 0 0	matrix 21 0.83 -0.211 -0.112 -0.4917 1.2694 0.2482 -0.0938 0.2141 0.5666
+Canon		Canon	Canon EOS 200D=EOS 200D|Canon EOS Kiss X9=EOS Kiss X9|Canon EOS Rebel SL2=EOS Rebel SL2	cfa RGGB	rows 0 30	columns 0 260	active 264 36 0 0	matrix 21 0.7377 -0.0742 -0.0998 -0.4235 1.1981 0.2549 -0.0673 0.1918 0.5538
+Canon		Canon	Canon EOS 20D=EOS 20D	cfa RGGB	white 4095	black 126	columns 4 70	active 74 12 0 0	matrix 21 0.6599 -0.0537 -0.0891 -0.8071 1.5783 0.2424 -0.1984 0.2234 0.7462
+Canon		Canon	Canon EOS 250D=EOS 250D|Canon EOS Rebel SL3=EOS Rebel SL3|Canon EOS Kiss X10=EOS Kiss X10|Canon EOS 200D II=EOS 200D Mark II	cfa RGGB	matrix 21 0.9079 -0.1923 -0.1236 -0.4677 1.2454 0.2492 -0.0922 0.2319 0.5565
+Canon	raw	Canon	Canon EOS 250D=EOS 250D|Canon EOS Rebel SL3=EOS Rebel SL3|Canon EOS Kiss X10=EOS Kiss X10|Canon EOS 200D II=EOS 200D Mark II	cfa RGGB	matrix 21 0.9079 -0.1923 -0.1236 -0.4677 1.2454 0.2492 -0.0922 0.2319 0.5565
+Canon	craw	Canon	Canon EOS 250D=EOS 250D|Canon EOS Rebel SL3=EOS Rebel SL3|Canon EOS Kiss X10=EOS Kiss X10|Canon EOS 200D II=EOS 200D Mark II	cfa RGGB	matrix 21 0.9079 -0.1923 -0.1236 -0.4677 1.2454 0.2492 -0.0922 0.2319 0.5565
+Canon		Canon	Canon EOS 300D DIGITAL=EOS 300D|Canon EOS 300D Digital=EOS 300D|Canon EOS DIGITAL REBEL=EOS Digital Rebel|Canon EOS REBEL=EOS Rebel|Canon EOS Kiss Digital=EOS Kiss Digital|Canon EOS Kiss=EOS Kiss	cfa RGGB	white 4000	columns 0 60	active 64 12 0 0	param wb_offset 13	matrix 21 0.825 -0.2044 -0.1127 -0.8092 1.5606 0.2664 -0.2893 0.3453 0.8348
+Canon		Canon	Canon EOS 30D=EOS 30D	cfa RGGB	white 3398	columns 4 70	active 74 12 0 0	matrix 21 0.6256 -0.0303 -0.1 -0.7879 1.5621 0.2396 -0.1713 0.1905 0.7047
+Canon		Canon	Canon EOS 350D DIGITAL=EOS 350D|Canon EOS 350D Digital=EOS 350D|Canon EOS DIGITAL REBEL XT=EOS Digital Rebel XT|Canon EOS REBEL XT=EOS Rebel XT|Canon EOS Kiss Digital N=EOS Kiss Digital N|Canon EOS Kiss N=EOS Kiss N	cfa RGGB	white 4095	columns 0 40	active 42 14 0 0	param wb_offset 25	matrix 21 0.6019 -0.0617 -0.0966 -0.8645 1.5882 0.2975 -0.153 0.1719 0.7642
+Canon		Canon	Canon EOS 4000D=EOS 4000D|Canon EOS Rebel T100=EOS Rebel T100|Canon EOS 3000D=EOS 3000D	cfa GBRG	active 142 51 0 0	matrix 21 0.6939 -0.1016 -0.0866 -0.4428 1.2473 0.2177 -0.1175 0.2178 0.6162
+Canon		Canon	Canon EOS 400D DIGITAL=EOS 400D|Canon EOS DIGITAL REBEL XTi=EOS Digital Rebel XTi|Canon EOS REBEL XTi=EOS Rebel XTi|Canon EOS Kiss Digital X=EOS Kiss Digital X|Canon EOS Kiss X=EOS Kiss X	cfa RGGB	white 4058	columns 0 40	active 42 18 0 2	matrix 21 0.7054 -0.1501 -0.099 -0.8156 1.5544 0.2812 -0.1278 0.1414 0.7797
+Canon		Canon	Canon EOS 40D=EOS 40D	cfa RGGB	white 13600	rows 4 18	columns 0 28	active 30 18 6 2	matrix 21 0.607 -0.0746 -0.0856 -0.7652 1.5365 0.2442 -0.2025 0.2553 0.7314
+Canon	sRaw2	Canon	Canon EOS 40D=EOS 40D	cfa RGGB	white 65535	rows 4 18	columns 0 28	active 30 18 6 2	hint sraw_40d	matrix 21 0.607 -0.0746 -0.0856 -0.7652 1.5365 0.2442 -0.2025 0.2553 0.7314
+Canon		Canon	Canon EOS 450D=EOS 450D|Canon EOS DIGITAL REBEL XSi=EOS Digital Rebel XSi|Canon EOS REBEL XSi=EOS Rebel XSi|Canon EOS Kiss Digital X2=EOS Kiss X2|Canon EOS Kiss X2=EOS Kiss X2	cfa RGGB	active 22 18 0 2	matrix 21 0.5784 -0.0261 -0.0821 -0.7539 1.5064 0.2673 -0.1982 0.2681 0.7427
+Canon		Canon	Canon EOS 500D=EOS 500D|Canon EOS DIGITAL REBEL T1i=EOS Rebel T1i|Canon EOS REBEL T1i=EOS Rebel T1i|Canon EOS Kiss Digital X3=EOS Kiss X3|Canon EOS Kiss X3=EOS Kiss X3	cfa RGGB	columns 0 58	active 62 26 0 0	matrix 21 0.4763 0.0712 -0.0646 -0.6821 1.4399 0.264 -0.1921 0.3276 0.6561
+Canon		Canon	Canon EOS 50D=EOS 50D	cfa GBRG	rows 0 60	columns 4 42	active 62 51 2 0	matrix 21 0.492 0.0616 -0.0593 -0.6494 1.3965 0.2784 -0.1774 0.3178 0.7004
+Canon	sRaw1	Canon	Canon EOS 50D=EOS 50D	cfa GBRG	white 53000	rows 0 60	columns 4 42	active 62 51 2 0	matrix 21 0.492 0.0616 -0.0593 -0.6494 1.3965 0.2784 -0.1774 0.3178 0.7004
+Canon	sRaw2	Canon	Canon EOS 50D=EOS 50D	cfa GBRG	white 53000	rows 0 60	columns 4 42	active 62 51 2 0	matrix 21 0.492 0.0616 -0.0593 -0.6494 1.3965 0.2784 -0.1774 0.3178 0.7004
+Canon		Canon	Canon EOS 550D=EOS 550D|Canon EOS DIGITAL REBEL T2i=EOS Rebel T2i|Canon EOS REBEL T2i=EOS Rebel T2i|Canon EOS Kiss Digital X4=EOS Kiss X4|Canon EOS Kiss X4=EOS Kiss X4	cfa GBRG	rows 4 44	columns 0 140	active 142 51 0 0	matrix 21 0.6941 -0.1164 -0.0857 -0.3825 1.1597 0.2534 -0.0416 0.154 0.6039
+Canon		Canon	Canon EOS 5D=EOS 5D	cfa RGGB	white 3692	rows 2 30	columns 0 88	active 90 34 0 0	matrix 21 0.6347 -0.0479 -0.0972 -0.8297 1.5954 0.248 -0.1967 0.2132 0.7649
+Canon		Canon	Canon EOS 5D Mark II=EOS 5D Mark II	cfa GBRG	rows 2 48	columns 0 156	active 158 51 0 0	matrix 21 0.4716 0.0603 -0.083 -0.7798 1.5474 0.248 -0.1496 0.1937 0.6651
+Canon	sRaw1	Canon	Canon EOS 5D Mark II=EOS 5D Mark II	cfa GBRG	white 64948	rows 2 48	columns 0 156	active 158 51 0 0	matrix 21 0.4716 0.0603 -0.083 -0.7798 1.5474 0.248 -0.1496 0.1937 0.6651
+Canon	sRaw2	Canon	Canon EOS 5D Mark II=EOS 5D Mark II	cfa GBRG	white 64948	rows 2 48	columns 0 156	active 158 51 0 0	matrix 21 0.4716 0.0603 -0.083 -0.7798 1.5474 0.248 -0.1496 0.1937 0.6651
+Canon		Canon	Canon EOS 5D Mark III=EOS 5D Mark III	cfa RGGB	rows 6 78	columns 0 120	active 122 80 2 0	matrix 21 0.6722 -0.0635 -0.0963 -0.4287 1.246 0.2028 -0.0908 0.2162 0.5668
+Canon	sRaw1	Canon	Canon EOS 5D Mark III=EOS 5D Mark III	cfa RGGB	white 55128	rows 6 78	columns 0 120	active 122 80 2 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.6722 -0.0635 -0.0963 -0.4287 1.246 0.2028 -0.0908 0.2162 0.5668
+Canon	sRaw2	Canon	Canon EOS 5D Mark III=EOS 5D Mark III	cfa RGGB	white 55128	rows 6 78	columns 0 120	active 122 80 2 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.6722 -0.0635 -0.0963 -0.4287 1.246 0.2028 -0.0908 0.2162 0.5668
+Canon		Canon	Canon EOS 5D Mark IV=EOS 5D Mark IV	cfa RGGB	rows 2 40	columns 2 134	active 136 42 0 0	hint double_line	matrix 21 0.6446 -0.0366 -0.0864 -0.4436 1.2204 0.2513 -0.0952 0.2496 0.6348
+Canon	sRaw1	Canon	Canon EOS 5D Mark IV=EOS 5D Mark IV	cfa RGGB	white 56032	rows 2 40	columns 2 134	active 136 42 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.6446 -0.0366 -0.0864 -0.4436 1.2204 0.2513 -0.0952 0.2496 0.6348
+Canon	sRaw2	Canon	Canon EOS 5D Mark IV=EOS 5D Mark IV	cfa RGGB	white 56032	rows 2 40	columns 2 134	active 136 42 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.6446 -0.0366 -0.0864 -0.4436 1.2204 0.2513 -0.0952 0.2496 0.6348
+Canon		Canon	Canon EOS 5DS=EOS 5DS	cfa RGGB	rows 4 56	columns 0 150	active 160 64 0 0	hint double_line	matrix 21 0.625 -0.0711 -0.0808 -0.5153 1.2794 0.2636 -0.1249 0.2198 0.561
+Canon	sRaw1	Canon	Canon EOS 5DS=EOS 5DS	cfa RGGB	white 52000	rows 4 56	columns 0 150	active 160 64 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.625 -0.0711 -0.0808 -0.5153 1.2794 0.2636 -0.1249 0.2198 0.561
+Canon	sRaw2	Canon	Canon EOS 5DS=EOS 5DS	cfa RGGB	white 52000	rows 4 56	columns 0 150	active 160 64 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.625 -0.0711 -0.0808 -0.5153 1.2794 0.2636 -0.1249 0.2198 0.561
+Canon		Canon	Canon EOS 5DS R=EOS 5DS R	cfa RGGB	rows 4 56	columns 0 150	active 160 64 0 0	hint double_line	matrix 21 0.625 -0.0711 -0.0808 -0.5153 1.2794 0.2636 -0.1249 0.2198 0.561
+Canon	sRaw1	Canon	Canon EOS 5DS R=EOS 5DS R	cfa RGGB	white 52000	rows 4 56	columns 0 150	active 160 64 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.625 -0.0711 -0.0808 -0.5153 1.2794 0.2636 -0.1249 0.2198 0.561
+Canon	sRaw2	Canon	Canon EOS 5DS R=EOS 5DS R	cfa RGGB	white 52000	rows 4 56	columns 0 150	active 160 64 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.625 -0.0711 -0.0808 -0.5153 1.2794 0.2636 -0.1249 0.2198 0.561
+Canon		Canon	Canon EOS 600D=EOS 600D|Canon EOS DIGITAL REBEL T3i=EOS Rebel T3i|Canon EOS REBEL T3i=EOS Rebel T3i|Canon EOS Kiss Digital X5=EOS Kiss X5|Canon EOS Kiss X5=EOS Kiss X5	cfa GBRG	rows 4 44	columns 0 140	active 142 51 0 0	matrix 21 0.6461 -0.0907 -0.0882 -0.43 1.2184 0.2378 -0.0819 0.1944 0.5931
+Canon		Canon	Canon EOS 60D=EOS 60D	cfa GBRG	rows 10 48	columns 2 140	active 142 51 0 0	matrix 21 0.6719 -0.0994 -0.0925 -0.4408 1.2426 0.2211 -0.0887 0.2129 0.6051
+Canon	sRaw1	Canon	Canon EOS 60D=EOS 60D	cfa GBRG	white 65535	rows 10 48	columns 2 140	active 142 51 0 0	matrix 21 0.6719 -0.0994 -0.0925 -0.4408 1.2426 0.2211 -0.0887 0.2129 0.6051
+Canon	sRaw2	Canon	Canon EOS 60D=EOS 60D	cfa GBRG	white 65535	rows 10 48	columns 2 140	active 142 51 0 0	matrix 21 0.6719 -0.0994 -0.0925 -0.4408 1.2426 0.2211 -0.0887 0.2129 0.6051
+Canon		Canon	Canon EOS 650D=EOS 650D|Canon EOS DIGITAL REBEL T4i=EOS Rebel T4i|Canon EOS REBEL T4i=EOS Rebel T4i|Canon EOS Kiss Digital X6i=EOS Kiss X6i|Canon EOS Kiss X6i=EOS Kiss X6i	cfa RGGB	rows 4 44	columns 0 70	active 72 52 0 0	matrix 21 0.6602 -0.0841 -0.0939 -0.4472 1.2458 0.2247 -0.0975 0.2039 0.6148
+Canon		Canon	Canon EOS 6D=EOS 6D	cfa RGGB	rows 2 36	columns 0 68	active 74 40 0 2	matrix 21 0.7034 -0.0804 -0.1014 -0.442 1.2564 0.2058 -0.0851 0.1994 0.5758
+Canon	sRaw1	Canon	Canon EOS 6D=EOS 6D	cfa RGGB	white 48664	rows 2 36	columns 0 68	active 74 40 0 2	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7034 -0.0804 -0.1014 -0.442 1.2564 0.2058 -0.0851 0.1994 0.5758
+Canon	sRaw2	Canon	Canon EOS 6D=EOS 6D	cfa RGGB	white 48664	rows 2 36	columns 0 68	active 74 40 0 2	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7034 -0.0804 -0.1014 -0.442 1.2564 0.2058 -0.0851 0.1994 0.5758
+Canon		Canon	Canon EOS 6D Mark II=EOS 6D Mark II	cfa RGGB	rows 0 40	columns 0 110	active 120 44 0 0	hint double_line	matrix 21 0.6875 -0.097 -0.0932 -0.4691 1.2459 0.2501 -0.0874 0.1953 0.5809
+Canon	sRaw1	Canon	Canon EOS 6D Mark II=EOS 6D Mark II	cfa RGGB	white 65000	rows 0 40	columns 0 110	active 0 3 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.6875 -0.097 -0.0932 -0.4691 1.2459 0.2501 -0.0874 0.1953 0.5809
+Canon	sRaw2	Canon	Canon EOS 6D Mark II=EOS 6D Mark II	cfa RGGB	white 65000	rows 0 40	columns 0 110	active 120 44 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.6875 -0.097 -0.0932 -0.4691 1.2459 0.2501 -0.0874 0.1953 0.5809
+Canon		Canon	Canon EOS 700D=EOS 700D|Canon EOS DIGITAL REBEL T5i=EOS Rebel T5i|Canon EOS REBEL T5i=EOS Rebel T5i|Canon EOS Kiss Digital X7i=EOS Kiss X7i|Canon EOS Kiss X7i=EOS Kiss X7i	cfa RGGB	rows 4 50	columns 0 70	active 72 52 0 0	matrix 21 0.6602 -0.0841 -0.0939 -0.4472 1.2458 0.2247 -0.0975 0.2039 0.6148
+Canon		Canon	Canon EOS 70D=EOS 70D	cfa RGGB	rows 4 36	columns 4 70	active 72 38 0 0	matrix 21 0.7034 -0.0804 -0.1014 -0.442 1.2564 0.2058 -0.0851 0.1994 0.5758
+Canon	sRaw1	Canon	Canon EOS 70D=EOS 70D	cfa RGGB	white 53000	rows 4 36	columns 4 70	active 72 38 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7034 -0.0804 -0.1014 -0.442 1.2564 0.2058 -0.0851 0.1994 0.5758
+Canon	sRaw2	Canon	Canon EOS 70D=EOS 70D	cfa RGGB	white 53000	rows 4 36	columns 4 70	active 72 38 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7034 -0.0804 -0.1014 -0.442 1.2564 0.2058 -0.0851 0.1994 0.5758
+Canon		Canon	Canon EOS 750D=EOS 750D|Canon EOS DIGITAL REBEL T6i=EOS Rebel T6i|Canon EOS REBEL T6i=EOS Rebel T6i|Canon EOS Rebel T6i=EOS Rebel T6i|Canon EOS Kiss Digital X8i=EOS Kiss X8i|Canon EOS Kiss X8i=EOS Kiss X8i	cfa RGGB	columns 0 68	active 72 34 0 0	matrix 21 0.6362 -0.0823 -0.0847 -0.4426 1.2109 0.2616 -0.0743 0.1857 0.5635
+Canon		Canon	Canon EOS 760D=EOS 760D|Canon EOS DIGITAL REBEL T6s=EOS Rebel T6s|Canon EOS Rebel T6s=EOS Rebel T6s|Canon EOS 8000D=EOS 8000D	cfa RGGB	columns 0 50	active 72 34 0 0	matrix 21 0.6362 -0.0823 -0.0847 -0.4426 1.2109 0.2616 -0.0743 0.1857 0.5635
+Canon		Canon	Canon EOS 77D=EOS 77D|Canon EOS 9000D=EOS 9000D	cfa RGGB	rows 0 30	columns 0 260	active 264 34 0 0	matrix 21 0.7377 -0.0742 -0.0998 -0.4235 1.1981 0.2549 -0.0673 0.1918 0.5538
+Canon		Canon	Canon EOS 7D=EOS 7D	cfa GBRG	columns 8 156	active 158 51 0 0	matrix 21 0.6844 -0.0996 -0.0856 -0.3876 1.1761 0.2396 -0.0593 0.1772 0.6198
+Canon	sRaw1	Canon	Canon EOS 7D=EOS 7D	cfa GBRG	white 30000	columns 8 156	active 158 51 0 0	matrix 21 0.6844 -0.0996 -0.0856 -0.3876 1.1761 0.2396 -0.0593 0.1772 0.6198
+Canon	sRaw2	Canon	Canon EOS 7D=EOS 7D	cfa GBRG	white 30000	columns 8 156	active 158 51 0 0	matrix 21 0.6844 -0.0996 -0.0856 -0.3876 1.1761 0.2396 -0.0593 0.1772 0.6198
+Canon		Canon	Canon EOS 7D Mark II=EOS 7D Mark II	cfa RGGB	columns 4 64	active 72 38 0 0	matrix 21 0.7268 -0.1082 -0.0969 -0.4186 1.1839 0.2663 -0.0825 0.2029 0.5839
+Canon	sRaw1	Canon	Canon EOS 7D Mark II=EOS 7D Mark II	cfa RGGB	white 30000	columns 4 64	active 72 38 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7268 -0.1082 -0.0969 -0.4186 1.1839 0.2663 -0.0825 0.2029 0.5839
+Canon	sRaw2	Canon	Canon EOS 7D Mark II=EOS 7D Mark II	cfa RGGB	white 30000	columns 4 64	active 72 38 0 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7268 -0.1082 -0.0969 -0.4186 1.1839 0.2663 -0.0825 0.2029 0.5839
+Canon		Canon	Canon EOS 800D=EOS 800D|Canon EOS REBEL T7i=EOS Rebel T7i|Canon EOS Rebel T7i=EOS Rebel T7i|Canon EOS Kiss X9i=EOS Kiss X9i	cfa RGGB	rows 0 30	columns 0 250	active 264 34 0 0	matrix 21 0.697 -0.0512 -0.0968 -0.4425 1.2161 0.2553 -0.0739 0.1982 0.5601
+Canon		Canon	Canon EOS 80D=EOS 80D	cfa RGGB	rows 0 30	columns 4 260	active 264 34 2 0	matrix 21 0.7457 -0.0671 -0.0937 -0.4849 1.2495 0.2643 -0.1213 0.2354 0.5492
+Canon	sRaw1	Canon	Canon EOS 80D=EOS 80D	cfa RGGB	white 58832	rows 0 30	columns 4 260	active 264 34 2 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7457 -0.0671 -0.0937 -0.4849 1.2495 0.2643 -0.1213 0.2354 0.5492
+Canon	sRaw2	Canon	Canon EOS 80D=EOS 80D	cfa RGGB	white 58832	rows 0 30	columns 4 260	active 264 34 2 0	hint invert_sraw_wb	hint sraw_new	matrix 21 0.7457 -0.0671 -0.0937 -0.4849 1.2495 0.2643 -0.1213 0.2354 0.5492
+Canon		Canon	Canon EOS 850D=EOS 850D|Canon EOS Rebel T8i=EOS Rebel T8i|Canon EOS Kiss X10i=EOS Kiss X10i	cfa RGGB	matrix 21 0.9079 -0.1923 -0.1236 -0.4677 1.2454 0.2492 -0.0922 0.2319 0.5565
+Canon	raw	Canon	Canon EOS 850D=EOS 850D|Canon EOS Rebel T8i=EOS Rebel T8i|Canon EOS Kiss X10i=EOS Kiss X10i	cfa RGGB	matrix 21 0.9079 -0.1923 -0.1236 -0.4677 1.2454 0.2492 -0.0922 0.2319 0.5565
+Canon	craw	Canon	Canon EOS 850D=EOS 850D|Canon EOS Rebel T8i=EOS Rebel T8i|Canon EOS Kiss X10i=EOS Kiss X10i	cfa RGGB	matrix 21 0.9079 -0.1923 -0.1236 -0.4677 1.2454 0.2492 -0.0922 0.2319 0.5565
+Canon		Canon	Canon EOS 90D=EOS 90D	cfa RGGB	matrix 21 1.1498 -0.3759 -0.1516 -0.5073 1.2954 0.2349 -0.0892 0.1867 0.6118
+Canon	raw	Canon	Canon EOS 90D=EOS 90D	cfa RGGB	matrix 21 1.1498 -0.3759 -0.1516 -0.5073 1.2954 0.2349 -0.0892 0.1867 0.6118
+Canon	craw	Canon	Canon EOS 90D=EOS 90D	cfa RGGB	matrix 21 1.1498 -0.3759 -0.1516 -0.5073 1.2954 0.2349 -0.0892 0.1867 0.6118
+Canon		Canon	PowerShot A3300 IS	cfa GBRG	width 4704	height 3504	white 4095	black 127	active 16 16 56 8	size 24724224	matrix 21 130.1431 -46.9837 -10.2652 -20.0195 96.1551 23.8645 -1.6441 14.2319 37.5979
+Canon		Canon	PowerShot A610	cfa RGGB	width 2672	height 1968	white 1023	columns 2632 40	active 12 8 44 0	size 6573120	matrix 21 1.5591 -0.6402 -0.1592 -0.5365 1.3198 0.2168 -0.13 0.1824 0.5075
+Canon		Canon	PowerShot A620	cfa RGGB	width 3152	height 2340	white 1023	columns 0 30	active 36 12 4 0	size 9219600	matrix 21 1.5265 -0.6193 -0.1558 -0.4125 1.2116 0.201 -0.0888 0.1639 0.522
+Canon		Canon	PowerShot A630	cfa RGGB	width 3344	height 2484	white 1023	columns 0 30	active 12 6 44 6	size 10383120	matrix 21 1.4201 -0.5308 -0.1757 -0.6087 1.4472 0.1617 -0.2191 0.3105 0.5348
+Canon		Canon	PowerShot A640	cfa RGGB	width 3736	height 2772	white 1023	columns 3686 50	active 12 6 52 6	size 12945240	matrix 21 1.3124 -0.5329 -0.139 -0.3602 1.1658 0.1944 -0.1612 0.2863 0.4885
+Canon		Canon	PowerShot A650	cfa RGGB	width 4104	height 3048	white 1023	columns 0 45	active 48 12 24 12	size 15636240	matrix 21 0.9427 -0.3036 -0.0959 -0.2581 1.0671 0.1911 -0.1039 0.1982 0.443
+Canon		Canon	PowerShot A720 IS	cfa GBRG	width 3336	height 2480	white 1023	columns 3306 30	active 6 5 32 3	size 10341600	matrix 21 1.4573 -0.5482 -0.1546 -0.1266 0.9799 0.1468 -0.104 0.1912 0.381
+Canon		Canon	Canon PowerShot D10=PowerShot D10	cfa GBRG	width 4104	height 3048	white 4095	columns 4074 28	active 25 22 81 8	size 18763488	matrix 21 0.9427 -0.3036 -0.0959 -0.2581 1.0671 0.1911 -0.1039 0.1982 0.443
+Canon		Canon	EOS D2000C	cfa GRBG	white 4095	black 96	active 0 0 0 0	hint linearization	matrix 21 2.4542 -1.086 -0.3401 -0.149 1.137 -0.0297 0.2858 -0.0605 0.3225
+Canon		Canon	Canon EOS D30=EOS D30	cfa RGGB	white 4095	columns 0 46	active 48 6 0 0	hint nocinfo2	matrix 21 0.99 -0.2771 -0.1324 -0.7072 1.4229 0.314 -0.279 0.3344 0.8861
+Canon		Canon	Canon EOS D60=EOS D60	cfa RGGB	white 4000	columns 0 60	active 64 12 0 0	param wb_offset 1	matrix 21 0.6211 -0.1358 -0.0896 -0.8557 1.5766 0.3012 -0.3001 0.3507 0.8567
+Canon		Canon	Canon PowerShot G1=PowerShot G1	cfa GMYC	planes GMCY	white 1023	columns 2094 50	active 4 8 52 2	hint nolowbits	matrix 21 -0.5686 1.03 0.2223 0.4725 -0.1157 0.4383 -0.6128 1.0783 0.6163 -0.2688 1.2093 0.0604
+Canon		Canon	Canon PowerShot G10=PowerShot G10	cfa GBRG	white 4095	active 12 13 36 12	matrix 21 1.1093 -0.3906 -0.1028 -0.5047 1.2492 0.2879 -0.1003 0.175 0.5561
+Canon		Canon	Canon PowerShot G11=PowerShot G11	cfa RGGB	white 4095	columns 3696 48	active 8 16 52 8	matrix 21 1.2177 -0.4817 -0.1069 -0.1612 0.9864 0.2049 -0.0098 0.085 0.4471
+Canon		Canon	Canon PowerShot G12=PowerShot G12	cfa RGGB	white 4000	columns 0 50	active 52 12 8 12	matrix 21 1.3244 -0.5501 -0.1248 -0.1508 0.9858 0.1935 -0.027 0.1083 0.4366
+Canon		Canon	Canon PowerShot G15=PowerShot G15	cfa GBRG	white 4000	rows 3062 60	columns 0 100	active 104 11 8 65	matrix 21 0.7474 -0.2301 -0.0567 -0.4056 1.1456 0.2975 -0.0222 0.0716 0.4181
+Canon		Canon	Canon PowerShot G16=PowerShot G16	cfa RGGB	white 4000	columns 0 80	active 120 18 48 13	matrix 21 0.802 -0.2687 -0.0682 -0.3704 1.1879 0.2052 -0.0965 0.1921 0.5556
+Canon		Canon	Canon PowerShot G1 X=PowerShot G1 X	cfa RGGB	white 16000	rows 0 46	columns 0 68	active 80 52 12 4	matrix 21 0.7378 -0.1255 -0.1043 -0.4088 1.2251 0.2048 -0.0876 0.1946 0.5805
+Canon		Canon	Canon PowerShot G1 X Mark II=PowerShot G1 X Mark II	cfa RGGB	white 16000	rows 0 46	columns 0 68	active 80 50 0 0	matrix 21 0.7378 -0.1255 -0.1043 -0.4088 1.2251 0.2048 -0.0876 0.1946 0.5805
+Canon		Canon	Canon PowerShot G1 X Mark III=PowerShot G1 X Mark III	cfa RGGB	rows 0 30	columns 0 250	active 264 36 0 0	matrix 21 0.8532 -0.0701 -0.1167 -0.4095 1.1879 0.2508 -0.0797 0.2424 0.701
+Canon		Canon	Canon PowerShot G2=PowerShot G2	cfa RGGB	white 1023	columns 2326 50	active 12 6 52 2	hint nolowbits	matrix 21 0.9194 -0.2787 -0.1059 -0.8098 1.5657 0.2608 -0.261 0.3064 0.7867
+Canon		Canon	Canon PowerShot G3=PowerShot G3	cfa RGGB	white 4095	columns 2326 50	active 12 6 52 2	param wb_offset 60	matrix 21 0.9326 -0.2882 -0.1084 -0.794 1.5447 0.2677 -0.262 0.309 0.774
+Canon		Canon	Canon PowerShot G3 X=PowerShot G3 X	cfa RGGB	white 16000	columns 0 90	active 96 18 0 0	matrix 21 0.9701 -0.3857 -0.0921 -0.3149 1.1537 0.1817 -0.0786 0.1817 0.5147
+Canon		Canon	Canon PowerShot G5=PowerShot G5	cfa RGGB	white 4095	columns 2632 40	active 12 6 44 2	param wb_offset 60	matrix 21 0.9869 -0.2972 -0.0942 -0.7314 1.5098 0.2369 -0.1898 0.2536 0.7282
+Canon		Canon	Canon PowerShot G5 X=PowerShot G5 X	cfa RGGB	white 16000	columns 0 78	active 96 18 0 0	matrix 21 0.9602 -0.3823 -0.0937 -0.2984 1.1495 0.1675 -0.0407 0.1415 0.5049
+Canon		Canon	Canon PowerShot G5 X Mark II=PowerShot G5 X Mark II	cfa RGGB	matrix 21 1.1629 -0.5713 -0.0914 -0.2706 1.109 0.1842 -0.0206 0.1225 0.5515
+Canon	raw	Canon	Canon PowerShot G5 X Mark II=PowerShot G5 X Mark II	cfa RGGB	matrix 21 1.1629 -0.5713 -0.0914 -0.2706 1.109 0.1842 -0.0206 0.1225 0.5515
+Canon	craw	Canon	Canon PowerShot G5 X Mark II=PowerShot G5 X Mark II	cfa RGGB	matrix 21 1.1629 -0.5713 -0.0914 -0.2706 1.109 0.1842 -0.0206 0.1225 0.5515
+Canon		Canon	Canon PowerShot G6=PowerShot G6	cfa RGGB	white 4095	columns 0 40	active 44 12 4 4	hint wb_mangle	param wb_offset 48	matrix 21 0.9876 -0.3774 -0.0871 -0.7613 1.4807 0.3071 -0.1448 0.1305 0.7485
+Canon		Canon	Canon PowerShot G7 X=PowerShot G7 X	cfa RGGB	white 4000	columns 0 94	active 96 17 0 0	matrix 21 0.9602 -0.3823 -0.0937 -0.2984 1.1495 0.1675 -0.0407 0.1415 0.5049
+Canon		Canon	Canon PowerShot G7 X CRW=PowerShot G7 X	cfa RGGB	width 5632	height 3710	white 4000	black 511	size 31342080	matrix 21 0.9602 -0.3823 -0.0937 -0.2984 1.1495 0.1675 -0.0407 0.1415 0.5049
+Canon		Canon	Canon PowerShot G7 X Mark II=PowerShot G7 X Mark II	cfa RGGB	columns 0 70	active 96 17 0 0	matrix 21 0.9602 -0.3823 -0.0937 -0.2984 1.1495 0.1675 -0.0407 0.1415 0.5049
+Canon		Canon	Canon PowerShot G7 X Mark III=PowerShot G7 X Mark III	cfa RGGB	matrix 21 1.1629 -0.5713 -0.0914 -0.2706 1.109 0.1842 -0.0206 0.1225 0.5515
+Canon	raw	Canon	Canon PowerShot G7 X Mark III=PowerShot G7 X Mark III	cfa RGGB	matrix 21 1.1629 -0.5713 -0.0914 -0.2706 1.109 0.1842 -0.0206 0.1225 0.5515
+Canon	craw	Canon	Canon PowerShot G7 X Mark III=PowerShot G7 X Mark III	cfa RGGB	matrix 21 1.1629 -0.5713 -0.0914 -0.2706 1.109 0.1842 -0.0206 0.1225 0.5515
+Canon		Canon	Canon PowerShot G9=PowerShot G9	cfa RGGB	white 4095	columns 0 46	active 48 12 24 12	matrix 21 0.7368 -0.2141 -0.0598 -0.5621 1.3254 0.2625 -0.1419 0.1696 0.5743
+Canon		Canon	Canon PowerShot G9 X=PowerShot G9 X	cfa RGGB	white 16000	rows 0 16	columns 0 70	active 96 17 0 0	matrix 21 0.9602 -0.3823 -0.0937 -0.2984 1.1495 0.1675 -0.0407 0.1415 0.5049
+Canon		Canon	Canon PowerShot G9 X Mark II=PowerShot G9 X Mark II	cfa RGGB	rows 0 15	columns 0 70	active 96 17 0 0	matrix 21 1.0056 -0.4131 -0.0944 -0.2576 1.1143 0.1625 -0.0238 0.1294 0.5179
+Canon		Canon	Canon IXY 220F=IXY 220F	cfa RGGB	width 4784	height 3516	white 4095	columns 0 94	active 96 17 8 1	size 25230816	matrix 21 0.5307 -0.1727 -0.0741 -0.0846 0.4464 0.0142 -0.0022 0.0786 0.1405
+Canon		Canon	Canon EOS M=EOS M	cfa RGGB	rows 4 44	columns 0 70	active 72 52 0 0	matrix 21 0.6602 -0.0841 -0.0939 -0.4472 1.2458 0.2247 -0.0975 0.2039 0.6148
+Canon		Canon	Canon EOS M10=EOS M10	cfa RGGB	white 16000	rows 0 40	columns 0 60	active 72 52 0 0	matrix 21 0.64 -0.048 -0.0888 -0.5294 1.3416 0.2047 -0.1296 0.2203 0.6137
+Canon		Canon	Canon EOS M100=EOS M100	cfa RGGB	rows 0 30	columns 0 250	active 264 34 0 0	matrix 21 0.8532 -0.0701 -0.1167 -0.4095 1.1879 0.2508 -0.0797 0.2424 0.701
+Canon		Canon	Canon EOS M2=EOS M2	cfa RGGB	rows 4 44	columns 0 70	active 72 52 0 0	matrix 21 0.64 -0.048 -0.0888 -0.5294 1.3416 0.2047 -0.1296 0.2203 0.6137
+Canon		Canon	Canon EOS M200=EOS M200	cfa RGGB	matrix 21 1.0463 -0.2173 -0.1437 -0.4856 1.2635 0.2482 -0.1216 0.2915 0.7237
+Canon	raw	Canon	Canon EOS M200=EOS M200	cfa RGGB	matrix 21 1.0463 -0.2173 -0.1437 -0.4856 1.2635 0.2482 -0.1216 0.2915 0.7237
+Canon	craw	Canon	Canon EOS M200=EOS M200	cfa RGGB	matrix 21 1.0463 -0.2173 -0.1437 -0.4856 1.2635 0.2482 -0.1216 0.2915 0.7237
+Canon		Canon	Canon EOS M3=EOS M3	cfa RGGB	white 16000	rows 2 30	columns 2 68	active 72 34 0 0	matrix 21 0.6362 -0.0823 -0.0847 -0.4426 1.2109 0.2616 -0.0743 0.1857 0.5635
+Canon		Canon	Canon EOS M5=EOS M5	cfa RGGB	rows 0 30	columns 0 260	active 264 34 0 0	matrix 21 0.8532 -0.0701 -0.1167 -0.4095 1.1879 0.2508 -0.0797 0.2424 0.701
+Canon		Canon	Canon EOS M50=EOS M50|Canon EOS KISS M=EOS Kiss M	cfa RGGB	active 276 48 0 0	matrix 21 0.8532 -0.0701 -0.1167 -0.4095 1.1879 0.2508 -0.0797 0.2424 0.701
+Canon	raw	Canon	Canon EOS M50=EOS M50|Canon EOS KISS M=EOS Kiss M	cfa RGGB	active 276 48 0 0	matrix 21 0.8532 -0.0701 -0.1167 -0.4095 1.1879 0.2508 -0.0797 0.2424 0.701
+Canon	craw	Canon	Canon EOS M50=EOS M50|Canon EOS KISS M=EOS Kiss M	cfa RGGB	active 276 48 0 0	matrix 21 0.8532 -0.0701 -0.1167 -0.4095 1.1879 0.2508 -0.0797 0.2424 0.701
+Canon		Canon	Canon EOS M50m2=EOS M50 Mark II|Canon EOS KISS M2=EOS Kiss M2	cfa RGGB	matrix 21 1.0463 -0.2173 -0.1437 -0.4856 1.2635 0.2482 -0.1216 0.2915 0.7237
+Canon	raw	Canon	Canon EOS M50m2=EOS M50 Mark II|Canon EOS KISS M2=EOS Kiss M2	cfa RGGB	matrix 21 1.0463 -0.2173 -0.1437 -0.4856 1.2635 0.2482 -0.1216 0.2915 0.7237
+Canon	craw	Canon	Canon EOS M50m2=EOS M50 Mark II|Canon EOS KISS M2=EOS Kiss M2	cfa RGGB	matrix 21 1.0463 -0.2173 -0.1437 -0.4856 1.2635 0.2482 -0.1216 0.2915 0.7237
+Canon		Canon	Canon EOS M6=EOS M6	cfa RGGB	rows 0 30	columns 0 260	active 264 34 0 0	matrix 21 0.8532 -0.0701 -0.1167 -0.4095 1.1879 0.2508 -0.0797 0.2424 0.701
+Canon		Canon	Canon EOS M6 Mark II=EOS M6 Mark II	cfa RGGB	matrix 21 1.1498 -0.3759 -0.1516 -0.5073 1.2954 0.2349 -0.0892 0.1867 0.6118
+Canon	raw	Canon	Canon EOS M6 Mark II=EOS M6 Mark II	cfa RGGB	matrix 21 1.1498 -0.3759 -0.1516 -0.5073 1.2954 0.2349 -0.0892 0.1867 0.6118
+Canon	craw	Canon	Canon EOS M6 Mark II=EOS M6 Mark II	cfa RGGB	matrix 21 1.1498 -0.3759 -0.1516 -0.5073 1.2954 0.2349 -0.0892 0.1867 0.6118
+Canon		Canon	Canon PowerShot Pro1=PowerShot Pro1	cfa RGGB	white 4095	columns 3294 50	hint wb_mangle	matrix 21 1.0062 -0.3522 -0.1 -0.7643 1.5117 0.273 -0.0765 0.0817 0.7322
+Canon		Canon	Canon EOS R=EOS R	cfa RGGB	matrix 21 0.8293 -0.1789 -0.1094 -0.5025 1.2925 0.2327 -0.1199 0.2769 0.6108
+Canon	raw	Canon	Canon EOS R=EOS R	cfa RGGB	matrix 21 0.8293 -0.1789 -0.1094 -0.5025 1.2925 0.2327 -0.1199 0.2769 0.6108
+Canon	craw	Canon	Canon EOS R=EOS R	cfa RGGB	matrix 21 0.8293 -0.1789 -0.1094 -0.5025 1.2925 0.2327 -0.1199 0.2769 0.6108
+Canon		Canon	Canon EOS R10=EOS R10	cfa RGGB	matrix 21 0.9269 -0.2012 -0.1107 -0.399 1.1762 0.2527 -0.0569 0.2093 0.4913
+Canon	raw	Canon	Canon EOS R10=EOS R10	cfa RGGB	matrix 21 0.9269 -0.2012 -0.1107 -0.399 1.1762 0.2527 -0.0569 0.2093 0.4913
+Canon	craw	Canon	Canon EOS R10=EOS R10	cfa RGGB	matrix 21 0.9269 -0.2012 -0.1107 -0.399 1.1762 0.2527 -0.0569 0.2093 0.4913
+Canon		Canon	Canon EOS R100=EOS R100	cfa RGGB	matrix 21 0.823 -0.1515 -0.1032 -0.4179 1.2005 0.2454 -0.0649 0.2076 0.4711
+Canon	raw	Canon	Canon EOS R100=EOS R100	cfa RGGB	matrix 21 0.823 -0.1515 -0.1032 -0.4179 1.2005 0.2454 -0.0649 0.2076 0.4711
+Canon	craw	Canon	Canon EOS R100=EOS R100	cfa RGGB	matrix 21 0.823 -0.1515 -0.1032 -0.4179 1.2005 0.2454 -0.0649 0.2076 0.4711
+Canon		Canon	Canon EOS R3=EOS R3	cfa RGGB	matrix 21 0.9423 -0.2839 -0.1195 -0.4532 1.2377 0.2415 -0.0483 0.1374 0.5276
+Canon	raw	Canon	Canon EOS R3=EOS R3	cfa RGGB	matrix 21 0.9423 -0.2839 -0.1195 -0.4532 1.2377 0.2415 -0.0483 0.1374 0.5276
+Canon	craw	Canon	Canon EOS R3=EOS R3	cfa RGGB	matrix 21 0.9423 -0.2839 -0.1195 -0.4532 1.2377 0.2415 -0.0483 0.1374 0.5276
+Canon		Canon	Canon EOS R5=EOS R5	cfa RGGB	matrix 21 0.9766 -0.2953 -0.1254 -0.4276 1.2116 0.2433 -0.0437 0.1336 0.5131
+Canon	raw	Canon	Canon EOS R5=EOS R5	cfa RGGB	matrix 21 0.9766 -0.2953 -0.1254 -0.4276 1.2116 0.2433 -0.0437 0.1336 0.5131
+Canon	craw	Canon	Canon EOS R5=EOS R5	cfa RGGB	matrix 21 0.9766 -0.2953 -0.1254 -0.4276 1.2116 0.2433 -0.0437 0.1336 0.5131
+Canon	crm	Canon	Canon EOS R5=EOS R5	cfa RGGB	matrix 21 0.9766 -0.2953 -0.1254 -0.4276 1.2116 0.2433 -0.0437 0.1336 0.5131
+Canon		Canon	Canon EOS R50=EOS R50	cfa RGGB	matrix 21 0.9269 -0.2012 -0.1107 -0.399 1.1762 0.2527 -0.0569 0.2093 0.4913
+Canon	raw	Canon	Canon EOS R50=EOS R50	cfa RGGB	matrix 21 0.9269 -0.2012 -0.1107 -0.399 1.1762 0.2527 -0.0569 0.2093 0.4913
+Canon	craw	Canon	Canon EOS R50=EOS R50	cfa RGGB	matrix 21 0.9269 -0.2012 -0.1107 -0.399 1.1762 0.2527 -0.0569 0.2093 0.4913
+Canon		Canon	Canon EOS R5 C=EOS R5 C	cfa RGGB	matrix 21 0.9766 -0.2953 -0.1254 -0.4276 1.2116 0.2433 -0.0437 0.1336 0.5131
+Canon	raw	Canon	Canon EOS R5 C=EOS R5 C	cfa RGGB	matrix 21 0.9766 -0.2953 -0.1254 -0.4276 1.2116 0.2433 -0.0437 0.1336 0.5131
+Canon	craw	Canon	Canon EOS R5 C=EOS R5 C	cfa RGGB	matrix 21 0.9766 -0.2953 -0.1254 -0.4276 1.2116 0.2433 -0.0437 0.1336 0.5131
+Canon	crm	Canon	Canon EOS R5 C=EOS R5 C	cfa RGGB	matrix 21 0.9766 -0.2953 -0.1254 -0.4276 1.2116 0.2433 -0.0437 0.1336 0.5131
+Canon		Canon	Canon EOS R5m2=EOS R5 Mark II	cfa RGGB	matrix 21 0.9396 -0.2598 -0.1207 -0.4408 1.2296 0.2369 -0.0505 0.1575 0.6077
+Canon	raw	Canon	Canon EOS R5m2=EOS R5 Mark II	cfa RGGB	matrix 21 0.9396 -0.2598 -0.1207 -0.4408 1.2296 0.2369 -0.0505 0.1575 0.6077
+Canon	craw	Canon	Canon EOS R5m2=EOS R5 Mark II	cfa RGGB	matrix 21 0.9396 -0.2598 -0.1207 -0.4408 1.2296 0.2369 -0.0505 0.1575 0.6077
+Canon	crm	Canon	Canon EOS R5m2=EOS R5 Mark II	cfa RGGB	matrix 21 0.9396 -0.2598 -0.1207 -0.4408 1.2296 0.2369 -0.0505 0.1575 0.6077
+Canon		Canon	Canon EOS R6=EOS R6	cfa RGGB	matrix 21 0.8293 -0.1611 -0.1132 -0.4759 1.2711 0.2275 -0.1013 0.2415 0.5509
+Canon	raw	Canon	Canon EOS R6=EOS R6	cfa RGGB	matrix 21 0.8293 -0.1611 -0.1132 -0.4759 1.2711 0.2275 -0.1013 0.2415 0.5509
+Canon	craw	Canon	Canon EOS R6=EOS R6	cfa RGGB	matrix 21 0.8293 -0.1611 -0.1132 -0.4759 1.2711 0.2275 -0.1013 0.2415 0.5509
+Canon		Canon	Canon EOS R6m2=EOS R6 Mark II	cfa RGGB	matrix 21 0.9539 -0.2795 -0.1224 -0.4175 1.1998 0.2458 -0.0465 0.1755 0.6048
+Canon	raw	Canon	Canon EOS R6m2=EOS R6 Mark II	cfa RGGB	matrix 21 0.9539 -0.2795 -0.1224 -0.4175 1.1998 0.2458 -0.0465 0.1755 0.6048
+Canon	craw	Canon	Canon EOS R6m2=EOS R6 Mark II	cfa RGGB	matrix 21 0.9539 -0.2795 -0.1224 -0.4175 1.1998 0.2458 -0.0465 0.1755 0.6048
+Canon		Canon	Canon EOS R6 Mark III=EOS R6 Mark III	cfa RGGB	matrix 21 0.8309 -0.1786 -0.1095 -0.4851 1.2736 0.2353 -0.0956 0.1911 0.5534
+Canon	raw	Canon	Canon EOS R6 Mark III=EOS R6 Mark III	cfa RGGB	matrix 21 0.8309 -0.1786 -0.1095 -0.4851 1.2736 0.2353 -0.0956 0.1911 0.5534
+Canon	craw	Canon	Canon EOS R6 Mark III=EOS R6 Mark III	cfa RGGB	matrix 21 0.8309 -0.1786 -0.1095 -0.4851 1.2736 0.2353 -0.0956 0.1911 0.5534
+Canon		Canon	Canon EOS R7=EOS R7	cfa RGGB	matrix 21 1.0424 -0.3138 -0.13 -0.4221 1.1938 0.2584 -0.0547 0.1658 0.6183
+Canon	raw	Canon	Canon EOS R7=EOS R7	cfa RGGB	matrix 21 1.0424 -0.3138 -0.13 -0.4221 1.1938 0.2584 -0.0547 0.1658 0.6183
+Canon	craw	Canon	Canon EOS R7=EOS R7	cfa RGGB	matrix 21 1.0424 -0.3138 -0.13 -0.4221 1.1938 0.2584 -0.0547 0.1658 0.6183
+Canon		Canon	Canon EOS R8=EOS R8	cfa RGGB	matrix 21 0.9539 -0.2795 -0.1224 -0.4175 1.1998 0.2458 -0.0465 0.1755 0.6048
+Canon	raw	Canon	Canon EOS R8=EOS R8	cfa RGGB	matrix 21 0.9539 -0.2795 -0.1224 -0.4175 1.1998 0.2458 -0.0465 0.1755 0.6048
+Canon	craw	Canon	Canon EOS R8=EOS R8	cfa RGGB	matrix 21 0.9539 -0.2795 -0.1224 -0.4175 1.1998 0.2458 -0.0465 0.1755 0.6048
+Canon		Canon	Canon EOS RP=EOS RP	cfa RGGB	hint bogus_blackarea	matrix 21 0.8608 -0.2097 -0.1178 -0.5425 1.3265 0.2383 -0.1149 0.2238 0.568
+Canon	raw	Canon	Canon EOS RP=EOS RP	cfa RGGB	hint bogus_blackarea	matrix 21 0.8608 -0.2097 -0.1178 -0.5425 1.3265 0.2383 -0.1149 0.2238 0.568
+Canon	craw	Canon	Canon EOS RP=EOS RP	cfa RGGB	hint bogus_blackarea	matrix 21 0.8608 -0.2097 -0.1178 -0.5425 1.3265 0.2383 -0.1149 0.2238 0.568
+Canon		Canon	Canon PowerShot S100=PowerShot S100	cfa GBRG	white 4000	rows 3062 60	columns 0 100	active 104 11 8 65	matrix 21 0.7968 -0.2565 -0.0636 -0.2873 1.0697 0.2513 0.018 0.0667 0.4211
+Canon		Canon	Canon PowerShot S100 CRW=PowerShot S100	cfa GBRG	width 4160	height 3124	white 4000	rows 3062 60	columns 0 100	size 19493760	matrix 21 0.7968 -0.2565 -0.0636 -0.2873 1.0697 0.2513 0.018 0.0667 0.4211
+Canon		Canon	Canon PowerShot S100V=PowerShot S100V	cfa GBRG	white 4000	rows 3062 60	columns 0 100	active 104 11 8 65	matrix 21 0.7968 -0.2565 -0.0636 -0.2873 1.0697 0.2513 0.018 0.0667 0.4211
+Canon		Canon	Canon PowerShot S110=PowerShot S110	cfa GBRG	white 4000	rows 3062 60	columns 0 100	active 104 11 8 65	matrix 21 0.8039 -0.2643 -0.0654 -0.3783 1.123 0.293 -0.0206 0.069 0.4194
+Canon		Canon	Canon PowerShot S120=PowerShot S120	cfa RGGB	white 4000	columns 0 74	active 120 28 48 14	matrix 21 0.6961 -0.1685 -0.0695 -0.4625 1.2945 0.1836 -0.1114 0.2152 0.5518
+Canon		Canon	Canon PowerShot S2 IS=PowerShot S2 IS	cfa RGGB	active 14 10 46 2	matrix 1 1.0416 -0.2728 -0.1887 -0.3553 1.2627 0.0969 -0.011 0.1506 0.5078
+Canon		Canon	Canon PowerShot S30=PowerShot S30	cfa RGGB	white 1023	columns 2094 50	active 4 8 52 2	hint nolowbits	matrix 21 1.0744 -0.3813 -0.1142 -0.7962 1.5966 0.2075 -0.2492 0.2805 0.7744
+Canon		Canon	PowerShot S3 IS	cfa RGGB	width 2888	height 2136	white 1023	columns 0 40	active 44 8 4 0	size 7710960	matrix 21 1.4062 -0.5199 -0.1446 -0.4712 1.247 0.2243 -0.1286 0.2028 0.4836
+Canon		Canon	Canon PowerShot S40=PowerShot S40	cfa RGGB	white 1023	columns 2326 50	active 12 6 52 2	hint nolowbits	param wb_offset 60	matrix 21 0.8606 -0.2573 -0.0949 -0.8237 1.5489 0.2974 -0.2649 0.3076 0.91
+Canon		Canon	Canon PowerShot S45=PowerShot S45	cfa RGGB	white 4095	columns 2326 50	active 12 6 52 2	param wb_offset 60	matrix 21 0.8251 -0.241 -0.0964 -0.8047 1.543 0.2823 -0.238 0.2824 0.8119
+Canon		Canon	Canon PowerShot S50=PowerShot S50	cfa RGGB	white 4095	columns 2632 40	active 12 6 44 2	param wb_offset 60	matrix 21 0.8979 -0.2658 -0.0871 -0.7721 1.55 0.2357 -0.1773 0.2366 0.6634
+Canon		Canon	Canon PowerShot S60=PowerShot S60	cfa RGGB	white 4095	columns 2632 40	active 12 6 44 2	hint wb_mangle	param wb_offset 48	matrix 21 0.8794 -0.2482 -0.0797 -0.7804 1.5403 0.2572 -0.1422 0.1996 0.7083
+Canon		Canon	Canon PowerShot S70=PowerShot S70	cfa RGGB	white 4095	columns 0 40	active 44 12 4 4	hint wb_mangle	param wb_offset 48	matrix 21 0.9976 -0.381 -0.0832 -0.7115 1.4463 0.2906 -0.0902 0.0989 0.7889
+Canon		Canon	Canon PowerShot S90=PowerShot S90	cfa RGGB	white 4095	columns 3694 50	active 8 16 52 8	matrix 21 1.2374 -0.5016 -0.1049 -0.1677 0.9902 0.2078 -0.0083 0.0852 0.4683
+Canon		Canon	Canon PowerShot S95=PowerShot S95	cfa RGGB	white 4000	columns 0 50	active 64 21 16 12	matrix 21 1.344 -0.5896 -0.1279 -0.1236 0.9598 0.1931 -0.018 0.1001 0.4651
+Canon		Canon	PowerShot SX110 IS	cfa RGGB	width 3720	height 2772	white 4095	columns 3690 30	active 6 12 30 0	size 15467760	matrix 21 1.4134 -0.5576 -0.1527 -0.1991 1.0719 0.1273 -0.1158 0.1929 0.3581
+Canon		Canon	Canon PowerShot SX150 IS=PowerShot SX150 IS	cfa GBRG	width 4464	height 3276	white 4095	columns 4396 60	active 25 10 73 12	size 21936096	matrix 21 1.3481 -0.4867 -0.1063 -0.2074 0.996 0.2472 -0.017 0.1474 0.3894
+Canon		Canon	Canon PowerShot SX1 IS=PowerShot SX1 IS	cfa RGGB	white 4095	columns 0 188	active 192 12 0 0	matrix 21 0.6578 -0.0259 -0.0502 -0.5974 1.303 0.3309 -0.0308 0.1058 0.497
+Canon		Canon	Canon PowerShot SX220 HS=PowerShot SX220 HS	cfa RGGB	width 4168	height 3060	white 4095	columns 0 94	active 96 16 8 0	size 19131120	matrix 21 1.2432 -0.4753 -0.1247 -0.211 1.0691 0.1629 -0.0412 0.1623 0.4926
+Canon		Canon	Canon PowerShot SX260 HS=PowerShot SX260 HS	cfa RGGB	width 4176	height 3060	white 4095	columns 0 94	size 19167840	matrix 21 1.2432 -0.4753 -0.1247 -0.211 1.0691 0.1629 -0.0412 0.1623 0.4926
+Canon		Canon	Canon PowerShot SX40 HS=PowerShot SX40 HS	cfa RGGB	width 4176	height 3060	white 4095	columns 0 94	active 96 16 8 0	size 19167840	matrix 21 1.2432 -0.4753 -0.1247 -0.211 1.0691 0.1629 -0.0412 0.1623 0.4926
+Canon		Canon	Canon PowerShot SX50 HS=PowerShot SX50 HS	cfa RGGB	white 4000	columns 6 70	active 96 18 8 0	matrix 21 1.2432 -0.4753 -0.1247 -0.211 1.0691 0.1629 -0.0412 0.1623 0.4926
+Canon		Canon	Canon PowerShot SX60 HS=PowerShot SX60 HS	cfa RGGB	white 4000	columns 0 70	active 96 16 0 0	param fixed_lens_key canon_powershot_sx60hs_lens	matrix 21 1.3161 -0.5451 -0.1344 -0.1989 1.0654 0.1531 -0.0047 0.1271 0.4955
+Canon		Canon	Canon PowerShot SX70 HS=PowerShot SX70 HS	cfa RGGB	param fixed_lens_key canon_powershot_sx70hs_lens	matrix 21 1.8285 -0.8907 -0.1951 -0.1845 1.0688 0.1323 0.0364 0.1101 0.5139
+Canon	raw	Canon	Canon PowerShot SX70 HS=PowerShot SX70 HS	cfa RGGB	param fixed_lens_key canon_powershot_sx70hs_lens	matrix 21 1.8285 -0.8907 -0.1951 -0.1845 1.0688 0.1323 0.0364 0.1101 0.5139
+Canon	craw	Canon	Canon PowerShot SX70 HS=PowerShot SX70 HS	cfa RGGB	param fixed_lens_key canon_powershot_sx70hs_lens	matrix 21 1.8285 -0.8907 -0.1951 -0.1845 1.0688 0.1323 0.0364 0.1101 0.5139
+Canon		Canon	Canon PowerShot SX710 HS=PowerShot SX710 HS	cfa RGGB	width 4176	height 3060	white 4095	columns 0 94	size 31663200	matrix 21 1.2432 -0.4753 -0.1247 -0.211 1.0691 0.1629 -0.0412 0.1623 0.4926
+SEIKO EPSON CORP.		Epson	R-D1	cfa RGGB	white 4095	active 0 0 0 0	matrix 21 0.6827 -0.1878 -0.0732 -0.8429 1.6012 0.2564 -0.0704 0.0592 0.7145
+SEIKO EPSON CORP.		Epson	R-D1s	cfa RGGB	white 4095	active 0 0 0 0	matrix 21 0.6827 -0.1878 -0.0732 -0.8429 1.6012 0.2564 -0.0704 0.0592 0.7145
+SEIKO EPSON CORP.		Epson	R-D1x	cfa RGGB	white 4095	active 0 0 0 0	matrix 21 0.6827 -0.1878 -0.0732 -0.8429 1.6012 0.2564 -0.0704 0.0592 0.7145
+FUJIFILM		Fujifilm	DBP for GX680	cfa GBRG	white 4095	black 128	active 0 0 0 0	hint fuji_rotation_alt	matrix 21 1.2407 -0.5222 -0.1086 -0.2971 1.1116 0.212 -0.0294 0.1029 0.5284
+FUJIFILM		Fujifilm	FinePix E550	cfa GBRG	white 15875	black 0	active 0 0 0 0	hint fuji_rotation	matrix 21 1.1044 -0.3888 -0.112 -0.7248 1.5167 0.2208 -0.1531 0.2276 0.8069
+FUJIFILM		Fujifilm	FinePix E900	cfa GBRG	white 15564	black 0	active 0 0 0 0	crop 20 7 20 7	hint fuji_rotation	matrix 21 0.9183 -0.2526 -0.1078 -0.7461 1.5071 0.2574 -0.2023 0.244 0.8638
+FUJIFILM		Fujifilm	FinePix F550EXR	cfa RGGB	white 3900	active 34 0 32 0	matrix 21 1.369 -0.5358 -0.1474 -0.3369 1.16 0.1998 -0.0132 0.1554 0.4395
+FUJIFILM		Fujifilm	FinePix F600EXR	cfa RGGB	white 3900	active 34 0 32 0	matrix 21 1.369 -0.5358 -0.1474 -0.3369 1.16 0.1998 -0.0132 0.1554 0.4395
+FUJIFILM		Fujifilm	FinePix F700	cfa GBRG	white 16383	black 0	active 0 0 0 0	crop 20 12 20 12	hint fuji_rotation	hint double_width	matrix 21 1.0004 -0.3219 -0.1201 -0.7036 1.5047 0.2107 -0.1863 0.2565 0.7735
+FUJIFILM		Fujifilm	FinePix F770EXR	cfa RGGB	white 3900	active 34 0 32 0	matrix 21 1.369 -0.5358 -0.1474 -0.3369 1.16 0.1998 -0.0132 0.1554 0.4395
+FUJIFILM		Fujifilm	FinePix F900EXR	cfa BGGR	white 3900	active 0 0 64 0	matrix 21 1.2085 -0.4727 -0.0953 -0.3257 1.1489 0.2002 -0.0511 0.2046 0.4592
+FUJIFILM		Fujifilm	GFX 100	cfa RGGB	active 0 4 144 2	matrix 21 1.6212 -0.8423 -0.1583 -0.4336 1.2583 0.1937 -0.0195 0.0726 0.6199
+FUJIFILM		Fujifilm	GFX100 II=GFX 100 II	cfa RGGB	active 0 2 144 4	matrix 21 1.2806 -0.5779 -0.111 -0.3546 1.1507 0.2318 -0.0177 0.0996 0.5715
+FUJIFILM		Fujifilm	GFX100RF=GFX 100RF	cfa RGGB	active 0 0 144 4	matrix 21 1.2806 -0.5779 -0.111 -0.3546 1.1507 0.2318 -0.0177 0.0996 0.5715
+FUJIFILM		Fujifilm	GFX100S=GFX 100S	cfa RGGB	active 0 4 144 2	matrix 21 1.6212 -0.8423 -0.1583 -0.4336 1.2583 0.1937 -0.0195 0.0726 0.6199
+FUJIFILM		Fujifilm	GFX100S II=GFX 100S II	cfa RGGB	active 0 0 144 4	matrix 21 1.2806 -0.5779 -0.111 -0.3546 1.1507 0.2318 -0.0177 0.0996 0.5715
+FUJIFILM		Fujifilm	GFX 50R	cfa RGGB	active 0 0 936 2	matrix 21 1.1756 -0.4754 -0.0874 -0.3056 1.1045 0.2305 -0.0381 0.1457 0.6006
+FUJIFILM		Fujifilm	GFX 50S	cfa RGGB	active 0 0 936 2	matrix 21 1.1756 -0.4754 -0.0874 -0.3056 1.1045 0.2305 -0.0381 0.1457 0.6006
+FUJIFILM		Fujifilm	GFX50S II=GFX 50S II	cfa RGGB	active 0 0 192 2	matrix 21 1.1756 -0.4754 -0.0874 -0.3056 1.1045 0.2305 -0.0381 0.1457 0.6006
+FUJIFILM		Fujifilm	FinePix HS10 HS11	cfa BGGR	white 3900	active 0 0 0 0	crop 0 0 16 6	hint jpeg32	matrix 21 1.244 -0.3954 -0.1183 -0.1123 0.9674 0.1708 -0.0083 0.1614 0.4086
+FUJIFILM		Fujifilm	FinePix HS20EXR	cfa RGGB	white 3900	active 34 0 32 0	matrix 21 1.369 -0.5358 -0.1474 -0.3369 1.16 0.1998 -0.0132 0.1554 0.4395
+FUJIFILM		Fujifilm	FinePix HS30EXR	cfa RGGB	white 3900	active 34 0 32 0	matrix 21 1.369 -0.5358 -0.1474 -0.3369 1.16 0.1998 -0.0132 0.1554 0.4395
+FUJIFILM		Fujifilm	FinePix HS33EXR	cfa RGGB	white 3900	active 34 0 32 0	matrix 21 1.369 -0.5358 -0.1474 -0.3369 1.16 0.1998 -0.0132 0.1554 0.4395
+FUJIFILM		Fujifilm	FinePix HS50EXR	cfa BGGR	white 3900	active 0 0 64 0	matrix 21 1.2085 -0.4727 -0.0953 -0.3257 1.1489 0.2002 -0.0511 0.2046 0.4592
+FUJIFILM		Fujifilm	FinePix S1	cfa RGGB	white 4095	active 0 0 0 0	hint jpeg32	matrix 21 1.2297 -0.4882 -0.1202 -0.2106 1.0691 0.1623 -0.0088 0.1312 0.479
+FUJIFILM		Fujifilm	FinePix S100FS	cfa GBRG	white 16250	black 519	active 0 0 0 0	crop 16 10 16 10	hint fuji_rotation_alt	matrix 21 1.1521 -0.4355 -0.1065 -0.6524 1.3768 0.3059 -0.1466 0.1984 0.6045
+FUJIFILM		Fujifilm	FinePix S200EXR	cfa RGGB	white 16250	black 519	active 28 0 28 0	matrix 21 1.1401 -0.4498 -0.1312 -0.5088 1.2751 0.2613 -0.0838 0.1568 0.5941
+FUJIFILM		Fujifilm	FinePixS2Pro=FinePix S2Pro	cfa GBRG	white 4095	black 126	active 0 0 0 0	crop 18 7 14 8	hint fuji_rotation_alt	matrix 21 1.2741 -0.4916 -0.142 -0.851 1.6791 0.1715 -0.1767 0.2302 0.7771
+FUJIFILM		Fujifilm	FinePix S3Pro	cfa RGGB	white 16383	black 0	active 0 0 2 0	crop 17 9 15 7	hint fuji_rotation_alt	matrix 21 1.1808 -0.4612 -0.1294 -0.8927 1.6969 0.1988 -0.212 0.2742 0.8006
+FUJIFILM		Fujifilm	FinePix S5000	cfa GBRG	white 15866	black 0	active 0 0 0 0	crop 16 8 16 8	hint fuji_rotation	matrix 21 0.8754 -0.2733 -0.1019 -0.7204 1.5069 0.2276 -0.1702 0.2334 0.6982
+FUJIFILM		Fujifilm	FinePix S5200	cfa GBRG	white 15564	black 0	active 0 0 0 0	crop 20 10 20 10	hint fuji_rotation	matrix 21 0.9635 -0.2804 -0.0988 -0.7442 1.504 0.2589 -0.1803 0.2312 0.8621
+FUJIFILM		Fujifilm	FinePix S5500	cfa RGGB	white 15880	black 0	active 0 6 0 0	matrix 21 1.194 -0.4431 -0.1255 -0.6766 1.4428 0.2542 -0.0994 0.1165 0.7421
+FUJIFILM		Fujifilm	FinePix S5600	cfa GBRG	white 15564	black 0	active 0 0 0 0	crop 20 10 20 10	hint fuji_rotation	matrix 21 0.9635 -0.2804 -0.0988 -0.7442 1.504 0.2589 -0.1803 0.2312 0.8621
+FUJIFILM		Fujifilm	FinePix S5Pro	cfa RGGB	white 16383	black 0	active 0 0 2 0	hint fuji_rotation_alt	matrix 21 1.2301 -0.5111 -0.1305 -0.9117 1.7143 0.1997 -0.1947 0.2449 0.81
+FUJIFILM		Fujifilm	FinePix S6500fd|FinePix S6000fd	cfa GBRG	white 15564	black 0	active 64 0 64 0	hint fuji_rotation_alt	matrix 21 1.2628 -0.4886 -0.1401 -0.686 1.4997 0.1962 -0.2198 0.2782 0.7091
+FUJIFILM		Fujifilm	FinePix S7000	cfa GBRG	white 15564	black 0	active 0 0 0 0	crop 20 12 20 12	hint fuji_rotation	matrix 21 1.019 -0.3506 -0.1312 -0.7153 1.5051 0.2238 -0.2004 0.2398 0.7505
+FUJIFILM		Fujifilm	FinePix S9500|FinePix S9000	cfa GBRG	white 15564	black 0	active 0 0 0 0	crop 20 7 20 7	hint fuji_rotation	matrix 21 1.0491 -0.3423 -0.1145 -0.7385 1.5027 0.2539 -0.1809 0.2275 0.8692
+FUJIFILM		Fujifilm	FinePix S9600	cfa GBRG	white 15564	black 0	active 0 0 0 0	hint fuji_rotation	matrix 21 1.2343 -0.4515 -0.1285 -0.7165 1.49 0.2435 -0.1895 0.2496 0.8801
+FUJIFILM		Fujifilm	FinePix SL1000	cfa RGGB	white 4095	active 0 0 0 0	crop 8 7 8 7	hint jpeg32	matrix 21 1.1705 -0.4262 -0.1107 -0.2282 1.0791 0.1709 -0.0555 0.1713 0.4945
+FUJIFILM		Fujifilm	X-A1	cfa RGGB	white 4094	active 0 0 168 0	matrix 21 1.1086 -0.4555 -0.0839 -0.3512 1.131 0.2517 -0.0815 0.1341 0.594
+FUJIFILM		Fujifilm	X-A10	cfa RGGB	white 4096	hint jpeg32	matrix 21 1.154 -0.4999 -0.0991 -0.2949 1.0963 0.2278 -0.0382 0.1049 0.5605
+FUJIFILM		Fujifilm	X-A2	cfa RGGB	white 4094	active 0 0 168 0	matrix 21 1.0763 -0.456 -0.0917 -0.3346 1.1311 0.2322 -0.0475 0.1135 0.5843
+FUJIFILM		Fujifilm	X-A3	cfa RGGB	white 16383	hint jpeg32	matrix 21 1.2407 -0.5222 -0.1086 -0.2971 1.1116 0.212 -0.0294 0.1029 0.5284
+FUJIFILM		Fujifilm	X-A5	cfa RGGB	white 16383	hint jpeg32	matrix 21 1.1673 -0.476 -0.1041 -0.3988 1.2058 0.2166 -0.0771 0.1417 0.5569
+FUJIFILM		Fujifilm	X-A7	cfa RGGB	white 16383	hint jpeg32	matrix 21 1.5055 -0.7391 -0.1274 -0.4062 1.2071 0.2238 -0.061 0.1217 0.6147
+FUJIFILM		Fujifilm	X-E1	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 4094	active 0 0 168 0	matrix 21 1.0413 -0.3996 -0.0993 -0.3721 1.164 0.2361 -0.0733 0.154 0.6011
+FUJIFILM		Fujifilm	X-E2	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 0 52 0	matrix 21 0.8458 -0.2451 -0.0855 -0.4597 1.2447 0.2407 -0.1475 0.2482 0.6526
+FUJIFILM		Fujifilm	X-E2S	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 0 52 0	matrix 21 1.1562 -0.5118 -0.0961 -0.3022 1.1007 0.2311 -0.0525 0.1569 0.6097
+FUJIFILM		Fujifilm	X-E3	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 0 130 0	matrix 21 1.1434 -0.4948 -0.121 -0.3746 1.2042 0.1903 -0.0666 0.1479 0.5235
+FUJIFILM		Fujifilm	X-E4	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 132 1	matrix 21 1.3426 -0.6334 -0.1177 -0.4244 1.2136 0.2371 -0.058 0.1303 0.598
+FUJIFILM		Fujifilm	X-E5	cfa GRBGBRBGGRGGRGGBGGGBRGRBRGGBGGBGGRGG	white 16383	active 0 5 120 7	matrix 21 1.1809 -0.5358 -0.1141 -0.4248 1.2164 0.2343 -0.0514 0.1097 0.5848
+FUJIFILM		Fujifilm	X-H1	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 6 18 6	matrix 21 1.1434 -0.4948 -0.121 -0.3746 1.2042 0.1903 -0.0666 0.1479 0.5235
+FUJIFILM		Fujifilm	X-H2	cfa GGRGGBGGBGGRBRGRGBGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 120 7	crop 6 13 126 15	matrix 21 1.1809 -0.5358 -0.1141 -0.4248 1.2164 0.2343 -0.0514 0.1097 0.5848
+FUJIFILM		Fujifilm	X-H2S	cfa GGRGGBGGBGGRBRGRGBGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 72 7	matrix 21 1.2836 -0.5909 -0.1032 -0.3087 1.1132 0.2236 -0.0035 0.0872 0.533
+FUJIFILM		Fujifilm	X-M1	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 4094	active 0 0 168 0	matrix 21 1.0413 -0.3996 -0.0993 -0.3721 1.164 0.2361 -0.0733 0.154 0.6011
+FUJIFILM		Fujifilm	X-M5	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 84 1	matrix 21 1.2836 -0.5909 -0.1032 -0.3087 1.1132 0.2236 -0.0035 0.0872 0.533
+FUJIFILM		Fujifilm	X-Pro1	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 4094	active 0 0 168 0	matrix 21 1.0413 -0.3996 -0.0993 -0.3721 1.164 0.2361 -0.0733 0.154 0.6011
+FUJIFILM		Fujifilm	X-Pro2	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 0 128 0	matrix 21 1.1434 -0.4948 -0.121 -0.3746 1.2042 0.1903 -0.0666 0.1479 0.5235
+FUJIFILM		Fujifilm	X-Pro3	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 5 132 1	matrix 21 1.3426 -0.6334 -0.1177 -0.4244 1.2136 0.2371 -0.058 0.1303 0.598
+FUJIFILM		Fujifilm	X-S1	cfa BGGR	white 4000	active 48 0 48 0	matrix 21 1.3509 -0.6199 -0.1254 -0.443 1.2733 0.1865 -0.0331 0.1441 0.5022
+FUJIFILM		Fujifilm	X-S10	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16382	active 0 5 132 1	matrix 21 1.3426 -0.6334 -0.1177 -0.4244 1.2136 0.2371 -0.058 0.1303 0.598
+FUJIFILM		Fujifilm	X-S20	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16383	active 0 6 90 6	matrix 21 1.2836 -0.5909 -0.1032 -0.3087 1.1132 0.2236 -0.0035 0.0872 0.533
+FUJIFILM		Fujifilm	X-T1	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 4 0 52 0	matrix 21 0.8458 -0.2451 -0.0855 -0.4597 1.2447 0.2407 -0.1475 0.2482 0.6526
+FUJIFILM		Fujifilm	X-T10	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 0 52 0	matrix 21 0.8458 -0.2451 -0.0855 -0.4597 1.2447 0.2407 -0.1475 0.2482 0.6526
+FUJIFILM		Fujifilm	X-T100	cfa RGGB	white 16383	active 0 0 0 0	hint jpeg32	matrix 21 1.1673 -0.476 -0.1041 -0.3988 1.2058 0.2166 -0.0771 0.1417 0.5569
+FUJIFILM		Fujifilm	X-T2	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 0 128 0	matrix 21 1.1434 -0.4948 -0.121 -0.3746 1.2042 0.1903 -0.0666 0.1479 0.5235
+FUJIFILM		Fujifilm	X-T20	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 0 128 0	matrix 21 1.1434 -0.4948 -0.121 -0.3746 1.2042 0.1903 -0.0666 0.1479 0.5235
+FUJIFILM		Fujifilm	X-T200	cfa RGGB	white 16383	active 0 0 0 0	hint jpeg32	matrix 21 1.5055 -0.7391 -0.1274 -0.4062 1.2071 0.2238 -0.061 0.1217 0.6147
+FUJIFILM		Fujifilm	X-T3	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 132 1	matrix 21 1.3426 -0.6334 -0.1177 -0.4244 1.2136 0.2371 -0.058 0.1303 0.598
+FUJIFILM		Fujifilm	X-T30	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 132 1	matrix 21 1.3426 -0.6334 -0.1177 -0.4244 1.2136 0.2371 -0.058 0.1303 0.598
+FUJIFILM		Fujifilm	X-T30 II	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 132 1	matrix 21 1.3426 -0.6334 -0.1177 -0.4244 1.2136 0.2371 -0.058 0.1303 0.598
+FUJIFILM		Fujifilm	X-T4	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 132 1	matrix 21 1.3426 -0.6334 -0.1177 -0.4244 1.2136 0.2371 -0.058 0.1303 0.598
+FUJIFILM		Fujifilm	X-T5	cfa GGRGGBGGBGGRBRGRGBGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 120 7	matrix 21 1.1809 -0.5358 -0.1141 -0.4248 1.2164 0.2343 -0.0514 0.1097 0.5848
+FUJIFILM		Fujifilm	X-T50	cfa GGRGGBGGBGGRBRGRGBGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 120 7	matrix 21 1.1809 -0.5358 -0.1141 -0.4248 1.2164 0.2343 -0.0514 0.1097 0.5848
+FUJIFILM		Fujifilm	X10=FinePix X10	cfa BGGR	white 4000	active 48 0 48 0	matrix 21 1.3509 -0.6199 -0.1254 -0.443 1.2733 0.1865 -0.0331 0.1441 0.5022
+FUJIFILM		Fujifilm	FinePix X100	cfa RGGB	white 4000	active 68 0 70 0	matrix 21 1.2161 -0.4457 -0.1069 -0.5034 1.2874 0.24 -0.0795 0.1724 0.6904
+FUJIFILM		Fujifilm	X100F	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 0 6 18 6	matrix 21 1.1434 -0.4948 -0.121 -0.3746 1.2042 0.1903 -0.0666 0.1479 0.5235
+FUJIFILM		Fujifilm	X100S	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 4 0 56 0	matrix 21 1.0592 -0.4262 -0.1008 -0.3514 1.1355 0.2465 -0.087 0.2025 0.6386
+FUJIFILM		Fujifilm	X100T	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 4 0 56 0	matrix 21 1.0592 -0.4262 -0.1008 -0.3514 1.1355 0.2465 -0.087 0.2025 0.6386
+FUJIFILM		Fujifilm	X100V	cfa GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG	white 16383	active 0 5 132 1	matrix 21 1.3717 -0.649 -0.1154 -0.4348 1.2266 0.2335 -0.069 0.1286 0.6134
+FUJIFILM		Fujifilm	X100VI	white 16383	active 0 12 120 12	matrix 21 1.1809 -0.5358 -0.1141 -0.4248 1.2164 0.2343 -0.0514 0.1097 0.5848
+FUJIFILM		Fujifilm	X20	cfa GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG	white 4094	active 0 0 64 0	matrix 21 1.1768 -0.4971 -0.1133 -0.4904 1.2927 0.2183 -0.048 0.1723 0.4605
+FUJIFILM		Fujifilm	X30	cfa GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG	white 4094	active 0 0 64 0	matrix 21 1.2328 -0.5256 -0.1144 -0.4469 1.2927 0.1675 -0.0087 0.1291 0.4351
+FUJIFILM		Fujifilm	X70	cfa RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB	white 16383	active 4 0 52 0	matrix 21 1.045 -0.4329 -0.0878 -0.3217 1.1105 0.2421 -0.0752 0.1758 0.6519
+FUJIFILM		Fujifilm	XF1	cfa BGGR	white 4000	active 48 0 48 0	matrix 21 1.3509 -0.6199 -0.1254 -0.443 1.2733 0.1865 -0.0331 0.1441 0.5022
+FUJIFILM		Fujifilm	XF10	cfa RGGB	white 16383	active 0 0 0 0	hint jpeg32	matrix 21 1.1673 -0.476 -0.1041 -0.3988 1.2058 0.2166 -0.0771 0.1417 0.5569
+FUJIFILM		Fujifilm	XQ1	cfa GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG	white 4094	active 0 0 64 0	matrix 21 0.9252 -0.2704 -0.1064 -0.5893 1.4265 0.1717 -0.1101 0.2341 0.4349
+FUJIFILM		Fujifilm	XQ2	cfa GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG	white 4094	active 0 0 64 0	matrix 21 0.9252 -0.2704 -0.1064 -0.5893 1.4265 0.1717 -0.1101 0.2341 0.4349
+Hasselblad		Hasselblad	Hasselblad 500 mech.=CFV	cfa RGGB	white 31456	black 0	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.8519 -0.326 -0.028 -0.5081 1.3459 0.1738 -0.1449 0.296 0.7809
+Hasselblad		Hasselblad	Hasselblad CFV-50=CFV-50	cfa RGGB	matrix 21 0.528 -0.0614 0.0039 -0.495 1.2426 0.2843 -0.0939 0.2434 0.5968
+Hasselblad		Hasselblad	Hasselblad H3D=H4D-H3D	cfa RGGB	white 62914	black 0	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.3857 0.0452 -0.0046 -0.6008 1.4477 0.1596 -0.2627 0.4481 0.5718
+Hasselblad		Hasselblad	Hasselblad H4D-40=H4D-40	cfa RGGB	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.5656 -0.0659 -0.0346 -0.3923 1.2306 0.1791 -0.1602 0.3509 0.5442
+Hasselblad		Hasselblad	Hasselblad H4D-50=H4D-50	cfa RGGB	matrix 21 0.528 -0.0614 0.0039 -0.495 1.2426 0.2843 -0.0939 0.2434 0.5968
+Hasselblad		Hasselblad	Hasselblad H5D-40=H5D-40	cfa RGGB	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.5963 -0.1357 -0.0172 -0.5439 1.2762 0.3007 -0.0964 0.2222 0.7172
+Hasselblad		Hasselblad	Hasselblad H5D-50c=H5D-50c	cfa RGGB	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.5002 -0.0878 0.0111 -0.4856 1.1929 0.3338 -0.1183 0.2041 0.7022
+Hasselblad		Hasselblad	Hasselblad H6D-100cMS=H6D-100cMS	cfa RGGB	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.5656 -0.0659 -0.0346 -0.3923 1.2306 0.1791 -0.1602 0.3509 0.5442
+Hasselblad		Hasselblad	Hasselblad X1D=X1D	cfa RGGB	active 46 96 58 0	hint uncompressed	matrix 21 0.5002 -0.0878 0.0111 -0.4856 1.1929 0.3338 -0.1183 0.2041 0.7022
+Hasselblad		Hasselblad	X1D II 50C	cfa RGGB	active 46 96 58 0	hint uncompressed	matrix 21 0.5002 -0.0878 0.0111 -0.4856 1.1929 0.3338 -0.1183 0.2041 0.7022
+Hasselblad		Hasselblad	X2D 100C|Hasselblad X2D 100C=X2D 100C|Hasselblad CFV 100C=CFV 100C|CFV 100C/907X=CFV 100C	cfa RGGB	hint uncompressed	matrix 21 0.6468 -0.1899 -0.0545 -0.4526 1.2267 0.2542 -0.0388 0.1276 0.6096
+Eastman Kodak Company		Kodak	Kodak DC120 ZOOM Digital Camera=DC120	cfa GRBG	white 255	black 0	active 0 0 0 0	crop 8 8 8 8	matrix 21 3.24045 -1.53713 -0.49853 -0.96926 1.87601 0.04155 0.05564 -0.20402 1.05722
+Eastman Kodak Company		Kodak	Kodak Digital Science DC50 Zoom Camera=DC50	cfa GRBG	width 768	height 512	white 16383	black 0	crop 6 4 6 4	matrix 21 2.1392 -0.5653 -0.3353 0.2406 0.801 -0.0415 0.7166 0.1427 0.2078
+KODAK		Kodak	EOSDCS1B        FILE VERSION 3=EOS DCS 1	cfa GRBG	white 7638	black 0	active 2 0 2 0	crop 6 4 6 4	matrix 21 1.0592 -0.2206 -0.0967 -0.1944 1.1685 0.023 0.2206 0.067 0.1273
+KODAK		Kodak	EOSDCS3C        FILE VERSION 3=EOS DCS 3	cfa GRBG	white 7855	black 0	active 2 0 2 0	crop 6 4 6 4	matrix 21 0.9898 -0.27 -0.094 -0.2478 1.2219 0.0206 0.1985 0.0634 0.1031
+KODAK		Kodak	DCS460D         FILE VERSION 3=DCS460D	cfa GRBG	white 6664	black 7	active 3 0 3 0	matrix 21 1.0592 -0.2206 -0.0967 -0.1944 1.1685 0.023 0.2206 0.067 0.1273
+Kodak		Kodak	DCS560C	cfa GRBG	white 4095	black 0	active 0 0 0 0	hint linearization	matrix 21 2.0482 -0.7172 -0.3125 -0.1033 1.041 -0.0285 0.2542 0.0226 0.3136
+Kodak		Kodak	DCS760C	cfa GRBG	white 3500	black 0	active 0 0 0 0	crop 4 4 4 4	matrix 21 1.6623 -0.6309 -0.1411 -0.4344 1.3923 0.0323 0.2285 0.0274 0.2926
+Kodak		Kodak	DCS Pro 14N	cfa GRBG	white 3700	black 0	active 0 0 0 0	crop 8 6 8 6	matrix 21 0.7791 0.3128 -0.0776 -0.8588 1.6458 0.2039 -0.2455 0.4006 0.6198
+Kodak		Kodak	DCS Pro 14nx	cfa GRBG	white 3700	black 0	active 0 0 0 0	crop 8 6 8 6	matrix 21 0.5494 0.2393 -0.0232 -0.6427 1.385 0.2846 -0.1876 0.3997 0.5445
+Kodak		Kodak	DCS Pro SLR/c	cfa GRBG	white 3700	black 0	active 0 0 0 0	crop 8 6 8 6	matrix 21 0.5494 0.2393 -0.0232 -0.6427 1.385 0.2846 -0.1876 0.3997 0.5445
+Kodak		Kodak	DCS Pro SLR/n	cfa GRBG	white 4095	black 0	active 0 0 0 0	crop 8 6 8 6	matrix 21 0.5494 0.2393 -0.0232 -0.6427 1.385 0.2846 -0.1876 0.3997 0.5445
+EASTMAN KODAK COMPANY		Kodak	KODAK P712 ZOOM DIGITAL CAMERA=P712	cfa BGGR	white 4030	black 0	active 0 0 0 0	crop 8 3 8 3	matrix 21 0.9658 -0.3314 -0.0823 -0.5163 1.2695 0.2768 -0.1342 0.1843 0.6044
+EASTMAN KODAK COMPANY		Kodak	KODAK P880 ZOOM DIGITAL CAMERA=P880	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 8 3 8 3	matrix 21 1.2805 -0.4662 -0.1376 -0.748 1.5267 0.236 -0.1626 0.2194 0.7904
+EASTMAN KODAK COMPANY		Kodak	KODAK EASYSHARE Z1015 IS DIGITAL CAMERA=EasyShare Z1015 IS	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 8 2 8 3	hint easyshare_offset_hack	matrix 21 1.1265 -0.4286 -0.0992 -0.4694 1.2343 0.2647 -0.109 0.1523 0.5447
+EASTMAN KODAK COMPANY		Kodak	KODAK EasyShare Z981 Digital Camera=EasyShare Z981	cfa BGGR	white 4000	black 0	active 0 0 0 0	crop 8 2 8 3	hint easyshare_offset_hack	matrix 21 1.2729 -0.4717 -0.1188 -0.1367 0.9187 0.2582 0.0274 0.086 0.4411
+EASTMAN KODAK COMPANY		Kodak	KODAK EasyShare Z990 Digital Camera=EasyShare Z990	cfa BGGR	white 4000	black 0	active 0 0 0 0	crop 8 3 8 4	hint easyshare_offset_hack	matrix 21 1.1749 -0.4048 -0.1309 -0.1867 1.0572 0.1489 -0.0138 0.1449 0.4522
+Leaf		Leaf	Leaf Aptus 22=Aptus 22	cfa RGGB	white 15000	black 0	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.8236 0.1746 -0.1313 -0.8251 1.5953 0.2428 -0.3672 0.5786 0.5771
+Leaf		Leaf	Leaf Aptus 75=Aptus 75	cfa RGGB	white 16191	black 0	matrix 21 0.8236 0.1746 -0.1314 -0.8251 1.5953 0.2428 -0.3673 0.5786 0.5771
+Leaf		Leaf	Credo 40	cfa RGGB	white 65535	matrix 21 0.8035 0.0435 -0.0962 -0.6001 1.3872 0.232 -0.1159 0.3065 0.5434
+Leaf		Leaf	Credo 50	cfa RGGB	white 65535	matrix 4 0.3984 0.0 0.0 0.0 1.0 0.0 0.0 0.0 0.7666
+Leaf		Leaf	Credo 60	cfa RGGB	white 65535	matrix 21 0.8035 0.0435 -0.0962 -0.6001 1.3872 0.232 -0.1159 0.3065 0.5434
+Leaf		Leaf	Credo 80	cfa RGGB	white 65535	matrix 21 0.6294 0.0686 -0.0712 -0.5435 1.3417 0.2211 -0.1006 0.2435 0.5042
+LEICA		Leica	C (Typ 112)	cfa RGGB	white 3956	matrix 21 0.9379 -0.3267 -0.0816 -0.3227 1.156 0.1881 -0.0926 0.1928 0.534
+LEICA	4:3	Leica	C (Typ 112)	cfa RGGB	white 3956	active 0 0 130 0	matrix 21 0.9379 -0.3267 -0.0816 -0.3227 1.156 0.1881 -0.0926 0.1928 0.534
+LEICA	3:2	Leica	C (Typ 112)	cfa RGGB	white 3956	active 0 0 130 0	matrix 21 0.9379 -0.3267 -0.0816 -0.3227 1.156 0.1881 -0.0926 0.1928 0.534
+LEICA CAMERA AG		Leica	LEICA CL=CL
+LEICA CAMERA AG	dng	Leica	LEICA CL=CL
+LEICA CAMERA AG		Leica	C-Lux	cfa GBRG	white 4095	matrix 21 0.779 -0.2736 -0.0755 -0.3452 1.187 0.1769 -0.0628 0.1647 0.4898
+LEICA CAMERA AG	3:2	Leica	C-Lux	cfa GBRG	white 4095	active 0 0 0 0	matrix 21 0.779 -0.2736 -0.0755 -0.3452 1.187 0.1769 -0.0628 0.1647 0.4898
+LEICA		Leica	DIGILUX 2=Digilux 2	cfa RGGB	white 4095	matrix 21 1.134 -0.4069 -0.1276 -0.7555 1.5265 0.2448 -0.296 0.3426 0.7686
+LEICA	4:3	Leica	DIGILUX 2=Digilux 2	cfa RGGB	white 4095	active 0 0 0 0	matrix 21 1.134 -0.4069 -0.1276 -0.7555 1.5265 0.2448 -0.296 0.3426 0.7686
+LEICA		Leica	DIGILUX 3=Digilux 3	cfa RGGB	white 3986	matrix 21 0.8054 -0.1886 -0.1025 -0.8348 1.6367 0.204 -0.2805 0.3542 0.763
+LEICA	4:3	Leica	DIGILUX 3=Digilux 3	cfa RGGB	white 3986	active 0 0 12 2	matrix 21 0.8054 -0.1886 -0.1025 -0.8348 1.6367 0.204 -0.2805 0.3542 0.763
+LEICA		Leica	D-LUX (Typ 109)	cfa BGGR	white 4095	matrix 21 0.8844 -0.3538 -0.0768 -0.3709 1.1762 0.22 -0.0698 0.1792 0.522
+LEICA	3:2	Leica	D-LUX (Typ 109)	cfa BGGR	white 4095	active 0 0 80 0	matrix 21 0.8844 -0.3538 -0.0768 -0.3709 1.1762 0.22 -0.0698 0.1792 0.522
+LEICA	4:3	Leica	D-LUX (Typ 109)	cfa BGGR	white 4095	active 0 0 16 0	matrix 21 0.8844 -0.3538 -0.0768 -0.3709 1.1762 0.22 -0.0698 0.1792 0.522
+LEICA	1:1	Leica	D-LUX (Typ 109)	cfa BGGR	white 4095	active 0 0 144 0	matrix 21 0.8844 -0.3538 -0.0768 -0.3709 1.1762 0.22 -0.0698 0.1792 0.522
+LEICA	16:9	Leica	D-LUX (Typ 109)	cfa BGGR	white 4095	active 0 0 96 0	matrix 21 0.8844 -0.3538 -0.0768 -0.3709 1.1762 0.22 -0.0698 0.1792 0.522
+LEICA		Leica	D-LUX 3	cfa BGGR	white 3986	matrix 21 0.8047 -0.281 -0.0624 -0.6449 1.3519 0.3272 -0.1701 0.2146 0.705
+LEICA	16:9	Leica	D-LUX 3	cfa BGGR	white 3986	active 18 18 66 24	matrix 21 0.8047 -0.281 -0.0624 -0.6449 1.3519 0.3272 -0.1701 0.2146 0.705
+LEICA		Leica	D-LUX 4	cfa BGGR	white 3986	matrix 21 0.8128 -0.2668 -0.0655 -0.6134 1.3307 0.3161 -0.1782 0.2568 0.6083
+LEICA	3:2	Leica	D-LUX 4	cfa BGGR	white 3986	active 0 0 0 0	matrix 21 0.8128 -0.2668 -0.0655 -0.6134 1.3307 0.3161 -0.1782 0.2568 0.6083
+LEICA		Leica	D-LUX 5	cfa GRBG	white 3986	matrix 21 1.0909 -0.4295 -0.0948 -0.1333 0.9306 0.2399 0.0022 0.1738 0.4582
+LEICA	16:9	Leica	D-LUX 5	cfa GRBG	white 3986	active 0 0 104 4	matrix 21 1.0909 -0.4295 -0.0948 -0.1333 0.9306 0.2399 0.0022 0.1738 0.4582
+LEICA	4:3	Leica	D-LUX 5	cfa GRBG	white 3986	active 0 0 200 4	matrix 21 1.0909 -0.4295 -0.0948 -0.1333 0.9306 0.2399 0.0022 0.1738 0.4582
+LEICA	3:2	Leica	D-LUX 5	cfa GRBG	white 3986	active 0 0 74 4	matrix 21 1.0909 -0.4295 -0.0948 -0.1333 0.9306 0.2399 0.0022 0.1738 0.4582
+LEICA	1:1	Leica	D-LUX 5	cfa GRBG	white 3986	active 0 0 220 4	matrix 21 1.0909 -0.4295 -0.0948 -0.1333 0.9306 0.2399 0.0022 0.1738 0.4582
+LEICA CAMERA AG		Leica	D-Lux 7	cfa BGGR	white 4095	matrix 21 0.8585 -0.3127 -0.0833 -0.4005 1.225 0.1953 -0.065 0.1494 0.4862
+LEICA CAMERA AG	4:3	Leica	D-Lux 7	cfa BGGR	white 4095	active 10 6 60 4	matrix 21 0.8585 -0.3127 -0.0833 -0.4005 1.225 0.1953 -0.065 0.1494 0.4862
+LEICA CAMERA AG	1:1	Leica	D-Lux 7	cfa BGGR	white 4095	active 0 6 130 4	matrix 21 0.8585 -0.3127 -0.0833 -0.4005 1.225 0.1953 -0.065 0.1494 0.4862
+LEICA CAMERA AG	16:9	Leica	D-Lux 7	cfa BGGR	white 4095	active 10 0 90 0	matrix 21 0.8585 -0.3127 -0.0833 -0.4005 1.225 0.1953 -0.065 0.1494 0.4862
+LEICA CAMERA AG	3:2	Leica	D-Lux 7	cfa BGGR	white 4095	active 4 0 90 0	matrix 21 0.8585 -0.3127 -0.0833 -0.4005 1.225 0.1953 -0.065 0.1494 0.4862
+Leica Camera AG		Leica	LEICA M10=M10
+Leica Camera AG	dng	Leica	LEICA M10=M10
+Leica Camera AG		Leica	LEICA M10-R=M10-R
+Leica Camera AG	dng	Leica	LEICA M10-R=M10-R
+Leica Camera AG		Leica	M8 Digital Camera=M8
+Leica Camera AG	dng	Leica	M8 Digital Camera=M8
+Leica Camera AG		Leica	M9 Digital Camera=M9
+Leica Camera AG	dng	Leica	M9 Digital Camera=M9
+Leica Camera AG		Leica	M Monochrom
+Leica Camera AG	dng	Leica	M Monochrom
+Leica Camera AG		Leica	LEICA M MONOCHROM (Typ 246)=M Monochrom (Typ 246)
+Leica Camera AG	dng	Leica	LEICA M MONOCHROM (Typ 246)=M Monochrom (Typ 246)
+Leica Camera AG		Leica	LEICA M (Typ 240)=M (Typ 240)
+Leica Camera AG	dng	Leica	LEICA M (Typ 240)=M (Typ 240)
+LEICA CAMERA AG		Leica	LEICA Q2=Q2
+LEICA CAMERA AG	dng	Leica	LEICA Q2=Q2
+LEICA CAMERA AG		Leica	LEICA Q (Typ 116)=Q (Typ 116)
+LEICA CAMERA AG	dng	Leica	LEICA Q (Typ 116)=Q (Typ 116)
+LEICA CAMERA AG		Leica	LEICA SL2=SL2
+LEICA CAMERA AG	dng	Leica	LEICA SL2=SL2
+LEICA CAMERA AG		Leica	LEICA SL (Typ 601)=SL (Typ 601)
+LEICA CAMERA AG	dng	Leica	LEICA SL (Typ 601)=SL (Typ 601)
+LEICA		Leica	V-LUX 1	cfa BGGR	white 3986	matrix 21 0.7906 -0.2709 -0.0594 -0.6231 1.3352 0.322 -0.1923 0.2631 0.6538
+LEICA	3:2	Leica	V-LUX 1	cfa BGGR	white 3986	active 4 0 14 4	matrix 21 0.7906 -0.2709 -0.0594 -0.6231 1.3352 0.322 -0.1923 0.2631 0.6538
+LEICA	4:3	Leica	V-LUX 1	cfa BGGR	white 3986	active 4 0 14 4	matrix 21 0.7906 -0.2709 -0.0594 -0.6231 1.3352 0.322 -0.1923 0.2631 0.6538
+LEICA		Leica	V-LUX (Typ 114)	cfa GBRG	white 3956	matrix 21 0.783 -0.2696 -0.0763 -0.3325 1.1667 0.1866 -0.0641 0.1712 0.4824
+LEICA	4:3	Leica	V-LUX (Typ 114)	cfa GBRG	white 3956	active 0 0 162 0	matrix 21 0.783 -0.2696 -0.0763 -0.3325 1.1667 0.1866 -0.0641 0.1712 0.4824
+LEICA	16:9	Leica	V-LUX (Typ 114)	cfa GBRG	white 3956	active 0 0 0 0	matrix 21 0.783 -0.2696 -0.0763 -0.3325 1.1667 0.1866 -0.0641 0.1712 0.4824
+LEICA	3:2	Leica	V-LUX (Typ 114)	cfa GBRG	white 3956	active 0 0 0 0	matrix 21 0.783 -0.2696 -0.0763 -0.3325 1.1667 0.1866 -0.0641 0.1712 0.4824
+LEICA	1:1	Leica	V-LUX (Typ 114)	cfa GBRG	white 3956	active 0 0 34 0	matrix 21 0.783 -0.2696 -0.0763 -0.3325 1.1667 0.1866 -0.0641 0.1712 0.4824
+LEICA		Leica	V-LUX 4	cfa GBRG	white 4095	matrix 21 0.8112 -0.2563 -0.074 -0.373 1.1784 0.2197 -0.0941 0.2075 0.4933
+LEICA	4:3	Leica	V-LUX 4	cfa GBRG	white 4095	active 0 0 0 0	matrix 21 0.8112 -0.2563 -0.074 -0.373 1.1784 0.2197 -0.0941 0.2075 0.4933
+LEICA CAMERA AG		Leica	V-Lux 5	cfa GBRG	white 3956	matrix 21 0.9803 -0.4185 -0.0992 -0.4066 1.2578 0.1628 -0.0838 0.1824 0.5288
+LEICA CAMERA AG	3:2	Leica	V-Lux 5	cfa GBRG	white 3956	active 0 0 128 3	matrix 21 0.9803 -0.4185 -0.0992 -0.4066 1.2578 0.1628 -0.0838 0.1824 0.5288
+LEICA CAMERA AG		Leica	LEICA X2=X2
+LEICA CAMERA AG	dng	Leica	LEICA X2=X2
+Mamiya-OP Co.,Ltd.		Mamiya	MAMIYA ZD=ZD	cfa RGGB	white 4000	black 0	active 0 0 0 0	matrix 21 0.7645 0.2579 -0.1363 -0.8689 1.6717 0.2014 -0.3712 0.5941 0.5961
+Minolta Co., Ltd.		Minolta	DiMAGE 7	cfa RGGB	white 3965	black 0	active 0 0 0 0	matrix 21 0.9258 -0.2879 -0.1008 -0.8076 1.5847 0.2351 -0.2806 0.328 0.7821
+Minolta Co., Ltd.		Minolta	DiMAGE 7Hi	cfa RGGB	white 3965	black 0	active 0 0 0 0	matrix 21 1.1555 -0.4064 -0.1256 -0.7903 1.5633 0.2409 -0.2811 0.332 0.7358
+Minolta Co., Ltd.		Minolta	DiMAGE 7i	cfa RGGB	white 3965	black 0	active 0 0 0 0	matrix 21 1.105 -0.3791 -0.1199 -0.7875 1.5585 0.2434 -0.2797 0.3359 0.756
+Minolta Co., Ltd.		Minolta	DiMAGE A1	cfa RGGB	white 3965	black 0	active 0 0 0 0	matrix 21 0.9274 -0.2548 -0.1167 -0.822 1.6324 0.1943 -0.2273 0.2721 0.834
+Konica Minolta Camera, Inc.		Minolta	DiMAGE A2	cfa RGGB	white 3965	black 0	active 0 0 0 0	matrix 21 0.9097 -0.2726 -0.1052 -0.8074 1.5506 0.2762 -0.0966 0.0982 0.7763
+KONICA MINOLTA		Minolta	DiMAGE A200	cfa GBRG	white 3965	black 0	active 0 0 0 0	hint swapped_wb	matrix 21 0.856 -0.2487 -0.0986 -0.8111 1.5535 0.2771 -0.1209 0.1324 0.7742
+KONICA MINOLTA		Minolta	ALPHA-7 DIGITAL=ALPHA-7|ALPHA 7D	cfa RGGB	white 4095	black 0	matrix 21 1.0239 -0.3104 -0.1099 -0.8037 1.5727 0.2452 -0.0928 0.0926 0.6871
+KONICA MINOLTA		Minolta	DYNAX 7D	cfa RGGB	white 4095	black 0	matrix 21 1.0239 -0.3104 -0.1099 -0.8037 1.5727 0.2452 -0.0928 0.0926 0.6871
+Konica Minolta Photo Imaging, Inc.		Konica Minolta	DiMAGE G600	cfa RGGB	width 2848	height 2136	white 65353	black 0	active 16 12 16 12	param offset_corr 14	matrix 21 0.9258 -0.2879 -0.1008 -0.8076 1.5847 0.2351 -0.2806 0.328 0.7821
+KONICA MINOLTA		Minolta	MAXXUM 7D	cfa RGGB	white 4095	black 0	matrix 21 1.0239 -0.3104 -0.1099 -0.8037 1.5727 0.2452 -0.0928 0.0926 0.6871
+NIKON CORPORATION		Nikon	NIKON 1 AW1=1 AW1	cfa RGGB	active 0 0 0 0	crop 6 6 6 6	matrix 21 0.6588 -0.1305 -0.0693 -0.3277 1.0987 0.2634 -0.0355 0.2016 0.5106
+NIKON CORPORATION	12bit	Nikon	NIKON 1 AW1=1 AW1	cfa RGGB	white 3300	black 0	active 0 0 0 0	crop 6 6 6 6	matrix 21 0.6588 -0.1305 -0.0693 -0.3277 1.0987 0.2634 -0.0355 0.2016 0.5106
+NIKON CORPORATION		Nikon	NIKON 1 J1=1 J1	cfa RGGB	active 0 0 0 2	crop 12 6 20 8	matrix 21 0.8994 -0.2667 -0.0865 -0.4594 1.2324 0.2552 -0.0699 0.1786 0.626
+NIKON CORPORATION	12bit	Nikon	NIKON 1 J1=1 J1	cfa RGGB	white 4095	black 0	active 0 0 0 2	crop 12 6 20 8	matrix 21 0.8994 -0.2667 -0.0865 -0.4594 1.2324 0.2552 -0.0699 0.1786 0.626
+NIKON CORPORATION		Nikon	NIKON 1 J2=1 J2	cfa RGGB	active 0 0 0 2	crop 12 6 20 8	matrix 21 0.8994 -0.2667 -0.0865 -0.4594 1.2324 0.2552 -0.0699 0.1786 0.626
+NIKON CORPORATION	12bit	Nikon	NIKON 1 J2=1 J2	cfa RGGB	white 3300	black 0	active 0 0 0 2	crop 12 6 20 8	matrix 21 0.8994 -0.2667 -0.0865 -0.4594 1.2324 0.2552 -0.0699 0.1786 0.626
+NIKON CORPORATION		Nikon	NIKON 1 J3=1 J3	cfa RGGB	active 0 0 0 0	crop 6 6 6 6	matrix 21 0.6588 -0.1305 -0.0693 -0.3277 1.0987 0.2634 -0.0355 0.2016 0.5106
+NIKON CORPORATION	12bit	Nikon	NIKON 1 J3=1 J3	cfa RGGB	white 3300	black 0	active 0 0 0 0	crop 6 6 6 6	matrix 21 0.6588 -0.1305 -0.0693 -0.3277 1.0987 0.2634 -0.0355 0.2016 0.5106
+NIKON CORPORATION		Nikon	NIKON 1 J5=1 J5	cfa RGGB	active 0 0 0 0	crop 8 7 8 7	matrix 21 0.752 -0.2518 -0.0645 -0.3844 1.2102 0.1945 -0.0913 0.2249 0.6835
+NIKON CORPORATION	12bit	Nikon	NIKON 1 J5=1 J5	cfa RGGB	white 3800	black 200	active 0 0 0 0	crop 8 7 8 7	matrix 21 0.752 -0.2518 -0.0645 -0.3844 1.2102 0.1945 -0.0913 0.2249 0.6835
+NIKON CORPORATION		Nikon	NIKON 1 S2=1 S2	cfa RGGB	active 0 0 0 0	crop 8 4 8 4	matrix 21 0.6612 -0.1342 -0.0618 -0.3338 1.1055 0.2623 -0.0174 0.1792 0.5075
+NIKON CORPORATION	12bit	Nikon	NIKON 1 S2=1 S2	cfa RGGB	white 4095	black 200	active 0 0 0 0	crop 8 4 8 4	matrix 21 0.6612 -0.1342 -0.0618 -0.3338 1.1055 0.2623 -0.0174 0.1792 0.5075
+NIKON CORPORATION		Nikon	NIKON 1 V1=1 V1	cfa RGGB	active 0 0 0 2	crop 12 6 20 8	matrix 21 0.8994 -0.2667 -0.0865 -0.4594 1.2324 0.2552 -0.0699 0.1786 0.626
+NIKON CORPORATION	12bit	Nikon	NIKON 1 V1=1 V1	cfa RGGB	white 4095	black 0	active 0 0 0 2	crop 12 6 20 8	matrix 21 0.8994 -0.2667 -0.0865 -0.4594 1.2324 0.2552 -0.0699 0.1786 0.626
+NIKON CORPORATION		Nikon	NIKON 1 V2=1 V2	cfa RGGB	active 0 0 0 0	crop 6 6 6 6	matrix 21 0.6588 -0.1305 -0.0693 -0.3277 1.0987 0.2634 -0.0355 0.2016 0.5106
+NIKON CORPORATION	12bit	Nikon	NIKON 1 V2=1 V2	cfa RGGB	white 4095	black 0	active 0 0 0 0	crop 6 6 6 6	matrix 21 0.6588 -0.1305 -0.0693 -0.3277 1.0987 0.2634 -0.0355 0.2016 0.5106
+NIKON CORPORATION		Nikon	NIKON 1 V3=1 V3	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.5958 -0.1559 -0.0571 -0.4021 1.1453 0.2939 -0.0634 0.1548 0.5087
+NIKON CORPORATION	12bit	Nikon	NIKON 1 V3=1 V3	cfa RGGB	white 4000	black 200	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.5958 -0.1559 -0.0571 -0.4021 1.1453 0.2939 -0.0634 0.1548 0.5087
+NIKON CORPORATION		Nikon	COOLPIX A=Coolpix A	cfa RGGB	active 0 0 44 0	crop 8 8 56 8	matrix 21 0.8198 -0.2239 -0.0724 -0.4871 1.2389 0.2798 -0.1043 0.205 0.7181
+NIKON CORPORATION	14bit	Nikon	COOLPIX A=Coolpix A	cfa RGGB	white 15892	black 0	active 0 0 44 0	crop 8 8 56 8	matrix 21 0.8198 -0.2239 -0.0724 -0.4871 1.2389 0.2798 -0.1043 0.205 0.7181
+NIKON CORPORATION		Nikon	COOLPIX A1000=Coolpix A1000	cfa RGGB	active 0 0 0 0	hint unpacked	hint little_endian	matrix 21 1.0601 -0.3487 -0.1127 -0.2931 1.1443 0.1676 -0.0587 0.174 0.5278
+NIKON CORPORATION	12bit	Nikon	COOLPIX A1000=Coolpix A1000	cfa RGGB	white 4095	black 0	active 0 0 0 0	hint unpacked	hint little_endian	matrix 21 1.0601 -0.3487 -0.1127 -0.2931 1.1443 0.1676 -0.0587 0.174 0.5278
+NIKON		Nikon	COOLPIX B700=Coolpix B700	cfa RGGB	active 0 0 0 0	crop 8 7 8 7	hint msb32	matrix 21 1.4387 -0.6014 -0.1299 -0.1357 0.9975 0.1616 0.0467 0.1047 0.4744
+NIKON	12bit	Nikon	COOLPIX B700=Coolpix B700	cfa RGGB	white 4000	black 200	active 0 0 0 0	crop 8 7 8 7	hint msb32	matrix 21 1.4387 -0.6014 -0.1299 -0.1357 0.9975 0.1616 0.0467 0.1047 0.4744
+NIKON		Nikon	E8800=Coolpix E8800	cfa BGGR	active 0 0 0 0	crop 5 1 11 5	hint coolpixsplit	matrix 21 0.797 -0.2314 -0.0913 -0.8452 1.5762 0.2894 -0.1442 0.1521 0.761
+NIKON	12bit	Nikon	E8800=Coolpix E8800	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 5 1 11 5	hint coolpixsplit	matrix 21 0.797 -0.2314 -0.0913 -0.8452 1.5762 0.2894 -0.1442 0.1521 0.761
+NIKON CORPORATION		Nikon	COOLPIX P1000=Coolpix P1000|COOLPIX P1100=Coolpix P1100	cfa RGGB	active 0 0 0 0	crop 8 7 8 7	hint msb32	matrix 21 1.4294 -0.6116 -0.1333 -0.1628 1.0219 0.1637 -0.0014 0.1158 0.5022
+NIKON CORPORATION	12bit	Nikon	COOLPIX P1000=Coolpix P1000|COOLPIX P1100=Coolpix P1100	cfa RGGB	white 4095	black 200	active 0 0 0 0	crop 8 7 8 7	hint msb32	matrix 21 1.4294 -0.6116 -0.1333 -0.1628 1.0219 0.1637 -0.0014 0.1158 0.5022
+NIKON		Nikon	COOLPIX P330=Coolpix P330	cfa RGGB	active 0 0 0 0	crop 16 12 16 12	hint unpacked	hint big_endian	matrix 21 1.0321 -0.392 -0.0931 -0.275 1.1146 0.1824 -0.0442 0.1545 0.5539
+NIKON	12bit	Nikon	COOLPIX P330=Coolpix P330	cfa RGGB	white 65000	black 0	active 0 0 0 0	crop 16 12 16 12	hint unpacked	hint big_endian	matrix 21 1.0321 -0.392 -0.0931 -0.275 1.1146 0.1824 -0.0442 0.1545 0.5539
+NIKON		Nikon	COOLPIX P340=Coolpix P340	cfa RGGB	active 0 0 0 0	crop 16 12 16 12	hint big_endian	matrix 21 1.0321 -0.392 -0.0931 -0.275 1.1146 0.1824 -0.0442 0.1545 0.5539
+NIKON	12bit	Nikon	COOLPIX P340=Coolpix P340	cfa RGGB	white 3800	black 200	active 0 0 0 0	crop 16 12 16 12	hint big_endian	matrix 21 1.0321 -0.392 -0.0931 -0.275 1.1146 0.1824 -0.0442 0.1545 0.5539
+NIKON		Nikon	COOLPIX P6000=Coolpix P6000	cfa RGGB	active 0 0 0 0	crop 9 2 7 4	hint msb32	matrix 21 0.9698 -0.3367 -0.0914 -0.4706 1.2584 0.2368 -0.0837 0.0968 0.5801
+NIKON	12bit	Nikon	COOLPIX P6000=Coolpix P6000	cfa RGGB	white 4095	black 0	active 0 0 0 0	crop 9 2 7 4	hint msb32	matrix 21 0.9698 -0.3367 -0.0914 -0.4706 1.2584 0.2368 -0.0837 0.0968 0.5801
+NIKON		Nikon	COOLPIX P7000=Coolpix P7000	cfa RGGB	active 0 0 0 0	crop 7 2 9 4	hint msb32	matrix 21 1.1432 -0.3679 -0.1111 -0.3169 1.1239 0.2202 -0.0791 0.138 0.4455
+NIKON	12bit	Nikon	COOLPIX P7000=Coolpix P7000	cfa RGGB	white 4095	black 0	active 0 0 0 0	crop 7 2 9 4	hint msb32	matrix 21 1.1432 -0.3679 -0.1111 -0.3169 1.1239 0.2202 -0.0791 0.138 0.4455
+NIKON		Nikon	COOLPIX P7100=Coolpix P7100	cfa RGGB	active 0 0 0 0	crop 7 4 9 4	hint msb32	matrix 21 1.1053 -0.4269 -0.1024 -0.1976 1.0182 0.2088 -0.0526 0.1263 0.4469
+NIKON	12bit	Nikon	COOLPIX P7100=Coolpix P7100	cfa RGGB	white 3800	black 0	active 0 0 0 0	crop 7 4 9 4	hint msb32	matrix 21 1.1053 -0.4269 -0.1024 -0.1976 1.0182 0.2088 -0.0526 0.1263 0.4469
+NIKON		Nikon	COOLPIX P7800=Coolpix P7800	cfa RGGB	active 0 0 0 0	crop 16 12 16 12	hint unpacked	hint big_endian	matrix 21 1.0321 -0.392 -0.0931 -0.275 1.1146 0.1824 -0.0442 0.1545 0.5539
+NIKON	12bit	Nikon	COOLPIX P7800=Coolpix P7800	cfa RGGB	white 65000	black 3195	active 0 0 0 0	crop 16 12 16 12	hint unpacked	hint big_endian	matrix 21 1.0321 -0.392 -0.0931 -0.275 1.1146 0.1824 -0.0442 0.1545 0.5539
+NIKON CORPORATION		Nikon	COOLPIX P950=Coolpix P950	cfa RGGB	active 0 0 0 0	crop 8 7 8 7	hint msb32	matrix 21 1.3307 -0.5641 -0.129 -0.2048 1.0581 0.1689 -0.0064 0.1222 0.5176
+NIKON CORPORATION	12bit	Nikon	COOLPIX P950=Coolpix P950	cfa RGGB	white 4095	black 200	active 0 0 0 0	crop 8 7 8 7	hint msb32	matrix 21 1.3307 -0.5641 -0.129 -0.2048 1.0581 0.1689 -0.0064 0.1222 0.5176
+Nikon		Nikon	Nikon SUPER COOLSCAN 5000 ED=Super Coolscan 5000 ED	matrix 0 3.1336 -1.6168 -0.4907 -0.9787 1.9161 0.0335 0.0721 -0.2291 1.4054
+Nikon	16bit	Nikon	Nikon SUPER COOLSCAN 5000 ED=Super Coolscan 5000 ED	white 65535	matrix 0 3.1336 -1.6168 -0.4907 -0.9787 1.9161 0.0335 0.0721 -0.2291 1.4054
+NIKON CORPORATION		Nikon	NIKON D1=D1	cfa BGGR	active 0 0 0 0	crop 6 6 6 6	matrix 21 0.7637 -0.2199 -0.0974 -0.9109 1.7099 0.2043 -0.2822 0.3306 0.8372
+NIKON CORPORATION	12bit	Nikon	NIKON D1=D1	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 6 6 6 6	matrix 21 0.7637 -0.2199 -0.0974 -0.9109 1.7099 0.2043 -0.2822 0.3306 0.8372
+NIKON CORPORATION		Nikon	NIKON D100=D100	cfa GRBG	active 0 0 8 0	crop 11 12 21 12	matrix 21 0.5902 -0.0933 -0.0782 -0.8982 1.6719 0.2354 -0.1402 0.1455 0.6464
+NIKON CORPORATION	12bit	Nikon	NIKON D100=D100	cfa GRBG	white 4095	black 0	active 0 0 8 0	crop 11 12 21 12	matrix 21 0.5902 -0.0933 -0.0782 -0.8982 1.6719 0.2354 -0.1402 0.1455 0.6464
+NIKON CORPORATION		Nikon	NIKON D1X=D1X	cfa BGGR	active 0 0 4 0	crop 5 6 11 10	matrix 21 0.7702 -0.2244 -0.0975 -0.9114 1.7242 0.1875 -0.2679 0.3055 0.8522
+NIKON CORPORATION	12bit	Nikon	NIKON D1X=D1X	cfa BGGR	white 4095	black 0	active 0 0 4 0	crop 5 6 11 10	matrix 21 0.7702 -0.2244 -0.0975 -0.9114 1.7242 0.1875 -0.2679 0.3055 0.8522
+NIKON CORPORATION		Nikon	NIKON D200=D200	cfa GRBG	active 0 0 4 0	crop 15 12 17 12	matrix 21 0.8367 -0.2248 -0.0763 -0.8758 1.6447 0.2422 -0.1528 0.1551 0.8053
+NIKON CORPORATION	12bit	Nikon	NIKON D200=D200	cfa GRBG	white 3880	black 0	active 0 0 4 0	crop 15 12 17 12	matrix 21 0.8367 -0.2248 -0.0763 -0.8758 1.6447 0.2422 -0.1528 0.1551 0.8053
+NIKON CORPORATION		Nikon	NIKON D2H=D2H	cfa GBRG	active 6 0 8 0	crop 15 8 17 8	matrix 21 0.5733 -0.0911 -0.0629 -0.7967 1.5987 0.2055 -0.305 0.4013 0.7048
+NIKON CORPORATION	12bit	Nikon	NIKON D2H=D2H	cfa GBRG	white 3880	black 0	active 6 0 8 0	crop 15 8 17 8	matrix 21 0.5733 -0.0911 -0.0629 -0.7967 1.5987 0.2055 -0.305 0.4013 0.7048
+NIKON CORPORATION		Nikon	NIKON D2Hs=D2Hs	cfa GBRG	active 6 0 8 0	crop 16 9 16 7	matrix 21 0.5733 -0.0911 -0.0629 -0.7967 1.5987 0.2055 -0.305 0.4013 0.7048
+NIKON CORPORATION	12bit	Nikon	NIKON D2Hs=D2Hs	cfa GBRG	white 3880	black 0	active 6 0 8 0	crop 16 9 16 7	matrix 21 0.5733 -0.0911 -0.0629 -0.7967 1.5987 0.2055 -0.305 0.4013 0.7048
+NIKON CORPORATION		Nikon	NIKON D2X=D2X	cfa RGGB	active 0 0 8 0	crop 16 10 16 10	matrix 21 1.0231 -0.2768 -0.1254 -0.8302 1.59 0.2551 -0.0797 0.0681 0.7148
+NIKON CORPORATION	12bit	Nikon	NIKON D2X=D2X	cfa RGGB	white 3880	black 0	active 0 0 8 0	crop 16 10 16 10	matrix 21 1.0231 -0.2768 -0.1254 -0.8302 1.59 0.2551 -0.0797 0.0681 0.7148
+NIKON CORPORATION		Nikon	NIKON D2Xs=D2Xs	cfa RGGB	active 0 0 8 0	crop 16 10 16 10	matrix 21 1.0231 -0.2768 -0.1254 -0.8302 1.59 0.2551 -0.0797 0.0681 0.7148
+NIKON CORPORATION	12bit	Nikon	NIKON D2Xs=D2Xs	cfa RGGB	white 3880	black 0	active 0 0 8 0	crop 16 10 16 10	matrix 21 1.0231 -0.2768 -0.1254 -0.8302 1.59 0.2551 -0.0797 0.0681 0.7148
+NIKON CORPORATION		Nikon	NIKON D3=D3	cfa RGGB	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8139 -0.2171 -0.0664 -0.8748 1.6541 0.2296 -0.1924 0.2008 0.8093
+NIKON CORPORATION	12bit	Nikon	NIKON D3=D3	cfa RGGB	white 3972	black 0	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8139 -0.2171 -0.0664 -0.8748 1.6541 0.2296 -0.1924 0.2008 0.8093
+NIKON CORPORATION	14bit	Nikon	NIKON D3=D3	cfa RGGB	white 15892	black 0	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8139 -0.2171 -0.0664 -0.8748 1.6541 0.2296 -0.1924 0.2008 0.8093
+NIKON CORPORATION		Nikon	NIKON D300=D300	cfa RGGB	active 0 0 32 0	crop 15 10 49 10	matrix 21 0.903 -0.1992 -0.0716 -0.8465 1.6302 0.2256 -0.2689 0.3217 0.8069
+NIKON CORPORATION	12bit	Nikon	NIKON D300=D300	cfa RGGB	white 3808	black 0	active 0 0 32 0	crop 15 10 49 10	matrix 21 0.903 -0.1992 -0.0716 -0.8465 1.6302 0.2256 -0.2689 0.3217 0.8069
+NIKON CORPORATION	14bit	Nikon	NIKON D300=D300	cfa RGGB	white 15236	black 0	active 0 0 32 0	crop 15 10 49 10	matrix 21 0.903 -0.1992 -0.0716 -0.8465 1.6302 0.2256 -0.2689 0.3217 0.8069
+NIKON CORPORATION		Nikon	NIKON D3000=D3000	cfa GBRG	active 0 0 4 4	crop 14 9 18 15	matrix 21 0.8736 -0.2458 -0.0935 -0.9075 1.6894 0.2251 -0.1354 0.1242 0.8263
+NIKON CORPORATION	12bit	Nikon	NIKON D3000=D3000	cfa GBRG	white 3880	black 0	active 0 0 4 4	crop 14 9 18 15	matrix 21 0.8736 -0.2458 -0.0935 -0.9075 1.6894 0.2251 -0.1354 0.1242 0.8263
+NIKON CORPORATION		Nikon	NIKON D300S=D300S	cfa RGGB	active 0 0 32 0	crop 15 10 49 10	matrix 21 0.903 -0.1992 -0.0716 -0.8465 1.6302 0.2256 -0.2689 0.3217 0.8069
+NIKON CORPORATION	12bit	Nikon	NIKON D300S=D300S	cfa RGGB	white 3808	black 0	active 0 0 32 0	crop 15 10 49 10	matrix 21 0.903 -0.1992 -0.0716 -0.8465 1.6302 0.2256 -0.2689 0.3217 0.8069
+NIKON CORPORATION	14bit	Nikon	NIKON D300S=D300S	cfa RGGB	white 15236	black 0	active 0 0 32 0	crop 15 10 49 10	matrix 21 0.903 -0.1992 -0.0716 -0.8465 1.6302 0.2256 -0.2689 0.3217 0.8069
+NIKON CORPORATION		Nikon	NIKON D3100=D3100	cfa GBRG	active 6 0 22 0	crop 24 6 40 6	matrix 21 0.7911 -0.2167 -0.0813 -0.5327 1.315 0.2408 -0.1288 0.2483 0.7968
+NIKON CORPORATION	12bit	Nikon	NIKON D3100=D3100	cfa GBRG	white 3880	black 0	active 6 0 22 0	crop 24 6 40 6	matrix 21 0.7911 -0.2167 -0.0813 -0.5327 1.315 0.2408 -0.1288 0.2483 0.7968
+NIKON CORPORATION		Nikon	NIKON D3200=D3200	cfa RGGB	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.7013 -0.1408 -0.0635 -0.5268 1.2902 0.264 -0.147 0.2801 0.7379
+NIKON CORPORATION	12bit	Nikon	NIKON D3200=D3200	cfa RGGB	white 3880	black 0	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.7013 -0.1408 -0.0635 -0.5268 1.2902 0.264 -0.147 0.2801 0.7379
+NIKON CORPORATION		Nikon	NIKON D3300=D3300	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.6988 -0.1384 -0.0714 -0.5631 1.341 0.2447 -0.1485 0.2204 0.7318
+NIKON CORPORATION	12bit	Nikon	NIKON D3300=D3300	cfa RGGB	white 3880	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.6988 -0.1384 -0.0714 -0.5631 1.341 0.2447 -0.1485 0.2204 0.7318
+NIKON CORPORATION		Nikon	NIKON D3400=D3400	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.6988 -0.1384 -0.0714 -0.5631 1.341 0.2447 -0.1485 0.2204 0.7318
+NIKON CORPORATION	12bit	Nikon	NIKON D3400=D3400	cfa RGGB	white 3880	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.6988 -0.1384 -0.0714 -0.5631 1.341 0.2447 -0.1485 0.2204 0.7318
+NIKON CORPORATION		Nikon	NIKON D3500=D3500	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8821 -0.2938 -0.0785 -0.4178 1.2142 0.2287 -0.0824 0.1651 0.686
+NIKON CORPORATION	12bit	Nikon	NIKON D3500=D3500	cfa RGGB	white 3972	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8821 -0.2938 -0.0785 -0.4178 1.2142 0.2287 -0.0824 0.1651 0.686
+NIKON CORPORATION		Nikon	NIKON D3S=D3S	cfa RGGB	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8828 -0.2406 -0.0694 -0.4874 1.2603 0.2541 -0.066 0.1509 0.7587
+NIKON CORPORATION	12bit	Nikon	NIKON D3S=D3S	cfa RGGB	white 3880	black 0	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8828 -0.2406 -0.0694 -0.4874 1.2603 0.2541 -0.066 0.1509 0.7587
+NIKON CORPORATION	14bit	Nikon	NIKON D3S=D3S	cfa RGGB	white 15520	black 0	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8828 -0.2406 -0.0694 -0.4874 1.2603 0.2541 -0.066 0.1509 0.7587
+NIKON CORPORATION		Nikon	NIKON D3X=D3X	cfa RGGB	active 0 0 0 0	crop 15 6 17 6	matrix 21 0.7171 -0.1986 -0.0648 -0.8085 1.5555 0.2718 -0.217 0.2512 0.7457
+NIKON CORPORATION	14bit	Nikon	NIKON D3X=D3X	cfa RGGB	white 15892	black 0	active 0 0 0 0	crop 15 6 17 6	matrix 21 0.7171 -0.1986 -0.0648 -0.8085 1.5555 0.2718 -0.217 0.2512 0.7457
+NIKON CORPORATION		Nikon	NIKON D4=D4	cfa RGGB	active 2 0 50 0	crop 8 6 56 6	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON CORPORATION	14bit	Nikon	NIKON D4=D4	cfa RGGB	white 15520	black 0	active 2 0 50 0	crop 8 6 56 6	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON CORPORATION	12bit	Nikon	NIKON D4=D4	cfa RGGB	white 3880	black 0	active 2 0 50 0	crop 8 6 56 6	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON CORPORATION		Nikon	NIKON D40=D40	cfa BGGR	active 0 0 0 0	crop 15 7 17 7	matrix 21 0.6992 -0.1667 -0.0806 -0.8138 1.5748 0.2543 -0.0874 0.085 0.7896
+NIKON CORPORATION	12bit	Nikon	NIKON D40=D40	cfa BGGR	white 3880	black 0	active 0 0 0 0	crop 15 7 17 7	matrix 21 0.6992 -0.1667 -0.0806 -0.8138 1.5748 0.2543 -0.0874 0.085 0.7896
+NIKON CORPORATION		Nikon	NIKON D40X=D40X	cfa GBRG	active 0 0 4 0	crop 14 9 18 12	matrix 21 0.8819 -0.2543 -0.0911 -0.9025 1.6928 0.2151 -0.1329 0.1213 0.8449
+NIKON CORPORATION	12bit	Nikon	NIKON D40X=D40X	cfa GBRG	white 3880	black 0	active 0 0 4 0	crop 14 9 18 12	matrix 21 0.8819 -0.2543 -0.0911 -0.9025 1.6928 0.2151 -0.1329 0.1213 0.8449
+NIKON CORPORATION		Nikon	NIKON D4S=D4S	cfa RGGB	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON CORPORATION	14bit	Nikon	NIKON D4S=D4S	cfa RGGB	white 15520	black 768	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON CORPORATION	12bit	Nikon	NIKON D4S=D4S	cfa RGGB	white 3880	black 192	active 0 0 0 0	crop 4 4 4 4	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON CORPORATION		Nikon	NIKON D5=D5	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.92 -0.3522 -0.0992 -0.5755 1.3803 0.2117 -0.0753 0.1486 0.6338
+NIKON CORPORATION	14bit	Nikon	NIKON D5=D5	cfa RGGB	white 15520	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.92 -0.3522 -0.0992 -0.5755 1.3803 0.2117 -0.0753 0.1486 0.6338
+NIKON CORPORATION		Nikon	NIKON D50=D50	cfa BGGR	active 0 0 0 0	crop 15 7 17 7	matrix 21 0.7732 -0.2421 -0.0789 -0.8238 1.5883 0.2498 -0.0859 0.0783 0.733
+NIKON CORPORATION	12bit	Nikon	NIKON D50=D50	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 15 7 17 7	matrix 21 0.7732 -0.2421 -0.0789 -0.8238 1.5883 0.2498 -0.0859 0.0783 0.733
+NIKON CORPORATION		Nikon	NIKON D500=D500	cfa RGGB	active 0 0 0 0	crop 16 8 16 8	matrix 21 0.8813 -0.321 -0.1036 -0.4703 1.2868 0.2021 -0.1054 0.194 0.6129
+NIKON CORPORATION	14bit	Nikon	NIKON D500=D500	cfa RGGB	white 15520	active 0 0 0 0	crop 16 8 16 8	matrix 21 0.8813 -0.321 -0.1036 -0.4703 1.2868 0.2021 -0.1054 0.194 0.6129
+NIKON CORPORATION	12bit	Nikon	NIKON D500=D500	cfa RGGB	white 3880	active 0 0 0 0	crop 16 8 16 8	matrix 21 0.8813 -0.321 -0.1036 -0.4703 1.2868 0.2021 -0.1054 0.194 0.6129
+NIKON CORPORATION		Nikon	NIKON D5000=D5000	cfa GBRG	active 0 0 42 0	crop 11 10 53 10	matrix 21 0.7309 -0.1403 -0.0519 -0.8474 1.6008 0.2622 -0.2433 0.2826 0.8064
+NIKON CORPORATION	12bit	Nikon	NIKON D5000=D5000	cfa GBRG	white 3767	black 0	active 0 0 42 0	crop 11 10 53 10	matrix 21 0.7309 -0.1403 -0.0519 -0.8474 1.6008 0.2622 -0.2433 0.2826 0.8064
+NIKON CORPORATION		Nikon	NIKON D5100=D5100	cfa RGGB	active 0 0 44 0	crop 8 8 56 8	matrix 21 0.8198 -0.2239 -0.0724 -0.4871 1.2389 0.2798 -0.1043 0.205 0.7181
+NIKON CORPORATION	14bit	Nikon	NIKON D5100=D5100	cfa RGGB	white 15892	black 0	active 0 0 44 0	crop 8 8 56 8	matrix 21 0.8198 -0.2239 -0.0724 -0.4871 1.2389 0.2798 -0.1043 0.205 0.7181
+NIKON CORPORATION		Nikon	NIKON D5200=D5200	cfa RGGB	active 0 0 0 0	crop 18 10 18 10	matrix 21 0.8322 -0.3112 -0.1047 -0.6367 1.4342 0.2179 -0.0988 0.1638 0.6394
+NIKON CORPORATION	14bit	Nikon	NIKON D5200=D5200	cfa RGGB	white 15892	black 0	active 0 0 0 0	crop 18 10 18 10	matrix 21 0.8322 -0.3112 -0.1047 -0.6367 1.4342 0.2179 -0.0988 0.1638 0.6394
+NIKON CORPORATION		Nikon	NIKON D5300=D5300	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.6988 -0.1384 -0.0714 -0.5631 1.341 0.2447 -0.1485 0.2204 0.7318
+NIKON CORPORATION	12bit	Nikon	NIKON D5300=D5300	cfa RGGB	white 3972	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.6988 -0.1384 -0.0714 -0.5631 1.341 0.2447 -0.1485 0.2204 0.7318
+NIKON CORPORATION	14bit	Nikon	NIKON D5300=D5300	cfa RGGB	white 15892	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.6988 -0.1384 -0.0714 -0.5631 1.341 0.2447 -0.1485 0.2204 0.7318
+NIKON CORPORATION		Nikon	NIKON D5500=D5500	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8821 -0.2938 -0.0785 -0.4178 1.2142 0.2287 -0.0824 0.1651 0.686
+NIKON CORPORATION	14bit	Nikon	NIKON D5500=D5500	cfa RGGB	white 15892	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8821 -0.2938 -0.0785 -0.4178 1.2142 0.2287 -0.0824 0.1651 0.686
+NIKON CORPORATION	12bit	Nikon	NIKON D5500=D5500	cfa RGGB	white 3972	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8821 -0.2938 -0.0785 -0.4178 1.2142 0.2287 -0.0824 0.1651 0.686
+NIKON CORPORATION		Nikon	NIKON D5600=D5600	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8821 -0.2938 -0.0785 -0.4178 1.2142 0.2287 -0.0824 0.1651 0.686
+NIKON CORPORATION	14bit	Nikon	NIKON D5600=D5600	cfa RGGB	white 15892	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8821 -0.2938 -0.0785 -0.4178 1.2142 0.2287 -0.0824 0.1651 0.686
+NIKON CORPORATION	12bit	Nikon	NIKON D5600=D5600	cfa RGGB	white 3972	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8821 -0.2938 -0.0785 -0.4178 1.2142 0.2287 -0.0824 0.1651 0.686
+NIKON CORPORATION		Nikon	NIKON D6=D6	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9028 -0.3423 -0.1035 -0.6321 1.4265 0.2217 -0.1013 0.1683 0.6928
+NIKON CORPORATION	12bit	Nikon	NIKON D6=D6	cfa RGGB	white 3880	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9028 -0.3423 -0.1035 -0.6321 1.4265 0.2217 -0.1013 0.1683 0.6928
+NIKON CORPORATION	14bit	Nikon	NIKON D6=D6	cfa RGGB	white 15520	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9028 -0.3423 -0.1035 -0.6321 1.4265 0.2217 -0.1013 0.1683 0.6928
+NIKON CORPORATION		Nikon	NIKON D60=D60	cfa GBRG	active 0 0 4 4	crop 14 9 18 15	matrix 21 0.8736 -0.2458 -0.0935 -0.9075 1.6894 0.2251 -0.1354 0.1242 0.8263
+NIKON CORPORATION	12bit	Nikon	NIKON D60=D60	cfa GBRG	white 3880	black 0	active 0 0 4 4	crop 14 9 18 15	matrix 21 0.8736 -0.2458 -0.0935 -0.9075 1.6894 0.2251 -0.1354 0.1242 0.8263
+NIKON CORPORATION		Nikon	NIKON D600=D600	cfa RGGB	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.8178 -0.2245 -0.0609 -0.4857 1.2394 0.2776 -0.1207 0.2086 0.7298
+NIKON CORPORATION	14bit	Nikon	NIKON D600=D600	cfa RGGB	white 15520	black 0	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.8178 -0.2245 -0.0609 -0.4857 1.2394 0.2776 -0.1207 0.2086 0.7298
+NIKON CORPORATION	12bit	Nikon	NIKON D600=D600	cfa RGGB	white 3880	black 0	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.8178 -0.2245 -0.0609 -0.4857 1.2394 0.2776 -0.1207 0.2086 0.7298
+NIKON CORPORATION		Nikon	NIKON D610=D610	cfa RGGB	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.8178 -0.2245 -0.0609 -0.4857 1.2394 0.2776 -0.1207 0.2086 0.7298
+NIKON CORPORATION	14bit	Nikon	NIKON D610=D610	cfa RGGB	white 15520	black 0	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.8178 -0.2245 -0.0609 -0.4857 1.2394 0.2776 -0.1207 0.2086 0.7298
+NIKON CORPORATION	12bit	Nikon	NIKON D610=D610	cfa RGGB	white 3880	black 0	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.8178 -0.2245 -0.0609 -0.4857 1.2394 0.2776 -0.1207 0.2086 0.7298
+NIKON CORPORATION		Nikon	NIKON D70=D70	cfa BGGR	active 0 0 0 0	crop 15 7 17 7	matrix 21 0.7732 -0.2421 -0.0789 -0.8238 1.5883 0.2498 -0.0859 0.0783 0.733
+NIKON CORPORATION	12bit	Nikon	NIKON D70=D70	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 15 7 17 7	matrix 21 0.7732 -0.2421 -0.0789 -0.8238 1.5883 0.2498 -0.0859 0.0783 0.733
+NIKON CORPORATION		Nikon	NIKON D700=D700	cfa RGGB	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8139 -0.2171 -0.0664 -0.8748 1.6541 0.2296 -0.1924 0.2008 0.8093
+NIKON CORPORATION	14bit	Nikon	NIKON D700=D700	cfa RGGB	white 15892	black 0	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8139 -0.2171 -0.0664 -0.8748 1.6541 0.2296 -0.1924 0.2008 0.8093
+NIKON CORPORATION	12bit	Nikon	NIKON D700=D700	cfa RGGB	white 3972	black 0	active 2 0 2 0	crop 15 6 17 6	matrix 21 0.8139 -0.2171 -0.0664 -0.8748 1.6541 0.2296 -0.1924 0.2008 0.8093
+NIKON CORPORATION		Nikon	NIKON D7000=D7000	cfa RGGB	active 0 0 44 0	crop 8 8 56 8	matrix 21 0.8198 -0.2239 -0.0724 -0.4871 1.2389 0.2798 -0.1043 0.205 0.7181
+NIKON CORPORATION	14bit	Nikon	NIKON D7000=D7000	cfa RGGB	white 15892	black 0	active 0 0 44 0	crop 8 8 56 8	matrix 21 0.8198 -0.2239 -0.0724 -0.4871 1.2389 0.2798 -0.1043 0.205 0.7181
+NIKON CORPORATION	12bit	Nikon	NIKON D7000=D7000	cfa RGGB	white 3972	black 0	active 0 0 44 0	crop 8 8 56 8	matrix 21 0.8198 -0.2239 -0.0724 -0.4871 1.2389 0.2798 -0.1043 0.205 0.7181
+NIKON CORPORATION		Nikon	NIKON D70s=D70s	cfa BGGR	active 0 0 0 0	crop 15 7 17 7	matrix 21 0.7732 -0.2421 -0.0789 -0.8238 1.5883 0.2498 -0.0859 0.0783 0.733
+NIKON CORPORATION	12bit	Nikon	NIKON D70s=D70s	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 15 7 17 7	matrix 21 0.7732 -0.2421 -0.0789 -0.8238 1.5883 0.2498 -0.0859 0.0783 0.733
+NIKON CORPORATION		Nikon	NIKON D7100=D7100	cfa RGGB	active 0 0 0 0	crop 18 10 18 10	matrix 21 0.8322 -0.3112 -0.1047 -0.6367 1.4342 0.2179 -0.0988 0.1638 0.6394
+NIKON CORPORATION	14bit	Nikon	NIKON D7100=D7100	cfa RGGB	white 15892	black 0	active 0 0 0 0	crop 18 10 18 10	matrix 21 0.8322 -0.3112 -0.1047 -0.6367 1.4342 0.2179 -0.0988 0.1638 0.6394
+NIKON CORPORATION	12bit	Nikon	NIKON D7100=D7100	cfa RGGB	white 3972	black 0	active 0 0 0 0	crop 18 10 18 10	matrix 21 0.8322 -0.3112 -0.1047 -0.6367 1.4342 0.2179 -0.0988 0.1638 0.6394
+NIKON CORPORATION		Nikon	NIKON D7200=D7200	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8322 -0.3112 -0.1047 -0.6367 1.4342 0.2179 -0.0988 0.1638 0.6394
+NIKON CORPORATION	14bit	Nikon	NIKON D7200=D7200	cfa RGGB	white 15892	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8322 -0.3112 -0.1047 -0.6367 1.4342 0.2179 -0.0988 0.1638 0.6394
+NIKON CORPORATION	12bit	Nikon	NIKON D7200=D7200	cfa RGGB	white 3972	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.8322 -0.3112 -0.1047 -0.6367 1.4342 0.2179 -0.0988 0.1638 0.6394
+NIKON CORPORATION		Nikon	NIKON D750=D750	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.902 -0.289 -0.0715 -0.4535 1.2436 0.2348 -0.0934 0.1919 0.7086
+NIKON CORPORATION	14bit	Nikon	NIKON D750=D750	cfa RGGB	white 15520	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.902 -0.289 -0.0715 -0.4535 1.2436 0.2348 -0.0934 0.1919 0.7086
+NIKON CORPORATION	12bit	Nikon	NIKON D750=D750	cfa RGGB	white 3880	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.902 -0.289 -0.0715 -0.4535 1.2436 0.2348 -0.0934 0.1919 0.7086
+NIKON CORPORATION		Nikon	NIKON D7500=D7500	cfa RGGB	active 0 0 0 0	crop 16 8 16 8	matrix 21 0.8813 -0.321 -0.1036 -0.4703 1.2868 0.2021 -0.1054 0.194 0.6129
+NIKON CORPORATION	12bit	Nikon	NIKON D7500=D7500	cfa RGGB	white 3880	active 0 0 0 0	crop 16 8 16 8	matrix 21 0.8813 -0.321 -0.1036 -0.4703 1.2868 0.2021 -0.1054 0.194 0.6129
+NIKON CORPORATION	14bit	Nikon	NIKON D7500=D7500	cfa RGGB	white 15520	active 0 0 0 0	crop 16 8 16 8	matrix 21 0.8813 -0.321 -0.1036 -0.4703 1.2868 0.2021 -0.1054 0.194 0.6129
+NIKON CORPORATION		Nikon	NIKON D780=D780	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION	14bit	Nikon	NIKON D780=D780	cfa RGGB	white 15520	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION	12bit	Nikon	NIKON D780=D780	cfa RGGB	white 3880	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION		Nikon	NIKON D80=D80	cfa GBRG	active 0 0 4 4	crop 14 9 18 15	matrix 21 0.8628 -0.241 -0.0883 -0.9055 1.694 0.2171 -0.1491 0.1363 0.852
+NIKON CORPORATION	12bit	Nikon	NIKON D80=D80	cfa GBRG	white 3880	black 0	active 0 0 4 4	crop 14 9 18 15	matrix 21 0.8628 -0.241 -0.0883 -0.9055 1.694 0.2171 -0.1491 0.1363 0.852
+NIKON CORPORATION	16bit	Nikon	NIKON D80=D80	cfa GBRG	white 3880	black 0	active 0 0 4 4	crop 14 9 18 15	matrix 21 0.8628 -0.241 -0.0883 -0.9055 1.694 0.2171 -0.1491 0.1363 0.852
+NIKON CORPORATION		Nikon	NIKON D800=D800|NIKON D800E=D800E	cfa RGGB	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.7866 -0.2108 -0.0555 -0.4869 1.2483 0.2681 -0.1176 0.2069 0.7501
+NIKON CORPORATION	12bit	Nikon	NIKON D800=D800|NIKON D800E=D800E	cfa RGGB	white 3880	black 0	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.7866 -0.2108 -0.0555 -0.4869 1.2483 0.2681 -0.1176 0.2069 0.7501
+NIKON CORPORATION	14bit	Nikon	NIKON D800=D800|NIKON D800E=D800E	cfa RGGB	white 15520	black 0	active 0 0 46 0	crop 8 6 56 6	matrix 21 0.7866 -0.2108 -0.0555 -0.4869 1.2483 0.2681 -0.1176 0.2069 0.7501
+NIKON CORPORATION		Nikon	NIKON D810=D810	cfa RGGB	active 0 0 0 0	crop 12 8 8 8	matrix 21 0.9369 -0.3195 -0.0791 -0.4488 1.243 0.2301 -0.0893 0.1796 0.6872
+NIKON CORPORATION	12bit	Nikon	NIKON D810=D810	cfa RGGB	white 3880	active 0 0 0 0	crop 12 8 8 8	matrix 21 0.9369 -0.3195 -0.0791 -0.4488 1.243 0.2301 -0.0893 0.1796 0.6872
+NIKON CORPORATION	14bit	Nikon	NIKON D810=D810	cfa RGGB	white 15520	active 0 0 0 0	crop 12 8 8 8	matrix 21 0.9369 -0.3195 -0.0791 -0.4488 1.243 0.2301 -0.0893 0.1796 0.6872
+NIKON CORPORATION		Nikon	NIKON D850=D850	cfa RGGB	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.0405 -0.3755 -0.127 -0.5461 1.3787 0.1793 -0.104 0.2015 0.6785
+NIKON CORPORATION	12bit	Nikon	NIKON D850=D850	cfa RGGB	white 3880	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.0405 -0.3755 -0.127 -0.5461 1.3787 0.1793 -0.104 0.2015 0.6785
+NIKON CORPORATION	14bit	Nikon	NIKON D850=D850	cfa RGGB	white 15520	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.0405 -0.3755 -0.127 -0.5461 1.3787 0.1793 -0.104 0.2015 0.6785
+NIKON CORPORATION		Nikon	NIKON D90=D90	cfa GBRG	active 0 0 42 0	crop 11 10 53 10	matrix 21 0.7309 -0.1403 -0.0519 -0.8474 1.6008 0.2622 -0.2433 0.2826 0.8064
+NIKON CORPORATION	12bit	Nikon	NIKON D90=D90	cfa GBRG	white 3767	black 0	active 0 0 42 0	crop 11 10 53 10	matrix 21 0.7309 -0.1403 -0.0519 -0.8474 1.6008 0.2622 -0.2433 0.2826 0.8064
+NIKON CORPORATION		Nikon	NIKON Df=Df	cfa RGGB	active 2 0 50 0	crop 8 6 56 6	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON CORPORATION	14bit	Nikon	NIKON Df=Df	cfa RGGB	white 15520	black 0	active 2 0 50 0	crop 8 6 56 6	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON CORPORATION	12bit	Nikon	NIKON Df=Df	cfa RGGB	white 3880	black 0	active 2 0 50 0	crop 8 6 56 6	matrix 21 0.8598 -0.2848 -0.0857 -0.5618 1.3606 0.2195 -0.1002 0.1773 0.7137
+NIKON		Nikon	E5400	cfa BGGR	active 0 0 0 0	crop 8 2 8 4	hint coolpixsplit	matrix 21 0.9349 -0.2988 -0.1001 -0.7918 1.5766 0.2266 -0.2097 0.268 0.6839
+NIKON	12bit	Nikon	E5400	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 8 2 8 4	hint coolpixsplit	matrix 21 0.9349 -0.2988 -0.1001 -0.7918 1.5766 0.2266 -0.2097 0.268 0.6839
+NIKON		Nikon	E5700	cfa RGEB	active 0 0 0 0	crop 8 2 8 2	hint coolpixsplit	hint nowb	matrix 21 -0.6475 1.2496 0.2428 0.5409 -0.0016 0.318 -0.5965 1.0912 0.5866 -0.0177 0.9918 0.0248
+NIKON	12bit	Nikon	E5700	cfa RGEB	white 4095	black 0	active 0 0 0 0	crop 8 2 8 2	hint coolpixsplit	hint nowb	matrix 21 -0.6475 1.2496 0.2428 0.5409 -0.0016 0.318 -0.5965 1.0912 0.5866 -0.0177 0.9918 0.0248
+NIKON		Nikon	E8400	cfa BGGR	active 0 0 0 0	crop 5 1 11 5	hint coolpixsplit	matrix 21 0.7842 -0.2319 -0.0992 -0.8154 1.5719 0.2599 -0.1098 0.1342 0.756
+NIKON	12bit	Nikon	E8400	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 5 1 11 5	hint coolpixsplit	matrix 21 0.7842 -0.2319 -0.0992 -0.8154 1.5719 0.2599 -0.1098 0.1342 0.756
+NIKON CORPORATION		Nikon	NIKON Z 30=Z 30	cfa RGGB	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.0339 -0.3822 -0.089 -0.4183 1.2023 0.2436 -0.0671 0.1638 0.7049
+NIKON CORPORATION	12bit	Nikon	NIKON Z 30=Z 30	cfa RGGB	white 3972	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.0339 -0.3822 -0.089 -0.4183 1.2023 0.2436 -0.0671 0.1638 0.7049
+NIKON CORPORATION	14bit	Nikon	NIKON Z 30=Z 30	cfa RGGB	white 15892	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.0339 -0.3822 -0.089 -0.4183 1.2023 0.2436 -0.0671 0.1638 0.7049
+NIKON CORPORATION		Nikon	NIKON Z 5=Z 5	cfa RGGB	active 0 0 0 0	crop 12 8 12 8	matrix 21 0.8695 -0.2558 -0.0648 -0.5015 1.2711 0.2575 -0.1279 0.2215 0.7514
+NIKON CORPORATION	12bit	Nikon	NIKON Z 5=Z 5	cfa RGGB	white 3880	active 0 0 0 0	crop 12 8 12 8	matrix 21 0.8695 -0.2558 -0.0648 -0.5015 1.2711 0.2575 -0.1279 0.2215 0.7514
+NIKON CORPORATION	14bit	Nikon	NIKON Z 5=Z 5	cfa RGGB	white 15520	active 0 0 0 0	crop 12 8 12 8	matrix 21 0.8695 -0.2558 -0.0648 -0.5015 1.2711 0.2575 -0.1279 0.2215 0.7514
+NIKON CORPORATION		Nikon	NIKON Z 50=Z 50	cfa RGGB	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.164 -0.4829 -0.1079 -0.5107 1.3006 0.2325 -0.0972 0.1711 0.738
+NIKON CORPORATION	12bit	Nikon	NIKON Z 50=Z 50	cfa RGGB	white 3880	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.164 -0.4829 -0.1079 -0.5107 1.3006 0.2325 -0.0972 0.1711 0.738
+NIKON CORPORATION	14bit	Nikon	NIKON Z 50=Z 50	cfa RGGB	white 15520	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.164 -0.4829 -0.1079 -0.5107 1.3006 0.2325 -0.0972 0.1711 0.738
+NIKON CORPORATION		Nikon	NIKON Z50_2=Z 50 II	cfa RGGB	active 0 0 0 0	matrix 21 1.164 -0.4829 -0.1079 -0.5107 1.3006 0.2325 -0.0972 0.1711 0.738
+NIKON CORPORATION	14bit	Nikon	NIKON Z50_2=Z 50 II	cfa RGGB	white 15892	active 0 0 0 0	matrix 21 1.164 -0.4829 -0.1079 -0.5107 1.3006 0.2325 -0.0972 0.1711 0.738
+NIKON CORPORATION		Nikon	NIKON Z5_2=Z 5 II	cfa RGGB	active 0 0 0 0	matrix 21 1.3133 -0.5542 -0.128 -0.4325 1.2543 0.1972 0.0034 0.0792 0.7662
+NIKON CORPORATION	14bit	Nikon	NIKON Z5_2=Z 5 II	cfa RGGB	white 15892	active 0 0 0 0	matrix 21 1.3133 -0.5542 -0.128 -0.4325 1.2543 0.1972 0.0034 0.0792 0.7662
+NIKON CORPORATION		Nikon	NIKON Z 6=Z 6	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION	12bit	Nikon	NIKON Z 6=Z 6	cfa RGGB	white 3880	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION	14bit	Nikon	NIKON Z 6=Z 6	cfa RGGB	white 15520	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION		Nikon	NIKON Z 6_2=Z 6 2	cfa RGGB	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION	12bit	Nikon	NIKON Z 6_2=Z 6 2	cfa RGGB	white 3880	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION	14bit	Nikon	NIKON Z 6_2=Z 6 2	cfa RGGB	white 15520	active 0 0 0 0	crop 8 8 8 8	matrix 21 0.9943 -0.3269 -0.0839 -0.5323 1.3269 0.2259 -0.1198 0.2083 0.7557
+NIKON CORPORATION		Nikon	NIKON Z6_3=Z 6 3	cfa RGGB	active 0 0 0 0	matrix 21 1.1206 -0.4286 -0.0941 -0.4879 1.2847 0.2251 -0.0745 0.1654 0.7374
+NIKON CORPORATION	14bit	Nikon	NIKON Z6_3=Z 6 3	cfa RGGB	white 15892	active 0 0 0 0	matrix 21 1.1206 -0.4286 -0.0941 -0.4879 1.2847 0.2251 -0.0745 0.1654 0.7374
+NIKON CORPORATION		Nikon	NIKON Z 7=Z 7	cfa RGGB	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.3705 -0.6004 -0.14 -0.5464 1.3568 0.2062 -0.094 0.1706 0.7618
+NIKON CORPORATION	12bit	Nikon	NIKON Z 7=Z 7	cfa RGGB	white 3880	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.3705 -0.6004 -0.14 -0.5464 1.3568 0.2062 -0.094 0.1706 0.7618
+NIKON CORPORATION	14bit	Nikon	NIKON Z 7=Z 7	cfa RGGB	white 15520	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.3705 -0.6004 -0.14 -0.5464 1.3568 0.2062 -0.094 0.1706 0.7618
+NIKON CORPORATION		Nikon	NIKON Z 7_2=Z 7 2	cfa RGGB	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.3705 -0.6004 -0.14 -0.5464 1.3568 0.2062 -0.094 0.1706 0.7618
+NIKON CORPORATION	12bit	Nikon	NIKON Z 7_2=Z 7 2	cfa RGGB	white 3880	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.3705 -0.6004 -0.14 -0.5464 1.3568 0.2062 -0.094 0.1706 0.7618
+NIKON CORPORATION	14bit	Nikon	NIKON Z 7_2=Z 7 2	cfa RGGB	white 15520	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.3705 -0.6004 -0.14 -0.5464 1.3568 0.2062 -0.094 0.1706 0.7618
+NIKON CORPORATION		Nikon	NIKON Z 8=Z 8	cfa RGGB	active 0 0 0 0	crop 12 8 12 8	matrix 21 1.1423 -0.4564 -0.1123 -0.4816 1.2895 0.2119 -0.021 0.1061 0.7282
+NIKON CORPORATION	14bit	Nikon	NIKON Z 8=Z 8	cfa RGGB	white 15892	active 0 0 0 0	crop 12 8 12 8	matrix 21 1.1423 -0.4564 -0.1123 -0.4816 1.2895 0.2119 -0.021 0.1061 0.7282
+NIKON CORPORATION		Nikon	NIKON Z 9=Z 9	cfa RGGB	active 0 0 0 0	crop 12 8 12 8	matrix 21 1.3389 -0.6049 -0.1441 -0.4544 1.2757 0.1969 0.0229 0.0498 0.739
+NIKON CORPORATION	12bit	Nikon	NIKON Z 9=Z 9	cfa RGGB	white 3880	active 0 0 0 0	crop 12 8 12 8	matrix 21 1.3389 -0.6049 -0.1441 -0.4544 1.2757 0.1969 0.0229 0.0498 0.739
+NIKON CORPORATION	14bit	Nikon	NIKON Z 9=Z 9	cfa RGGB	white 15520	active 0 0 0 0	crop 12 8 12 8	matrix 21 1.3389 -0.6049 -0.1441 -0.4544 1.2757 0.1969 0.0229 0.0498 0.739
+NIKON CORPORATION		Nikon	NIKON Z f=Z f	cfa RGGB	active 0 0 0 0	crop 8 4 8 4	matrix 21 1.1607 -0.4491 -0.0977 -0.4522 1.246 0.2304 -0.0458 0.1519 0.7616
+NIKON CORPORATION	14bit	Nikon	NIKON Z f=Z f	cfa RGGB	white 15892	active 0 0 0 0	crop 8 4 8 4	matrix 21 1.1607 -0.4491 -0.0977 -0.4522 1.246 0.2304 -0.0458 0.1519 0.7616
+NIKON CORPORATION		Nikon	NIKON Z fc=Z fc	cfa RGGB	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.164 -0.4829 -0.1079 -0.5107 1.3006 0.2325 -0.0972 0.1711 0.738
+NIKON CORPORATION	12bit	Nikon	NIKON Z fc=Z fc	cfa RGGB	white 3880	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.164 -0.4829 -0.1079 -0.5107 1.3006 0.2325 -0.0972 0.1711 0.738
+NIKON CORPORATION	14bit	Nikon	NIKON Z fc=Z fc	cfa RGGB	white 15520	active 0 0 0 0	crop 16 8 16 8	matrix 21 1.164 -0.4829 -0.1079 -0.5107 1.3006 0.2325 -0.0972 0.1711 0.738
+OLYMPUS OPTICAL CO.,LTD		Olympus	C5050Z	cfa BGGR	white 4095	black 0	active 0 0 0 0	crop 8 2 8 3	hint interlaced	matrix 21 1.0633 -0.3234 -0.1285 -0.746 1.557 0.1967 -0.1917 0.251 0.6299
+OLYMPUS CORPORATION		Olympus	C5060WZ	cfa RGGB	white 4095	black 0	active 0 0 0 0	crop 8 2 8 3	hint interlaced	matrix 21 1.0445 -0.3361 -0.1307 -0.7662 1.5691 0.2058 -0.1135 0.1175 0.7602
+OLYMPUS IMAGING CORP.		Olympus	C7070WZ	cfa RGGB	white 4095	black 0	active 0 0 0 0	crop 11 2 5 3	hint interlaced	matrix 21 1.0252 -0.3531 -0.1095 -0.7114 1.485 0.2436 -0.1451 0.1723 0.6365
+OLYMPUS CORPORATION		Olympus	C8080WZ	cfa BGGR	white 4095	active 0 0 0 0	crop 8 2 8 3	hint interlaced	matrix 21 0.8606 -0.2508 -0.1014 -0.8238 1.5714 0.2703 -0.0943 0.0979 0.776
+OLYMPUS CORPORATION		Olympus	E-1	cfa GRBG	white 4095	black 65	active 0 0 0 0	crop 32 23 32 23	matrix 21 1.1847 -0.4767 -0.0945 -0.7027 1.5878 0.1089 -0.2699 0.4123 0.8312
+OLYMPUS OPTICAL CO.,LTD		Olympus	E-10	cfa BGGR	white 3604	black 64	active 0 0 0 0	crop 8 2 8 2	matrix 21 1.297 -0.4703 -0.1433 -0.7466 1.5843 0.1644 -0.2191 0.2451 0.6668
+OLYMPUS OPTICAL CO.,LTD		Olympus	E-20,E-20N,E-20P=E-20	cfa RGGB	white 4092	black 0	active 0 0 0 0	crop 2 2 2 2	matrix 21 1.3414 -0.495 -0.1517 -0.7166 1.5293 0.196 -0.2325 0.2664 0.7212
+OLYMPUS IMAGING CORP.		Olympus	E-3	cfa RGGB	white 4015	active 0 0 0 0	crop 54 22 18 42	matrix 21 0.9487 -0.2875 -0.1115 -0.7533 1.5606 0.201 -0.1618 0.21 0.7389
+"#

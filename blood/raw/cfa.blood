@@ -1,0 +1,76 @@
+namespace sp.raw
+
+/// The colors of a sensor's filter, as a tile that repeats: 0 red, 1 green, 2 blue, 3 cyan (or
+/// Sony's emerald), 4 magenta, 5 yellow.
+pub struct Cfa { pub width: u64, pub height: u64, pub colors: Vec<u8> }
+
+/// The filter a pattern such as "RGGB" describes; an empty one has no size.
+pub fn Cfa.new(pattern: str) -> Cfa fails { sp.base.Fault } {
+    let p: [u8] = pattern
+    let (width, height): (u64, u64) = match p.len() {
+        0 => (0, 0)
+        4 => (2, 2)
+        36 => (6, 6)
+        16 => (2, 8)
+        144 => (12, 12)
+        _ => { fail sp.base.Fault.new("the sensor has an unknown color filter") }
+    }
+    let colors: Vec<u8> = []
+    for c in p {
+        colors.push(match color_code(c) { .Some(v) => v, .None => { fail sp.base.Fault.new("the sensor has an unknown color filter") } })
+    }
+    Cfa { width, height, colors: move colors }
+}
+
+priv fn color_code(c: u8) -> Option<u8> {
+    match c {
+        'R' => .Some(0)
+        'G' => .Some(1)
+        'B' => .Some(2)
+        'E' | 'C' => .Some(3)
+        'M' => .Some(4)
+        'Y' => .Some(5)
+        _ => .None
+    }
+}
+
+/// The filter a TIFF CFAPattern value describes.
+pub fn Cfa.from_entry(e: Entry) -> Cfa fails { sp.base.Fault } {
+    let name = ""
+    for i in 0..e.count {
+        name.push(match e.u32(i) { 0 => "R", 1 => "G", 2 => "B", 3 => "C", 4 => "M", 5 => "Y", _ => "U" })
+    }
+    Cfa.new(name)?
+}
+
+@inline
+pub fn Cfa.at(c: Cfa, row: u64, col: u64) -> u8 { c.colors[(row % c.height) * c.width + col % c.width] }
+
+/// The filter as seen from column `x`, row `y`.
+pub fn Cfa.shift(c: Cfa, x: u64, y: u64) -> Cfa {
+    let colors: Vec<u8> = []
+    for row in 0..c.height { for col in 0..c.width { colors.push(c.at(row + y, col + x)) } }
+    Cfa { width: c.width, height: c.height, colors: move colors }
+}
+
+pub fn Cfa.uses(c: Cfa, color: u8) -> bool {
+    for x in c.colors { if x == color { return true } }
+    false
+}
+
+pub fn Cfa.color_count(c: Cfa) -> u64 {
+    let n: u64 = 0
+    for color in 0..6u8 { if c.uses(color) { n += 1 } }
+    n
+}
+
+/// Whether it is red, green, and blue and nothing else.
+pub fn Cfa.is_rgb(c: Cfa) -> bool { c.uses(0) && c.uses(1) && c.uses(2) && c.color_count() == 3 }
+
+/// The code of each letter in a list of color planes.
+priv fn plane_codes(names: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let bytes: [u8] = names
+    for c in bytes { out.push(color_code(c) ?? 255) }
+    out
+}

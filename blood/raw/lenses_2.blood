@@ -1,0 +1,895 @@
+namespace sp.raw
+
+/// Lenses, part 2 of 2. Made from rawler 0.7.2's data; see `lenses.blood`.
+priv const LENSES_2: str = r#"		A5 40 3C 8E 2C 3C A7 0E		F-mount	Nikon	AF-S Nikkor 28-300mm f/3.5-5.6G ED VR	28 1 300 1	35 10 56 10	
+		A6 48 8E 8E 24 24 A8 0E		F-mount	Nikon	AF-S Nikkor 300mm f/2.8G IF-ED VR II	300 1 300 1	28 10 28 10	
+		A7 4B 62 62 2C 2C A9 0E		F-mount	Nikon	AF-S DX Micro Nikkor 85mm f/3.5G ED VR	85 1 85 1	35 10 35 10	
+		A8 48 80 98 30 30 AA 0E		F-mount	Nikon	AF-S Zoom-Nikkor 200-400mm f/4G IF-ED VR II	200 1 400 1	4 1 4 1	
+		A9 54 80 80 18 18 AB 0E		F-mount	Nikon	AF-S Nikkor 200mm f/2G ED VR II	200 1 200 1	2 1 2 1	
+		AA 3C 37 6E 30 30 AC 0E		F-mount	Nikon	AF-S Nikkor 24-120mm f/4G ED VR	24 1 120 1	4 1 4 1	
+		AC 38 53 8E 34 3C AE 0E		F-mount	Nikon	AF-S DX Nikkor 55-300mm f/4.5-5.6G ED VR	55 1 300 1	45 10 56 10	
+		AD 3C 2D 8E 2C 3C AF 0E		F-mount	Nikon	AF-S DX Nikkor 18-300mm f/3.5-5.6G ED VR	18 1 300 1	35 10 56 10	
+		AE 54 62 62 0C 0C B0 06		F-mount	Nikon	AF-S Nikkor 85mm f/1.4G	85 1 85 1	14 10 14 10	
+		AF 54 44 44 0C 0C B1 06		F-mount	Nikon	AF-S Nikkor 35mm f/1.4G	35 1 35 1	14 10 14 10	
+		B0 4C 50 50 14 14 B2 06		F-mount	Nikon	AF-S Nikkor 50mm f/1.8G	50 1 50 1	18 10 18 10	
+		B1 48 48 48 24 24 B3 06		F-mount	Nikon	AF-S DX Micro Nikkor 40mm f/2.8G	40 1 40 1	28 10 28 10	
+		B2 48 5C 80 30 30 B4 0E		F-mount	Nikon	AF-S Nikkor 70-200mm f/4G ED VR	70 1 200 1	4 1 4 1	
+		B3 4C 62 62 14 14 B5 06		F-mount	Nikon	AF-S Nikkor 85mm f/1.8G	85 1 85 1	18 10 18 10	
+		B4 40 37 62 2C 34 B6 0E		F-mount	Nikon	AF-S Zoom-Nikkor 24-85mm f/3.5-4.5G IF-ED VR	24 1 85 1	35 10 45 10	
+		B5 4C 3C 3C 14 14 B7 06		F-mount	Nikon	AF-S Nikkor 28mm f/1.8G	28 1 28 1	18 10 18 10	
+		B6 3C B0 B0 3C 3C B8 0E		F-mount	Nikon	AF-S VR Nikkor 800mm f/5.6E FL ED	800 1 800 1	56 10 56 10	
+		B6 3C B0 B0 3C 3C B8 4E		F-mount	Nikon	AF-S VR Nikkor 800mm f/5.6E FL ED	800 1 800 1	56 10 56 10	
+		B7 44 60 98 34 3C B9 0E		F-mount	Nikon	AF-S Nikkor 80-400mm f/4.5-5.6G ED VR	80 1 400 1	45 10 56 10	
+		B8 40 2D 44 2C 34 BA 06		F-mount	Nikon	AF-S Nikkor 18-35mm f/3.5-4.5G ED	18 1 35 1	35 10 45 10	
+		A0 40 2D 74 2C 3C BB 0E		F-mount	Nikon	AF-S DX Nikkor 18-140mm f/3.5-5.6G ED VR	18 1 140 1	35 10 56 10	
+		A1 54 55 55 0C 0C BC 06		F-mount	Nikon	AF-S Nikkor 58mm f/1.4G	58 1 58 1	14 10 14 10	
+		A1 48 6E 8E 24 24 DB 4E		F-mount	Nikon	AF-S Nikkor 120-300mm f/2.8E FL ED SR VR	120 1 300 1	28 10 28 10	
+		A2 40 2D 53 2C 3C BD 0E		F-mount	Nikon	AF-S DX Nikkor 18-55mm f/3.5-5.6G VR II	18 1 55 1	35 10 56 10	
+		A4 40 2D 8E 2C 40 BF 0E		F-mount	Nikon	AF-S DX Nikkor 18-300mm f/3.5-6.3G ED VR	18 1 300 1	35 10 63 10	
+		A5 4C 44 44 14 14 C0 06		F-mount	Nikon	AF-S Nikkor 35mm f/1.8G ED	35 1 35 1	18 10 18 10	
+		A6 48 98 98 24 24 C1 0E		F-mount	Nikon	AF-S Nikkor 400mm f/2.8E FL ED VR	400 1 400 1	28 10 28 10	
+		A7 3C 53 80 30 3C C2 0E		F-mount	Nikon	AF-S DX Nikkor 55-200mm f/4-5.6G ED VR II	55 1 200 1	4 1 56 10	
+		A8 48 8E 8E 30 30 C3 4E		F-mount	Nikon	AF-S Nikkor 300mm f/4E PF ED VR	300 1 300 1	4 1 4 1	
+		A8 48 8E 8E 30 30 C3 0E		F-mount	Nikon	AF-S Nikkor 300mm f/4E PF ED VR	300 1 300 1	4 1 4 1	
+		A9 4C 31 31 14 14 C4 06		F-mount	Nikon	AF-S Nikkor 20mm f/1.8G ED	20 1 20 1	18 10 18 10	
+		AA 48 37 5C 24 24 C5 4E		F-mount	Nikon	AF-S Nikkor 24-70mm f/2.8E ED VR	24 1 70 1	28 10 28 10	
+		AA 48 37 5C 24 24 C5 0E		F-mount	Nikon	AF-S Nikkor 24-70mm f/2.8E ED VR	24 1 70 1	28 10 28 10	
+		AB 3C A0 A0 30 30 C6 4E		F-mount	Nikon	AF-S Nikkor 500mm f/4E FL ED VR	500 1 500 1	4 1 4 1	
+		AC 3C A6 A6 30 30 C7 4E		F-mount	Nikon	AF-S Nikkor 600mm f/4E FL ED VR	600 1 600 1	4 1 4 1	
+		AD 48 28 60 24 30 C8 4E		F-mount	Nikon	AF-S DX Nikkor 16-80mm f/2.8-4E ED VR	16 1 80 1	28 10 4 1	
+		AD 48 28 60 24 30 C8 0E		F-mount	Nikon	AF-S DX Nikkor 16-80mm f/2.8-4E ED VR	16 1 80 1	28 10 4 1	
+		AE 3C 80 A0 3C 3C C9 4E		F-mount	Nikon	AF-S Nikkor 200-500mm f/5.6E ED VR	200 1 500 1	56 10 56 10	
+		AE 3C 80 A0 3C 3C C9 0E		F-mount	Nikon	AF-S Nikkor 200-500mm f/5.6E ED VR	200 1 500 1	56 10 56 10	
+		A0 40 2D 53 2C 3C CA 8E		F-mount	Nikon	AF-P DX Nikkor 18-55mm f/3.5-5.6G	18 1 55 1	35 10 56 10	
+		A0 40 2D 53 2C 3C CA 0E		F-mount	Nikon	AF-P DX Nikkor 18-55mm f/3.5-5.6G VR	18 1 55 1	35 10 56 10	
+		AF 4C 37 37 14 14 CC 06		F-mount	Nikon	AF-S Nikkor 24mm f/1.8G ED	24 1 24 1	18 10 18 10	
+		A2 38 5C 8E 34 40 CD 86		F-mount	Nikon	AF-P DX Nikkor 70-300mm f/4.5-6.3G VR	70 1 300 1	45 10 63 10	
+		A3 38 5C 8E 34 40 CE 8E		F-mount	Nikon	AF-P DX Nikkor 70-300mm f/4.5-6.3G ED VR	70 1 300 1	45 10 63 10	
+		A3 38 5C 8E 34 40 CE 0E		F-mount	Nikon	AF-P DX Nikkor 70-300mm f/4.5-6.3G ED	70 1 300 1	45 10 63 10	
+		A4 48 5C 80 24 24 CF 4E		F-mount	Nikon	AF-S Nikkor 70-200mm f/2.8E FL ED VR	70 1 200 1	28 10 28 10	
+		A4 48 5C 80 24 24 CF 0E		F-mount	Nikon	AF-S Nikkor 70-200mm f/2.8E FL ED VR	70 1 200 1	28 10 28 10	
+		A5 54 6A 6A 0C 0C D0 46		F-mount	Nikon	AF-S Nikkor 105mm f/1.4E ED	105 1 105 1	14 10 14 10	
+		A5 54 6A 6A 0C 0C D0 06		F-mount	Nikon	AF-S Nikkor 105mm f/1.4E ED	105 1 105 1	14 10 14 10	
+		A6 48 2F 2F 30 30 D1 46		F-mount	Nikon	PC Nikkor 19mm f/4E ED	19 1 19 1	4 1 4 1	
+		A6 48 2F 2F 30 30 D1 06		F-mount	Nikon	PC Nikkor 19mm f/4E ED	19 1 19 1	4 1 4 1	
+		A7 40 11 26 2C 34 D2 46		F-mount	Nikon	AF-S Fisheye Nikkor 8-15mm f/3.5-4.5E ED	8 1 15 1	35 10 45 10	
+		A7 40 11 26 2C 34 D2 06		F-mount	Nikon	AF-S Fisheye Nikkor 8-15mm f/3.5-4.5E ED	8 1 15 1	35 10 45 10	
+		A8 38 18 30 34 3C D3 8E		F-mount	Nikon	AF-P DX Nikkor 10-20mm f/4.5-5.6G VR	10 1 20 1	45 10 56 10	
+		A8 38 18 30 34 3C D3 0E		F-mount	Nikon	AF-P DX Nikkor 10-20mm f/4.5-5.6G VR	10 1 20 1	45 10 56 10	
+		A9 48 7C 98 30 30 D4 4E		F-mount	Nikon	AF-S Nikkor 180-400mm f/4E TC1.4 FL ED VR	180 1 400 1	4 1 4 1	
+		A9 48 7C 98 30 30 D4 0E		F-mount	Nikon	AF-S Nikkor 180-400mm f/4E TC1.4 FL ED VR	180 1 400 1	4 1 4 1	
+		AA 48 88 A4 3C 3C D5 4E		F-mount	Nikon	AF-S Nikkor 180-400mm f/4E TC1.4 FL ED VR + 1.4x TC	180 1 400 1	4 1 4 1	
+		AA 48 88 A4 3C 3C D5 0E		F-mount	Nikon	AF-S Nikkor 180-400mm f/4E TC1.4 FL ED VR + 1.4x TC	180 1 400 1	4 1 4 1	
+		AB 44 5C 8E 34 3C D6 CE		F-mount	Nikon	AF-P Nikkor 70-300mm f/4.5-5.6E ED VR	70 1 300 1	45 10 56 10	
+		AB 44 5C 8E 34 3C D6 0E		F-mount	Nikon	AF-P Nikkor 70-300mm f/4.5-5.6E ED VR	70 1 300 1	45 10 56 10	
+		AB 44 5C 8E 34 3C D6 4E		F-mount	Nikon	AF-P Nikkor 70-300mm f/4.5-5.6E ED VR	70 1 300 1	45 10 56 10	
+		AC 54 3C 3C 0C 0C D7 46		F-mount	Nikon	AF-S Nikkor 28mm f/1.4E ED	28 1 28 1	14 10 14 10	
+		AC 54 3C 3C 0C 0C D7 06		F-mount	Nikon	AF-S Nikkor 28mm f/1.4E ED	28 1 28 1	14 10 14 10	
+		AD 3C A0 A0 3C 3C D8 0E		F-mount	Nikon	AF-S Nikkor 500mm f/5.6E PF ED VR	500 1 500 1	56 10 56 10	
+		AD 3C A0 A0 3C 3C D8 4E		F-mount	Nikon	AF-S Nikkor 500mm f/5.6E PF ED VR	500 1 500 1	56 10 56 10	
+		00 47 10 10 24 24 00 00		F-mount	Nikon	Fisheye Nikkor 8mm f/2.8 AiS	8 1 8 1	28 10 28 10	
+		00 47 3C 3C 24 24 00 00		F-mount	Nikon	Nikkor 28mm f/2.8 AiS	28 1 28 1	28 10 28 10	
+		00 54 44 44 0C 0C 00 00		F-mount	Nikon	Nikkor 35mm f/1.4 AiS	35 1 35 1	14 10 14 10	
+		00 57 50 50 14 14 00 00		F-mount	Nikon	Nikkor 50mm f/1.8 AI	50 1 50 1	18 10 18 10	
+		00 48 50 50 18 18 00 00		F-mount	Nikon	Nikkor H 50mm f/2	50 1 50 1	2 1 2 1	
+		00 48 68 68 24 24 00 00		F-mount	Nikon	Series E 100mm f/2.8	100 1 100 1	28 10 28 10	
+		00 4C 6A 6A 20 20 00 00		F-mount	Nikon	Nikkor 105mm f/2.5 AiS	105 1 105 1	25 10 25 10	
+		00 48 80 80 30 30 00 00		F-mount	Nikon	Nikkor 200mm f/4 AiS	200 1 200 1	4 1 4 1	
+		4A 40 11 11 2C 0C 4D 02		F-mount	Samyang	8mm f/3.5 Fish-Eye CS	8 1 8 1	35 10 35 10	
+		4A 48 24 24 24 0C 4D 02.1		F-mount	Samyang	10mm f/2.8 ED AS NCS CS	10 1 10 1	28 10 28 10	
+		4A 48 1E 1E 24 0C 4D 02		F-mount	Samyang	12mm f/2.8 ED AS NCS Fish-Eye	12 1 12 1	28 10 28 10	
+		4A 48 24 24 24 0C 4D 02.2		F-mount	Samyang	AE 14mm f/2.8 ED AS IF UMC	14 1 14 1	28 10 28 10	
+		4A 4C 24 24 1E 6C 4D 06		F-mount	Samyang	14mm f/2.4 Premium	14 1 14 1	24 10 24 10	
+		4A 54 29 29 18 0C 4D 02		F-mount	Samyang	16mm f/2.0 ED AS UMC CS	16 1 16 1	20 10 20 10	
+		4A 60 36 36 0C 0C 4D 02		F-mount	Samyang	24mm f/1.4 ED AS UMC	24 1 24 1	14 10 14 10	
+		4A 60 44 44 0C 0C 4D 02		F-mount	Samyang	35mm f/1.4 AS UMC	35 1 35 1	14 10 14 10	
+		4A 60 62 62 0C 0C 4D 02		F-mount	Samyang	AE 85mm f/1.4 AS IF UMC	85 1 85 1	14 10 14 10	
+		00 40 11 11 2C 2C 00 00		F-mount	Samyang	8mm f/3.5 Fish-Eye	8 1 8 1	35 10 35 10	
+		FE 47 00 00 24 24 4B 06		F-mount	Sigma	4.5mm F2.8 EX DC HSM Circular Fisheye	45 10 45 10	28 10 28 10	
+		26 48 11 11 30 30 1C 02		F-mount	Sigma	8mm F4 EX Circular Fisheye	8 1 8 1	4 1 4 1	
+		79 40 11 11 2C 2C 1C 06		F-mount	Sigma	8mm F3.5 EX Circular Fisheye	8 1 8 1	35 10 35 10	
+		DB 40 11 11 2C 2C 1C 06		F-mount	Sigma	8mm F3.5 EX DG Circular Fisheye	8 1 8 1	35 10 35 10	
+		DC 48 19 19 24 24 4B 06		F-mount	Sigma	10mm F2.8 EX DC HSM Fisheye	10 1 10 1	28 10 28 10	
+		C2 4C 24 24 14 14 4B 06		F-mount	Sigma	14mm F1.8 DG HSM | A	14 1 14 1	18 10 18 10	
+		48 48 24 24 24 24 4B 02		F-mount	Sigma	14mm F2.8 EX Aspherical HSM	14 1 14 1	28 10 28 10	
+		02 3F 24 24 2C 2C 02 00		F-mount	Sigma	14mm F3.5	14 1 14 1	35 10 35 10	
+		26 48 27 27 24 24 1C 02		F-mount	Sigma	15mm F2.8 EX Diagonal Fisheye	15 1 15 1	28 10 28 10	
+		EA 48 27 27 24 24 1C 02		F-mount	Sigma	15mm F2.8 EX Diagonal Fisheye	15 1 15 1	28 10 28 10	
+		26 58 31 31 14 14 1C 02		F-mount	Sigma	20mm F1.8 EX DG Aspherical RF	20 1 20 1	18 10 18 10	
+		79 54 31 31 0C 0C 4B 06		F-mount	Sigma	20mm F1.4 DG HSM | A	20 1 20 1	14 10 14 10	
+		26 58 37 37 14 14 1C 02		F-mount	Sigma	24mm F1.8 EX DG Aspherical Macro	24 1 24 1	18 10 18 10	
+		E1 58 37 37 14 14 1C 02		F-mount	Sigma	24mm F1.8 EX DG Aspherical Macro	24 1 24 1	18 10 18 10	
+		02 46 37 37 25 25 02 00		F-mount	Sigma	24mm F2.8 Super Wide II Macro	24 1 24 1	28 10 28 10	
+		26 58 3C 3C 14 14 1C 02		F-mount	Sigma	28mm F1.8 EX DG Aspherical Macro	28 1 28 1	18 10 18 10	
+		48 54 3E 3E 0C 0C 4B 06		F-mount	Sigma	30mm F1.4 EX DC HSM	30 1 30 1	14 10 14 10	
+		F8 54 3E 3E 0C 0C 4B 06		F-mount	Sigma	30mm F1.4 EX DC HSM	30 1 30 1	14 10 14 10	
+		91 54 44 44 0C 0C 4B 06		F-mount	Sigma	35mm F1.4 DG HSM	35 1 35 1	14 10 14 10	
+		DE 54 50 50 0C 0C 4B 06		F-mount	Sigma	50mm F1.4 EX DG HSM	50 1 50 1	14 10 14 10	
+		88 54 50 50 0C 0C 4B 06		F-mount	Sigma	50mm F1.4 DG HSM | A	50 1 50 1	14 10 14 10	
+		02 48 50 50 24 24 02 00		F-mount	Sigma	Macro 50mm F2.8	50 1 50 1	28 10 28 10	
+		32 54 50 50 24 24 35 02		F-mount	Sigma	Macro 50mm F2.8 EX DG	50 1 50 1	28 10 28 10	
+		E3 54 50 50 24 24 35 02		F-mount	Sigma	Macro 50mm F2.8 EX DG	50 1 50 1	28 10 28 10	
+		79 48 5C 5C 24 24 1C 06		F-mount	Sigma	Macro 70mm F2.8 EX DG	70 1 70 1	28 10 28 10	
+		9B 54 62 62 0C 0C 4B 06		F-mount	Sigma	85mm F1.4 EX DG HSM	85 1 85 1	14 10 14 10	
+		C8 54 62 62 0C 0C 4B 46		F-mount	Sigma	85mm F1.4 DG HSM | A	85 1 85 1	14 10 14 10	
+		C8 54 62 62 0C 0C 4B 06		F-mount	Sigma	85mm F1.4 DG HSM | A	85 1 85 1	14 10 14 10	
+		02 48 65 65 24 24 02 00		F-mount	Sigma	Macro 90mm F2.8	90 1 90 1	28 10 28 10	
+		32 54 6A 6A 24 24 35 02.2		F-mount	Sigma	Macro 105mm F2.8 EX DG	105 1 105 1	28 10 28 10	
+		E5 54 6A 6A 24 24 35 02		F-mount	Sigma	Macro 105mm F2.8 EX DG	105 1 105 1	28 10 28 10	
+		97 48 6A 6A 24 24 4B 0E		F-mount	Sigma	Macro 105mm F2.8 EX DG OS HSM	105 1 105 1	28 10 28 10	
+		48 48 76 76 24 24 4B 06		F-mount	Sigma	APO Macro 150mm F2.8 EX DG HSM	150 1 150 1	28 10 28 10	
+		F5 48 76 76 24 24 4B 06		F-mount	Sigma	APO Macro 150mm F2.8 EX DG HSM	150 1 150 1	28 10 28 10	
+		99 48 76 76 24 24 4B 0E		F-mount	Sigma	APO Macro 150mm F2.8 EX DG OS HSM	150 1 150 1	28 10 28 10	
+		48 4C 7C 7C 2C 2C 4B 02		F-mount	Sigma	APO Macro 180mm F3.5 EX DG HSM	180 1 180 1	35 10 35 10	
+		48 4C 7D 7D 2C 2C 4B 02		F-mount	Sigma	APO Macro 180mm F3.5 EX DG HSM	180 1 180 1	35 10 35 10	
+		F4 4C 7C 7C 2C 2C 4B 02		F-mount	Sigma	APO Macro 180mm F3.5 EX DG HSM	180 1 180 1	35 10 35 10	
+		94 48 7C 7C 24 24 4B 0E		F-mount	Sigma	APO Macro 180mm F2.8 EX DG OS HSM	180 1 180 1	28 10 28 10	
+		48 54 8E 8E 24 24 4B 02		F-mount	Sigma	APO 300mm F2.8 EX DG HSM	300 1 300 1	28 10 28 10	
+		FB 54 8E 8E 24 24 4B 02		F-mount	Sigma	APO 300mm F2.8 EX DG HSM	300 1 300 1	28 10 28 10	
+		26 48 8E 8E 30 30 1C 02		F-mount	Sigma	APO Tele Macro 300mm F4	300 1 300 1	4 1 4 1	
+		02 2F 98 98 3D 3D 02 00		F-mount	Sigma	APO 400mm F5.6	400 1 400 1	56 10 56 10	
+		26 3C 98 98 3C 3C 1C 02		F-mount	Sigma	APO Tele Macro 400mm F5.6	400 1 400 1	56 10 56 10	
+		02 37 A0 A0 34 34 02 00		F-mount	Sigma	APO 500mm F4.5	500 1 500 1	45 10 45 10	
+		48 44 A0 A0 34 34 4B 02		F-mount	Sigma	APO 500mm F4.5 EX HSM	500 1 500 1	45 10 45 10	
+		F1 44 A0 A0 34 34 4B 02		F-mount	Sigma	APO 500mm F4.5 EX DG HSM	500 1 500 1	45 10 45 10	
+		02 34 A0 A0 44 44 02 00		F-mount	Sigma	APO 500mm F7.2	500 1 500 1	72 10 72 10	
+		02 3C B0 B0 3C 3C 02 00		F-mount	Sigma	APO 800mm F5.6	800 1 800 1	56 10 56 10	
+		48 3C B0 B0 3C 3C 4B 02		F-mount	Sigma	APO 800mm F5.6 EX HSM	800 1 800 1	56 10 56 10	
+		9E 38 11 29 34 3C 4B 06		F-mount	Sigma	8-16mm F4.5-5.6 DC HSM	8 1 16 1	45 10 56 10	
+		A1 41 19 31 2C 2C 4B 06		F-mount	Sigma	10-20mm F3.5 EX DC HSM	10 1 20 1	35 10 35 10	
+		48 3C 19 31 30 3C 4B 06		F-mount	Sigma	10-20mm F4-5.6 EX DC HSM	10 1 20 1	4 1 56 10	
+		F9 3C 19 31 30 3C 4B 06		F-mount	Sigma	10-20mm F4-5.6 EX DC HSM	10 1 20 1	4 1 56 10	
+		48 38 1F 37 34 3C 4B 06		F-mount	Sigma	12-24mm F4.5-5.6 EX DG Aspherical HSM	12 1 24 1	45 10 56 10	
+		F0 38 1F 37 34 3C 4B 06		F-mount	Sigma	12-24mm F4.5-5.6 EX DG Aspherical HSM	12 1 24 1	45 10 56 10	
+		96 38 1F 37 34 3C 4B 06		F-mount	Sigma	12-24mm F4.5-5.6 II DG HSM	12 1 24 1	45 10 56 10	
+		CA 3C 1F 37 30 30 4B 46		F-mount	Sigma	12-24mm F4 DG HSM | A	12 1 24 1	4 1 4 1	
+		C1 48 24 37 24 24 4B 46		F-mount	Sigma	14-24mm F2.8 DG HSM | A	14 1 24 1	28 10 28 10	
+		26 40 27 3F 2C 34 1C 02		F-mount	Sigma	15-30mm F3.5-4.5 EX DG Aspherical DF	15 1 30 1	35 10 45 10	
+		48 48 2B 44 24 30 4B 06		F-mount	Sigma	17-35mm F2.8-4 EX DG  Aspherical HSM	17 1 35 1	28 10 4 1	
+		26 54 2B 44 24 30 1C 02		F-mount	Sigma	17-35mm F2.8-4 EX Aspherical	17 1 35 1	28 10 4 1	
+		9D 48 2B 50 24 24 4B 0E		F-mount	Sigma	17-50mm F2.8 EX DC OS HSM	17 1 50 1	28 10 28 10	
+		8F 48 2B 50 24 24 4B 0E		F-mount	Sigma	17-50mm F2.8 EX DC OS HSM	17 1 50 1	28 10 28 10	
+		7A 47 2B 5C 24 34 4B 06		F-mount	Sigma	17-70mm F2.8-4.5 DC Macro Asp. IF HSM	17 1 70 1	28 10 45 10	
+		7A 48 2B 5C 24 34 4B 06		F-mount	Sigma	17-70mm F2.8-4.5 DC Macro Asp. IF HSM	17 1 70 1	28 10 45 10	
+		7F 48 2B 5C 24 34 1C 06		F-mount	Sigma	17-70mm F2.8-4.5 DC Macro Asp. IF	17 1 70 1	28 10 45 10	
+		8E 3C 2B 5C 24 30 4B 0E		F-mount	Sigma	17-70mm F2.8-4 DC Macro OS HSM | C	17 1 70 1	28 10 4 1	
+		A0 48 2A 5C 24 30 4B 0E		F-mount	Sigma	17-70mm F2.8-4 DC Macro OS HSM	17 1 70 1	28 10 4 1	
+		8B 4C 2D 44 14 14 4B 06		F-mount	Sigma	18-35mm F1.8 DC HSM	18 1 35 1	18 10 18 10	
+		26 40 2D 44 2B 34 1C 02		F-mount	Sigma	18-35mm F3.5-4.5 Aspherical	18 1 35 1	35 10 45 10	
+		26 48 2D 50 24 24 1C 06		F-mount	Sigma	18-50mm F2.8 EX DC	18 1 50 1	28 10 28 10	
+		7F 48 2D 50 24 24 1C 06		F-mount	Sigma	18-50mm F2.8 EX DC Macro	18 1 50 1	28 10 28 10	
+		7A 48 2D 50 24 24 4B 06		F-mount	Sigma	18-50mm F2.8 EX DC Macro	18 1 50 1	28 10 28 10	
+		F6 48 2D 50 24 24 4B 06		F-mount	Sigma	18-50mm F2.8 EX DC Macro	18 1 50 1	28 10 28 10	
+		A4 47 2D 50 24 34 4B 0E		F-mount	Sigma	18-50mm F2.8-4.5 DC OS HSM	18 1 50 1	28 10 45 10	
+		26 40 2D 50 2C 3C 1C 06		F-mount	Sigma	18-50mm F3.5-5.6 DC	18 1 50 1	35 10 56 10	
+		7A 40 2D 50 2C 3C 4B 06		F-mount	Sigma	18-50mm F3.5-5.6 DC HSM	18 1 50 1	35 10 56 10	
+		26 40 2D 70 2B 3C 1C 06		F-mount	Sigma	18-125mm F3.5-5.6 DC	18 1 125 1	35 10 56 10	
+		CD 3D 2D 70 2E 3C 4B 0E		F-mount	Sigma	18-125mm F3.8-5.6 DC OS HSM	18 1 125 1	38 10 56 10	
+		26 40 2D 80 2C 40 1C 06		F-mount	Sigma	18-200mm F3.5-6.3 DC	18 1 200 1	35 10 63 10	
+		FF 40 2D 80 2C 40 4B 06		F-mount	Sigma	18-200mm F3.5-6.3 DC	18 1 200 1	35 10 63 10	
+		7A 40 2D 80 2C 40 4B 0E		F-mount	Sigma	18-200mm F3.5-6.3 DC OS HSM	18 1 200 1	35 10 63 10	
+		ED 40 2D 80 2C 40 4B 0E		F-mount	Sigma	18-200mm F3.5-6.3 DC OS HSM	18 1 200 1	35 10 63 10	
+		90 40 2D 80 2C 40 4B 0E		F-mount	Sigma	18-200mm F3.5-6.3 II DC OS HSM	18 1 200 1	35 10 63 10	
+		89 30 2D 80 2C 40 4B 0E		F-mount	Sigma	18-200mm F3.5-6.3 DC Macro OS HS | C	18 1 200 1	35 10 63 10	
+		A5 40 2D 88 2C 40 4B 0E		F-mount	Sigma	18-250mm F3.5-6.3 DC OS HSM	18 1 250 1	35 10 63 10	
+		92 2C 2D 88 2C 40 4B 0E		F-mount	Sigma	18-250mm F3.5-6.3 DC Macro OS HSM	18 1 250 1	35 10 63 10	
+		87 2C 2D 8E 2C 40 4B 0E		F-mount	Sigma	18-300mm F3.5-6.3 DC Macro HSM	18 1 300 1	35 10 63 10	
+		26 48 31 49 24 24 1C 02		F-mount	Sigma	20-40mm F2.8	20 1 40 1	28 10 28 10	
+		7B 48 37 44 18 18 4B 06		F-mount	Sigma	24-35mm F2.0 DG HSM | A	24 1 35 1	20 10 20 10	
+		02 3A 37 50 31 3D 02 00		F-mount	Sigma	24-50mm F4-5.6 UC	24 1 50 1	4 1 56 10	
+		26 48 37 56 24 24 1C 02		F-mount	Sigma	24-60mm F2.8 EX DG	24 1 60 1	28 10 28 10	
+		B6 48 37 56 24 24 1C 02		F-mount	Sigma	24-60mm F2.8 EX DG	24 1 60 1	28 10 28 10	
+		A6 48 37 5C 24 24 4B 06		F-mount	Sigma	24-70mm F2.8 IF EX DG HSM	24 1 70 1	28 10 28 10	
+		C9 48 37 5C 24 24 4B 4E		F-mount	Sigma	24-70mm F2.8 DG OS HSM | A	24 1 70 1	28 10 28 10	
+		26 54 37 5C 24 24 1C 02		F-mount	Sigma	24-70mm F2.8 EX DG Macro	24 1 70 1	28 10 28 10	
+		67 54 37 5C 24 24 1C 02		F-mount	Sigma	24-70mm F2.8 EX DG Macro	24 1 70 1	28 10 28 10	
+		E9 54 37 5C 24 24 1C 02		F-mount	Sigma	24-70mm F2.8 EX DG Macro	24 1 70 1	28 10 28 10	
+		26 40 37 5C 2C 3C 1C 02		F-mount	Sigma	24-70mm F3.5-5.6 Aspherical HF	24 1 70 1	35 10 56 10	
+		8A 3C 37 6A 30 30 4B 0E		F-mount	Sigma	24-105mm F4 DG OS HSM	24 1 105 1	4 1 4 1	
+		26 54 37 73 24 34 1C 02		F-mount	Sigma	24-135mm F2.8-4.5	24 1 135 1	28 10 45 10	
+		02 46 3C 5C 25 25 02 00		F-mount	Sigma	28-70mm F2.8	28 1 70 1	28 10 28 10	
+		26 54 3C 5C 24 24 1C 02		F-mount	Sigma	28-70mm F2.8 EX	28 1 70 1	28 10 28 10	
+		26 48 3C 5C 24 24 1C 06		F-mount	Sigma	28-70mm F2.8 EX DG	28 1 70 1	28 10 28 10	
+		79 48 3C 5C 24 24 1C 06		F-mount	Sigma	28-70mm F2.8 EX DG	28 1 70 1	28 10 28 10	
+		26 48 3C 5C 24 30 1C 02		F-mount	Sigma	28-70mm F2.8-4 DG	28 1 70 1	28 10 4 1	
+		02 3F 3C 5C 2D 35 02 00		F-mount	Sigma	28-70mm F3.5-4.5 UC	28 1 70 1	35 10 45 10	
+		26 40 3C 60 2C 3C 1C 02		F-mount	Sigma	28-80mm F3.5-5.6 Mini Zoom Macro II Aspherical	28 1 80 1	35 10 56 10	
+		26 40 3C 65 2C 3C 1C 02		F-mount	Sigma	28-90mm F3.5-5.6 Macro	28 1 90 1	35 10 56 10	
+		26 48 3C 6A 24 30 1C 02		F-mount	Sigma	28-105mm F2.8-4 Aspherical	28 1 105 1	28 10 4 1	
+		26 3E 3C 6A 2E 3C 1C 02		F-mount	Sigma	28-105mm F3.8-5.6 UC-III Aspherical IF	28 1 105 1	38 10 56 10	
+		26 40 3C 80 2C 3C 1C 02		F-mount	Sigma	28-200mm F3.5-5.6 Compact Aspherical Hyperzoom Macro	28 1 200 1	35 10 56 10	
+		26 40 3C 80 2B 3C 1C 02		F-mount	Sigma	28-200mm F3.5-5.6 Compact Aspherical Hyperzoom Macro	28 1 200 1	35 10 56 10	
+		26 3D 3C 80 2F 3D 1C 02		F-mount	Sigma	28-300mm F3.8-5.6 Aspherical	28 1 300 1	38 10 56 10	
+		26 41 3C 8E 2C 40 1C 02		F-mount	Sigma	28-300mm F3.5-6.3 DG Macro	28 1 300 1	35 10 63 10	
+		E6 41 3C 8E 2C 40 1C 02		F-mount	Sigma	28-300mm F3.5-6.3 DG Macro	28 1 300 1	35 10 63 10	
+		26 40 3C 8E 2C 40 1C 02		F-mount	Sigma	28-300mm F3.5-6.3 Macro	28 1 300 1	35 10 63 10	
+		02 3B 44 61 30 3D 02 00		F-mount	Sigma	35-80mm F4-5.6	35 1 80 1	4 1 56 10	
+		02 40 44 73 2B 36 02 00		F-mount	Sigma	35-135mm F3.5-4.5 a	35 1 135 1	35 10 45 10	
+		CC 4C 50 68 14 14 4B 06		F-mount	Sigma	50-100mm F1.8 DC HSM | A	50 1 100 1	18 10 18 10	
+		7A 47 50 76 24 24 4B 06		F-mount	Sigma	50-150mm F2.8 EX APO DC HSM	50 1 150 1	28 10 28 10	
+		FD 47 50 76 24 24 4B 06		F-mount	Sigma	50-150mm F2.8 EX APO DC HSM II	50 1 150 1	28 10 28 10	
+		98 48 50 76 24 24 4B 0E		F-mount	Sigma	50-150mm F2.8 EX APO DC OS HSM	50 1 150 1	28 10 28 10	
+		48 3C 50 A0 30 40 4B 02		F-mount	Sigma	50-500mm F4-6.3 EX APO RF HSM	50 1 500 1	4 1 63 10	
+		9F 37 50 A0 34 40 4B 0E		F-mount	Sigma	50-500mm F4.5-6.3 DG OS HSM	50 1 500 1	45 10 63 10	
+		26 3C 54 80 30 3C 1C 06		F-mount	Sigma	55-200mm F4-5.6 DC	55 1 200 1	4 1 56 10	
+		7A 3B 53 80 30 3C 4B 06		F-mount	Sigma	55-200mm F4-5.6 DC HSM	55 1 200 1	4 1 56 10	
+		48 54 5C 80 24 24 4B 02		F-mount	Sigma	70-200mm F2.8 EX APO IF HSM	70 1 200 1	28 10 28 10	
+		7A 48 5C 80 24 24 4B 06		F-mount	Sigma	70-200mm F2.8 EX APO DG Macro HSM II	70 1 200 1	28 10 28 10	
+		EE 48 5C 80 24 24 4B 06		F-mount	Sigma	70-200mm F2.8 EX APO DG Macro HSM II	70 1 200 1	28 10 28 10	
+		9C 48 5C 80 24 24 4B 0E		F-mount	Sigma	70-200mm F2.8 EX DG OS HSM	70 1 200 1	28 10 28 10	
+		BB 48 5C 80 24 24 4B 4E		F-mount	Sigma	70-200mm F2.8 DG OS HSM | S	70 1 200 1	28 10 28 10	
+		02 46 5C 82 25 25 02 00		F-mount	Sigma	70-210mm F2.8 APO	70 1 210 1	28 10 28 10	
+		02 40 5C 82 2C 35 02 00		F-mount	Sigma	APO 70-210mm F3.5-4.5	70 1 210 1	35 10 45 10	
+		26 3C 5C 82 30 3C 1C 02		F-mount	Sigma	70-210mm F4-5.6 UC-II	70 1 210 1	4 1 56 10	
+		02 3B 5C 82 30 3C 02 00		F-mount	Sigma	Zoom-K 70-210mm F4-5.6	70 1 210 1	4 1 56 10	
+		26 3C 5C 8E 30 3C 1C 02		F-mount	Sigma	70-300mm F4-5.6 DG Macro	70 1 300 1	4 1 56 10	
+		56 3C 5C 8E 30 3C 1C 02		F-mount	Sigma	70-300mm F4-5.6 APO Macro Super II	70 1 300 1	4 1 56 10	
+		E0 3C 5C 8E 30 3C 4B 06		F-mount	Sigma	70-300mm F4-5.6 APO DG Macro HSM	70 1 300 1	4 1 56 10	
+		A3 3C 5C 8E 30 3C 4B 0E		F-mount	Sigma	70-300mm F4-5.6 DG OS	70 1 300 1	4 1 56 10	
+		02 37 5E 8E 35 3D 02 00		F-mount	Sigma	75-300mm F4.5-5.6 APO	75 1 300 1	45 10 56 10	
+		02 3A 5E 8E 32 3D 02 00		F-mount	Sigma	75-300mm F4.0-5.6	75 1 300 1	40 10 56 10	
+		77 44 61 98 34 3C 7B 0E		F-mount	Sigma	80-400mm F4.5-5.6 EX OS	80 1 400 1	45 10 56 10	
+		77 44 60 98 34 3C 7B 0E		F-mount	Sigma	80-400mm F4.5-5.6 APO DG D OS	80 1 400 1	45 10 56 10	
+		48 48 68 8E 30 30 4B 02		F-mount	Sigma	APO 100-300mm F4 EX IF HSM	100 1 300 1	4 1 4 1	
+		F3 48 68 8E 30 30 4B 02		F-mount	Sigma	APO 100-300mm F4 EX IF HSM	100 1 300 1	4 1 4 1	
+		26 45 68 8E 34 42 1C 02		F-mount	Sigma	100-300mm F4.5-6.7 DL	100 1 300 1	45 10 67 10	
+		48 54 6F 8E 24 24 4B 02		F-mount	Sigma	APO 120-300mm F2.8 EX DG HSM	120 1 300 1	28 10 28 10	
+		7A 54 6E 8E 24 24 4B 02		F-mount	Sigma	APO 120-300mm F2.8 EX DG HSM	120 1 300 1	28 10 28 10	
+		FA 54 6E 8E 24 24 4B 02		F-mount	Sigma	APO 120-300mm F2.8 EX DG HSM	120 1 300 1	28 10 28 10	
+		CF 38 6E 98 34 3C 4B 0E		F-mount	Sigma	APO 120-400mm F4.5-5.6 DG OS HSM	120 1 400 1	45 10 56 10	
+		C3 34 68 98 38 40 4B 4E		F-mount	Sigma	100-400mm F5-6.3 DG OS HSM | C	100 1 400 1	5 1 63 10	
+		8D 48 6E 8E 24 24 4B 0E		F-mount	Sigma	120-300mm F2.8 DG OS HSM Sports	120 1 300 1	28 10 28 10	
+		26 44 73 98 34 3C 1C 02		F-mount	Sigma	135-400mm F4.5-5.6 APO Aspherical	135 1 400 1	45 10 56 10	
+		CE 34 76 A0 38 40 4B 0E		F-mount	Sigma	150-500mm F5-6.3 DG OS APO HSM	150 1 500 1	5 1 63 10	
+		81 34 76 A6 38 40 4B 0E		F-mount	Sigma	150-600mm F5-6.3 DG OS HSM | S	150 1 600 1	5 1 63 10	
+		82 34 76 A6 38 40 4B 0E		F-mount	Sigma	150-600mm F5-6.3 DG OS HSM | C	150 1 600 1	5 1 63 10	
+		C4 4C 73 73 14 14 4B 46		F-mount	Sigma	135mm F1.8 DG HSM | A	135 1 135 1	18 10 18 10	
+		26 40 7B A0 34 40 1C 02		F-mount	Sigma	APO 170-500mm F5-6.3 Aspherical RF	170 1 500 1	5 1 63 10	
+		A7 49 80 A0 24 24 4B 06		F-mount	Sigma	APO 200-500mm F2.8 EX DG	200 1 500 1	28 10 28 10	
+		48 3C 8E B0 3C 3C 4B 02		F-mount	Sigma	APO 300-800mm F5.6 EX DG HSM	300 1 800 1	56 10 56 10	
+		D2 3C 8E B0 3C 3C 4B 02		F-mount	Sigma	APO 300-800mm F5.6 EX DG HSM	300 1 800 1	56 10 56 10	
+		A0 56 44 44 14 14 A2 06		F-mount	Sony	FE 35mm F1.8	35 1 35 1	18 10 18 10	
+		A0 37 5C 8E 34 3C A2 06		F-mount	Sony	FE 70-300mm F4.5-5.6 G OSS	70 1 300 1	45 10 56 10	
+		00 47 25 25 24 24 00 02		F-mount	Tamron	SP AF 14mm f/2.8 Aspherical (IF) (69E)	14 1 14 1	28 10 28 10	
+		C8 54 44 44 0D 0D DF 46		F-mount	Tamron	SP 35mm f/1.4 Di USD (F045)	35 1 35 1	14 10 14 10	
+		E8 4C 44 44 14 14 DF 0E		F-mount	Tamron	SP 35mm f/1.8 Di VC USD (F012)	35 1 35 1	18 10 18 10	
+		E7 4C 4C 4C 14 14 DF 0E		F-mount	Tamron	SP 45mm f/1.8 Di VC USD (F013)	45 1 45 1	18 10 18 10	
+		F4 54 56 56 18 18 84 06		F-mount	Tamron	SP AF 60mm f/2.0 Di II Macro 1:1 (G005)	60 1 60 1	20 10 20 10	
+		E5 4C 62 62 14 14 C9 4E		F-mount	Tamron	SP 85mm f/1.8 Di VC USD (F016)	85 1 85 1	18 10 18 10	
+		1E 5D 64 64 20 20 13 00		F-mount	Tamron	SP AF 90mm f/2.5 (52E)	90 1 90 1	25 10 25 10	
+		20 5A 64 64 20 20 14 00		F-mount	Tamron	SP AF 90mm f/2.5 Macro (152E)	90 1 90 1	25 10 25 10	
+		22 53 64 64 24 24 E0 02		F-mount	Tamron	SP AF 90mm f/2.8 Macro 1:1 (72E)	90 1 90 1	28 10 28 10	
+		32 53 64 64 24 24 35 02		F-mount	Tamron	SP AF 90mm f/2.8 [Di] Macro 1:1 (172E/272E)	90 1 90 1	28 10 28 10	
+		F8 55 64 64 24 24 84 06		F-mount	Tamron	SP AF 90mm f/2.8 Di Macro 1:1 (272NII)	90 1 90 1	28 10 28 10	
+		F8 54 64 64 24 24 DF 06		F-mount	Tamron	SP AF 90mm f/2.8 Di Macro 1:1 (272NII)	90 1 90 1	28 10 28 10	
+		FE 54 64 64 24 24 DF 0E		F-mount	Tamron	SP 90mm f/2.8 Di VC USD Macro 1:1 (F004)	90 1 90 1	28 10 28 10	
+		E4 54 64 64 24 24 DF 0E		F-mount	Tamron	SP 90mm f/2.8 Di VC USD Macro 1:1 (F017)	90 1 90 1	28 10 28 10	
+		00 4C 7C 7C 2C 2C 00 02		F-mount	Tamron	SP AF 180mm f/3.5 Di Model (B01)	180 1 180 1	35 10 35 10	
+		21 56 8E 8E 24 24 14 00		F-mount	Tamron	SP AF 300mm f/2.8 LD-IF (60E)	300 1 300 1	28 10 28 10	
+		27 54 8E 8E 24 24 1D 02		F-mount	Tamron	SP AF 300mm f/2.8 LD-IF (360E)	300 1 300 1	28 10 28 10	
+		E1 40 19 36 2C 35 DF 4E		F-mount	Tamron	10-24mm f/3.5-4.5 Di II VC HLD (B023)	10 1 24 1	35 10 45 10	
+		F6 3F 18 37 2C 34 84 06		F-mount	Tamron	SP AF 10-24mm f/3.5-4.5 Di II LD Aspherical (IF) (B001)	10 1 24 1	35 10 45 10	
+		F6 3F 18 37 2C 34 DF 06		F-mount	Tamron	SP AF 10-24mm f/3.5-4.5 Di II LD Aspherical (IF) (B001)	10 1 24 1	35 10 45 10	
+		00 36 1C 2D 34 3C 00 06		F-mount	Tamron	SP AF 11-18mm f/4.5-5.6 Di II LD Aspherical (IF) (A13)	11 1 18 1	45 10 56 10	
+		E9 48 27 3E 24 24 DF 0E		F-mount	Tamron	SP 15-30mm f/2.8 Di VC USD (A012)	15 1 30 1	28 10 28 10	
+		CA 48 27 3E 24 24 DF 4E		F-mount	Tamron	SP 15-30mm f/2.8 Di VC USD G2 (A041)	15 1 30 1	28 10 28 10	
+		EA 40 29 8E 2C 40 DF 0E		F-mount	Tamron	16-300mm f/3.5-6.3 Di II VC PZD (B016)	16 1 300 1	35 10 63 10	
+		07 46 2B 44 24 30 03 02		F-mount	Tamron	SP AF 17-35mm f/2.8-4 Di LD Aspherical (IF) (A05)	17 1 35 1	28 10 4 1	
+		CB 3C 2B 44 24 31 DF 46		F-mount	Tamron	17-35mm f/2.8-4 Di OSD (A037)	17 1 35 1	28 10 4 1	
+		00 53 2B 50 24 24 00 06		F-mount	Tamron	SP AF 17-50mm f/2.8 XR Di II LD Aspherical (IF) (A16)	17 1 50 1	28 10 28 10	
+		7C 54 2B 50 24 24 00 06		F-mount	Tamron	SP AF 17-50mm f/2.8 XR Di II LD Aspherical (IF) (A16)	17 1 50 1	28 10 28 10	
+		00 54 2B 50 24 24 00 06		F-mount	Tamron	SP AF 17-50mm f/2.8 XR Di II LD Aspherical (IF) (A16NII)	17 1 50 1	28 10 28 10	
+		FB 54 2B 50 24 24 84 06		F-mount	Tamron	SP AF 17-50mm f/2.8 XR Di II LD Aspherical (IF) (A16NII)	17 1 50 1	28 10 28 10	
+		F3 54 2B 50 24 24 84 0E		F-mount	Tamron	SP AF 17-50mm f/2.8 XR Di II VC LD Aspherical (IF) (B005)	17 1 50 1	28 10 28 10	
+		00 3F 2D 80 2B 40 00 06		F-mount	Tamron	AF 18-200mm f/3.5-6.3 XR Di II LD Aspherical (IF) (A14)	18 1 200 1	35 10 63 10	
+		00 3F 2D 80 2C 40 00 06		F-mount	Tamron	AF 18-200mm f/3.5-6.3 XR Di II LD Aspherical (IF) Macro (A14)	18 1 200 1	35 10 63 10	
+		EC 3E 3C 8E 2C 40 DF 0E		F-mount	Tamron	28-300mm f/3.5-6.3 Di VC PZD A010	28 1 300 1	35 10 63 10	
+		00 40 2D 80 2C 40 00 06		F-mount	Tamron	AF 18-200mm f/3.5-6.3 XR Di II LD Aspherical (IF) Macro (A14NII)	18 1 200 1	35 10 63 10	
+		FC 40 2D 80 2C 40 DF 06		F-mount	Tamron	AF 18-200mm f/3.5-6.3 XR Di II LD Aspherical (IF) Macro (A14NII)	18 1 200 1	35 10 63 10	
+		E6 40 2D 80 2C 40 DF 0E		F-mount	Tamron	18-200mm f/3.5-6.3 Di II VC (B018)	18 1 200 1	35 10 63 10	
+		00 40 2D 88 2C 40 62 06		F-mount	Tamron	AF 18-250mm f/3.5-6.3 Di II LD Aspherical (IF) Macro (A18)	18 1 250 1	35 10 63 10	
+		00 40 2D 88 2C 40 00 06		F-mount	Tamron	AF 18-250mm f/3.5-6.3 Di II LD Aspherical (IF) Macro (A18NII)	18 1 250 1	35 10 63 10	
+		F5 40 2C 8A 2C 40 40 0E		F-mount	Tamron	AF 18-270mm f/3.5-6.3 Di II VC LD Aspherical (IF) Macro (B003)	18 1 270 1	35 10 63 10	
+		F0 3F 2D 8A 2C 40 DF 0E		F-mount	Tamron	AF 18-270mm f/3.5-6.3 Di II VC PZD (B008)	18 1 270 1	35 10 63 10	
+		E0 40 2D 98 2C 41 DF 4E		F-mount	Tamron	18-400mm f/3.5-6.3 Di II VC HLD (B028)	18 1 400 1	35 10 63 10	
+		07 40 2F 44 2C 34 03 02		F-mount	Tamron	AF 19-35mm f/3.5-4.5 (A10)	19 1 35 1	35 10 45 10	
+		07 40 30 45 2D 35 03 02.1		F-mount	Tamron	AF 19-35mm f/3.5-4.5 (A10)	19 1 35 1	35 10 45 10	
+		00 49 30 48 22 2B 00 02		F-mount	Tamron	SP AF 20-40mm f/2.7-3.5 (166D)	20 1 40 1	27 10 35 10	
+		0E 4A 31 48 23 2D 0E 02		F-mount	Tamron	SP AF 20-40mm f/2.7-3.5 (166D)	20 1 40 1	27 10 35 10	
+		FE 48 37 5C 24 24 DF 0E		F-mount	Tamron	SP 24-70mm f/2.8 Di VC USD (A007)	24 1 70 1	28 10 28 10	
+		CE 47 37 5C 25 25 DF 4E		F-mount	Tamron	SP 24-70mm f/2.8 Di VC USD G2 (A032)	24 1 70 1	28 10 28 10	
+		45 41 37 72 2C 3C 48 02		F-mount	Tamron	SP AF 24-135mm f/3.5-5.6 AD Aspherical (IF) Macro (190D)	24 1 135 1	35 10 56 10	
+		33 54 3C 5E 24 24 62 02		F-mount	Tamron	SP AF 28-75mm f/2.8 XR Di LD Aspherical (IF) Macro (A09)	28 1 75 1	28 10 28 10	
+		FA 54 3C 5E 24 24 84 06		F-mount	Tamron	SP AF 28-75mm f/2.8 XR Di LD Aspherical (IF) Macro (A09NII)	28 1 75 1	28 10 28 10	
+		FA 54 3C 5E 24 24 DF 06		F-mount	Tamron	SP AF 28-75mm f/2.8 XR Di LD Aspherical (IF) Macro (A09NII)	28 1 75 1	28 10 28 10	
+		10 3D 3C 60 2C 3C D2 02		F-mount	Tamron	AF 28-80mm f/3.5-5.6 Aspherical (177D)	28 1 80 1	35 10 56 10	
+		45 3D 3C 60 2C 3C 48 02		F-mount	Tamron	AF 28-80mm f/3.5-5.6 Aspherical (177D)	28 1 80 1	35 10 56 10	
+		00 48 3C 6A 24 24 00 02		F-mount	Tamron	SP AF 28-105mm f/2.8 LD Aspherical IF (176D)	28 1 105 1	28 10 28 10	
+		4D 3E 3C 80 2E 3C 62 02		F-mount	Tamron	AF 28-200mm f/3.8-5.6 XR Aspherical (IF) Macro (A03N)	28 1 200 1	38 10 56 10	
+		0B 3E 3D 7F 2F 3D 0E 00		F-mount	Tamron	AF 28-200mm f/3.8-5.6 (71D)	28 1 200 1	38 10 56 10	
+		0B 3E 3D 7F 2F 3D 0E 02		F-mount	Tamron	AF 28-200mm f/3.8-5.6D (171D)	28 1 200 1	38 10 56 10	
+		12 3D 3C 80 2E 3C DF 02		F-mount	Tamron	AF 28-200mm f/3.8-5.6 AF Aspherical LD (IF) (271D)	28 1 200 1	38 10 56 10	
+		4D 41 3C 8E 2B 40 62 02		F-mount	Tamron	AF 28-300mm f/3.5-6.3 XR Di LD Aspherical (IF) (A061)	28 1 300 1	35 10 63 10	
+		4D 41 3C 8E 2C 40 62 02		F-mount	Tamron	AF 28-300mm f/3.5-6.3 XR LD Aspherical (IF) (185D)	28 1 300 1	35 10 63 10	
+		F9 40 3C 8E 2C 40 40 0E		F-mount	Tamron	AF 28-300mm f/3.5-6.3 XR Di VC LD Aspherical (IF) Macro (A20)	28 1 300 1	35 10 63 10	
+		C9 3C 44 76 25 31 DF 4E		F-mount	Tamron	35-150mm f/2.8-4 Di VC OSD (A043)	35 1 150 1	28 10 4 1	
+		00 47 53 80 30 3C 00 06		F-mount	Tamron	AF 55-200mm f/4-5.6 Di II LD (A15)	55 1 200 1	4 1 56 10	
+		F7 53 5C 80 24 24 84 06		F-mount	Tamron	SP AF 70-200mm f/2.8 Di LD (IF) Macro (A001)	70 1 200 1	28 10 28 10	
+		FE 53 5C 80 24 24 84 06		F-mount	Tamron	SP AF 70-200mm f/2.8 Di LD (IF) Macro (A001)	70 1 200 1	28 10 28 10	
+		F7 53 5C 80 24 24 40 06		F-mount	Tamron	SP AF 70-200mm f/2.8 Di LD (IF) Macro (A001)	70 1 200 1	28 10 28 10	
+		FE 54 5C 80 24 24 DF 0E		F-mount	Tamron	SP AF 70-200mm f/2.8 Di VC USD (A009)	70 1 200 1	28 10 28 10	
+		FE 54 5C 80 24 24 DF 0E		F-mount	Tamron	SP 70-200mm f/2.8 Di VC USD (A009)	70 1 200 1	28 10 28 10	
+		E2 47 5C 80 24 24 DF 4E		F-mount	Tamron	SP 70-200mm f/2.8 Di VC USD G2 (A025)	70 1 200 1	28 10 28 10	
+		69 48 5C 8E 30 3C 6F 02		F-mount	Tamron	AF 70-300mm f/4-5.6 LD Macro 1:2 (572D/772D)	70 1 300 1	4 1 56 10	
+		69 47 5C 8E 30 3C 00 02		F-mount	Tamron	AF 70-300mm f/4-5.6 Di LD Macro 1:2 (A17N)	70 1 300 1	4 1 56 10	
+		00 48 5C 8E 30 3C 00 06		F-mount	Tamron	AF 70-300mm f/4-5.6 Di LD Macro 1:2 (A17NII)	70 1 300 1	4 1 56 10	
+		F1 47 5C 8E 30 3C DF 0E		F-mount	Tamron	SP 70-300mm f/4-5.6 Di VC USD (A005)	70 1 300 1	4 1 56 10	
+		CF 47 5C 8E 31 3D DF 0E		F-mount	Tamron	SP 70-300mm f/4-5.6 Di VC USD (A030)	70 1 300 1	4 1 56 10	
+		CC 44 68 98 34 41 DF 0E		F-mount	Tamron	100-400mm f/4.5-6.3 Di VC USD	100 1 400 1	45 10 63 10	
+		EB 40 76 A6 38 40 DF 0E		F-mount	Tamron	SP AF 150-600mm f/5-6.3 VC USD (A011)	150 1 600 1	5 1 63 10	
+		E3 40 76 A6 38 40 DF 4E		F-mount	Tamron	SP 150-600mm f/5-6.3 Di VC USD G2	150 1 600 1	5 1 63 10	
+		20 3C 80 98 3D 3D 1E 02		F-mount	Tamron	AF 200-400mm f/5.6 LD IF (75D)	200 1 400 1	56 10 56 10	
+		00 3E 80 A0 38 3F 00 02		F-mount	Tamron	SP AF 200-500mm f/5-6.3 Di LD (IF) (A08)	200 1 500 1	5 1 63 10	
+		00 3F 80 A0 38 3F 00 02		F-mount	Tamron	SP AF 200-500mm f/5-6.3 Di (A08)	200 1 500 1	5 1 63 10	
+		00 40 2B 2B 2C 2C 00 02		F-mount	Tokina	AT-X 17 AF PRO (AF 17mm f/3.5)	17 1 17 1	35 10 35 10	
+		00 47 44 44 24 24 00 06		F-mount	Tokina	AT-X M35 PRO DX (AF 35mm f/2.8 Macro)	35 1 35 1	28 10 28 10	
+		00 54 68 68 24 24 00 02		F-mount	Tokina	AT-X M100 AF PRO D (AF 100mm f/2.8 Macro)	100 1 100 1	28 10 28 10	
+		27 48 8E 8E 30 30 1D 02		F-mount	Tokina	AT-X 304 AF (AF 300mm f/4.0)	300 1 300 1	40 10 40 10	
+		00 54 8E 8E 24 24 00 02		F-mount	Tokina	AT-X 300 AF PRO (AF 300mm f/2.8)	300 1 300 1	28 10 28 10	
+		12 3B 98 98 3D 3D 09 00		F-mount	Tokina	AT-X 400 AF SD (AF 400mm f/5.6)	400 1 400 1	56 10 56 10	
+		00 40 18 2B 2C 34 00 06		F-mount	Tokina	AT-X 107 AF DX Fisheye (AF 10-17mm f/3.5-4.5)	10 1 17 1	35 10 45 10	
+		00 48 1C 29 24 24 00 06		F-mount	Tokina	AT-X 116 PRO DX (AF 11-16mm f/2.8)	11 1 16 1	28 10 28 10	
+		7A 48 1C 29 24 24 7E 06		F-mount	Tokina	AT-X 116 PRO DX II (AF 11-16mm f/2.8)	11 1 16 1	28 10 28 10	
+		80 48 1C 29 24 24 7A 06		F-mount	Tokina	atx-i 11-16mm F2.8 CF	11 1 16 1	28 10 28 10	
+		7A 48 1C 30 24 24 7E 06		F-mount	Tokina	AT-X 11-20 F2.8 PRO DX (AF 11-20mm f/2.8)	11 1 20 1	28 10 28 10	
+		8B 48 1C 30 24 24 85 06		F-mount	Tokina	AT-X 11-20 F2.8 PRO DX (AF 11-20mm f/2.8)	11 1 20 1	28 10 28 10	
+		00 3C 1F 37 30 30 00 06		F-mount	Tokina	AT-X 124 AF PRO DX (AF 12-24mm f/4)	12 1 24 1	4 1 4 1	
+		7A 3C 1F 37 30 30 7E 06.2		F-mount	Tokina	AT-X 124 AF PRO DX II (AF 12-24mm f/4)	12 1 24 1	4 1 4 1	
+		7A 3C 1F 3C 30 30 7E 06		F-mount	Tokina	AT-X 12-28 PRO DX (AF 12-28mm f/4)	12 1 28 1	4 1 4 1	
+		00 48 29 3C 24 24 00 06		F-mount	Tokina	AT-X 16-28 AF PRO FX (AF 16-28mm f/2.8)	16 1 28 1	28 10 28 10	
+		00 48 29 50 24 24 00 06		F-mount	Tokina	AT-X 165 PRO DX (AF 16-50mm f/2.8)	16 1 50 1	28 10 28 10	
+		00 40 2A 72 2C 3C 00 06		F-mount	Tokina	AT-X 16.5-135 DX (AF 16.5-135mm F3.5-5.6)	165 10 135 1	35 10 56 10	
+		00 3C 2B 44 30 30 00 06		F-mount	Tokina	AT-X 17-35 F4 PRO FX (AF 17-35mm f/4)	17 1 35 1	4 1 4 1	
+		2F 40 30 44 2C 34 29 02.2		F-mount	Tokina	AF 193 (AF 19-35mm f/3.5-4.5)	19 1 35 1	35 10 45 10	
+		2F 48 30 44 24 24 29 02.2		F-mount	Tokina	AT-X 235 AF PRO (AF 20-35mm f/2.8)	20 1 35 1	28 10 28 10	
+		2F 40 30 44 2C 34 29 02.1		F-mount	Tokina	AF 235 II (AF 20-35mm f/3.5-4.5)	20 1 35 1	35 10 45 10	
+		00 48 37 5C 24 24 00 06		F-mount	Tokina	AT-X 24-70 F2.8 PRO FX (AF 24-70mm f/2.8)	24 1 70 1	28 10 28 10	
+		00 40 37 80 2C 3C 00 02		F-mount	Tokina	AT-X 242 AF (AF 24-200mm f/3.5-5.6)	24 1 200 1	35 10 56 10	
+		25 48 3C 5C 24 24 1B 02.1		F-mount	Tokina	AT-X 270 AF PRO II (AF 28-70mm f/2.6-2.8)	28 1 70 1	26 10 28 10	
+		25 48 3C 5C 24 24 1B 02.2		F-mount	Tokina	AT-X 287 AF PRO SV (AF 28-70mm f/2.8)	28 1 70 1	28 10 28 10	
+		07 48 3C 5C 24 24 03 00		F-mount	Tokina	AT-X 287 AF (AF 28-70mm f/2.8)	28 1 70 1	28 10 28 10	
+		07 47 3C 5C 25 35 03 00		F-mount	Tokina	AF 287 SD (AF 28-70mm f/2.8-4.5)	28 1 70 1	28 10 45 10	
+		07 40 3C 5C 2C 35 03 00		F-mount	Tokina	AF 270 II (AF 28-70mm f/3.5-4.5)	28 1 70 1	35 10 45 10	
+		00 48 3C 60 24 24 00 02		F-mount	Tokina	AT-X 280 AF PRO (AF 28-80mm f/2.8)	28 1 80 1	28 10 28 10	
+		25 44 44 8E 34 42 1B 02		F-mount	Tokina	AF 353 (AF 35-300mm f/4.5-6.7)	35 1 300 1	45 10 67 10	
+		00 48 50 72 24 24 00 06		F-mount	Tokina	AT-X 535 PRO DX (AF 50-135mm f/2.8)	50 1 135 1	28 10 28 10	
+		00 3C 5C 80 30 30 00 0E		F-mount	Tokina	AT-X 70-200 F4 FX VCM-S (AF 70-200mm f/4)	70 1 200 1	4 1 4 1	
+		00 48 5C 80 30 30 00 0E		F-mount	Tokina	AT-X 70-200 F4 FX VCM-S (AF 70-200mm f/4)	70 1 200 1	4 1 4 1	
+		12 44 5E 8E 34 3C 09 00		F-mount	Tokina	AF 730 (AF 75-300mm F4.5-5.6)	75 1 300 1	45 10 56 10	
+		14 54 60 80 24 24 0B 00		F-mount	Tokina	AT-X 828 AF (AF 80-200mm f/2.8)	80 1 200 1	28 10 28 10	
+		24 54 60 80 24 24 1A 02		F-mount	Tokina	AT-X 828 AF PRO (AF 80-200mm f/2.8)	80 1 200 1	28 10 28 10	
+		24 44 60 98 34 3C 1A 02		F-mount	Tokina	AT-X 840 AF-II (AF 80-400mm f/4.5-5.6)	80 1 400 1	45 10 56 10	
+		00 44 60 98 34 3C 00 02		F-mount	Tokina	AT-X 840 D (AF 80-400mm f/4.5-5.6)	80 1 400 1	45 10 56 10	
+		14 48 68 8E 30 30 0B 00		F-mount	Tokina	AT-X 340 AF (AF 100-300mm f/4)	100 1 300 1	4 1 4 1	
+		8C 48 29 3C 24 24 86 06		F-mount	Tokina	opera 16-28mm F2.8 FF	16 1 28 1	28 10 28 10	
+		00 40 31 31 2C 2C 00 00		F-mount	Voigtlander	Color Skopar 20mm F3.5 SLII Aspherical	20 1 20 1	35 10 35 10	
+		00 48 3C 3C 24 24 00 00		F-mount	Voigtlander	Color Skopar 28mm F2.8 SL II	28 1 28 1	28 10 28 10	
+		00 54 48 48 18 18 00 00		F-mount	Voigtlander	Ultron 40mm F2 SLII Aspherical	40 1 40 1	2 1 2 1	
+		00 54 55 55 0C 0C 00 00		F-mount	Voigtlander	Nokton 58mm F1.4 SLII	58 1 58 1	14 10 14 10	
+		00 40 64 64 2C 2C 00 00		F-mount	Voigtlander	APO-Lanthar 90mm F3.5 SLII Close Focus	90 1 90 1	35 10 35 10	
+		07 40 30 45 2D 35 03 02.2		F-mount	Voigtlander	Ultragon 19-35mm F3.5-4.5 VMV	19 1 35 1	35 10 45 10	
+		00 40 2D 2D 2C 2C 00 00		F-mount	Carl Zeiss	Distagon T* 3.5/18 ZF.2	18 1 18 1	35 10 35 10	
+		00 48 27 27 24 24 00 00		F-mount	Carl Zeiss	Distagon T* 2.8/15 ZF.2	15 1 15 1	28 10 28 10	
+		00 48 32 32 24 24 00 00		F-mount	Carl Zeiss	Distagon T* 2.8/21 ZF.2	21 1 21 1	28 10 28 10	
+		00 54 38 38 18 18 00 00		F-mount	Carl Zeiss	Distagon T* 2/25 ZF.2	25 1 25 1	2 1 2 1	
+		00 54 3C 3C 18 18 00 00		F-mount	Carl Zeiss	Distagon T* 2/28 ZF.2	28 1 28 1	2 1 2 1	
+		00 54 44 44 0C 0C 00 00		F-mount	Carl Zeiss	Distagon T* 1.4/35 ZF.2	35 1 35 1	14 10 14 10	
+		00 54 44 44 18 18 00 00		F-mount	Carl Zeiss	Distagon T* 2/35 ZF.2	35 1 35 1	2 1 2 1	
+		00 54 50 50 0C 0C 00 00		F-mount	Carl Zeiss	Planar T* 1.4/50 ZF.2	50 1 50 1	14 10 14 10	
+		00 54 50 50 18 18 00 00		F-mount	Carl Zeiss	Makro-Planar T* 2/50 ZF.2	50 1 50 1	2 1 2 1	
+		00 54 62 62 0C 0C 00 00		F-mount	Carl Zeiss	Planar T* 1.4/85 ZF.2	85 1 85 1	14 10 14 10	
+		00 54 68 68 18 18 00 00		F-mount	Carl Zeiss	Makro-Planar T* 2/100 ZF.2	100 1 100 1	2 1 2 1	
+		00 54 72 72 18 18 00 00		F-mount	Carl Zeiss	Apo Sonnar T* 2/135 ZF.2	135 1 135 1	2 1 2 1	
+		00 54 53 53 0C 0C 00 00		F-mount	Zeiss	Otus 1.4/55	55 1 55 1	14 10 14 10	
+		01 54 62 62 0C 0C 00 00		F-mount	Zeiss	Otus 1.4/85	85 1 85 1	14 10 14 10	
+		03 54 68 68 0C 0C 00 00		F-mount	Zeiss	Otus 1.4/100	100 1 100 1	14 10 14 10	
+		52 54 44 44 18 18 00 00		F-mount	Zeiss	Milvus 35mm f/2	35 1 35 1	2 1 2 1	
+		53 54 50 50 0C 0C 00 00		F-mount	Zeiss	Milvus 50mm f/1.4	50 1 50 1	14 10 14 10	
+		54 54 50 50 18 18 00 00		F-mount	Zeiss	Milvus 50mm f/2 Macro	50 1 50 1	2 1 2 1	
+		55 54 62 62 0C 0C 00 00		F-mount	Zeiss	Milvus 85mm f/1.4	85 1 85 1	14 10 14 10	
+		56 54 68 68 18 18 00 00		F-mount	Zeiss	Milvus 100mm f/2 Macro	100 1 100 1	2 1 2 1	
+canon_powershot_sx70hs_lens				fixed	Canon	PowerShot SX70 HS	38 10 247 1	34 10 65 10	
+canon_powershot_sx60hs_lens				fixed	Canon	PowerShot SX60 HS	38 10 247 1	34 10 65 10	
+	3 17			k-mount	Pentax	smc PENTAX-FA SOFT 85mm F2.8	85 1 85 1	28 10 28 10	
+	3 19			k-mount	Pentax	smc PENTAX-F 24-50mm F4	24 1 50 1	4 1 4 1	
+	3 20			k-mount	Pentax	smc PENTAX-F 35-80mm F4-5.6	35 1 80 1	4 1 56 10	
+	3 21			k-mount	Pentax	smc PENTAX-F 80-200mm F4.7-5.6	80 1 200 1	47 10 56 10	
+	3 22			k-mount	Pentax	smc PENTAX-F FISH-EYE 17-28mm F3.5-4.5	17 1 28 1	35 10 45 10	
+	3 23			k-mount	Sigma	Sigma AF 28-300mm F3.5-5.6 DL IF	28 1 300 1	35 10 56 10	
+	3 23			k-mount	Sigma	Sigma AF 28-300mm F3.5-6.3 DG IF Macro	28 1 300 1	35 10 63 10	
+	3 23			k-mount	Tokina	Tokina 80-200mm F2.8 ATX-Pro	80 1 200 1	28 10 28 10	
+	3 24			k-mount	Pentax	smc PENTAX-F 35-135mm F3.5-4.5	35 1 135 1	35 10 45 10	
+	3 25			k-mount	Sigma	Sigma 55-200mm F4-5.6 DC	55 1 200 1	4 1 56 10	
+	3 25			k-mount	Sigma	Sigma AF 28-300mm F3.5-5.6 DL IF	28 1 300 1	35 10 56 10	
+	3 25			k-mount	Sigma	Sigma AF 28-300mm F3.5-6.3 DL IF	28 1 300 1	35 10 63 10	
+	3 25			k-mount	Sigma	Sigma AF 28-300mm F3.5-6.3 DG IF Macro	28 1 300 1	35 10 63 10	
+	3 25			k-mount	Tokina	Tokina 80-200mm F2.8 ATX-Pro	80 1 200 1	28 10 28 10	
+	3 26			k-mount	Pentax	smc PENTAX-F* 250-600mm F5.6 ED[IF]	250 1 600 1	56 10 56 10	
+	3 27			k-mount	Tokina	Tokina AT-X Pro AF 28-70mm F2.6-2.8	28 1 70 1	26 10 28 10	
+	3 28			k-mount	Tokina	Tokina 19-35mm F3.5-4.5 AF	19 1 35 1	35 10 45 10	
+	3 28			k-mount	Tokina	Tokina AT-X AF 400mm F5.6	400 1 400 1	56 10 56 10	
+	3 29			k-mount	Sigma	Sigma AF 18-125mm F3.5-5.6 DC	18 1 125 1	35 10 56 10	
+	3 29			k-mount	Tokina	Tokina AT-X PRO 28-70mm F2.6-2.8	28 1 70 1	26 10 28 10	
+	3 30			k-mount	Pentax	PENTAX-F 70-200mm F4-5.6	70 1 200 1	4 1 56 10	
+	3 31			k-mount	Tokina	Tokina AF 730 75-300mm F4.5-5.6	75 1 300 1	45 10 56 10	
+	3 31			k-mount	Pentax	Takumar-F 70-210mm F4-5.6	70 1 210 1	4 1 56 10	
+	3 32			k-mount	Pentax	smc PENTAX-F 50mm F1.4	50 1 50 1	14 10 14 10	
+	3 33			k-mount	Pentax	smc PENTAX-F 50mm F1.7	50 1 50 1	17 10 17 10	
+	3 34			k-mount	Pentax	smc PENTAX-F 135mm F2.8 [IF]	135 1 135 1	28 10 28 10	
+	3 35			k-mount	Pentax	smc PENTAX-F 28mm F2.8	28 1 28 1	28 10 28 10	
+	3 36			k-mount	Sigma	Sigma 20mm F1.8 EX DG Aspherical RF	20 1 20 1	18 10 18 10	
+	3 38			k-mount	Pentax	smc PENTAX-F* 300mm F4.5 ED[IF]	300 1 300 1	45 10 45 10	
+	3 39			k-mount	Pentax	smc PENTAX-F* 600mm F4 ED[IF]	600 1 600 1	4 1 4 1	
+	3 40			k-mount	Pentax	smc PENTAX-F Macro 100mm F2.8	100 1 100 1	28 10 28 10	
+	3 41			k-mount	Sigma	Sigma 50mm F2.8 Macro	50 1 50 1	28 10 28 10	
+	3 42			k-mount	Sigma	Sigma 300mm F2.8 EX DG APO IF	300 1 300 1	28 10 28 10	
+	3 44			k-mount	Sigma	Sigma AF 10-20mm F4-5.6 EX DC	10 1 20 1	4 1 56 10	
+	3 44			k-mount	Sigma	Sigma 12-24mm F4.5-5.6 EX DG	12 1 24 1	45 10 56 10	
+	3 44			k-mount	Sigma	Sigma 17-70mm F2.8-4.5 DC Macro	17 1 70 1	28 10 45 10	
+	3 44			k-mount	Sigma	Sigma 18-50mm F3.5-5.6 DC	18 1 50 1	35 10 56 10	
+	3 44			k-mount	Sigma	Sigma 17-35mm F2.8-4 EX DG	17 1 35 1	28 10 4 1	
+	3 44			k-mount	Tamron	Tamron 35-90mm F4-5.6 AF	35 1 90 1	4 1 56 10	
+	3 44			k-mount	Sigma	Sigma AF 18-35mm F3.5-4.5 Aspherical	18 1 35 1	35 10 45 10	
+	3 46			k-mount	Sigma	Sigma APO 70-200mm F2.8 EX	70 1 200 1	28 10 28 10	
+	3 46			k-mount	Sigma	Sigma EX APO 100-300mm F4 IF	100 1 300 1	4 1 4 1	
+	3 46			k-mount	Samsung/Schneider	Samsung/Schneider D-XENON 50-200mm F4-5.6 ED	50 1 200 1	4 1 56 10	
+	3 50			k-mount	Pentax	smc PENTAX-FA 28-70mm F4 AL	28 1 70 1	4 1 4 1	
+	3 51			k-mount	Sigma	Sigma 28mm F1.8 EX DG Aspherical Macro	28 1 28 1	18 10 18 10	
+	3 52			k-mount	Tamron	Tamron AF LD 28-200mm F3.8-5.6 [IF] Aspherical (171D)	28 1 200 1	38 10 56 10	
+	3 53			k-mount	Pentax	smc PENTAX-FA 28-80mm F3.5-5.6 AL	28 1 80 1	35 10 56 10	
+	3 247			k-mount	Pentax	smc PENTAX-DA FISH-EYE 10-17mm F3.5-4.5 ED[IF]	10 1 17 1	35 10 45 10	
+	3 248			k-mount	Pentax	smc PENTAX-DA 12-24mm F4 ED AL[IF]	12 1 24 1	4 1 4 1	
+	3 250			k-mount	Pentax	smc PENTAX-DA 50-200mm F4-5.6 ED	50 1 200 1	4 1 56 10	
+	3 251			k-mount	Pentax	smc PENTAX-DA 40mm F2.8 Limited	40 1 40 1	28 10 28 10	
+	3 252			k-mount	Pentax	smc PENTAX-DA 18-55mm F3.5-5.6 AL	18 1 55 1	35 10 56 10	
+	3 253			k-mount	Pentax	smc PENTAX-DA 14mm F2.8 ED[IF]	14 1 14 1	28 10 28 10	
+	3 254			k-mount	Pentax	smc PENTAX-DA 16-45mm F4 ED AL	16 1 45 1	4 1 4 1	
+	3 255			k-mount	Sigma	Sigma 18-200mm F3.5-6.3 DC	18 1 200 1	35 10 63 10	
+	3 255			k-mount	Sigma	Sigma DL-II 35-80mm F4-5.6	35 1 80 1	4 1 56 10	
+	3 255			k-mount	Sigma	Sigma DL Zoom 75-300mm F4-5.6	75 1 300 1	4 1 56 10	
+	3 255			k-mount	Sigma	Sigma DF EX Aspherical 28-70mm F2.8	28 1 70 1	28 10 28 10	
+	3 255			k-mount	Sigma	Sigma AF Tele 400mm F5.6 Multi-coated	400 1 400 1	56 10 56 10	
+	3 255			k-mount	Sigma	Sigma 24-60mm F2.8 EX DG	24 1 60 1	28 10 28 10	
+	3 255			k-mount	Sigma	Sigma 70-300mm F4-5.6 Macro	70 1 300 1	4 1 56 10	
+	3 255			k-mount	Sigma	Sigma 55-200mm F4-5.6 DC	55 1 200 1	4 1 56 10	
+	3 255			k-mount	Sigma	Sigma 18-50mm F2.8 EX DC	18 1 50 1	28 10 28 10	
+	4 1			k-mount	Pentax	smc PENTAX-FA SOFT 28mm F2.8	28 1 28 1	28 10 28 10	
+	4 2			k-mount	Pentax	smc PENTAX-FA 80-320mm F4.5-5.6	80 1 320 1	45 10 56 10	
+	4 3			k-mount	Pentax	smc PENTAX-FA 43mm F1.9 Limited	43 1 43 1	19 10 19 10	
+	4 6			k-mount	Pentax	smc PENTAX-FA 35-80mm F4-5.6	35 1 80 1	4 1 56 10	
+	4 8			k-mount	Irix	Irix 150mm F2.8 Macro	150 1 150 1	28 10 28 10	
+	4 9			k-mount	Irix	Irix 11mm F4 Firefly	11 1 11 1	4 1 4 1	
+	4 10			k-mount	Irix	Irix 15mm F2.4	15 1 15 1	24 10 24 10	
+	4 12			k-mount	Pentax	smc PENTAX-FA 50mm F1.4	50 1 50 1	14 10 14 10	
+	4 15			k-mount	Pentax	smc PENTAX-FA 28-105mm F4-5.6 [IF]	28 1 105 1	4 1 56 10	
+	4 16			k-mount	Tamron	Tamron AF 80-210mm F4-5.6 (178D)	80 1 210 1	4 1 56 10	
+	4 19			k-mount	Tamron	Tamron SP AF 90mm F2.8 (172E)	90 1 90 1	28 10 28 10	
+	4 20			k-mount	Pentax	smc PENTAX-FA 28-80mm F3.5-5.6	28 1 80 1	35 10 56 10	
+	4 21			k-mount	Cosina	Cosina AF 100-300mm F5.6-6.7	100 1 300 1	56 10 67 10	
+	4 22			k-mount	Tokina	Tokina 28-80mm F3.5-5.6	28 1 80 1	35 10 56 10	
+	4 23			k-mount	Pentax	smc PENTAX-FA 20-35mm F4 AL	20 1 35 1	4 1 4 1	
+	4 24			k-mount	Pentax	smc PENTAX-FA 77mm F1.8 Limited	77 1 77 1	18 10 18 10	
+	4 25			k-mount	Tamron	Tamron SP AF 14mm F2.8	14 1 14 1	28 10 28 10	
+	4 26			k-mount	Cosina	Cosina 100mm F3.5 Macro	100 1 100 1	35 10 35 10	
+	4 27			k-mount	Tamron	Tamron AF 28-300mm F3.5-6.3 LD Aspherical[IF] Macro (185D/285D)	28 1 300 1	35 10 63 10	
+	4 28			k-mount	Pentax	smc PENTAX-FA 35mm F2 AL	35 1 35 1	2 1 2 1	
+	4 29			k-mount	Tamron	Tamron AF 28-200mm F3.8-5.6 LD Super II Macro (371D)	28 1 200 1	38 10 56 10	
+	4 34			k-mount	Pentax	smc PENTAX-FA 24-90mm F3.5-4.5 AL[IF]	24 1 90 1	35 10 45 10	
+	4 35			k-mount	Pentax	smc PENTAX-FA 100-300mm F4.7-5.8	100 1 300 1	47 10 58 10	
+	4 36			k-mount	Tamron	Tamron AF70-300mm F4-5.6 LD Macro	70 1 300 1	70 1 30 1	
+	4 36			k-mount	Tamron	Tamron AF 70-300mm F4-5.6 LD Macro 1:2	70 1 300 1	4 1 56 10	
+	4 37			k-mount	Tamron	Tamron SP AF 24-135mm F3.5-5.6 AD AL (190D)	24 1 135 1	35 10 56 10	
+	4 38			k-mount	Pentax	smc PENTAX-FA 28-105mm F3.2-4.5 AL[IF]	28 1 105 1	32 10 45 10	
+	4 39			k-mount	Pentax	smc PENTAX-FA 31mm F1.8 AL Limited	31 1 31 1	18 10 18 10	
+	4 41			k-mount	Tamron	Tamron AF 28-200mm Super Zoom F3.8-5.6 Aspherical XR [IF] Macro (A03)	28 1 200 1	38 10 56 10	
+	4 43			k-mount	Pentax	smc PENTAX-FA 28-90mm F3.5-5.6	28 1 90 1	35 10 56 10	
+	4 44			k-mount	Pentax	smc PENTAX-FA J 75-300mm F4.5-5.8 AL	75 1 300 1	45 10 58 10	
+	4 45			k-mount	Tamron	Tamron 28-300mm F3.5-6.3 Ultra zoom XR	28 1 300 1	35 10 63 10	
+	4 45			k-mount	Tamron	Tamron AF 28-300mm F3.5-6.3 XR Di LD Aspherical [IF] Macro	28 1 300 1	35 10 63 10	
+	4 46			k-mount	Pentax	smc PENTAX-FA J 28-80mm F3.5-5.6 AL	28 1 80 1	35 10 56 10	
+	4 47			k-mount	Pentax	smc PENTAX-FA J 18-35mm F4-5.6 AL	18 1 35 1	4 1 56 10	
+	4 49			k-mount	Tamron	Tamron SP AF 28-75mm F2.8 XR Di (A09)	28 1 75 1	28 10 28 10	
+	4 49			k-mount	Tamron	Tamron SP AF 28-75mm F2.8 XR Di LD Aspherical [IF] Macro	28 1 75 1	28 10 28 10	
+	4 51			k-mount	Pentax	smc PENTAX-D FA 50mm F2.8 Macro	50 1 50 1	28 10 28 10	
+	4 52			k-mount	Pentax	smc PENTAX-D FA 100mm F2.8 Macro	100 1 100 1	28 10 28 10	
+	4 55			k-mount	Samsung/Schneider	Samsung/Schneider D-XENOGON 35mm F2	35 1 35 1	2 1 2 1	
+	4 56			k-mount	Samsung/Schneider	Samsung/Schneider D-XENON 100mm F2.8 Macro	100 1 100 1	28 10 28 10	
+	4 75			k-mount	Tamron	Tamron SP AF 70-200mm F2.8 Di LD [IF] Macro (A001)	70 1 200 1	28 10 28 10	
+	4 214			k-mount	Pentax	smc PENTAX-DA 35mm F2.4 AL	35 1 35 1	24 10 24 10	
+	4 229			k-mount	Pentax	smc PENTAX-DA 18-55mm F3.5-5.6 AL II	18 1 55 1	35 10 56 10	
+	4 230			k-mount	Tamron	Tamron SP AF 17-50mm F2.8 XR Di II	17 1 50 1	28 10 28 10	
+	4 231			k-mount	Pentax	smc PENTAX-DA 18-250mm F3.5-6.3 ED AL [IF]	18 1 250 1	35 10 63 10	
+	4 237			k-mount	Samsung/Schneider	Samsung/Schneider D-XENOGON 10-17mm F3.5-4.5	10 1 17 1	35 10 45 10	
+	4 239			k-mount	Samsung/Schneider	Samsung/Schneider D-XENON 12-24mm F4 ED AL [IF]	12 1 24 1	4 1 4 1	
+	4 242			k-mount	Pentax	smc PENTAX-DA* 16-50mm F2.8 ED AL [IF] SDM (SDM unused)	16 1 50 1	28 10 28 10	
+	4 243			k-mount	Pentax	smc PENTAX-DA 70mm F2.4 Limited	70 1 70 1	24 10 24 10	
+	4 244			k-mount	Pentax	smc PENTAX-DA 21mm F3.2 AL Limited	21 1 21 1	32 10 32 10	
+	4 245			k-mount	Samsung/Schneider	Samsung/Schneider D-XENON 50-200mm F4-5.6	50 1 200 1	4 1 56 10	
+	4 246			k-mount	Samsung/Schneider	Samsung/Schneider D-XENON 18-55mm F3.5-5.6	18 1 55 1	35 10 56 10	
+	4 247			k-mount	Pentax	smc PENTAX-DA FISH-EYE 10-17mm F3.5-4.5 ED[IF]	10 1 17 1	35 10 45 10	
+	4 248			k-mount	Pentax	smc PENTAX-DA 12-24mm F4 ED AL [IF]	12 1 24 1	4 1 4 1	
+	4 249			k-mount	Tamron	Tamron XR DiII 18-200mm F3.5-6.3 (A14)	18 1 200 1	35 10 63 10	
+	4 250			k-mount	Pentax	smc PENTAX-DA 50-200mm F4-5.6 ED	50 1 200 1	4 1 56 10	
+	4 251			k-mount	Pentax	smc PENTAX-DA 40mm F2.8 Limited	40 1 40 1	28 10 28 10	
+	4 252			k-mount	Pentax	smc PENTAX-DA 18-55mm F3.5-5.6 AL	18 1 55 1	35 10 56 10	
+	4 253			k-mount	Pentax	smc PENTAX-DA 14mm F2.8 ED[IF]	14 1 14 1	28 10 28 10	
+	4 254			k-mount	Pentax	smc PENTAX-DA 16-45mm F4 ED AL	16 1 45 1	4 1 4 1	
+	5 1			k-mount	Pentax	smc PENTAX-FA* 24mm F2 AL[IF]	24 1 24 1	2 1 2 1	
+	5 2			k-mount	Pentax	smc PENTAX-FA 28mm F2.8 AL	28 1 28 1	28 10 28 10	
+	5 3			k-mount	Pentax	smc PENTAX-FA 50mm F1.7	50 1 50 1	17 10 17 10	
+	5 4			k-mount	Pentax	smc PENTAX-FA 50mm F1.4	50 1 50 1	14 10 14 10	
+	5 5			k-mount	Pentax	smc PENTAX-FA* 600mm F4 ED[IF]	600 1 600 1	4 1 4 1	
+	5 6			k-mount	Pentax	smc PENTAX-FA* 300mm F4.5 ED[IF]	300 1 300 1	45 10 45 10	
+	5 7			k-mount	Pentax	smc PENTAX-FA 135mm F2.8 [IF]	135 1 135 1	28 10 28 10	
+	5 8			k-mount	Pentax	smc PENTAX-FA Macro 50mm F2.8	50 1 50 1	28 10 28 10	
+	5 9			k-mount	Pentax	smc PENTAX-FA Macro 100mm F2.8	100 1 100 1	28 10 28 10	
+	5 10			k-mount	Pentax	smc PENTAX-FA* 85mm F1.4 [IF]	85 1 85 1	14 10 14 10	
+	5 11			k-mount	Pentax	smc PENTAX-FA* 200mm F2.8 ED[IF]	200 1 200 1	28 10 28 10	
+	5 12			k-mount	Pentax	smc PENTAX-FA 28-80mm F3.5-4.7	28 1 80 1	35 10 47 10	
+	5 13			k-mount	Pentax	smc PENTAX-FA 70-200mm F4-5.6	70 1 200 1	4 1 56 10	
+	5 14			k-mount	Pentax	smc PENTAX-FA* 250-600mm F5.6 ED[IF]	250 1 600 1	56 10 56 10	
+	5 15			k-mount	Pentax	smc PENTAX-FA 28-105mm F4-5.6	28 1 105 1	4 1 56 10	
+	5 16			k-mount	Pentax	smc PENTAX-FA 100-300mm F4.5-5.6	100 1 300 1	45 10 56 10	
+	5 98			k-mount	Pentax	smc PENTAX-FA 100-300mm F4.5-5.6	100 1 300 1	45 10 56 10	
+	6 1			k-mount	Pentax	smc PENTAX-FA* 85mm F1.4 [IF]	85 1 85 1	14 10 14 10	
+	6 2			k-mount	Pentax	smc PENTAX-FA* 200mm F2.8 ED[IF]	200 1 200 1	28 10 28 10	
+	6 3			k-mount	Pentax	smc PENTAX-FA* 300mm F2.8 ED[IF]	300 1 300 1	28 10 28 10	
+	6 4			k-mount	Pentax	smc PENTAX-FA* 28-70mm F2.8 AL	28 1 70 1	28 10 28 10	
+	6 5			k-mount	Pentax	smc PENTAX-FA* 80-200mm F2.8 ED[IF]	80 1 200 1	28 10 28 10	
+	6 6			k-mount	Pentax	smc PENTAX-FA* 28-70mm F2.8 AL	28 1 70 1	28 10 28 10	
+	6 7			k-mount	Pentax	smc PENTAX-FA* 80-200mm F2.8 ED[IF]	80 1 200 1	28 10 28 10	
+	6 8			k-mount	Pentax	smc PENTAX-FA 28-70mm F4AL	28 1 70 1	4 1 4 1	
+	6 9			k-mount	Pentax	smc PENTAX-FA 20mm F2.8	20 1 20 1	28 10 28 10	
+	6 10			k-mount	Pentax	smc PENTAX-FA* 400mm F5.6 ED[IF]	400 1 400 1	56 10 56 10	
+	6 13			k-mount	Pentax	smc PENTAX-FA* 400mm F5.6 ED[IF]	400 1 400 1	56 10 56 10	
+	6 14			k-mount	Pentax	smc PENTAX-FA* Macro 200mm F4 ED[IF]	200 1 200 1	4 1 4 1	
+	7 0			k-mount	Pentax	smc PENTAX-DA 21mm F3.2 AL Limited	21 1 21 1	32 10 32 10	
+	7 58			k-mount	Pentax	smc PENTAX-D FA Macro 100mm F2.8 WR	100 1 100 1	28 10 28 10	
+	7 75			k-mount	Tamron	Tamron SP AF 70-200mm F2.8 Di LD [IF] Macro (A001)	70 1 200 1	28 10 28 10	
+	7 201			k-mount	Pentax	smc Pentax-DA L 50-200mm F4-5.6 ED WR	50 1 200 1	4 1 56 10	
+	7 202			k-mount	Pentax	smc PENTAX-DA L 18-55mm F3.5-5.6 AL WR	18 1 55 1	35 10 56 10	
+	7 203			k-mount	Pentax	HD PENTAX-DA 55-300mm F4-5.8 ED WR	55 1 300 1	4 1 58 10	
+	7 204			k-mount	Pentax	HD PENTAX-DA 15mm F4 ED AL Limited	15 1 15 1	4 1 4 1	
+	7 205			k-mount	Pentax	HD PENTAX-DA 35mm F2.8 Macro Limited	35 1 35 1	28 10 28 10	
+	7 206			k-mount	Pentax	HD PENTAX-DA 70mm F2.4 Limited	70 1 70 1	24 10 24 10	
+	7 207			k-mount	Pentax	HD PENTAX-DA 21mm F3.2 ED AL Limited	21 1 21 1	32 10 32 10	
+	7 208			k-mount	Pentax	HD PENTAX-DA 40mm F2.8 Limited	40 1 40 1	28 10 28 10	
+	7 212			k-mount	Pentax	smc PENTAX-DA 50mm F1.8	50 1 50 1	18 10 18 10	
+	7 213			k-mount	Pentax	smc PENTAX-DA 40mm F2.8 XS	40 1 40 1	28 10 28 10	
+	7 214			k-mount	Pentax	smc PENTAX-DA 35mm F2.4 AL	35 1 35 1	24 10 24 10	
+	7 216			k-mount	Pentax	smc PENTAX-DA L 55-300mm F4-5.8 ED	55 1 300 1	4 1 58 10	
+	7 217			k-mount	Pentax	smc PENTAX-DA 50-200mm F4-5.6 ED WR	50 1 200 1	4 1 56 10	
+	7 218			k-mount	Pentax	smc PENTAX-DA 18-55mm F3.5-5.6 AL WR	18 1 55 1	35 10 56 10	
+	7 220			k-mount	Tamron	Tamron SP AF 10-24mm F3.5-4.5 Di II LD Aspherical [IF]	10 1 24 1	35 10 45 10	
+	7 221			k-mount	Pentax	smc PENTAX-DA L 50-200mm F4-5.6 ED	50 1 200 1	4 1 56 10	
+	7 222			k-mount	Pentax	smc PENTAX-DA L 18-55mm F3.5-5.6	18 1 55 1	35 10 56 10	
+	7 223			k-mount	Samsung/Schneider	Samsung/Schneider D-XENON 18-55mm F3.5-5.6 II	18 1 55 1	35 10 56 10	
+	7 224			k-mount	Pentax	smc PENTAX-DA 15mm F4 ED AL Limited	15 1 15 1	4 1 4 1	
+	7 225			k-mount	Samsung/Schneider	Samsung/Schneider D-XENON 18-250mm F3.5-6.3	18 1 250 1	35 10 63 10	
+	7 226			k-mount	Pentax	smc PENTAX-DA* 55mm F1.4 SDM (SDM unused)	55 1 55 1	14 10 14 10	
+	7 227			k-mount	Pentax	smc PENTAX-DA* 60-250mm F4 [IF] SDM (SDM unused)	60 1 250 1	4 1 4 1	
+	7 228			k-mount	Samsung	Samsung 16-45mm F4 ED	16 1 45 1	4 1 4 1	
+	7 229			k-mount	Pentax	smc PENTAX-DA 18-55mm F3.5-5.6 AL II	18 1 55 1	35 10 56 10	
+	7 230			k-mount	Tamron	Tamron AF 17-50mm F2.8 XR Di-II LD (Model A16)	17 1 50 1	28 10 28 10	
+	7 231			k-mount	Pentax	smc PENTAX-DA 18-250mm F3.5-6.3 ED AL [IF]	18 1 250 1	35 10 63 10	
+	7 233			k-mount	Pentax	smc PENTAX-DA 35mm F2.8 Macro Limited	35 1 35 1	28 10 28 10	
+	7 234			k-mount	Pentax	smc PENTAX-DA* 300mm F4 ED [IF] SDM (SDM unused)	300 1 300 1	4 1 4 1	
+	7 235			k-mount	Pentax	smc PENTAX-DA* 200mm F2.8 ED [IF] SDM (SDM unused)	200 1 200 1	28 10 28 10	
+	7 236			k-mount	Pentax	smc PENTAX-DA 55-300mm F4-5.8 ED	55 1 300 1	4 1 58 10	
+	7 238			k-mount	Tamron	Tamron AF 18-250mm F3.5-6.3 Di II LD Aspherical [IF] Macro	18 1 250 1	35 10 63 10	
+	7 241			k-mount	Pentax	smc PENTAX-DA* 50-135mm F2.8 ED [IF] SDM (SDM unused)	50 1 135 1	28 10 28 10	
+	7 242			k-mount	Pentax	smc PENTAX-DA* 16-50mm F2.8 ED AL [IF] SDM (SDM unused)	16 1 50 1	28 10 28 10	
+	7 243			k-mount	Pentax	smc PENTAX-DA 70mm F2.4 Limited	70 1 70 1	24 10 24 10	
+	7 244			k-mount	Pentax	smc PENTAX-DA 21mm F3.2 AL Limited	21 1 21 1	32 10 32 10	
+	8 0			k-mount	Sigma	Sigma 50-150mm F2.8 II APO EX DC HSM	50 1 150 1	28 10 28 10	
+	8 3			k-mount	Sigma	Sigma 18-125mm F3.8-5.6 DC HSM	18 1 125 1	38 10 56 10	
+	8 4			k-mount	Sigma	Sigma 50mm F1.4 EX DG HSM	50 1 50 1	14 10 14 10	
+	8 6			k-mount	Sigma	Sigma 4.5mm F2.8 EX DC Fisheye	45 10 45 10	28 10 28 10	
+	8 7			k-mount	Sigma	Sigma 24-70mm F2.8 IF EX DG HSM	24 1 70 1	28 10 28 10	
+	8 8			k-mount	Sigma	Sigma 18-250mm F3.5-6.3 DC OS HSM	18 1 250 1	35 10 63 10	
+	8 11			k-mount	Sigma	Sigma 10-20mm F3.5 EX DC HSM	10 1 20 1	35 10 35 10	
+	8 12			k-mount	Sigma	Sigma 70-300mm F4-5.6 DG OS	70 1 300 1	4 1 56 10	
+	8 13			k-mount	Sigma	Sigma 120-400mm F4.5-5.6 APO DG OS HSM	120 1 400 1	45 10 56 10	
+	8 14			k-mount	Sigma	Sigma 17-70mm F2.8-4.0 DC Macro OS HSM	17 1 70 1	28 10 40 10	
+	8 15			k-mount	Sigma	Sigma 150-500mm F5-6.3 APO DG OS HSM	150 1 500 1	5 1 63 10	
+	8 16			k-mount	Sigma	Sigma 70-200mm F2.8 EX DG Macro HSM II	70 1 200 1	28 10 28 10	
+	8 17			k-mount	Sigma	Sigma 50-500mm F4.5-6.3 DG OS HSM	50 1 500 1	45 10 63 10	
+	8 18			k-mount	Sigma	Sigma 8-16mm F4.5-5.6 DC HSM	8 1 16 1	45 10 56 10	
+	8 20			k-mount	Sigma	Sigma 18-50mm F2.8-4.5 DC HSM	18 1 50 1	28 10 45 10	
+	8 21			k-mount	Sigma	Sigma 17-50mm F2.8 EX DC OS HSM	17 1 50 1	28 10 28 10	
+	8 22			k-mount	Sigma	Sigma 85mm F1.4 EX DG HSM	85 1 85 1	14 10 14 10	
+	8 23			k-mount	Sigma	Sigma 70-200mm F2.8 APO EX DG OS HSM	70 1 200 1	28 10 28 10	
+	8 24			k-mount	Sigma	Sigma 17-70mm F2.8-4 DC Macro OS HSM	17 1 70 1	28 10 4 1	
+	8 25			k-mount	Sigma	Sigma 17-50mm F2.8 EX DC HSM	17 1 50 1	28 10 28 10	
+	8 27			k-mount	Sigma	Sigma 18-200mm F3.5-6.3 II DC HSM	18 1 200 1	35 10 63 10	
+	8 28			k-mount	Sigma	Sigma 18-250mm F3.5-6.3 DC Macro HSM	18 1 250 1	35 10 63 10	
+	8 29			k-mount	Sigma	Sigma 35mm F1.4 DG HSM	35 1 35 1	14 10 14 10	
+	8 30			k-mount	Sigma	Sigma 17-70mm F2.8-4 DC Macro HSM | C	17 1 70 1	28 10 4 1	
+	8 31			k-mount	Sigma	Sigma 18-35mm F1.8 DC HSM	18 1 35 1	18 10 18 10	
+	8 32			k-mount	Sigma	Sigma 30mm F1.4 DC HSM | A	30 1 30 1	14 10 14 10	
+	8 33			k-mount	Sigma	Sigma 18-200mm F3.5-6.3 DC Macro HSM	18 1 200 1	35 10 63 10	
+	8 34			k-mount	Sigma	Sigma 18-300mm F3.5-6.3 DC Macro HSM	18 1 300 1	35 10 63 10	
+	8 59			k-mount	Pentax	HD PENTAX-D FA 150-450mm F4.5-5.6 ED DC AW	150 1 450 1	45 10 56 10	
+	8 60			k-mount	Pentax	HD PENTAX-D FA* 70-200mm F2.8 ED DC AW	70 1 200 1	28 10 28 10	
+	8 61			k-mount	Pentax	HD PENTAX-D FA 28-105mm F3.5-5.6 ED DC WR	28 1 105 1	35 10 56 10	
+	8 62			k-mount	Pentax	HD PENTAX-D FA 24-70mm F2.8 ED SDM WR	24 1 70 1	28 10 28 10	
+	8 63			k-mount	Pentax	HD PENTAX-D FA 15-30mm F2.8 ED SDM WR	15 1 30 1	28 10 28 10	
+	8 64			k-mount	Pentax	HD PENTAX-D FA* 50mm F1.4 SDM AW	50 1 50 1	14 10 14 10	
+	8 65			k-mount	Pentax	HD PENTAX-D FA 70-210mm F4 ED SDM WR	70 1 210 1	4 1 4 1	
+	8 66			k-mount	Pentax	HD PENTAX-D FA 85mm F1.4 ED SDM AW	85 1 85 1	14 10 14 10	
+	8 67			k-mount	Pentax	HD PENTAX-D FA 21mm F2.4 ED Limited DC WR	21 1 21 1	24 10 24 10	
+	8 195			k-mount	Pentax	HD PENTAX DA* 16-50mm F2.8 ED PLM AW	16 1 50 1	28 10 28 10	
+	8 196			k-mount	Pentax	HD PENTAX-DA* 11-18mm F2.8 ED DC AW	11 1 18 1	28 10 28 10	
+	8 197			k-mount	Pentax	HD PENTAX-DA 55-300mm F4.5-6.3 ED PLM WR RE	55 1 300 1	45 10 63 10	
+	8 198			k-mount	Pentax	smc PENTAX-DA L 18-50mm F4-5.6 DC WR RE	18 1 50 1	4 1 56 10	
+	8 199			k-mount	Pentax	HD PENTAX-DA 18-50mm F4-5.6 DC WR RE	18 1 50 1	4 1 56 10	
+	8 200			k-mount	Pentax	HD PENTAX-DA 16-85mm F3.5-5.6 ED DC WR	16 1 85 1	35 10 56 10	
+	8 209			k-mount	Pentax	HD PENTAX-DA 20-40mm F2.8-4 ED Limited DC WR	20 1 40 1	28 10 4 1	
+	8 210			k-mount	Pentax	smc PENTAX-DA 18-270mm F3.5-6.3 ED SDM	18 1 270 1	35 10 63 10	
+	8 211			k-mount	Pentax	HD PENTAX-DA 560mm F5.6 ED AW	560 1 560 1	56 10 56 10	
+	8 215			k-mount	Pentax	smc PENTAX-DA 18-135mm F3.5-5.6 ED AL [IF] DC WR	18 1 135 1	35 10 56 10	
+	8 226			k-mount	Pentax	smc PENTAX-DA* 55mm F1.4 SDM	55 1 55 1	14 10 14 10	
+	8 227			k-mount	Pentax	smc PENTAX-DA* 60-250mm F4 [IF] SDM	60 1 250 1	4 1 4 1	
+	8 232			k-mount	Pentax	smc PENTAX-DA 17-70mm F4 AL [IF] SDM	17 1 70 1	4 1 4 1	
+	8 234			k-mount	Pentax	smc PENTAX-DA* 300mm F4 ED [IF] SDM	300 1 300 1	4 1 4 1	
+	8 235			k-mount	Pentax	smc PENTAX-DA* 200mm F2.8 ED [IF] SDM	200 1 200 1	28 10 28 10	
+	8 241			k-mount	Pentax	smc PENTAX-DA* 50-135mm F2.8 ED [IF] SDM	50 1 135 1	28 10 28 10	
+	8 242			k-mount	Pentax	smc PENTAX-DA* 16-50mm F2.8 ED AL [IF] SDM	16 1 50 1	28 10 28 10	
+	8 255			k-mount	Sigma	Sigma 70-200mm F2.8 EX DG Macro HSM II	70 1 200 1	28 10 28 10	
+	8 255			k-mount	Sigma	Sigma 150-500mm F5-6.3 DG APO [OS] HSM	150 1 500 1	5 1 63 10	
+	8 255			k-mount	Sigma	Sigma 50-150mm F2.8 II APO EX DC HSM	50 1 150 1	28 10 28 10	
+	8 255			k-mount	Sigma	Sigma 4.5mm F2.8 EX DC HSM Circular Fisheye	45 10 45 10	28 10 28 10	
+	8 255			k-mount	Sigma	Sigma 50-200mm F4-5.6 DC OS	50 1 200 1	4 1 56 10	
+	8 255			k-mount	Sigma	Sigma 24-70mm F2.8 EX DG HSM	24 1 70 1	28 10 28 10	
+	11 1			k-mount	Pentax	smc PENTAX-FA 645 75mm F2.8	75 1 75 1	28 10 28 10	
+	11 2			k-mount	Pentax	smc PENTAX-FA 645 45mm F2.8	45 1 45 1	28 10 28 10	
+	11 3			k-mount	Pentax	smc PENTAX-FA* 645 300mm F4 ED [IF]	300 1 300 1	4 1 4 1	
+	11 4			k-mount	Pentax	smc PENTAX-FA 645 45-85mm F4.5	45 1 85 1	45 10 45 10	
+	11 5			k-mount	Pentax	smc PENTAX-FA 645 400mm F5.6 ED [IF]	400 1 400 1	56 10 56 10	
+	11 7			k-mount	Pentax	smc PENTAX-FA 645 Macro 120mm F4	120 1 120 1	4 1 4 1	
+	11 8			k-mount	Pentax	smc PENTAX-FA 645 80-160mm F4.5	80 1 160 1	45 10 45 10	
+	11 9			k-mount	Pentax	smc PENTAX-FA 645 200mm F4 [IF]	200 1 200 1	4 1 4 1	
+	11 10			k-mount	Pentax	smc PENTAX-FA 645 150mm F2.8 [IF]	150 1 150 1	28 10 28 10	
+	11 11			k-mount	Pentax	smc PENTAX-FA 645 35mm F3.5 AL [IF]	35 1 35 1	35 10 35 10	
+	11 12			k-mount	Pentax	smc PENTAX-FA 645 300mm F5.6 ED [IF]	300 1 300 1	56 10 56 10	
+	11 14			k-mount	Pentax	smc PENTAX-FA 645 55-110mm F5.6	55 1 110 1	56 10 56 10	
+	11 16			k-mount	Pentax	smc PENTAX-FA 645 33-55mm F4.5 AL	33 1 55 1	45 10 45 10	
+	11 17			k-mount	Pentax	smc PENTAX-FA 645 150-300mm F5.6 ED [IF]	150 1 300 1	56 10 56 10	
+	11 21			k-mount	Pentax	HD PENTAX-D FA 645 35mm F3.5 AL [IF]	35 1 35 1	35 10 35 10	
+	13 18			k-mount	Pentax	smc PENTAX-D FA 645 55mm F2.8 AL [IF] SDM AW	55 1 55 1	28 10 28 10	
+	13 19			k-mount	Pentax	smc PENTAX-D FA 645 25mm F4 AL [IF] SDM AW	25 1 25 1	4 1 4 1	
+	13 20			k-mount	Pentax	HD PENTAX-D FA 645 90mm F2.8 ED AW SR	90 1 90 1	28 10 28 10	
+	13 253			k-mount	Pentax	HD PENTAX-DA 645 28-45mm F4.5 ED AW SR	28 1 45 1	45 10 45 10	
+	13 254			k-mount	Pentax	smc PENTAX-DA 645 25mm F4 AL [IF] SDM AW	25 1 25 1	4 1 4 1	
+	21 1			k-mount	Pentax	01 Standard Prime 8.5mm F1.9	85 10 85 10	19 10 19 10	
+	21 2			k-mount	Pentax	02 Standard Zoom 5-15mm F2.8-4.5	5 1 15 1	28 10 45 10	
+	22 3			k-mount	Pentax	03 Fish-eye 3.2mm F5.6	32 10 32 10	56 10 56 10	
+	22 4			k-mount	Pentax	04 Toy Lens Wide 6.3mm F7.1	63 10 63 10	71 10 71 10	
+	22 5			k-mount	Pentax	05 Toy Lens Telephoto 18mm F8	18 1 18 1	8 1 8 1	
+	21 6			k-mount	Pentax	06 Telephoto Zoom 15-45mm F2.8	15 1 45 1	28 10 28 10	
+	21 7			k-mount	Pentax	07 Mount Shield 11.5mm F9	115 10 115 10	9 1 9 1	
+	21 8			k-mount	Pentax	08 Wide Zoom 3.8-5.9mm F3.7-4	38 10 59 10	37 10 4 1	
+			02 01 00	MFT-mount	Leica	D Vario Elmarit 14-50mm F2.8-3.5 Asph.	14 1 50 1	28 10 35 10	
+			02 02 00	MFT-mount	Leica	D Summilux 25mm F1.4 Asph.	25 1 25 1	14 10 14 10	
+			02 03 00	MFT-mount	Leica	D Vario Elmar 14-50mm F3.8-5.6 Asph. Mega OIS	14 1 50 1	38 10 56 10	
+			02 03 01	MFT-mount	Leica	D Vario Elmar 14-50mm F3.8-5.6 Asph.	14 1 50 1	38 10 56 10	
+			02 04 00	MFT-mount	Leica	D Vario Elmar 14-150mm F3.5-5.6	14 1 150 1	35 10 56 10	
+			02 06 10	MFT-mount	Leica	DG Macro-Elmarit 45mm F2.8 Asph. Mega OIS	45 1 45 1	28 10 28 10	
+			02 12 10	MFT-mount	Leica	DG Summilux 25mm F1.4 Asph.	25 1 25 1	14 10 14 10	
+			02 21 10	MFT-mount	Leica	DG Nocticron 42.5mm F1.2 Asph. Power OIS	425 10 425 10	12 10 12 10	
+			02 22 10	MFT-mount	Leica	DG Summilux 15mm F1.7 Asph.	15 1 15 1	17 10 17 10	
+			02 27 10	MFT-mount	Leica	DG Vario-Elmar 100-400mm F4.0-6.3 Asph. Power OIS	100 1 400 1	40 10 63 10	
+			02 29 10	MFT-mount	Leica	DG Summilux 12mm F1.4 Asph.	12 1 12 1	14 10 14 10	
+			02 30 10	MFT-mount	Leica	DG Vario-Elmarit 12-60mm F2.8-4 Asph. Power OIS	12 1 60 1	28 10 4 1	
+			02 35 10	MFT-mount	Leica	DG Vario-Elmarit 8-18mm F2.8-4 Asph.	8 1 18 1	28 10 4 1	
+			02 36 10	MFT-mount	Leica	DG Elmarit 200mm F2.8 Power OIS	200 1 200 1	28 10 28 10	
+			02 37 10	MFT-mount	Leica	DG Vario-Elmarit 50-200mm F2.8-4 Asph. Power OIS	50 1 200 1	28 10 4 1	
+			02 38 10	MFT-mount	Leica	DG Vario-Summilux 10-25mm F1.7 Asph.	10 1 25 1	17 10 17 10	
+			02 40 10	MFT-mount	Leica	DG Vario-Summilux 25-50mm F1.7 Asph.	25 1 50 1	17 10 17 10	
+			03 01 00	MFT-mount	Leica	D Vario Elmarit 14-50mm F2.8-3.5 Asph.	14 1 50 1	28 10 35 10	
+			03 02 00	MFT-mount	Leica	D Summilux 25mm F1.4 Asph.	25 1 25 1	14 10 14 10	
+			02 07 10	MFT-mount	Lumix	G Vario 14-42mm F3.5-5.6 Asph. Mega OIS	14 1 42 1	35 10 56 10	
+			02 01 10	MFT-mount	Lumix	G Vario 14-45mm F3.5-5.6 Asph. Mega OIS	14 1 45 1	35 10 56 10	
+			02 02 10	MFT-mount	Lumix	G Vario 45-200mm F4.0-5.6 Mega OIS	45 1 200 1	40 10 56 10	
+			02 03 10	MFT-mount	Lumix	G Vario HD 14-140mm F4.0-5.8 Asph. Mega OIS	14 1 140 1	40 10 58 10	
+			02 04 10	MFT-mount	Lumix	G Vario 7-14mm F4.0 Asph.	7 1 14 1	40 10 40 10	
+			02 05 10	MFT-mount	Lumix	G 20mm F1.7 Asph.	20 1 20 1	17 10 17 10	
+			02 08 10	MFT-mount	Lumix	G Fisheye 8mm F3.5	8 1 8 1	35 10 35 10	
+			02 09 10	MFT-mount	Lumix	G Vario 100-300mm F4.0-5.6 Mega OIS	100 1 300 1	40 10 56 10	
+			02 10 10	MFT-mount	Lumix	G 14mm F2.5 Asph.	14 1 14 1	25 10 25 10	
+			02 11 10	MFT-mount	Lumix	G 12.5mm F12 3D	125 10 125 10	12 1 12 1	
+			02 13 10	MFT-mount	Lumix	G X Vario PZ 45-175mm F4.0-5.6 Asph. Power OIS	45 1 175 1	40 10 56 10	
+			02 14 10	MFT-mount	Lumix	G X Vario PZ 14-42mm F3.5-5.6 Asph. Power OIS	14 1 42 1	35 10 56 10	
+			02 15 10	MFT-mount	Lumix	G X Vario 12-35mm F2.8 Asph. Power OIS	12 1 35 1	28 10 28 10	
+			02 16 10	MFT-mount	Lumix	G Vario 45-150mm F4.0-5.6 Asph. Mega OIS	45 1 150 1	40 10 56 10	
+			02 17 10	MFT-mount	Lumix	G X Vario 35-100mm F2.8 Power OIS	35 1 100 1	28 10 28 10	
+			02 18 10	MFT-mount	Lumix	G Vario 14-42mm F3.5-5.6 II Asph. Mega OIS	14 1 42 1	35 10 56 10	
+			02 19 10	MFT-mount	Lumix	G Vario 14-140mm F3.5-5.6 Asph. Power OIS	14 1 140 1	35 10 56 10	
+			02 20 10	MFT-mount	Lumix	G Vario 12-32mm F3.5-5.6 Asph. Mega OIS	12 1 32 1	35 10 56 10	
+			02 23 10	MFT-mount	Lumix	G Vario 35-100mm F4.0-5.6 Asph. Mega OIS	35 1 100 1	40 10 56 10	
+			02 24 10	MFT-mount	Lumix	G Macro 30mm F2.8 Asph. Mega OIS	30 1 30 1	28 10 28 10	
+			02 25 10	MFT-mount	Lumix	G 42.5mm F1.7 Asph. Power OIS	425 10 425 10	17 10 17 10	
+			02 26 10	MFT-mount	Lumix	G 25mm F1.7 Asph.	25 1 25 1	17 10 17 10	
+			02 28 10	MFT-mount	Lumix	G Vario 12-60mm F3.5-5.6 Asph. Power OIS	12 1 60 1	35 10 56 10	
+			02 31 10	MFT-mount	Lumix	G Vario 45-200mm F4.0-5.6 II	45 1 200 1	40 10 56 10	
+			02 32 10	MFT-mount	Lumix	G Vario 100-300mm F4.0-5.6 II	100 1 300 1	40 10 56 10	
+			02 33 10	MFT-mount	Lumix	G X Vario 12-35mm F2.8 II Asph. Power OIS	12 1 35 1	28 10 28 10	
+			02 34 10	MFT-mount	Lumix	G Vario 35-100mm F2.8 II	35 1 100 1	28 10 28 10	
+			05 01 10	MFT-mount	Tamron	14-150mm F3.5-5.8 Di III	14 1 150 1	35 10 58 10	
+			24 01 10	MFT-mount	Venus Optics	Laowa 50mm F2.8 2x Macro	50 1 50 1	28 10 28 10	
+			00 01 00	MFT-mount	Olympus	Zuiko Digital ED 50mm F2.0 Macro	50 1 50 1	20 10 20 10	
+			00 01 01	MFT-mount	Olympus	Zuiko Digital 40-150mm F3.5-4.5	40 1 150 1	35 10 45 10	
+			00 01 10	MFT-mount	Olympus	M.Zuiko Digital ED 14-42mm F3.5-5.6	14 1 42 1	35 10 56 10	
+			00 02 00	MFT-mount	Olympus	Zuiko Digital ED 150mm F2.0	150 1 150 1	20 10 20 10	
+			00 02 10	MFT-mount	Olympus	M.Zuiko Digital 17mm F2.8 Pancake	17 1 17 1	28 10 28 10	
+			00 03 00	MFT-mount	Olympus	Zuiko Digital ED 300mm F2.8	300 1 300 1	28 10 28 10	
+			00 03 10	MFT-mount	Olympus	M.Zuiko Digital ED 14-150mm F4.0-5.6 [II]	14 1 150 1	40 10 56 10	
+			00 04 10	MFT-mount	Olympus	M.Zuiko Digital ED 9-18mm F4.0-5.6	9 1 18 1	40 10 56 10	
+			00 05 00	MFT-mount	Olympus	Zuiko Digital 14-54mm F2.8-3.5	14 1 54 1	28 10 35 10	
+			00 05 01	MFT-mount	Olympus	Zuiko Digital Pro ED 90-250mm F2.8	90 1 250 1	28 10 28 10	
+			00 05 10	MFT-mount	Olympus	M.Zuiko Digital ED 14-42mm F3.5-5.6 L	14 1 42 1	35 10 56 10	
+			00 06 00	MFT-mount	Olympus	Zuiko Digital ED 50-200mm F2.8-3.5	50 1 200 1	28 10 35 10	
+			00 06 01	MFT-mount	Olympus	Zuiko Digital ED 8mm F3.5 Fisheye	8 1 8 1	35 10 35 10	
+			00 06 10	MFT-mount	Olympus	M.Zuiko Digital ED 40-150mm F4.0-5.6	40 1 150 1	40 10 56 10	
+			00 07 00	MFT-mount	Olympus	Zuiko Digital 11-22mm F2.8-3.5	11 1 22 1	28 10 35 10	
+			00 07 01	MFT-mount	Olympus	Zuiko Digital 18-180mm F3.5-6.3	18 1 180 1	35 10 63 10	
+			00 07 10	MFT-mount	Olympus	M.Zuiko Digital ED 12mm F2.0	12 1 12 1	20 10 20 10	
+			00 08 01	MFT-mount	Olympus	Zuiko Digital 70-300mm F4.0-5.6	70 1 300 1	40 10 56 10	
+			00 08 10	MFT-mount	Olympus	M.Zuiko Digital ED 75-300mm F4.8-6.7	75 1 300 1	48 10 67 10	
+			00 09 10	MFT-mount	Olympus	M.Zuiko Digital 14-42mm F3.5-5.6 II	14 1 42 1	35 10 56 10	
+			00 10 01	MFT-mount	Kenko	Tokina Reflex 300mm F6.3 MF Macro	300 1 300 1	63 10 63 10	
+			00 10 10	MFT-mount	Olympus	M.Zuiko Digital ED 12-50mm F3.5-6.3 EZ	12 1 50 1	35 10 63 10	
+			00 11 10	MFT-mount	Olympus	M.Zuiko Digital 45mm F1.8	45 1 45 1	18 10 18 10	
+			00 12 10	MFT-mount	Olympus	M.Zuiko Digital ED 60mm F2.8 Macro	60 1 60 1	28 10 28 10	
+			00 13 10	MFT-mount	Olympus	M.Zuiko Digital 14-42mm F3.5-5.6 II R	14 1 42 1	35 10 56 10	
+			00 14 10	MFT-mount	Olympus	M.Zuiko Digital ED 40-150mm F4.0-5.6 R	40 1 150 1	40 10 56 10	
+			00 14 10.1	MFT-mount	Olympus	M.Zuiko Digital ED 14-150mm F4.0-5.6 II	14 1 150 1	40 10 56 10	
+			00 15 00	MFT-mount	Olympus	Zuiko Digital ED 7-14mm F4.0	7 1 14 1	40 10 40 10	
+			00 15 10	MFT-mount	Olympus	M.Zuiko Digital ED 75mm F1.8	75 1 75 1	18 10 18 10	
+			00 16 10	MFT-mount	Olympus	M.Zuiko Digital 17mm F1.8	17 1 17 1	18 10 18 10	
+			00 17 00	MFT-mount	Olympus	Zuiko Digital Pro ED 35-100mm F2.0	35 1 100 1	20 10 20 10	
+			00 18 00	MFT-mount	Olympus	Zuiko Digital 14-45mm F3.5-5.6	14 1 45 1	35 10 56 10	
+			00 18 10	MFT-mount	Olympus	M.Zuiko Digital ED 75-300mm F4.8-6.7 II	75 1 300 1	48 10 67 10	
+			00 19 10	MFT-mount	Olympus	M.Zuiko Digital ED 12-40mm F2.8 Pro	12 1 40 1	28 10 28 10	
+			00 20 00	MFT-mount	Olympus	Zuiko Digital 35mm F3.5 Macro	35 1 35 1	35 10 35 10	
+			00 20 10	MFT-mount	Olympus	M.Zuiko Digital ED 40-150mm F2.8 Pro	40 1 150 1	28 10 28 10	
+			00 21 10	MFT-mount	Olympus	M.Zuiko Digital ED 14-42mm F3.5-5.6 EZ	14 1 42 1	35 10 56 10	
+			00 22 00	MFT-mount	Olympus	Zuiko Digital 17.5-45mm F3.5-5.6	175 10 45 1	35 10 56 10	
+			00 22 10	MFT-mount	Olympus	M.Zuiko Digital 25mm F1.8	25 1 25 1	18 10 18 10	
+			00 23 00	MFT-mount	Olympus	Zuiko Digital ED 14-42mm F3.5-5.6	14 1 42 1	35 10 56 10	
+			00 23 10	MFT-mount	Olympus	M.Zuiko Digital ED 7-14mm F2.8 Pro	7 1 14 1	28 10 28 10	
+			00 24 00	MFT-mount	Olympus	Zuiko Digital ED 40-150mm F4.0-5.6	40 1 150 1	40 10 56 10	
+			00 24 10	MFT-mount	Olympus	M.Zuiko Digital ED 300mm F4.0 IS Pro	300 1 300 1	40 10 40 10	
+			00 25 10	MFT-mount	Olympus	M.Zuiko Digital ED 8mm F1.8 Fisheye Pro	8 1 8 1	18 10 18 10	
+			00 26 10	MFT-mount	Olympus	M.Zuiko Digital ED 12-100mm F4.0 IS Pro	12 1 100 1	40 10 40 10	
+			00 27 10	MFT-mount	Olympus	M.Zuiko Digital ED 30mm F3.5 Macro	30 1 30 1	35 10 35 10	
+			00 28 10	MFT-mount	Olympus	M.Zuiko Digital ED 25mm F1.2 Pro	25 1 25 1	12 10 12 10	
+			00 29 10	MFT-mount	Olympus	M.Zuiko Digital ED 17mm F1.2 Pro	17 1 17 1	12 10 12 10	
+			00 30 00	MFT-mount	Olympus	Zuiko Digital ED 50-200mm F2.8-3.5 SWD	50 1 200 1	28 10 35 10	
+			00 30 10	MFT-mount	Olympus	M.Zuiko Digital ED 45mm F1.2 Pro	45 1 45 1	12 10 12 10	
+			00 31 00	MFT-mount	Olympus	Zuiko Digital ED 12-60mm F2.8-4.0 SWD	12 1 60 1	28 10 40 10	
+			00 32 00	MFT-mount	Olympus	Zuiko Digital ED 14-35mm F2.0 SWD	14 1 35 1	20 10 20 10	
+			00 32 10	MFT-mount	Olympus	M.Zuiko Digital ED 12-200mm F3.5-6.3	12 1 200 1	35 10 63 10	
+			00 33 00	MFT-mount	Olympus	Zuiko Digital 25mm F2.8	25 1 25 1	28 10 28 10	
+			00 33 10	MFT-mount	Olympus	M.Zuiko Digital 150-400mm F4.5 TC1.25x IS Pro	150 1 400 1	45 10 45 10	
+			00 34 00	MFT-mount	Olympus	Zuiko Digital ED 9-18mm F4.0-5.6	9 1 18 1	40 10 56 10	
+			00 34 10	MFT-mount	Olympus	M.Zuiko Digital ED 12-45mm F4.0 Pro	12 1 45 1	40 10 40 10	
+			00 35 00	MFT-mount	Olympus	Zuiko Digital 14-54mm F2.8-3.5 II	14 1 54 1	28 10 35 10	
+			00 35 10	MFT-mount	Olympus	M.Zuiko 100-400mm F5.0-6.3	100 1 400 1	50 10 63 10	
+			00 36 10	MFT-mount	Olympus	M.Zuiko Digital ED 8-25mm F4 Pro	8 1 25 1	4 1 4 1	
+			01 01 00	MFT-mount	Sigma	18-50mm F3.5-5.6 DC	18 1 50 1	35 10 56 10	
+			01 01 10	MFT-mount	Sigma	30mm F2.8 EX DN	30 1 30 1	28 10 28 10	
+			01 02 00	MFT-mount	Sigma	55-200mm F4.0-5.6 DC	55 1 200 1	40 10 56 10	
+			01 02 10	MFT-mount	Sigma	19mm F2.8 EX DN	19 1 19 1	28 10 28 10	
+			01 03 00	MFT-mount	Sigma	18-125mm F3.5-5.6 DC	18 1 125 1	35 10 56 10	
+			01 03 10	MFT-mount	Sigma	30mm F2.8 DN | A	30 1 30 1	28 10 28 10	
+			01 04 00	MFT-mount	Sigma	18-125mm F3.5-5.6 DC	18 1 125 1	35 10 56 10	
+			01 04 10	MFT-mount	Sigma	19mm F2.8 DN | A	19 1 19 1	28 10 28 10	
+			01 05 00	MFT-mount	Sigma	30mm F1.4 EX DC HSM	30 1 30 1	14 10 14 10	
+			01 05 10	MFT-mount	Sigma	60mm F2.8 DN | A	60 1 60 1	28 10 28 10	
+			01 06 00	MFT-mount	Sigma	APO 50-500mm F4.0-6.3 EX DG HSM	50 1 500 1	40 10 63 10	
+			01 06 10	MFT-mount	Sigma	30mm F1.4 DC DN | C	30 1 30 1	14 10 14 10	
+			01 07 00	MFT-mount	Sigma	Macro 105mm F2.8 EX DG	105 1 105 1	28 10 28 10	
+			01 07 10	MFT-mount	Sigma	16mm F1.4 DC DN | C (017)	16 1 16 1	14 10 14 10	
+			01 08 00	MFT-mount	Sigma	APO Macro 150mm F2.8 EX DG HSM	150 1 150 1	28 10 28 10	
+			01 09 00	MFT-mount	Sigma	18-50mm F2.8 EX DC Macro	18 1 50 1	28 10 28 10	
+			01 10 00	MFT-mount	Sigma	24mm F1.8 EX DG Aspherical Macro	24 1 24 1	18 10 18 10	
+			01 11 00	MFT-mount	Sigma	APO 135-400mm F4.5-5.6 DG	135 1 400 1	45 10 56 10	
+			01 12 00	MFT-mount	Sigma	APO 300-800mm F5.6 EX DG HSM	300 1 800 1	56 10 56 10	
+			01 13 00	MFT-mount	Sigma	30mm F1.4 EX DC HSM	30 1 30 1	14 10 14 10	
+			01 14 00	MFT-mount	Sigma	APO 50-500mm F4.0-6.3 EX DG HSM	50 1 500 1	40 10 63 10	
+			01 15 00	MFT-mount	Sigma	10-20mm F4.0-5.6 EX DC HSM	10 1 20 1	40 10 56 10	
+			01 16 00	MFT-mount	Sigma	APO 70-200mm F2.8 II EX DG Macro HSM	70 1 200 1	28 10 28 10	
+			01 17 00	MFT-mount	Sigma	50mm F1.4 EX DG HSM	50 1 50 1	14 10 14 10	
+	1 0			NX-mount	Samsung	NX 30mm F2 Pancake	30 1 30 1	2 1 2 1	
+	2 0			NX-mount	Samsung	NX 18-55mm F3.5-5.6 OIS	18 1 55 1	35 10 56 10	
+	3 0			NX-mount	Samsung	NX 50-200mm F4-5.6 ED OIS	50 1 200 1	4 1 56 10	
+	4 0			NX-mount	Samsung	NX 20-50mm F3.5-5.6 ED	20 1 50 1	35 10 56 10	
+	5 0			NX-mount	Samsung	NX 20mm F2.8 Pancake	20 1 20 1	28 10 28 10	
+	6 0			NX-mount	Samsung	NX 18-200mm F3.5-6.3 ED OIS	18 1 200 1	35 10 63 10	
+	7 0			NX-mount	Samsung	NX 60mm F2.8 Macro ED OIS SSA	60 1 60 1	28 10 28 10	
+	8 0			NX-mount	Samsung	NX 60mm F2.8 Macro ED OIS SSA	60 1 60 1	28 10 28 10	
+	9 0			NX-mount	Samsung	NX 85mm F1.4 ED SSA	85 1 785 1	14 10 14 10	
+	10 0			NX-mount	Samsung	NX 45mm F1.8	45 1 45 1	18 10 18 10	
+	11 0			NX-mount	Samsung	NX 45mm F1.8 2D/3D	45 1 45 1	18 10 18 10	
+	12 0			NX-mount	Samsung	NX 12-24mm F4-5.6 ED	12 1 24 1	4 1 56 10	
+	13 0			NX-mount	Samsung	NX 16-50mm F2-2.8 S ED OIS	16 1 50 1	2 1 28 10	
+	14 0			NX-mount	Samsung	NX 10mm F3.5 Fisheye	10 1 10 1	35 10 35 10	
+	15 0			NX-mount	Samsung	NX 16-50mm F3.5-5.6 Power Zoom ED OIS	16 1 50 1	35 10 56 10	
+	20 0			NX-mount	Samsung	NX 50-150mm F2.8 S ED OIS	50 1 150 1	28 10 28 10	
+	21 0			NX-mount	Samsung	NX 300mm F2.8 ED OIS	300 1 300 1	28 10 28 10	
+Schneider LS 150mm f/3.5				phaseone	Schneider	150mm LS f/3.5	150 1 150 1	35 10 35 10	
+Rodenstock RS 50mm-Ar				phaseone	Rodenstock	RS 50mm-Ar	50 1 50 1	4 1 4 1	
+RF50mm F1.2 L USM	61182 257			rf-mount	Canon	RF 50mm F1.2L USM	50 1 50 1	12 10 12 10	
+RF24-105mm F4 L IS USM	61182 258			rf-mount	Canon	RF 24-105mm F4L IS USM	24 1 105 1	4 1 4 1	
+RF28-70mm F2 L USM	61182 259			rf-mount	Canon	RF 28-70mm F2L USM	28 1 70 1	2 1 2 1	
+RF35mm F1.8 MACRO IS STM	61182 260			rf-mount	Canon	RF 35mm F1.8 MACRO IS STM	35 1 35 1	18 10 18 10	
+RF85mm F1.2 L USM	61182 261			rf-mount	Canon	RF 85mm F1.2L USM	85 1 85 1	12 10 12 10	
+RF85mm F1.2 L USM DS	61182 262			rf-mount	Canon	RF 85mm F1.2L USM DS	85 1 85 1	12 10 12 10	
+RF24-70mm F2.8 L IS USM	61182 263			rf-mount	Canon	RF 24-70mm F2.8L IS USM	24 1 70 1	28 10 28 10	
+RF28-70mm F2.8 IS STM	61182 318			rf-mount	Canon	RF 24-70mm F2.8L IS STM	24 1 70 1	28 10 28 10	
+RF15-35mm F2.8 L IS USM	61182 264			rf-mount	Canon	RF 15-35mm F2.8L IS USM	15 1 35 1	28 10 28 10	
+RF24-240mm F4-6.3 IS USM	61182 265			rf-mount	Canon	RF 24-240mm F4-6.3 IS USM	24 1 240 1	4 1 63 10	
+RF70-200mm F2.8 L IS USM	61182 266			rf-mount	Canon	RF 70-200mm F2.8L IS USM	70 1 200 1	28 10 28 10	
+	61182 267			rf-mount	Canon	RF 85mm F2 MACRO IS STM	85 1 85 1	2 1 2 1	
+RF600mm F11 IS STM	61182 268			rf-mount	Canon	RF 600mm F11 IS STM	600 1 600 1	11 1 11 1	
+	61182 269			rf-mount	Canon	RF 600mm F11 IS STM + RF1.4x	600 1 600 1	11 1 11 1	
+	61182 270			rf-mount	Canon	RF 600mm F11 IS STM + RF2x	600 1 600 1	11 1 11 1	
+RF800mm F11 IS STM	61182 271			rf-mount	Canon	RF 800mm F11 IS STM	800 1 800 1	11 1 11 1	
+	61182 272			rf-mount	Canon	RF 800mm F11 IS STM + RF1.4x	800 1 800 1	11 1 11 1	
+	61182 273			rf-mount	Canon	RF 800mm F11 IS STM + RF2x	800 1 800 1	11 1 11 1	
+RF24-105mm F4-7.1 IS STM	61182 274			rf-mount	Canon	RF 24-105mm F4-7.1 IS STM	24 1 105 1	4 1 71 10	
+RF100-500mm F4.5-7.1 L IS USM	61182 275			rf-mount	Canon	RF 100-500mm F4.5-7.1L IS USM	100 1 500 1	45 10 71 10	
+RF100-500mm F4.5-7.1 L IS USM + EXTENDER RF1.4x	61182 276			rf-mount	Canon	RF 100-500mm F4.5-7.1L IS USM + RF1.4x	100 1 500 1	45 10 71 10	
+RF100-500mm F4.5-7.1 L IS USM + EXTENDER RF2x	61182 277			rf-mount	Canon	RF 100-500mm F4.5-7.1L IS USM + RF2x	100 1 500 1	45 10 71 10	
+RF70-200mm F4 L IS USM	61182 278			rf-mount	Canon	RF 70-200mm F4L IS USM	70 1 200 1	4 1 4 1	
+RF50mm F1.8 STM	61182 280			rf-mount	Canon	RF 50mm F1.8 STM	50 1 50 1	18 10 18 10	
+RF14-35mm F4 L IS USM	61182 281			rf-mount	Canon	RF 14-35mm F4L IS USM	14 1 35 1	4 1 4 1	
+	61182 283			rf-mount	Canon	RF 100-400mm F5.6-8 IS USM	100 1 400 1	56 10 8 1	
+	61182 284			rf-mount	Canon	RF 100-400mm F5.6-8 IS USM + RF1.4x	100 1 400 1	56 10 8 1	
+	61182 285			rf-mount	Canon	RF 100-400mm F5.6-8 IS USM + RF2x	100 1 400 1	56 10 8 1	
+	61182 288			rf-mount	Canon	RF 16mm F2.8 STM	16 1 16 1	28 10 28 10	
+RF100mm F2.8 L MACRO IS USM	61182 289			rf-mount	Canon	RF 100mm F2.8L Macro IS USM	100 1 100 1	28 10 28 10	
+RF-S18-150mm F3.5-6.3 IS STM	61182 286			rf-mount	Canon	RF-S 18-150mm F3.5-6.3 IS STM	18 1 150 1	5 1 63 10	
+RF135mm F1.8 L IS USM	61182 303			rf-mount	Canon	RF 135mm F1.8L IS USM	135 1 135 1	18 10 18 10	
+RF200-800mm F6.3-9 IS USM	61182 309			rf-mount	Canon	RF 200-800mm F6.3-9 IS USM	200 1 800 1	63 10 9 1	
+RF-S10-18mm F4.5-6.3 IS STM	61182 315			rf-mount	Canon	RF-S 10-18mm F4.5-6.3 IS STM	10 1 18 1	45 10 63 10	
+RF28mm F2.8 STM	61182 313			rf-mount	Canon	RF 28mm F2.8 STM	28 1 28 1	28 10 28 10	
+RF70-200mm F2.8 L IS USM Z	61182 319			rf-mount	Canon	RF 70-200mm F2.8L IS USM Z	70 1 200 1	28 10 28 10	
+RF50mm F1.4 L VCM	61182 325			rf-mount	Canon	RF 50mm F1.4L VCM	50 1 50 1	14 10 14 10	
+SAMYANG RF 14mm F2.8				rf-mount	Samyang	AF 14/2.8 RF	14 1 14 1	28 10 28 10	
+TAMRON 18-300mm F3.5-6.3 B061 RF	373 0			rf-mount	Tamron	18-300mm F/3.5-6.3 Di III-A VC VXD	18 1 300 1	35 10 63 10	
+xcd_80				x-mount	Hasselblad	XCD 80	80 1 80 1	19 10 19 10	
+	1 0			Z-mount	Nikon	Nikkor Z 24-70mm f/4 S	24 1 70 1	4 1 4 1	
+	2 0			Z-mount	Nikon	Nikkor Z 14-30mm f/4 S	13 1 30 1	4 1 4 1	
+	4 0			Z-mount	Nikon	Nikkor Z 35mm f/1.8 S	35 1 35 1	18 10 18 10	
+	8 0			Z-mount	Nikon	Nikkor Z 58mm f/0.95 S Noct	58 1 58 1	95 100 95 100	
+	9 0			Z-mount	Nikon	Nikkor Z 50mm f/1.8 S	50 1 50 1	18 10 18 10	
+	11 0			Z-mount	Nikon	Nikkor Z DX 16-50mm f/3.5-6.3 VR	16 1 50 1	35 10 63 10	
+	12 0			Z-mount	Nikon	Nikkor Z DX 50-250mm f/4.5-6.3 VR	50 1 250 1	45 10 63 10	
+	13 0			Z-mount	Nikon	Nikkor Z 24-70mm f/2.8 S	24 1 70 1	28 10 28 10	
+	14 0			Z-mount	Nikon	Nikkor Z 85mm f/1.8 S	85 1 85 1	18 10 18 10	
+	15 0			Z-mount	Nikon	Nikkor Z 24mm f/1.8 S	24 1 24 1	18 10 18 10	
+	16 0			Z-mount	Nikon	Nikkor Z 70-200mm f/2.8 VR S	70 1 200 1	28 10 28 10	
+	17 0			Z-mount	Nikon	Nikkor Z 20mm f/1.8 S	20 1 20 1	18 10 18 10	
+	18 0			Z-mount	Nikon	Nikkor Z 24-200mm f/4-6.3 VR	24 1 200 1	4 1 63 10	
+	21 0			Z-mount	Nikon	Nikkor Z 50mm f/1.2 S	50 1 50 1	12 10 12 10	
+	22 0			Z-mount	Nikon	Nikkor Z 24-50mm f/4-6.3	24 1 50 1	4 1 63 10	
+	23 0			Z-mount	Nikon	Nikkor Z 14-24mm f/2.8 S	14 1 24 1	28 10 28 10	
+	24 0			Z-mount	Nikon	Nikkor Z MC 105mm f/2.8 VR S	105 1 105 1	28 10 28 10	
+	27 0			Z-mount	Nikon	Nikkor Z MC 50mm f/2.8	50 1 50 1	28 10 28 10	
+	28 0			Z-mount	Nikon	Nikkor Z 100-400mm f/4.5-5.6 VR S	100 1 400 1	45 10 56 10	
+	29 0			Z-mount	Nikon	Nikkor Z 28mm f/2.8	28 1 28 1	28 10 28 10	
+	57346 0			Z-mount	Tamron	35-150mm F/2-2.8 Di III VXD	35 1 150 1	20 10 28 10	
+	2826 0			Z-mount	Viltrox	AF 35/1.7 Z	35 1 35 1	17 10 17 10	
+"#

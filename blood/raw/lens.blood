@@ -1,0 +1,91 @@
+namespace sp.raw
+
+/// A lens the table knows.
+pub struct Lens {
+    pub make: str
+    pub model: str
+    pub name: str
+}
+
+/// What to look a lens up by. A key or a maker's own id decides alone; the rest narrow it down.
+priv struct LensQuery {
+    key: str = ""
+    nikon: str = ""
+    olympus: str = ""
+    mounts: Vec<str> = []
+    id: Option<(u32, u32)> = .None
+    make: Option<str> = .None
+    model: Option<str> = .None
+    focal: Option<Rational> = .None
+    aperture: Option<Rational> = .None
+}
+
+/// Starts a query with the lens built into `camera`, if it has one.
+pub fn LensQuery.camera(camera: Camera) -> LensQuery {
+    LensQuery { key: camera.param("fixed_lens_key") ?? "" }
+}
+
+/// Lines of `lenses_*.blood` hold: key, id, Nikon id, Olympus id, mount, make, model, focal lengths
+/// and apertures as fractions, and a name when it is not make and model.
+priv fn find_lens(q: LensQuery) -> Option<Lens> {
+    for column in [(0u64, q.key.clone()), (2u64, q.nikon.clone()), (3u64, q.olympus.clone())] {
+        if !column.1.is_empty() {
+            for table in [LENSES_1, LENSES_2] {
+                for line in table.split("\n") {
+                    if line.contains(column.1) {
+                        let f = line.split("\t")
+                        if f.len() > 9 && f[column.0] == column.1 { return .Some(lens_of(f)) }
+                    }
+                }
+            }
+        }
+    }
+    let found: Option<Lens> = .None
+    let id = if q.id is .Some(i) { "${i.0} ${i.1}" } else { "" }
+    for table in [LENSES_1, LENSES_2] {
+        for line in table.split("\n") {
+            // Most lines are ruled out by their text alone.
+            if id.is_empty() || line.contains(id) {
+                let f = line.split("\t")
+                if f.len() > 9 && matches(q, id, f) {
+                    // More than one possible lens is no answer.
+                    if found is .Some(_) { return .None }
+                    found = .Some(lens_of(f))
+                }
+            }
+        }
+    }
+    found
+}
+
+priv fn lens_of(f: Vec<str>) -> Lens {
+    Lens { make: f[5].clone(), model: f[6].clone(), name: if f[9].is_empty() { "${f[5]} ${f[6]}" } else { f[9].clone() } }
+}
+
+priv fn matches(q: LensQuery, id: str, f: Vec<str>) -> bool {
+    if !q.mounts.is_empty() {
+        let any = false
+        for m in q.mounts { if m == f[4] { any = true } }
+        if !any { return false }
+    }
+    if !id.is_empty() && f[1] != id { return false }
+    if q.make is .Some(m) && m != f[5] { return false }
+    if q.model is .Some(m) && m != f[6] { return false }
+    if q.focal is .Some(v) {
+        if v.below(fraction(f[7], 0)) || fraction(f[7], 2).below(v) { return false }
+    }
+    if q.aperture is .Some(v) {
+        // Rawler takes either end here, so only a value outside both is refused.
+        if v.below(fraction(f[8], 0)) && fraction(f[8], 2).below(v) { return false }
+    }
+    true
+}
+
+priv fn fraction(s: str, at: u64) -> Rational {
+    let n = s.split(" ")
+    if n.len() < at + 2 { return Rational { n: 0, d: 0 } }
+    Rational { n: whole(n[at]).to_u32(), d: whole(n[at + 1]).to_u32() }
+}
+
+/// Compares by cross-multiplying, so a zero below the line never divides.
+pub fn Rational.below(a: Rational, b: Rational) -> bool { a.n.to_u64() * b.d.to_u64() < a.d.to_u64() * b.n.to_u64() }
