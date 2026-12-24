@@ -1,0 +1,65 @@
+/// The timeline below the monitor, its tracks, clips, menus, and speed lines, and the sidebar tabs
+/// about clips and media: what the player and the rest of the app ask of them. See `editor.blood`
+/// for how edits run, show, and save.
+namespace sp.app
+
+/// How tall the timeline starts.
+pub const TIMELINE_PANEL: f32 = 320.0
+/// The track names and switches, left of the clips.
+pub const TIMELINE_HEADER: f32 = 76.0
+
+/// What only the timeline keeps, in `VideoEditor.timeline`.
+pub struct TimelineState {}
+
+pub enum TimelineMsg {
+    Nothing
+    /// The top edge of the transport was pressed: dragging it resizes the timeline.
+    Grip
+}
+
+@derive(Copy)
+pub enum TimelinePaint { Nothing }
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum TimelineField { Nothing }
+
+/// Media being dragged onto the timeline.
+pub struct DraggedMedia { pub id: sp.revisions.Id }
+
+/// What follows the pointer while it is dragged.
+pub fn media_ghost(a: App, m: DraggedMedia) -> El { div() }
+
+pub fn timeline_update(mut a: App, move m: TimelineMsg, mut ev: Ev) needs { Outside } {}
+/// Before each frame, while a video is open.
+pub fn timeline_frame(mut a: App) needs { Outside } {}
+pub fn paint_timeline(a: App, p: TimelinePaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
+pub fn add_timeline_fields(mut a: App) {}
+pub fn timeline_field(mut a: App, f: TimelineField, what: FieldEvent) needs { Outside } {}
+/// Fills the fields and lists only the timeline has, when a video opens.
+pub fn open_timeline(mut a: App) needs { Outside } {}
+
+/// The timeline, under the transport.
+pub fn timeline(a: App) -> El { div() }
+/// The "Add media" list over the editor, while it is open.
+pub fn adding_overlay(a: App) -> Option<El> { .None }
+
+/// The one-key shortcuts of the timeline: tools, cutting, adding, linking, and enabling. Says
+/// whether the key was one. In and Out, playing, and preview renders are the player's.
+pub fn timeline_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
+
+pub fn video_edit_sidebar(a: App) -> El { div() }
+pub fn video_speed_sidebar(a: App) -> El { div() }
+pub fn video_media_sidebar(a: App) -> El { div() }
+pub fn video_tool_button(a: App) -> El { div() }
+
+/// The palette's list of tools and commands with `typed` in them.
+pub fn video_choices(typed: str) -> Vec<Choice> { [] }
+/// Keys its lists take before the shortcuts, such as the arrows in the media search.
+pub fn video_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
+pub fn jump_to_cut(mut a: App, forward: bool) needs { Outside } {}
+pub fn delete_video_clips(mut a: App, close_gap: bool) needs { Outside } {}
+pub fn zoom_timeline(mut a: App, steps: i32) needs { Outside } {}
+/// Closes the search for media to add, and the field a speed key is typed into. Each says whether
+/// it was open.
+pub fn close_adding(mut a: App) -> bool needs { Outside } { false }
+pub fn close_key_field(mut a: App) -> bool needs { Outside } { false }

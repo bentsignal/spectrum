@@ -1,0 +1,20 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open audio 3a28d0d8-1cf8-4e6a-8400-7ca69c71e5b2
+wait 2500
+shot open
+key end
+wait 300
+shot end
+click 700 791
+wait 300
+shot scrubbed
+key right
+wait 300
+shot step
+key home
+wait 300
+shot home
+move 100 330
+wait 300
+shot track

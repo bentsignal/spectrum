@@ -31,8 +31,10 @@ pub fn Timing.of_media(info: sp.media.MediaInfo) -> Timing {
     Timing { rate: sp.time.FrameRate.new(30, 1), frames: 0, duration: info.duration, picture: false }
 }
 
+/// A video's playhead can rest one frame past its last, where the next clip would go.
 pub fn Timing.of_video(video: sp.video.Video) -> Timing {
-    Timing { rate: video.rate, frames: frame_count(video), duration: video.duration(), picture: true }
+    let duration = video.duration()
+    Timing { rate: video.rate, frames: if duration.flicks == 0 { 1 } else { frame_count(video) + 1 }, duration, picture: true }
 }
 
 /// Footage or audio to play.
@@ -512,7 +514,10 @@ priv fn Player.ask_for_sharp(mut p: Player) needs { std.sys.Clock } {
     if generation != p.generation || p.speed != 0 { p.sharp_due = .None; return }
     if std.sys.Clock.now() < due { return }
     p.sharp_due = .None
-    let ask = Ask { from: p.anchor, step: 0, size: p.size, generation, fine: true }
+    // Playing to the end leaves a video's last frame on screen, with the playhead just past it.
+    let from = p.anchor
+    if p.shown is .Some(shown) && shown != p.timing.rate.frame_at(from) { from = p.timing.rate.time_of(shown) }
+    let ask = Ask { from, step: 0, size: p.size, generation, fine: true }
     if p.copied { Desk.ask(p.originals) { mut d => d.ask = .Some(ask) } } else { Desk.ask(p.pictures) { mut d => d.ask = .Some(ask) } }
 }
 
