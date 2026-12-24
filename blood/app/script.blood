@@ -4,6 +4,8 @@
 /// `size W H`, `project ID`, `open KIND ID`, `move X Y`, `drag X Y`, `down X Y`, `up X Y`,
 /// `click X Y`, `double X Y`, `wheel X Y ACROSS DOWN`, `hold ctrl` (or nothing, to let go),
 /// `key ctrl-shift-z`, `text WORDS`, `wait MS`, `shot PATH`.
+/// Here only, for what the Rust app's driver cannot do: `export PATH` exports the open video as the
+/// Export tab says, and `state` prints where playing is.
 /// `bring X Y` and `drop X Y PATH` carry a file from another program, in this app only.
 /// Pointer commands take `ctrl`, `shift`, `alt`, `right`, and `middle` after the numbers.
 namespace sp.app
@@ -137,6 +139,8 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
             60
         }
         "wait" => x.to_u32()
+        "export" => { export_video_to(mut a, line[7..].clone()); 0 }
+        "state" => { say_line(played_state(a)); 0 }
         "shot" => { s.shot = w[1].clone(); a.ui.stale = true; 250 }
         _ => { say_line("no command $line"); 0 }
     }
