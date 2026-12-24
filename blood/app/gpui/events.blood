@@ -51,7 +51,7 @@ priv fn listening(f: Frame) -> Vec<u32> {
 
 pub fn mouse_down(mut a: App, b: sp.window.Button, move ev: Ev) needs { Outside } {
     a.ui.point(ev)
-    a.ui.tip = .Nothing
+    a.ui.hide_tip()
     let h = a.ui.lend()
     let order = listening(h.frame)
     for i in order {
@@ -156,7 +156,7 @@ pub fn mouse_move(mut a: App, move ev: Ev) needs { Outside } {
             let s = h.frame.spots[i.to_u64()]
             let over = h.over.contains(i)
             if over && s.node.tooltip.len() > 0 && a.ui.tip is .Nothing && a.ui.pressed.is_empty() {
-                a.ui.tip = .Waiting { path: s.tip_name(i), since: a.ui.now, text: s.node.tooltip.clone() }
+                a.ui.tip = .Waiting { path: s.tip_name(i), over: s.at, since: a.ui.now, text: s.node.tooltip.clone() }
             }
             if s.path != 0 && s.node.on.any({ o => o.when == .Hover }) {
                 let is = over && a.ui.pressed.is_empty() && a.ui.carried.is_none()
@@ -191,7 +191,7 @@ priv fn Ui.pulled(ui: Ui, path: u64, ev: Ev) -> bool {
 
 pub fn mouse_wheel(mut a: App, lines: bool, move ev: Ev) needs { Outside } {
     a.ui.point(ev)
-    a.ui.tip = .Nothing
+    a.ui.hide_tip()
     let h = a.ui.lend()
     let order = listening(h.frame)
     let turned = (ev.dx, ev.dy)
@@ -223,26 +223,35 @@ priv fn Ui.scroll_by(mut ui: Ui, s: Spot, x: f32, y: f32) {
     ui.stale = true
 }
 
-priv fn Spot.tip_name(s: Spot, i: u32) -> u64 { if s.path != 0 { s.path } else { mixed(named("tip"), i.to_u64()) } }
-
-/// Drops a tooltip that is waiting or showing once the pointer has left what it is for.
-priv fn Ui.leave_tip(mut ui: Ui, h: Heard) {
-    let path = match ui.tip {
-        .Nothing => { return }
-        .Waiting { path, .. } => path
-        .Showing { path, .. } => path
+/// Hides a tooltip that is showing. One that is waiting still comes, as in GPUI.
+priv fn Ui.hide_tip(mut ui: Ui) {
+    if ui.tip is .Showing { .. } {
+        ui.stale = true
+        ui.tip = .Nothing
     }
-    for i in h.over { if h.frame.spots[i.to_u64()].tip_name(i) == path { return } }
-    if ui.tip is .Showing { .. } { ui.stale = true }
-    ui.tip = .Nothing
+}
+
+pub fn Spot.tip_name(s: Spot, i: u32) -> u64 { if s.path != 0 { s.path } else { mixed(named("tip"), i.to_u64()) } }
+
+/// Drops a tooltip that is waiting once the pointer has left what it is for, and has one that is
+/// showing look again whether it should.
+priv fn Ui.leave_tip(mut ui: Ui, h: Heard) {
+    match ui.tip {
+        .Nothing => { return }
+        .Showing { path, over, .. } => { if !contains(over, ui.mouse.0, ui.mouse.1) || ui.pressed.any({ p => p.path == path }) { ui.stale = true } }
+        .Waiting { path, .. } => {
+            if !ui.pressed.any({ p => p.path == path }) && h.over.any({ i => h.frame.spots[i.to_u64()].tip_name(i) == path }) { return }
+            ui.tip = .Nothing
+        }
+    }
 }
 
 /// Shows the tooltip once the pointer has rested, and runs timers that are due. Gives back the
 /// milliseconds until there is more to do.
 pub fn run_timers(mut a: App) -> u32 needs { Outside } {
-    if a.ui.tip is .Waiting { path, since, text } {
+    if a.ui.tip is .Waiting { path, over, since, text } {
         if a.ui.now - since >= TIP_AFTER {
-            a.ui.tip = .Showing { path, text: text.clone(), x: a.ui.mouse.0, y: a.ui.mouse.1 }
+            a.ui.tip = .Showing { path, over, text: text.clone(), x: a.ui.mouse.0, y: a.ui.mouse.1 }
             a.ui.stale = true
         }
     }

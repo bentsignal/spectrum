@@ -72,8 +72,9 @@ pub struct Carried { pub what: Drag, pub dx: f32, pub dy: f32, pub cursor: Optio
 /// A tooltip: nothing, waiting for the pointer to rest, or showing.
 pub enum Tip {
     Nothing
-    Waiting { path: u64, since: i64, text: str }
-    Showing { path: u64, text: str, x: f32, y: f32 }
+    /// `over` is where its element was when the pointer came.
+    Waiting { path: u64, over: sp.window.Rect, since: i64, text: str }
+    Showing { path: u64, over: sp.window.Rect, text: str, x: f32, y: f32 }
 }
 
 pub struct Timer { pub id: u64, pub due: i64, pub msg: Msg }

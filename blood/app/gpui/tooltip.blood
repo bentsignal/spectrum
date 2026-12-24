@@ -10,7 +10,17 @@ priv fn tooltip_box(s: str) -> El {
 /// Adds the tooltip that is showing to the frame, over everything. It is laid out by itself, as
 /// small as it goes, and then placed: call it after `lay_out`.
 pub fn Ui.add_tooltip(mut ui: Ui) needs { sp.window.Native } {
-    let .Showing { text: said, x, y, .. } = ui.tip else { return }
+    let .Showing { path, over, text: said, x, y } = ui.tip else { return }
+    // It stays while the pointer is where its element was, even if that has moved.
+    let there = false
+    for i in 0..ui.frame.spots.len() {
+        let s = ui.frame.spots[i]
+        if s.node.tooltip.len() > 0 && s.tip_name(i.to_u32()) == path { there = true }
+    }
+    if !there || !contains(over, ui.mouse.0, ui.mouse.1) || ui.pressed.any({ p => p.path == path }) {
+        ui.tip = .Nothing
+        return
+    }
     let whole = sp.window.Rect { x: 0.0, y: 0.0, w: ui.width, h: ui.height }
     let e = tooltip_box(said)
     let first = ui.add_root(move e, 0.0, 0.0, .None, whole).to_u64()

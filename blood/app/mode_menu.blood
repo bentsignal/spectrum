@@ -7,8 +7,10 @@ namespace sp.app
 priv const HOLD: u32 = 500
 
 pub fn mode_switcher(a: App) -> El {
-    let e = div().child(div().id("mode-switcher").mark("mode-switcher").h(36.0).px(u(2.5)).flex().items_center().gap(u(2.5))
+    let e = div().child(div().id("mode-switcher").h(36.0).px(u(2.5)).flex().items_center().gap(u(2.5))
         .rounded_lg().bg(rgb(SURFACE)).text_sm().hover(lit(HOVER)).relative().on_click(.Shell(.ToggleModeMenu))
+        // Where the list is placed from: this sits after the padding, so it is not the switcher's own place.
+        .child(div().mark("mode-switcher").absolute().size_full())
         .child(icon_small(a.mode.icon()))
         .child(div().flex_1().say(a.mode.label()))
         // The list opens to the side.

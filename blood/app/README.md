@@ -31,7 +31,9 @@ are `sp.window` (GPUI's too), and `gpui/` holds the elements and widgets between
   An element with listeners, `hover`, or `active` needs an `id` that no sibling shares:
   `id_of("row", n)` for one of many.
 - **Where something is**: `.mark("name")` keeps an element's last place for `a.ui.at("name")`, as the
-  Rust app keeps `Bounds` from a canvas prepaint. `.track_scroll("name")` with `a.ui.scroll_at` and
+  Rust app keeps `Bounds` from a canvas prepaint. A Rust `canvas(…).absolute().size_full()` without an
+  inset sits *after* its parent's padding: use a marked `div().absolute().size_full()` child, not a
+  mark on the parent, unless the parent has no padding. `.track_scroll("name")` with `a.ui.scroll_at` and
   `scroll_to_item`.
 - **Drawing by hand**: `canvas(.Canvas(.Board))` puts the picture in the layout; `paint_board(a, p,
   at, mut pen)` then draws it: `pen.quad`, `fill`, `outline`, `path`, `image`, `icon`, `letters`,
