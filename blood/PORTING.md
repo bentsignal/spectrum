@@ -58,7 +58,7 @@ cd blood
 blood check imaging --all-errors
 blood test imaging
 blood build sp.parity.main --release --lto thin -o out/parity.exe   # never --lto full
-blood build sp.desktop.main --release -o out/spectrum-desktop.exe
+bash build.sh                                   # both programs, ready to run, in out/spectrum
 ```
 
 Packages over FFmpeg link with `LINK="/LIBPATH:$FFMPEG_DIR\lib"`. The app draws itself
@@ -125,10 +125,14 @@ language and its traps.
   editing a gradient's stops. The engine has these; only their controls are
   missing.
 - Timeline screen: an editor for speed curves, in and out points, moving
-  tracks, making playback copies, and exporting without stopping the window.
+  tracks, and making playback copies.
 - History drawn as a tree, edits by several people and agents at once in the
   app, and dragging files into the window.
 - Music documents, zoom in the image editor, and updates.
+- Hardware video decoding, and Motion interpolation, which falls back to Blend.
+- Writing while another program holds the library open. SQLite here needs a file
+  to itself on Windows, so an edit fails with a message while the Rust app is
+  open on the same library; the Rust app's own edits still work.
 - Mac and Linux: file dialogs and sound output call Windows directly.
 
 ## Done when

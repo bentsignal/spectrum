@@ -102,7 +102,7 @@ priv fn header(s: App, mut v: ui.View<Msg>) {
             icon_button(mut v, "undo", "Undo", s.icon(.Undo, false), .Undo)
             icon_button(mut v, "redo", "Redo", s.icon(.Redo, false), .Redo)
             if s.editor is .Some(e) { quiet(mut v, "compare", "Compare", e.compare, .Compare) }
-            quiet(mut v, "export", "Export…", false, .Export)
+            quiet(mut v, "export", if s.exporting { "Exporting…" } else { "Export…" }, false, .Export)
         } else if s.picked.len() > 0 {
             v.text("picked", "${s.picked.len()} selected", v.style(body(MUTED)))
             if s.shelf == .Trash && s.project.is_none() { quiet(mut v, "restore", "Restore", false, .Restore) } else { quiet(mut v, "trash", "Move to Trash", false, .Trash) }

@@ -15,7 +15,7 @@ priv fn Held.same(a: Held, b: Held) -> bool { a.image == b.image && a.canvas == 
 
 pub struct Tour { pub app: App, pub desk: Desk, pub player: Player, pub sh: ui.Window, pub vp: ui.Size, pub failed: u64 = 0, pub passed: u64 = 0 }
 
-pub fn Tour.close(move t: Tour) needs { sp.media.Native, std.sys.Fs, Wave, Dialogs } {
+pub fn Tour.close(move t: Tour) needs { std.sys.Process, sp.media.Native, std.sys.Fs, Wave, Dialogs } {
     let Tour { player, .. } = move t
     player.close()
 }
@@ -40,14 +40,14 @@ priv fn Tour.kept(t: Tour) -> Held needs { std.sys.Fs, std.sys.Clock, std.sys.Ra
 
 /// Sends what a person did and does the work it asks for, returning how long that took in
 /// milliseconds.
-priv fn Tour.act(mut t: Tour, move msg: Msg) -> f64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
+priv fn Tour.act(mut t: Tour, move msg: Msg) -> f64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
     let began = std.sys.Clock.now()
     let _ = on(mut t.app, move msg, ui.Cmds.new())
     t.work()
     (std.sys.Clock.now() - began).to_f64() / 1000000.0
 }
 
-priv fn Tour.work(mut t: Tour) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
+priv fn Tour.work(mut t: Tour) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
     fit_window(mut t.app, mut t.desk, t.sh, t.vp)
     run_jobs(mut t.app, mut t.desk, mut t.player, mut t.sh)
 }
@@ -60,7 +60,7 @@ priv fn Tour.say(mut t: Tour, what: str, ok: bool, detail: str) needs { std.sys.
 }
 
 /// One edit, made of one or more messages, that must be saved, undo, and redo.
-priv fn Tour.edit(mut t: Tour, what: str, move msgs: Vec<Msg>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+priv fn Tour.edit(mut t: Tour, what: str, move msgs: Vec<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     t.pick_last()
     let before = t.held()
     let steps: Vec<f64> = []
@@ -142,7 +142,7 @@ priv fn sample_picture(width: u32, height: u32) -> sp.imaging.Pixels {
     p
 }
 
-pub fn Tour.run(mut t: Tour, dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+pub fn Tour.run(mut t: Tour, dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     let photo = sp.revisions.join(dir, "Photo.png")
     let made = sp.image.encode(sample_picture(6000, 4000), .Png, 90)?
     std.sys.Fs.write(photo, made) catch { _ => fail sp.base.Fault.new("could not write $photo") }
@@ -157,7 +157,7 @@ pub fn Tour.run(mut t: Tour, dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sy
     std.sys.Stdio.eprintln("${t.passed} passed, ${t.failed} failed")
 }
 
-priv fn Tour.photo(mut t: Tour, dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+priv fn Tour.photo(mut t: Tour, dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     let took = t.act(.Open(0))
     t.say("open the photo", t.app.editor.is_some(), ms(took))
     for f in fields() {
@@ -174,7 +174,7 @@ priv fn Tour.photo(mut t: Tour, dir: str) needs { std.sys.Fs, std.sys.Stdio, std
     let _ = t.act(.Show(.Color))
     t.edit("photo: reset", [.ResetAll])?
     let _ = t.act(.Undo)
-    if t.app.editor is .Some(e) { t.send_out("photo", e.id.clone(), dir, ["jpg", "png", "tif", "webp"])? }
+    if t.app.editor is .Some(e) { t.send_out("photo", e.id.clone(), dir, ["jpg", "png", "tif", "webp"])?; t.export_aside(e.id.clone(), sp.revisions.join(dir, "aside.jpg"))? }
     let _ = t.act(.Back)
 }
 
@@ -190,7 +190,17 @@ priv fn Tour.send_out(mut t: Tour, what: str, id: str, dir: str, endings: Vec<st
     }
 }
 
-priv fn Tour.canvas(mut t: Tour, dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+/// An export as the header's button makes it, in another copy of the app.
+priv fn Tour.export_aside(mut t: Tour, id: str, path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { sp.base.Fault } {
+    let began = std.sys.Clock.now()
+    t.player.exports.push(start_export(t.app.library, id, path)?)
+    t.app.exporting = true
+    let away = std.sys.Clock.now() - began
+    while t.app.exporting && std.sys.Clock.now() - began < 60000000000 { finish_exports(mut t.app, mut t.player) }
+    t.say("export in the background", sp.revisions.exists(path) && !t.app.exporting, "window back after ${ms(away.to_f64() / 1000000.0)}, done after ${ms((std.sys.Clock.now() - began).to_f64() / 1000000.0)}")
+}
+
+priv fn Tour.canvas(mut t: Tour, dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     let _ = t.act(.NewCanvas)
     let photo = t.app.cards[0].id.clone()
     let .Some(open) = t.app.board else { t.say("make a canvas", false, ""); return }
@@ -255,7 +265,7 @@ priv fn Tour.canvas(mut t: Tour, dir: str) needs { std.sys.Fs, std.sys.Stdio, st
 
 priv fn label_of(k: Key) -> str { match k { .Opacity => "opacity", .Corner => "corner", .Rotation => "rotation", .Hue => "hue", _ => "" } }
 
-priv fn Tour.video(mut t: Tour, dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+priv fn Tour.video(mut t: Tour, dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     let _ = t.act(.NewVideo)
     let .Some(open) = t.app.cut else { t.say("make a video", false, ""); return }
     let id = open.id.clone()
@@ -308,7 +318,7 @@ priv fn Tour.on_lane(t: Tour, seconds: f64) -> (f32, f32) {
     (0.0, 0.0)
 }
 
-priv fn Tour.home(mut t: Tour) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+priv fn Tour.home(mut t: Tour) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     t.say("home: three assets", t.app.cards.len() == 3, "")
     let slowest = 0.0
     let more = true

@@ -1,0 +1,96 @@
+namespace sp.revisions
+
+const COLLABORATION_COLUMNS: str = "agent_session_id, source_session_id, track_id, base_revision_id, followed_revision_id, mode, status, created_at_ms, updated_at_ms"
+
+priv fn collaboration_at(row: bsqlite.OutRow) -> Collaboration fails { sp.base.Fault } {
+    Collaboration {
+        agent_session: id_at(row, 0)?, source_session: id_at(row, 1)?, track_id: id_at(row, 2)?
+        base_revision: id_at(row, 3)?, followed_revision: id_at(row, 4)?
+        mode: match text(row, 5)? {
+            "together" => .Together, "separate" => .Separate
+            other => fail corrupt("unknown collaboration mode $other")
+        }
+        status: match text(row, 6)? {
+            "active" => .Active, "split" => .Split, "superseded" => .Superseded
+            other => fail corrupt("unknown collaboration status $other")
+        }
+        created_at_ms: int(row, 7)?, updated_at_ms: int(row, 8)?
+    }
+}
+
+/// An agent session's collaboration, if it is one.
+pub fn Store.collaboration(mut s: Store, agent_session: Id) -> Option<Collaboration> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT $COLLABORATION_COLUMNS FROM collaborations WHERE agent_session_id = ?1", [blob(agent_session)])?
+    if found.len() == 0 { return .None }
+    .Some(collaboration_at(found.rows[0])?)
+}
+
+/// The agent a person is following, if any.
+pub fn Store.active_together(mut s: Store, person: Id) -> Option<Collaboration> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT $COLLABORATION_COLUMNS FROM collaborations WHERE source_session_id = ?1 AND mode = 'together' AND status = 'active'
+        ORDER BY updated_at_ms DESC, agent_session_id LIMIT 1", [blob(person)])?
+    if found.len() == 0 { return .None }
+    .Some(collaboration_at(found.rows[0])?)
+}
+
+/// Starts an agent session where the person `source` is. Working together ends any earlier agent
+/// the person was following.
+pub fn Store.start_collaboration(mut s: Store, source: Id, track: Id, agent: Actor, mode: CollaborationMode) -> Collaboration needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    check_actor(agent)?
+    if agent.kind != .Agent { fail invalid("collaboration participants must use an agent actor") }
+    let .Some(person) = s.session(source, track)? else { fail sp.base.Fault.new("session $source does not exist") }
+    let at_ms = now_ms()
+    let agent_session = Id.new()?
+    change(mut s) { mut s =>
+        if mode == .Together {
+            run(mut s, "UPDATE collaborations SET status = 'superseded', updated_at_ms = ?1
+                WHERE source_session_id = ?2 AND mode = 'together' AND status = 'active'", [.Int(at_ms), blob(source)])?
+        }
+        run(mut s, "INSERT INTO sessions(id, actor_id, actor_name, actor_kind, cursor_revision_id, updated_at_ms)
+            SELECT ?1, ?2, ?3, ?4, cursor_revision_id, ?5 FROM sessions WHERE id = ?6", [
+            blob(agent_session), bsqlite.OwnedVal.text(agent.id), bsqlite.OwnedVal.text(agent.display_name), bsqlite.OwnedVal.text(agent.kind.name()), .Int(at_ms), blob(source)
+        ])?
+        run(mut s, "INSERT INTO session_cursors(session_id, track_id, cursor_revision_id, updated_at_ms)
+            SELECT ?1, track_id, cursor_revision_id, ?2 FROM session_cursors WHERE session_id = ?3", [blob(agent_session), .Int(at_ms), blob(source)])?
+        let c = Collaboration {
+            agent_session, source_session: source, track_id: track, base_revision: person.cursor, followed_revision: person.cursor
+            mode, status: .Active, created_at_ms: at_ms, updated_at_ms: at_ms
+        }
+        run(mut s, "INSERT INTO collaborations($COLLABORATION_COLUMNS) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", [
+            blob(c.agent_session), blob(c.source_session), blob(c.track_id), blob(c.base_revision), blob(c.followed_revision)
+            bsqlite.OwnedVal.text(c.mode.name()), bsqlite.OwnedVal.text(c.status.name()), .Int(c.created_at_ms), .Int(c.updated_at_ms)
+        ])?
+        c
+    }?
+}
+
+/// Whether `follow` would change the store: a person who follows an agent has parted ways, or the
+/// agent has moved. Answered by reading alone, so nothing is written to find there is nothing to do.
+pub fn Store.has_followed_work(mut s: Store, person: Id) -> bool needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(c) = s.active_together(person)? else { return false }
+    let .Some(source) = s.session(person, c.track_id)? else { return false }
+    let .Some(agent) = s.session(c.agent_session, c.track_id)? else { return false }
+    source.cursor != c.followed_revision || agent.cursor != c.followed_revision
+}
+
+/// Moves a person following an agent to the agent's place, or ends the following once the person
+/// has gone their own way.
+pub fn Store.follow(mut s: Store, person: Id) -> Followed needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let .Some(c) = s.active_together(person)? else { return .Idle }
+    let .Some(source) = s.session(person, c.track_id)? else { fail sp.base.Fault.new("session $person does not exist") }
+    let .Some(agent) = s.session(c.agent_session, c.track_id)? else { fail sp.base.Fault.new("session ${c.agent_session} does not exist") }
+    let at_ms = now_ms()
+    if source.cursor != c.followed_revision {
+        change(mut s) { mut s =>
+            run(mut s, "UPDATE collaborations SET status = 'split', updated_at_ms = ?1 WHERE agent_session_id = ?2 AND status = 'active'", [.Int(at_ms), blob(c.agent_session)])?
+        }?
+        return .Split
+    }
+    if agent.cursor == c.followed_revision { return .Waiting }
+    change(mut s) { mut s =>
+        set_cursor(mut s, person, c.track_id, agent.cursor, at_ms)?
+        run(mut s, "UPDATE collaborations SET followed_revision_id = ?1, updated_at_ms = ?2 WHERE agent_session_id = ?3 AND status = 'active'",
+            [blob(agent.cursor), .Int(at_ms), blob(c.agent_session)])?
+    }?
+    .Advanced { to: agent.cursor }
+}

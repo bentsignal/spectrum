@@ -1,1 +1,243 @@
+/// A document's file: snapshots and command batches on one track, the files they use, and the
+/// sessions of the people and agents moving through its history.
+///
+/// Nothing stays open between calls. Each one opens the file, does its work, and closes it, so
+/// other programs can use the document in between.
 namespace sp.document
+
+const VERSION: u32 = 1
+const DEFLATE: str = "deflate"
+/// The version both this and the Rust document layer stamp on revisions.
+const APPLICATION_VERSION: str = "0.1.0"
+/// A snapshot is stored once this many commands, or bytes of commands, follow the last one, so
+/// opening replays a bounded number.
+const SNAPSHOT_COMMANDS: u64 = 100
+const SNAPSHOT_BYTES: u64 = 65536
+
+/// A document as one session sees it.
+pub struct View<D> {
+    pub document: D
+    pub revision: sp.revisions.Id
+    pub can_undo: bool
+    pub can_redo: bool
+}
+
+/// A document after an edit, and what each command did.
+pub struct Edited<D, O> { pub view: View<D>, pub outputs: Vec<O> }
+
+/// Who makes an edit, and so whose place in the history moves.
+pub enum Editor {
+    /// Someone with a lasting session, who joins at the newest revision if they are new.
+    Joined { actor: sp.revisions.Actor, session: sp.revisions.Id },
+    /// A session that is already in the document, such as one an agent started.
+    Existing { session: sp.revisions.Id },
+    /// An agent working together with a person: it continues from the person's place in the session
+    /// they already share, or starts one.
+    Together { agent: sp.revisions.Actor, person: sp.revisions.Actor, person_session: sp.revisions.Id },
+}
+
+/// A document rebuilt at a revision, and how much has been replayed since its snapshot.
+priv struct Loaded<D> { document: D, commands: u64, bytes: u64 }
+
+/// A session at work in an open store.
+priv struct Work<D> {
+    info: sp.revisions.ProjectInfo
+    files: str
+    session: sp.revisions.Id
+    cursor: sp.revisions.Id
+    at: Loaded<D>
+}
+
+priv fn checked_info<M: Model<D, C, O>, D, C, O>(_model: M, mut s: sp.revisions.Store, path: str) -> sp.revisions.ProjectInfo needs { std.sys.Fs } fails { sp.base.Fault } {
+    let info = s.info()?
+    let wanted = Model.application<M>()
+    if info.application_id != wanted { fail sp.base.Fault.new("$path holds a ${info.application_id}, not a ${Model.noun<M>()}") }
+    info
+}
+
+/// A compressed copy of a document whose files are named by content, and those files.
+priv fn snapshot<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C, O>(_model: M, document: D) -> (sp.revisions.Payload, Vec<sp.revisions.File>) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let stored = document.clone()
+    let kept: Vec<sp.revisions.File> = []
+    let names: Vec<str> = []
+    for used in Model.files<M>(document) {
+        let (reference, file) = embed(used)?
+        names.push("$PREFIX${file_name(reference)}")
+        if !kept.any({ k => k.sha256 == file.sha256 }) { kept.push(file) }
+    }
+    Model.set_files<M>(mut stored, names)
+    let encoding = sp.revisions.Encoding { family: "${Model.application<M>()}.snapshot", version: VERSION, required_capabilities: [DEFLATE] }
+    let json = std.json.encode(stored)
+    (sp.revisions.Payload { encoding, bytes: std.compress.deflate.deflate_zlib_level(json, 6) }, kept)
+}
+
+/// Rebuilds the document at `target`: its nearest snapshot plus the commands after it.
+priv fn load<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(_model: M, mut s: sp.revisions.Store, files: str, target: sp.revisions.Id, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) -> Loaded<D> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let noun = Model.noun<M>()
+    let plan = s.replay_plan(target, Model.application<M>(), VERSION, [DEFLATE])?
+    let json = if plan.snapshot.encoding.required_capabilities.is_empty() { plan.snapshot.bytes.clone() } else {
+        std.compress.deflate.inflate_zlib(plan.snapshot.bytes, std.compress.deflate.Options { max_out: MAX_FILE_BYTES }) catch { e => fail sp.base.Fault.new("this $noun's snapshot is unreadable: $e") }
+    }
+    let document = std.json.decode_bytes<D>(json) catch { e => fail sp.base.json(e, "this $noun's snapshot is unreadable") }
+    let paths = unpack_all(mut s, files, Model.files<M>(document))?
+    Model.set_files<M>(mut document, paths)
+    let commands: u64 = 0
+    let bytes: u64 = 0
+    let replayed: Vec<C> = []
+    for step in plan.steps {
+        commands += step.command_count.to_u64()
+        bytes += step.operations.bytes.len()
+        let batch = std.json.decode_bytes<Vec<C>>(step.operations.bytes) catch { e => fail sp.base.json(e, "a $noun edit is unreadable") }
+        for command in move batch {
+            Model.check_stored<M>(command)?
+            let brought = Model.command_files<M>(command)
+            if !brought.is_empty() {
+                let unpacked = unpack_all(mut s, files, brought)?
+                Model.set_command_files<M>(mut command, unpacked)
+            }
+            replayed.push(move command)
+        }
+    }
+    let _ = apply(mut document, replayed, true)?
+    Loaded { document, commands, bytes }
+}
+
+/// Applies commands with the engine's own `apply`. A document just read from its file is checked first.
+priv fn apply_plainly<M: Model<D, C, O>, D, C, O>(_model: M, mut document: D, commands: Vec<C>, fresh: bool) -> Vec<O> fails { sp.base.Fault } {
+    if fresh { Model.loaded<M>(mut document)? }
+    let out: Vec<O> = []
+    for command in commands { out.push(Model.apply<M>(mut document, command)?) }
+    out
+}
+
+/// Where a session is, or the newest place for one that has not opened the document.
+priv fn cursor(mut s: sp.revisions.Store, info: sp.revisions.ProjectInfo, session: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs } fails { sp.base.Fault } {
+    if s.session(session, info.default_track_id)? is .Some(found) { return found.cursor }
+    s.most_recent_cursor(info.default_track_id)?
+}
+
+priv fn view<D: std.Clone>(mut s: sp.revisions.Store, document: D, revision: sp.revisions.Id) -> View<D> needs { std.sys.Fs } fails { sp.base.Fault } {
+    View {
+        document: document.clone(), revision
+        can_undo: s.revision(revision)?.parent_id.is_some()
+        can_redo: !s.children(revision)?.is_empty()
+    }
+}
+
+/// Creates a document's file at `path`, where nothing may be yet. The files it uses go inside.
+pub fn create<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, path: str, document: D, actor: sp.revisions.Actor, session: sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let (payload, files) = snapshot(model, document)?
+    let noun = Model.noun<M>()
+    let _ = sp.revisions.create(path, sp.revisions.NewProject {
+        application_id: Model.application<M>(), application_version: APPLICATION_VERSION, actor: actor.clone(), session
+        root_label: .Some("Created $noun"), track_kind: "${Model.application<M>()}.snapshot", track_label: noun
+        snapshot: payload, files
+    })?
+}
+
+/// The document as `session` sees it, moving no one. A session that has not opened it sees its
+/// newest revision.
+pub fn read_session<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, path: str, session: sp.revisions.Id) -> View<D> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    read_session_with(model, path, session) { mut d, c, fresh => try apply_plainly(model, mut d, c, fresh) }?
+}
+
+/// Like `read_session`, for an engine that needs services to apply commands: `apply` runs them in
+/// order, and when its last argument is true first checks the document, which came from a file.
+pub fn read_session_with<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, path: str, session: sp.revisions.Id, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) -> View<D> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    sp.revisions.read(path) { mut s => try {
+        let info = checked_info(model, mut s, path)?
+        let at = cursor(mut s, info, session)?
+        let found = load(model, mut s, sp.revisions.files_folder(path, info.project_id), at, apply)?
+        view(mut s, found.document, at)?
+    } }?
+}
+
+/// The document at any revision, moving no one.
+pub fn document_at<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, path: str, revision: sp.revisions.Id) -> D needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    document_at_with(model, path, revision) { mut d, c, fresh => try apply_plainly(model, mut d, c, fresh) }?
+}
+
+/// Like `document_at`, with `apply` as in `read_session_with`.
+pub fn document_at_with<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, path: str, revision: sp.revisions.Id, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) -> D needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    sp.revisions.read(path) { mut s => try {
+        let info = checked_info(model, mut s, path)?
+        let _ = s.revision(revision) catch { _ => fail sp.base.Fault.new("$path has no revision $revision") }
+        load(model, mut s, sp.revisions.files_folder(path, info.project_id), revision, apply)?.document
+    } }?
+}
+
+/// Where `session` is in a document.
+pub fn cursor_of<M: Model<D, C, O>, D, C, O>(model: M, path: str, session: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    sp.revisions.read(path) { mut s => try {
+        let info = checked_info(model, mut s, path)?
+        cursor(mut s, info, session)?
+    } }?
+}
+
+/// The whole history, with `session`'s place as the current one.
+pub fn history_of<M: Model<D, C, O>, D, C, O>(model: M, path: str, session: sp.revisions.Id) -> History needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    sp.revisions.read(path) { mut s => try {
+        let info = checked_info(model, mut s, path)?
+        let names: Vec<RevisionName> = []
+        for (revision, name) in move s.revision_names()? { names.push(RevisionName { revision, name }) }
+        History {
+            root: info.root_revision, current: cursor(mut s, info, session)?
+            revisions: s.revisions(info.default_track_id)?, sessions: s.sessions(info.default_track_id)?, names
+        }
+    } }?
+}
+
+/// Names a revision, or with none clears its name. No session moves and no revision is added.
+pub fn name_revision<M: Model<D, C, O>, D, C, O>(model: M, path: str, revision: sp.revisions.Id, name: Option<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let _ = sp.revisions.read(path) { mut s => try {
+        let _ = checked_info(model, mut s, path)?
+        s.revision(revision) catch { _ => fail sp.base.Fault.new("$path has no revision $revision") }
+    } }?
+    sp.revisions.edit(path) { mut s => try s.name_revision(revision, name) }?
+}
+
+/// Moves a person following an agent to the agent's newest revision, or ends the following once the
+/// person has gone their own way. Returns where the person is. Nothing is written when there is
+/// nothing to follow.
+pub fn follow<M: Model<D, C, O>, D, C, O>(model: M, path: str, person: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let (behind, at) = sp.revisions.read(path) { mut s => try {
+        let info = checked_info(model, mut s, path)?
+        (s.has_followed_work(person)?, cursor(mut s, info, person)?)
+    } }?
+    if !behind { return at }
+    let _ = sp.revisions.edit(path) { mut s => try s.follow(person) }?
+    cursor_of(model, path, person)?
+}
+
+/// The agent a person is following on this document, if any.
+pub fn following<M: Model<D, C, O>, D, C, O>(model: M, path: str, person: sp.revisions.Id) -> Option<sp.revisions.Collaboration> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    sp.revisions.read(path) { mut s => try {
+        let _ = checked_info(model, mut s, path)?
+        s.active_together(person)?
+    } }?
+}
+
+/// Starts an agent session where the person is. The person joins first if they are new here.
+pub fn start_collaboration<M: Model<D, C, O>, D, C, O>(model: M, path: str, person: sp.revisions.Actor, person_session: sp.revisions.Id, agent: sp.revisions.Actor, mode: sp.revisions.CollaborationMode) -> sp.revisions.Collaboration needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    sp.revisions.edit(path) { mut s => try start(model, mut s, path, person, person_session, agent, mode) }?
+}
+
+priv fn start<M: Model<D, C, O>, D, C, O>(model: M, mut s: sp.revisions.Store, path: str, person: sp.revisions.Actor, person_session: sp.revisions.Id, agent: sp.revisions.Actor, mode: sp.revisions.CollaborationMode) -> sp.revisions.Collaboration needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let info = checked_info(model, mut s, path)?
+    let newest = s.most_recent_cursor(info.default_track_id)?
+    let _ = s.resume_session(person_session, person, info.default_track_id, newest)?
+    s.start_collaboration(person_session, info.default_track_id, agent, mode)?
+}
+
+/// An agent session's collaboration with the person.
+pub fn collaboration<M: Model<D, C, O>, D, C, O>(model: M, path: str, agent_session: sp.revisions.Id) -> sp.revisions.Collaboration needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let found = sp.revisions.read(path) { mut s => try {
+        let _ = checked_info(model, mut s, path)?
+        s.collaboration(agent_session)?
+    } }?
+    let .Some(c) = found else { fail sp.base.Fault.new("session $agent_session is not a collaboration") }
+    c
+}
+
+/// Deletes a document with its working copy and unpacked files.
+pub fn remove(path: str) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { sp.revisions.remove(path)? }

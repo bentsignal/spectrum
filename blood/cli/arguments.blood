@@ -1,0 +1,332 @@
+/// The command line's shape, which is the Rust version's: library commands take asset ids as
+/// arguments, and editor commands work on the one `--asset` names.
+namespace sp.cli
+
+/// Spectrum's shared creative library.
+@derive(cli.Command)
+@cli.Command(name: "spectrum", version: "0.1.0")
+pub struct Arguments {
+    /// The library's folder; without it, this version's own library.
+    @cli.Command(env: "SPECTRUM_LIBRARY")
+    pub library: Option<str>
+    /// Work in this agent session (from `agent start`) instead of together with the person.
+    @cli.Command(env: "SPECTRUM_SESSION")
+    pub session: Option<str>
+    /// Open a library saved by a newer Spectrum anyway. Its format is left as it is, and what this
+    /// version writes may not read back correctly.
+    pub open_newer_library: bool
+    pub command: Domain
+}
+
+@derive(cli.Command)
+pub enum Domain {
+    /// List all assets and inspect the library location.
+    Library {
+        /// List only assets that belong to no project.
+        unassigned: bool
+    },
+    /// Create projects and organize library assets into them.
+    Projects { command: Projects },
+    /// Import images, footage, and audio as one batch, optionally into a project.
+    Import(ImportArguments),
+    /// List import batches, newest first. Each lists the assets imported together.
+    Imports,
+    /// Import, edit, and export images.
+    Images {
+        /// The library asset an editor command works on.
+        asset: Option<str>
+        command: Images
+    },
+    /// Create, edit, and export canvases.
+    Canvas {
+        /// The library asset an editor command works on.
+        asset: Option<str>
+        command: Canvas
+    },
+    /// Inspect and export footage.
+    Footage(Footage),
+    /// Inspect and export audio.
+    Audio(Audio),
+    /// Create, edit, and export videos.
+    Video(Video),
+    /// Rename an asset.
+    Rename {
+        @cli.Command(positional: true)
+        asset: str
+        @cli.Command(positional: true)
+        name: str
+    },
+    /// Move an asset to the trash for 30 days. Canvases that use it show a same-sized placeholder
+    /// until it is restored.
+    Delete {
+        @cli.Command(positional: true)
+        asset: str
+    },
+    /// List, restore, or permanently empty the trash.
+    Trash { command: Trash },
+    /// Make an independent copy, including referenced images for a canvas.
+    Copy {
+        @cli.Command(positional: true)
+        asset: str
+    },
+    /// Start or inspect an agent session on an asset.
+    Agent { command: Agent },
+    /// Show typed JSON command formats for editor automation.
+    Schema,
+}
+
+@derive(cli.Command)
+pub struct ImportArguments {
+    @cli.Command(positional: true)
+    pub paths: Vec<str>
+    /// Add the imported assets to this project.
+    @cli.Command(conflicts: "new_project")
+    pub project: Option<str>
+    /// Create a project with this name and add the imported assets to it.
+    pub new_project: Option<str>
+}
+
+@derive(cli.Command)
+pub enum Projects {
+    /// List projects with their asset counts.
+    List,
+    /// Create an empty project. Names are unique, ignoring case.
+    Create {
+        @cli.Command(positional: true)
+        name: str
+    },
+    /// Show a project and its assets, most recently added first.
+    Show {
+        @cli.Command(positional: true)
+        project: str
+    },
+    /// Rename a project.
+    Rename {
+        @cli.Command(positional: true)
+        project: str
+        @cli.Command(positional: true)
+        name: str
+    },
+    /// Delete a project. Its assets stay in the library.
+    Delete {
+        @cli.Command(positional: true)
+        project: str
+    },
+    /// Add existing library assets to a project.
+    Add {
+        @cli.Command(positional: true)
+        project: str
+        @cli.Command(positional: true)
+        assets: Vec<str>
+    },
+    /// Remove assets from a project. They stay in the library.
+    Remove {
+        @cli.Command(positional: true)
+        project: str
+        @cli.Command(positional: true)
+        assets: Vec<str>
+    },
+}
+
+@derive(cli.Command)
+pub enum Trash {
+    /// List trashed assets, most recently deleted first.
+    List,
+    /// Return an asset to the library, its projects, and its canvases.
+    Restore {
+        @cli.Command(positional: true)
+        asset: str
+    },
+    /// Permanently delete everything in the trash now.
+    Empty,
+}
+
+@derive(Copy, std.Eq, cli.Value)
+pub enum Mode { Together, Separate }
+
+@derive(cli.Command)
+pub enum Agent {
+    /// Start a session from where the person is. Together, the person follows your edits until they
+    /// make their own; separately, they never move. Pass the returned session with --session.
+    Start {
+        @cli.Command(positional: true)
+        asset: str
+        @cli.Command(default: "together")
+        mode: Mode
+        /// How the session is named in history.
+        name: Option<str>
+    },
+    /// Show a session's mode, where it started, and whether the person is still following it.
+    Status {
+        @cli.Command(positional: true)
+        asset: str
+    },
+}
+
+@derive(cli.Command)
+pub enum Images {
+    /// List image assets.
+    List,
+    /// Import image files as one batch, optionally into a project.
+    Import(ImportArguments),
+    /// Apply an adjustment patch, e.g. '{"exposure":1.0}'.
+    Adjust {
+        @cli.Command(positional: true)
+        image: str
+        @cli.Command(positional: true)
+        patch: str
+    },
+    /// Give images every edit from another image, crop included.
+    ApplyEdits {
+        @cli.Command(positional: true)
+        from: str
+        @cli.Command(positional: true)
+        to: Vec<str>
+    },
+    /// Execute image Command JSON: one object or an array.
+    Command {
+        @cli.Command(positional: true)
+        image: str
+        @cli.Command(positional: true)
+        json: str
+    },
+    /// Export an image outside the library; the extension picks the format.
+    Export {
+        @cli.Command(positional: true)
+        image: str
+        @cli.Command(positional: true)
+        path: str
+        @cli.Command(default: "92")
+        quality: u8
+        /// Longest edge in pixels; full size when omitted.
+        max_size: Option<u32>
+    },
+    /// Inspect the image: its source, size, camera details, and edits.
+    Inspect,
+    /// Set one or more edit values.
+    Edit(EditArguments),
+    /// Set or clear a normalized crop rectangle and straighten angle.
+    Crop {
+        x: Option<f32>
+        y: Option<f32>
+        width: Option<f32>
+        height: Option<f32>
+        straighten: Option<f32>
+        clear: bool
+    },
+    /// Adjust hue, saturation, and luminance for one color range.
+    Hsl {
+        @cli.Command(positional: true)
+        color: ColorBand
+        hue: Option<f32>
+        saturation: Option<f32>
+        luminance: Option<f32>
+        reset: bool
+    },
+    /// Set a global or per-channel tone curve from normalized x,y points.
+    Curve {
+        @cli.Command(positional: true)
+        channel: CurveChannel
+        /// Semicolon-separated points, for example: 0,0;0.4,0.55;1,1
+        points: Option<str>
+        reset: bool
+    },
+    /// Grade shadows, midtones, or highlights with hue, saturation, and luminance.
+    Grade {
+        @cli.Command(positional: true)
+        range: GradeRange
+        hue: Option<f32>
+        saturation: Option<f32>
+        luminance: Option<f32>
+        balance: Option<f32>
+        reset: bool
+    },
+    /// Add or clear dust and smudge repair dabs.
+    Spot {
+        x: Option<f32>
+        y: Option<f32>
+        @cli.Command(default: "0.025")
+        radius: f32
+        @cli.Command(default: "1.0")
+        opacity: f32
+        clear: bool
+    },
+    /// Rotate 90 degrees.
+    Rotate { counterclockwise: bool },
+    /// Flip horizontally or vertically.
+    Flip {
+        @cli.Command(conflicts: "vertical")
+        horizontal: bool
+        vertical: bool
+    },
+    /// Remove every edit.
+    Reset,
+    /// Show the image's revisions, their names, and where each session is.
+    History {
+        /// Also list the revisions whose name, description, or author contains this.
+        search: Option<str>
+    },
+    /// Go back one edit.
+    Undo,
+    /// Go forward one edit.
+    Redo,
+    /// Return to a revision from `history`, or go to where another session is, such as an agent's.
+    /// Editing there branches.
+    HistoryJump {
+        @cli.Command(positional: true)
+        revision: Option<str>
+        to_session: Option<str>
+    },
+    /// Name the branch holding a revision, or clear its name. Not an edit: no one moves.
+    HistoryName {
+        @cli.Command(positional: true)
+        revision: str
+        @cli.Command(positional: true)
+        name: Option<str>
+        clear: bool
+    },
+    /// Render a small preview of a revision and print where it is.
+    HistoryPreview {
+        @cli.Command(positional: true)
+        revision: str
+        /// Pixels on the long edge.
+        @cli.Command(default: "256")
+        size: u32
+    },
+    /// Execute image Command JSON: one object or an array.
+    Run {
+        @cli.Command(positional: true)
+        json: str
+    },
+    /// Print the JSON command protocol and adjustment ranges.
+    Schema,
+}
+
+@derive(cli.Command)
+pub struct EditArguments {
+    pub exposure: Option<f32>
+    pub temperature: Option<f32>
+    pub tint: Option<f32>
+    pub contrast: Option<f32>
+    pub highlights: Option<f32>
+    pub shadows: Option<f32>
+    pub whites: Option<f32>
+    pub blacks: Option<f32>
+    pub texture: Option<f32>
+    pub clarity: Option<f32>
+    pub dehaze: Option<f32>
+    pub vibrance: Option<f32>
+    pub saturation: Option<f32>
+    pub vignette: Option<f32>
+    pub sharpening: Option<f32>
+    pub noise_reduction: Option<f32>
+}
+
+@derive(Copy, std.Eq, cli.Value)
+pub enum ColorBand { Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta }
+
+@derive(Copy, std.Eq, cli.Value)
+pub enum CurveChannel { Master, Red, Green, Blue }
+
+@derive(Copy, std.Eq, cli.Value)
+pub enum GradeRange { Shadows, Midtones, Highlights }

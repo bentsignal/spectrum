@@ -1,0 +1,129 @@
+/// Fonts and text layers, and what canvas commands read from files.
+namespace sp.cli
+
+priv fn font_list(d: sp.canvas.Document, query: str, system: bool) -> str needs { std.sys.Fs, std.sys.Env } fails { sp.base.Fault } {
+    let wanted = query.lower()
+    let fonts: Vec<sp.canvas.FontAsset> = []
+    for f in d.font_assets { if named(f.family, f.style, wanted) { fonts.push(f.clone()) } }
+    let b = sp.fonts.BundledFont {}
+    let none: Option<u64> = .None
+    let bundled = done(answer().with("id", none).with("family", b.family).with("style", b.style).with("weight", b.weight).with("source_file", b.source_file)
+        .with("designed_by", b.designed_by).with("distributed_by", b.distributed_by).with("license_name", b.license_name)
+        .with("packaged_license_file", b.packaged_license_file).with_text("compatibility_aliases", "[${std.json.encode(b.older_name)}]"))
+    let out = answer().with("ok", true).with("action", "font_list").with_text("bundled", bundled).with("fonts", fonts)
+    if system {
+        let installed: Vec<sp.fonts.SystemFont> = []
+        for f in sp.fonts.system_fonts()? { if named(f.family, f.style, wanted) { installed.push(f.clone()) } }
+        out = (move out).with("system", installed)
+    }
+    done(out)
+}
+
+priv fn named(family: str, style: str, wanted: str) -> bool { std.text.contains(family.lower(), wanted) || std.text.contains(style.lower(), wanted) }
+
+priv fn font_usage(d: sp.canvas.Document, font: Option<u64>) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let fonts: Vec<sp.canvas.FontUsageAnalysis> = if font is .Some(id) { [sp.canvas.analyze_font_usage(d, id)?] } else { sp.canvas.analyze_all_font_usage(d)? }
+    done(answer().with("ok", true).with("action", "font_usage").with("analysis_scope", "unicode_cmap_subset_retention")
+        .with("font_bytes_modified", false).with("editable_font_bytes_preserved", true)
+        .with_text("limitations", r#"["does not inspect symbol or other non-Unicode cmaps","does not model shaping or renderer fallback"]"#).with("fonts", fonts))
+}
+
+/// A text layer's typography with the changes asked for.
+priv fn changed_typography(d: sp.canvas.Document, what: TypographyArguments) -> sp.canvas.TextTypography fails { sp.base.Fault } {
+    let .Text { typography, .. } = d.layers[d.layer_index(what.id)?].kind else { fail sp.base.Fault.new("layer ${what.id} is not a text layer") }
+    if what.bundled && (what.font_id.is_some() || what.family.is_some()) { fail sp.base.Fault.new("--bundled cannot be used with --font-id or --family") }
+    if what.family.is_none() && (what.weight.is_some() || what.style.is_some()) { fail sp.base.Fault.new("--weight and --style need --family") }
+    let t = typography.clone()
+    if what.bundled { t.font_id = .None } else if what.font_id is .Some(id) {
+        let _ = d.font_index(id)?
+        t.font_id = .Some(id)
+    } else if what.family is .Some(family) { t.font_id = face_named(d, family, what.weight, what.style)? }
+    if what.align is .Some(a) { t.alignment = match a { .Left => .Left, .Center => .Center, .Right => .Right } }
+    if what.language is .Some(language) { t.shaping = if language == "und" { .None } else { .Some(sp.canvas.TextShaping { language: .Some(language.clone()) }) } }
+    t.line_height = what.line_height ?? t.line_height
+    t.tracking = what.tracking ?? t.tracking
+    if what.box_width is .Some(width) { t.box_width = if width > 0.0 { .Some(width) } else { .None } }
+    t.effects.outline_width = what.outline_width ?? t.effects.outline_width
+    if what.outline_color is .Some(color) { t.effects.outline_color = parse_rgba(color)? }
+    t.effects.shadow_offset_x = what.shadow_x ?? t.effects.shadow_offset_x
+    t.effects.shadow_offset_y = what.shadow_y ?? t.effects.shadow_offset_y
+    if what.shadow_color is .Some(color) { t.effects.shadow_color = parse_rgba(color)? }
+    t
+}
+
+/// The embedded face of a family closest in weight; none for the built-in font.
+priv fn face_named(d: sp.canvas.Document, name: str, weight: Option<u16>, style: Option<str>) -> Option<u64> fails { sp.base.Fault } {
+    let family = name.trim().clone()
+    let b = sp.fonts.BundledFont {}
+    if sp.fonts.is_bundled_family(family) && std.text.eq_ignore_ascii_case(style ?? b.style, b.style) && (weight ?? b.weight) == b.weight { return .None }
+    let wanted = (weight ?? 400).to_i32()
+    let best: Option<u64> = .None
+    let least = std.i32.MAX
+    for f in d.font_assets {
+        if !std.text.eq_ignore_ascii_case(f.family, family) || !std.text.eq_ignore_ascii_case(style ?? f.style, f.style) { continue }
+        let distance = (f.weight.to_i32() - wanted).abs()
+        if distance < least {
+            least = distance
+            best = .Some(f.id)
+        }
+    }
+    if best.is_none() { fail sp.base.Fault.new("no embedded font face matches family \"$family\"") }
+    best
+}
+
+priv const MAX_GEOMETRY_BYTES: u64 = 512 * 1024
+priv const MAX_STROKE_BYTES: u64 = 32 * 1024 * 1024
+priv const MAX_TRANSFER_BYTES: u64 = 4 * 1024 * 1024
+
+/// A text file no larger than `most` bytes.
+priv fn read_input(path: str, most: u64, what: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not read $what $path") }
+    if found.len > most { fail sp.base.Fault.new("$what JSON exceeds $most bytes") }
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $what $path") }
+    std.text.from_utf8(bytes) catch { _ => fail sp.base.Fault.new("$path is not text") }
+}
+
+priv fn read_geometry(path: str) -> sp.canvas.PathGeometry needs { std.sys.Fs } fails { sp.base.Fault } {
+    let text = read_input(path, MAX_GEOMETRY_BYTES, "path geometry")?
+    std.json.decode<sp.canvas.PathGeometry>(text) catch { e => fail unreadable(e, text, "path geometry") }
+}
+
+priv fn read_stroke(path: str) -> sp.canvas.BrushStroke needs { std.sys.Fs } fails { sp.base.Fault } {
+    let text = read_input(path, MAX_STROKE_BYTES, "BrushStroke")?
+    std.json.decode<sp.canvas.BrushStroke>(text) catch { e => fail unreadable(e, text, "brush stroke") }
+}
+
+priv fn read_transfer(path: str) -> sp.canvas.LayerTransfer needs { std.sys.Fs } fails { sp.base.Fault } {
+    sp.canvas.LayerTransfer.from_text(read_input(path, MAX_TRANSFER_BYTES, "layer transfer")?)?
+}
+
+priv fn copy_layer(d: sp.canvas.Document, layer: Option<u64>, output: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let transfer = if layer is .Some(id) { sp.canvas.LayerTransfer.of(d, id)? } else { sp.canvas.LayerTransfer.of_selected(d)? }
+    let text: Vec<u8> = []
+    text.push_bytes(transfer.to_text()?)
+    if sp.revisions.exists(output) { fail sp.base.Fault.new("could not create new transfer file $output: it is there already") }
+    std.sys.Fs.write(output, text) catch { e => fail sp.base.io(e, "could not create new transfer file $output") }
+    done(answer().with("ok", true).with("action", "layer_copy").with("format", sp.canvas.LAYER_TRANSFER_FORMAT).with("version", transfer.version)
+        .with("layer", transfer.layer.name).with("output", output))
+}
+
+/// A color as RRGGBB or RRGGBBAA.
+priv fn parse_color(text: str) -> sp.imaging.Rgba fails { sp.base.Fault } {
+    let digits = text.trim().replace("#", "")
+    if digits.len() != 6 && digits.len() != 8 { fail sp.base.Fault.new("colors use RRGGBB or RRGGBBAA hex") }
+    parse_rgba(if digits.len() == 6 { "${digits}ff" } else { digits })?
+}
+
+/// A color as RRGGBBAA.
+priv fn parse_rgba(text: str) -> sp.imaging.Rgba fails { sp.base.Fault } {
+    let digits = text.trim().replace("#", "")
+    if digits.len() != 8 { fail sp.base.Fault.new("color must use 8 hexadecimal RGBA digits") }
+    let values: Vec<u8> = []
+    for i in 0..8u64 {
+        let c = digits.byte(i)
+        values.push(if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else {
+            fail sp.base.Fault.new("color contains invalid hexadecimal digits")
+        })
+    }
+    sp.imaging.Rgba.new(values[0] * 16 + values[1], values[2] * 16 + values[3], values[4] * 16 + values[5], values[6] * 16 + values[7])
+}

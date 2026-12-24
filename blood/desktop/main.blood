@@ -6,11 +6,19 @@ priv const EVENTS: u64 = 32
 
 /// `spectrum-desktop [--library DIR]`. For pictures of the app without a window:
 /// `--headless-daemon --screenshot OUT.png [--open ASSET] [--mode MODE] [--section SECTION] [--layer NAME]`.
+/// To export without a window: `--export ASSET --to PATH [--library DIR]`.
 /// To check every editor on a library of its own, made in a folder that is not there yet:
 /// `--headless-daemon --tour DIR`.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process } {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
-        try { start(std.os.args())?; 0 } catch { e => { std.sys.Stdio.eprintln(e.message); 1 } }
+        let args = std.os.args()
+        try { start(args)?; 0 } catch {
+            e => {
+                std.sys.Stdio.eprintln(e.message)
+                if !args.contains("--headless-daemon") && !args.contains("--export") { tell("Spectrum", e.message) }
+                1
+            }
+        }
     }
 }
 
@@ -19,10 +27,15 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
-priv fn start(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+priv fn start(args: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     let tour = option(args, "--tour")
     if tour is .Some(dir) && sp.revisions.exists(dir) { fail sp.base.Fault.new("$dir is already there") }
     let root = if tour is .Some(dir) { sp.revisions.join(dir, "library") } else if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
+    if option(args, "--export") is .Some(id) {
+        let .Some(path) = option(args, "--to") else { fail sp.base.Fault.new("--export needs --to PATH") }
+        sp.assets.Service.open(root)?.export(id_of(id)?, path)?
+        return
+    }
     let desk = Desk { service: sp.assets.Service.open(root)? }
     let sh = ui.Window.open(WIDTH, HEIGHT, "Spectrum", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { fail sp.base.Fault.new("could not open a window") }
@@ -60,6 +73,7 @@ priv fn start(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, st
     while open {
         fit_window(mut app, mut desk, sh, w.vp())
         save_typing(mut app, mut desk)
+        finish_exports(mut app, mut player)
         run_jobs(mut app, mut desk, mut player, mut sh)
         let busy = keep_playing(mut app, mut desk, mut player, mut sh) || draw_a_thumb(mut app, mut desk, mut sh) || draw_lanes(mut app, mut desk, mut sh)
         let kind = w.step_host_with(app, mut sh, draw)

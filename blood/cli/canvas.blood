@@ -1,0 +1,198 @@
+/// Canvas commands: creating canvases, and editing the one `--asset` names.
+namespace sp.cli
+
+/// Whether a command works on the canvas `--asset` names, rather than taking asset ids.
+priv fn is_canvas_editor(c: Canvas) -> bool { !(c is .List | .New { .. } | .Place { .. } | .Command { .. } | .Export { .. }) }
+
+priv fn on_canvases(s: sp.assets.Service, command: Canvas) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    match command {
+        .List => listed(s, .Canvas)?
+        .New { name, width, height, background, project } => {
+            let document = sp.canvas.Document.new(name, width, height)
+            document.background = parse_color(background)?
+            std.json.encode(s.add_canvas(document, optional_id(project)?)?)
+        }
+        .Place { canvas, image } => done(answer().with("layer", s.place(id_of(canvas)?, id_of(image)?)?))
+        .Command { canvas, json } => {
+            let id = id_of(canvas)?
+            let results = s.edit_canvas(id, canvas_commands(json)?)?.outputs
+            done(answer().with("asset", id).with("results", results))
+        }
+        .Export { canvas, path, quality, max_size } => export(s, canvas, path, quality, max_size)?
+        _ => fail sp.base.Fault.new("choose the asset to edit with --asset UUID")
+    }
+}
+
+/// One command object, or an array applied as one edit.
+priv fn canvas_commands(text: str) -> Vec<sp.canvas.Command> fails { sp.base.Fault } {
+    if text.trim().starts_with("[") { return std.json.decode<Vec<sp.canvas.Command>>(text) catch { e => fail unreadable(e, text, "commands") } }
+    [std.json.decode<sp.canvas.Command>(text) catch { e => fail unreadable(e, text, "command") }]
+}
+
+priv fn on_canvas(s: sp.assets.Service, id: sp.revisions.Id, command: Canvas) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    match command {
+        .Inspect => return done(answer().with("ok", true).with("document", s.saved_canvas(id)?))
+        .Sample { x, y } => {
+            let c = sp.canvas.sample_document_color(s.open_canvas(id)?.canvas, x, y)?
+            return done(answer().with("ok", true).with("x", x).with("y", y).with("color", sp.document.hex([c.r, c.g, c.b, c.a])))
+        }
+        .FontList { query, system } => return font_list(s.saved_canvas(id)?, query ?? "", system)?
+        .FontUsage { font_id } => return font_usage(s.saved_canvas(id)?, font_id)?
+        .LayerCopy { id: layer, output } => return copy_layer(s.saved_canvas(id)?, layer, output)?
+        .History { search } => return done(history_answer(s.history(id)?, search))
+        .HistoryJump { revision, to_session } => return jump(s, id, revision, to_session)?
+        .HistoryName { revision, name, clear } => return name_branch(s, id, revision, name, clear)?
+        .HistoryPreview { revision, size } => return preview(s, id, revision, size)?
+        .RasterizeShape { id: layer, scale } => return rasterize(s, id, layer, scale)?
+        _ => ()
+    }
+    // Many commands change part of what is there, so they start from the canvas as it is.
+    let results = s.edit_canvas(id, edits_for(command, s.saved_canvas(id)?)?)?.outputs
+    done(answer().with("ok", true).with("results", results))
+}
+
+/// The canvas commands that do what a command line asks.
+priv fn edits_for(command: Canvas, d: sp.canvas.Document) -> Vec<sp.canvas.Command> needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+    let one: sp.canvas.Command = match command {
+        .RenameDocument { name } => .RenameDocument { name: name.clone() }
+        .AddImage { path, name, x, y } => .AddRaster { path: path.clone(), name: name.clone(), x, y }
+        .AddText { text, name, size, color, x, y, language } => {
+            let shaping: Option<sp.canvas.TextShaping> = if language.is_some() { .Some(sp.canvas.TextShaping { language: language.clone() }) } else { .None }
+            sp.canvas.Command.AddText { text: text.clone(), name: name.clone(), font_size: size, color: parse_color(color)?, x, y, shaping }
+        }
+        .FontImport { path } => .ImportFont { path: path.clone(), source_name: .None }
+        .Typography(what) => .SetTextTypography { id: what.id, typography: changed_typography(d, what)? }
+        .LayerPaste { input, index } => .InsertLayer { transfer: read_transfer(input)?, index }
+        .AddRectangle { name, width, height, color, radius, x, y } => .AddRectangle { name: name.clone(), width, height, color: parse_color(color)?, corner_radius: radius, x, y }
+        .AddEllipse { name, width, height, color, x, y } => .AddEllipse { name: name.clone(), width, height, color: parse_color(color)?, x, y }
+        .Path { command } => match command {
+            .Add { geometry, name, color, x, y } => .AddPath { name: name.clone(), geometry: read_geometry(geometry)?, color: parse_color(color)?, x, y }
+            .Replace { id, geometry } => .ReplacePath { id, geometry: read_geometry(geometry)? }
+        }
+        .Paint { command } => paint_edit(command)?
+        .VectorMask { id, geometry, invert, clear } => {
+            if clear && geometry.is_some() { fail sp.base.Fault.new("give geometry JSON or --clear, not both") }
+            let mask: Option<sp.canvas.VectorMask> = .None
+            if !clear {
+                let .Some(path) = geometry else { fail sp.base.Fault.new("vector-mask requires geometry JSON or --clear") }
+                mask = .Some(sp.canvas.VectorMask.new(read_geometry(path)?, invert)?)
+            }
+            sp.canvas.Command.SetVectorMask { id, mask }
+        }
+        .EditText { id, text, size, color } => .UpdateText { id, text: text.clone(), font_size: size, color: parse_color(color)? }
+        .EditRectangle { id, width, height, color, radius } => .UpdateRectangle { id, width, height, color: parse_color(color)?, corner_radius: radius }
+        .EditEllipse { id, width, height, color } => .UpdateEllipse { id, width, height, color: parse_color(color)? }
+        .Stroke { id, enabled, width, color } => .SetShapeStroke { id, stroke: sp.canvas.ShapeStroke { enabled: enabled == .True, width, color: parse_color(color)? } }
+        .Shadow { id, clear, x, y, blur, color } => {
+            let style = d.layers[d.layer_index(id)?].style.clone()
+            style.drop_shadow = if clear { .None } else { .Some(sp.canvas.DropShadow { color: parse_rgba(color)?, offset_x: x, offset_y: y, blur_radius: blur }) }
+            sp.canvas.Command.SetLayerStyle { id, style }
+        }
+        .Effect(what) => .SetLayerStyle { id: what.id, style: changed_style(d.layers[d.layer_index(what.id)?].style, what)? }
+        .Gradient(what) => .SetShapeFill { id: what.id, fill: gradient_fill(what)? }
+        .Rename { id, name } => .RenameLayer { id, name: name.clone() }
+        .Delete { id } => .RemoveLayer { id }
+        .Duplicate { id } => .DuplicateLayer { id }
+        .Select { id } => .SelectLayer { id }
+        .Selection { command } => selection_edit(command, d)?
+        .Reorder { id, index } => .MoveLayer { id, index }
+        .Visibility { id, visible } => .SetVisibility { id, visible: visible == .True }
+        .Lock { id, locked } => .SetLocked { id, locked: locked == .True }
+        .Opacity { id, opacity } => .SetOpacity { id, opacity }
+        .Blend { id, mode, seed } => {
+            let blend = sp.canvas.Command.SetBlendMode { id, blend_mode: blend_mode(mode) }
+            let .Some(pattern) = seed else { return [blend] }
+            if mode != .Dissolve { fail sp.base.Fault.new("--seed is only valid with the dissolve blend mode") }
+            return [blend, .SetDissolveSeed { id, seed: pattern }]
+        }
+        .Transform { id, x, y, scale_x, scale_y, rotation } => .SetTransform { id, transform: sp.canvas.Transform { x, y, scale_x, scale_y, rotation } }
+        .Rotate { id, degrees } => .SetRotation { id, degrees }
+        .Align { id, alignment, to_layer } => {
+            let reference: sp.canvas.AlignmentReference = if to_layer is .Some(other) { .Layer { id: other } } else { .Canvas }
+            let to: sp.canvas.Alignment = match alignment {
+                .Left => .Left, .HorizontalCenter => .HorizontalCenter, .Right => .Right, .Top => .Top, .VerticalCenter => .VerticalCenter, .Bottom => .Bottom
+            }
+            sp.canvas.Command.AlignLayer { id, alignment: to, reference }
+        }
+        .Snapping { enabled } => .SetSnapping { enabled: enabled == .True }
+        .Guide { command } => match command {
+            .Add { orientation, position } => .AddGuide { orientation: if orientation == .Horizontal { .Horizontal } else { .Vertical }, position }
+            .Move { id, position } => .MoveGuide { id, position }
+            .Remove { id } => .RemoveGuide { id }
+        }
+        .Adjust { id, exposure, contrast, highlights, shadows, temperature, tint, vibrance, saturation, clarity, dehaze, noise_reduction, sharpening } => .AdjustLayer {
+            id, patch: sp.imaging.AdjustmentPatch {
+                exposure, contrast, highlights, shadows, temperature, tint, vibrance, saturation, clarity, dehaze, noise_reduction, sharpening
+            }
+        }
+        .ResetAdjustments { id } => .ResetLayerAdjustments { id }
+        .Mask { id, x, y, width, height, invert, clear } => .SetMask { id, mask: sp.canvas.LayerMask { enabled: !clear, x, y, width, height, invert } }
+        .Clip { id, enabled } => .SetClipping { id, enabled: enabled == .True }
+        .Canvas { width, height, background } => .SetCanvas { width, height, background: parse_color(background)? }
+        .Crop { x, y, width, height } => .CropCanvas { x, y, width, height }
+        .Run { json } => return canvas_commands(json)?
+        _ => fail sp.base.Fault.new("unknown canvas command")
+    }
+    [one]
+}
+
+priv fn paint_edit(command: PaintCommand) -> sp.canvas.Command needs { std.sys.Fs } fails { sp.base.Fault } {
+    match command {
+        .AddLayer { name, width, height } => .AddPaintLayer { name: name.clone(), width, height }
+        .Stroke { id, stroke, no_selection } => .AddBrushStroke { id, stroke: read_stroke(stroke)?, selection: if no_selection { .None } else { .Current } }
+        .Erase { id, stroke } => .EraseLayer { id, stroke: read_stroke(stroke)? }
+        .CloneSource { id, document_x, document_y } => .SetCloneSource { id, document_x, document_y, resolved_source: .None }
+        .CloneStroke { id, stroke, no_selection } => .AddBrushStroke {
+            id, stroke: read_stroke(stroke)?.as_current_clone()?, selection: if no_selection { .None } else { .Current }
+        }
+    }
+}
+
+priv fn selection_edit(command: SelectionCommand, d: sp.canvas.Document) -> sp.canvas.Command needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+    match command {
+        .Rectangle { x, y, width, height } => .SetSelection { selection: .Some(.Rectangle { x, y, width, height }) }
+        .MagicWand { x, y, tolerance, noncontiguous, no_antialias } => .MagicWandSelection {
+            x, y, tolerance, contiguous: !noncontiguous, antialias: !no_antialias, resolved_selection: .None
+        }
+        .Lasso { point, mode, no_antialias } => {
+            let points: Vec<sp.canvas.LassoPoint> = []
+            for text in point { points.push(lasso_point(text)?) }
+            sp.canvas.Command.LassoSelection { points: sp.canvas.LassoPath.new(points)?, mode: combine_mode(mode), antialias: !no_antialias }
+        }
+        .Ellipse { x, y, width, height, mode, no_antialias } => .LassoSelection {
+            points: sp.canvas.ellipse_lasso(sp.imaging.Point.new(x, y), sp.imaging.Point.new(x + width, y + height))?
+            mode: combine_mode(mode), antialias: !no_antialias
+        }
+        .Invert => .SetSelection { selection: .Some(sp.canvas.inverted_selection(d)?) }
+        .Mask { layer } => .SetVectorMask { id: layer, mask: .Some(sp.canvas.vector_mask_from_selection(d, layer)?) }
+        .Clear => .SetSelection { selection: .None }
+        .Crop => .CropToSelection
+        .Fill { color, name } => .FillSelection { color: parse_color(color)?, name: name.clone() }
+        .Delete { layer } => .HideSelection { id: layer }
+    }
+}
+
+priv fn combine_mode(mode: SelectionMode) -> sp.canvas.SelectionCombineMode {
+    match mode { .Replace => .Replace, .Add => .Add, .Subtract => .Subtract, .Intersect => .Intersect }
+}
+
+priv fn lasso_point(text: str) -> sp.canvas.LassoPoint fails { sp.base.Fault } {
+    let parts = std.text.split(text, ",")
+    if parts.len() != 2 { fail sp.base.Fault.new("lasso point must be x,y") }
+    let x = std.num.parse_f32(parts[0].trim()) catch { _ => fail sp.base.Fault.new("invalid lasso x coordinate: ${parts[0]}") }
+    let y = std.num.parse_f32(parts[1].trim()) catch { _ => fail sp.base.Fault.new("invalid lasso y coordinate: ${parts[1]}") }
+    sp.canvas.LassoPoint.from_canvas(x, y)?
+}
+
+/// Turns a shape into pixels. The picture goes into the canvas, so its file is only needed until then.
+priv fn rasterize(s: sp.assets.Service, id: sp.revisions.Id, layer: u64, scale: Option<f32>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let d = s.saved_canvas(id)?
+    let wanted = if scale is .Some(chosen) { chosen } else { sp.canvas.recommended_rasterization_scale(d.layers[d.layer_index(layer)?])? }
+    let (pixels, drawn_at) = sp.canvas.rasterized_shape(d, layer, wanted)?
+    let path = s.preview_path("${sp.revisions.Id.new()?}.png")
+    let bytes = sp.image.encode(pixels, .Png, 100)?
+    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "could not write $path") }
+    let edited = try s.edit_canvas(id, [.RasterizeShape { id: layer, path: path.clone(), scale: drawn_at }])
+    let _ = try std.sys.Fs.remove(path)
+    done(answer().with("ok", true).with("results", edited?.outputs))
+}

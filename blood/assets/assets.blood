@@ -1,1 +1,153 @@
+/// The library service: what Spectrum does with each kind of asset. Every asset is one document in
+/// the library; the index names it, files it in projects, and records which assets use which.
+///
+/// A [[Service]] holds no open files, only who is using the library and where it is. Each call opens
+/// what it needs and closes it again, so a copy of it can go to a background task.
 namespace sp.assets
+
+/// A library opened by someone: the person at the desktop, or an agent. Each asset's history is a
+/// tree that the person and each agent move through in their own session, so an agent never changes
+/// what the person sees unless the person follows it.
+pub struct Service {
+    /// The library's folder.
+    pub root: str
+    pub actor: sp.revisions.Actor
+    /// This person's or agent's lasting session in the library.
+    pub session: sp.revisions.Id
+    /// The person's session, which agents start from.
+    pub person: sp.revisions.Id
+    /// The agent session chosen for edits; without one an agent works together with the person.
+    pub chosen: Option<sp.revisions.Id> = .None
+    priv index: sp.library.Library
+}
+
+/// How a library is opened.
+pub struct OpenOptions {
+    /// Opens a library a newer Spectrum saved, which may not read back correctly there.
+    pub newer_anyway: bool = false
+}
+
+/// What an import added.
+pub struct Imported { pub batch: sp.library.ImportBatch, pub assets: Vec<sp.library.Asset> }
+
+/// An image as someone sees it: the edits at `revision`, and whether they can step from there.
+pub struct ImageView {
+    pub image: sp.image.Image
+    pub revision: sp.revisions.Id
+    pub can_undo: bool
+    pub can_redo: bool
+}
+
+/// An image after an edit, and what each command did.
+pub struct ImageEdit { pub view: ImageView, pub outputs: Vec<sp.image.CommandOutput> }
+
+/// Export quality and size.
+pub struct ExportOptions {
+    /// From 1 to 100, for JPEG.
+    pub quality: u8 = 92
+    /// The longest edge in pixels; none exports at full size.
+    pub max_size: Option<u32> = .None
+}
+
+/// What deleting an asset affects.
+pub struct Usage {
+    pub projects: Vec<sp.library.Project>
+    /// Live assets that show a placeholder while it is gone.
+    pub dependents: Vec<sp.library.Asset>
+}
+
+/// A deleted asset and what its deletion affected.
+pub struct Deleted { pub trashed: sp.library.Trashed, pub usage: Usage }
+
+/// The library this version uses unless told otherwise: `SPECTRUM_LIBRARY`, or "Library" in its own
+/// data folder. It never defaults to the Rust version's library.
+pub fn default_root() -> str needs { std.sys.Env } fails { sp.base.Fault } { sp.library.default_root()? }
+
+priv fn local_person() -> sp.revisions.Actor { sp.revisions.Actor { id: "person:local", display_name: "You", kind: .Human } }
+
+/// Opens a library as the person using Spectrum, creating it if there is none.
+pub fn Service.open(root: str, options: OpenOptions = OpenOptions {}) -> Service needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    open_as(root, local_person(), options)?
+}
+
+/// Opens a library as an agent working through the command line.
+pub fn Service.agent(root: str, options: OpenOptions = OpenOptions {}) -> Service needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    open_as(root, sp.revisions.Actor { id: "agent:spectrum-cli", display_name: "Spectrum CLI", kind: .Agent }, options)?
+}
+
+priv fn open_as(root: str, actor: sp.revisions.Actor, options: OpenOptions) -> Service needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let index = sp.library.Library.open(root, options.newer_anyway)?
+    for name in ["canvases", "images", "previews"] { make_folder(sp.revisions.join(index.root, name))? }
+    let sessions = sp.revisions.join(index.root, "sessions")
+    let person = sp.revisions.local_session(sp.revisions.join(sessions, "person"))?
+    let session = if actor.kind == .Human { person } else { sp.revisions.local_session(sp.revisions.join(sessions, "agent"))? }
+    Service { root: index.root.clone(), actor: actor.clone(), session, person, index }
+}
+
+priv fn make_folder(path: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    std.sys.Fs.make_dir_all(path) catch { e => fail sp.base.io(e, "could not make $path") }
+}
+
+/// This service with its edits made in the agent session `session`, instead of working together with
+/// the person. Only agents choose sessions.
+pub fn Service.with_session(s: Service, session: Option<sp.revisions.Id>) -> Service fails { sp.base.Fault } {
+    if session.is_some() && is_person(s) { fail sp.base.Fault.new("the person's edits use their own session") }
+    let out = s.clone()
+    out.chosen = session
+    out
+}
+
+priv fn is_person(s: Service) -> bool { s.session == s.person }
+
+/// Every asset that is not in the trash, by name.
+pub fn Service.assets(s: Service) -> Vec<sp.library.Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.list()? }
+
+/// The assets that are in no project, by name.
+pub fn Service.unassigned(s: Service) -> Vec<sp.library.Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.unassigned()? }
+
+/// One asset. An asset in the trash is refused.
+pub fn Service.asset(s: Service, id: sp.revisions.Id) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.get(id)? }
+
+/// Every project, by name.
+pub fn Service.projects(s: Service) -> Vec<sp.library.Project> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.projects()? }
+
+pub fn Service.project(s: Service, project: sp.revisions.Id) -> sp.library.Project needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.project(project)? }
+
+/// A project's assets, most recently added first.
+pub fn Service.project_assets(s: Service, project: sp.revisions.Id) -> Vec<sp.library.Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.project_assets(project)? }
+
+/// The projects an asset is in.
+pub fn Service.asset_projects(s: Service, id: sp.revisions.Id) -> Vec<sp.library.Project> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.asset_projects(id)? }
+
+pub fn Service.create_project(s: Service, name: str) -> sp.library.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } { s.index.create_project(name)? }
+
+pub fn Service.rename_project(s: Service, project: sp.revisions.Id, name: str) -> sp.library.Project needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.rename_project(project, name)? }
+
+/// Deletes a project. Its assets stay in the library.
+pub fn Service.delete_project(s: Service, project: sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.delete_project(project)? }
+
+pub fn Service.add_to_project(s: Service, project: sp.revisions.Id, assets: [sp.revisions.Id]) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.add_to_project(project, assets)? }
+
+/// Takes assets out of a project. They stay in the library.
+pub fn Service.remove_from_project(s: Service, project: sp.revisions.Id, assets: [sp.revisions.Id]) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.remove_from_project(project, assets)? }
+
+/// Every import, newest first.
+pub fn Service.imports(s: Service) -> Vec<sp.library.ImportBatch> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.imports()? }
+
+/// Renames an asset.
+pub fn Service.rename(s: Service, id: sp.revisions.Id, name: str) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.rename(id, name)? }
+
+/// The document of a live asset, which must be of kind `kind`.
+priv fn document_path(s: Service, id: sp.revisions.Id, kind: sp.library.AssetKind) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    if asset.kind != kind { fail sp.base.Fault.new("${asset.name} is a ${asset.kind.name()}, not a ${kind.name()}") }
+    s.index.path(asset)?
+}
+
+/// A path for a new document of kind `kind`.
+priv fn new_document(s: Service, kind: sp.library.AssetKind) -> str needs { std.sys.Random } fails { sp.base.Fault } {
+    let folder = match kind { .Image => "images", .Canvas => "canvases", _ => kind.name() }
+    sp.revisions.join(sp.revisions.join(s.root, folder), "${sp.revisions.Id.new()?}.spectrum")
+}
+
+priv fn no_history(kind: sp.library.AssetKind) -> sp.base.Fault { sp.base.Fault.new("${kind.name()} assets have no history yet") }

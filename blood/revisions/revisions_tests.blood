@@ -1,0 +1,301 @@
+namespace sp.revisions
+
+priv fn person() -> Actor { Actor { id: "person:1", display_name: "Person", kind: .Human } }
+priv fn robot() -> Actor { Actor { id: "agent:1", display_name: "Agent", kind: .Agent } }
+
+priv fn sample_payload(family: str, content: str) -> Payload {
+    Payload { encoding: Encoding { family: family.clone(), version: 1 }, bytes: text_bytes(content) }
+}
+
+priv struct Fixture { path: str, info: ProjectInfo, session: Id }
+
+priv fn fixture(dir: str) -> Fixture needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let session = Id.new()?
+    let path = join(dir, "project.spectrum")
+    let info = create(path, NewProject {
+        application_id: "spectrum.test", application_version: "1.0.0", actor: person(), session
+        root_label: .Some("Created project"), track_kind: "test.snapshot", track_label: "Document"
+        snapshot: sample_payload("test.snapshot", "root"), files: []
+    })?
+    Fixture { path, info, session }
+}
+
+priv fn step(f: Fixture, session: Id, parent: Id, label: str) -> NewRevision {
+    NewRevision {
+        track: f.info.default_track_id, session, expected_parent: parent, application_version: "1.0.0", label: .Some(label.clone())
+        command_count: 1, operations: sample_payload("test.operations", label), snapshot: .None, files: []
+    }
+}
+
+priv fn add(f: Fixture, session: Id, parent: Id, label: str) -> Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    edit(f.path) { mut s => try s.append(step(f, session, parent, label)) }?.id
+}
+
+priv fn place(f: Fixture, session: Id) -> Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let .Some(found) = read(f.path) { mut s => try { s.session(session, f.info.default_track_id)? } }? else { fail sp.base.Fault.new("no session") }
+    found.cursor
+}
+
+test "a document is created whole and reopens with its edits" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let latest = add(f, f.session, f.info.root_revision, "Edit")?
+        assert place(f, f.session)? == latest
+        let info = read(f.path) { mut s => try { s.info()? } }?
+        assert info == f.info
+        assert !exists("${f.path}-wal")
+        assert !exists("${f.path}-shm")
+        let all = read(f.path) { mut s => try { s.revisions(info.default_track_id)? } }?
+        assert all.len() == 2
+        assert all[1].parent_id == .Some(info.root_revision)
+        assert all[1].label == .Some("Edit")
+        assert all[1].actor == person()
+        let again = try create(f.path, NewProject {
+            application_id: "x", application_version: "1", actor: person(), session: f.session, root_label: .None
+            track_kind: "k", track_label: "l", snapshot: sample_payload("test.snapshot", "x"), files: []
+        })
+        assert again is .Err(_)
+    }
+}
+
+test "a stale session's write fails and changes nothing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let first = add(f, f.session, f.info.root_revision, "First")?
+        let stale = try add(f, f.session, f.info.root_revision, "Stale")
+        assert stale is .Err(_)
+        assert place(f, f.session)? == first
+        assert read(f.path) { mut s => try { s.revisions(f.info.default_track_id)? } }?.len() == 2
+    }
+}
+
+test "going back and editing makes a branch, and redo remembers the one left" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let root = f.info.root_revision
+        let a = add(f, f.session, root, "A")?
+        edit(f.path) { mut s => try s.move_session(f.session, a, root) }?
+        let b = add(f, f.session, root, "B")?
+        edit(f.path) { mut s => try s.remember_child(f.session, root, a) }?
+        edit(f.path) { mut s => try s.remember_child(f.session, root, b) }?
+        read(f.path) { mut s => try {
+            assert s.children(root)?.len() == 2
+            assert s.preferred_child(f.session, root)? == .Some(b)
+            assert s.preferred_child(f.session, a)? == .None
+        } }?
+        let wrong = try edit(f.path) { mut s => try s.remember_child(f.session, a, b) }
+        assert wrong is .Err(_)
+    }
+}
+
+test "replay starts at the nearest snapshot" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let at = f.info.root_revision
+        for i in 0..5u32 {
+            let next = step(f, f.session, at, "edit $i")
+            if i == 2 { next.snapshot = .Some(sample_payload("test.snapshot", "at 2")) }
+            at = edit(f.path) { mut s => try s.append(next) }?.id
+        }
+        let plan = read(f.path) { mut s => try { s.replay_plan(at, "test", 1, [])? } }?
+        assert plan.snapshot.bytes == text_bytes("at 2")
+        assert plan.steps.len() == 2
+        assert plan.steps[0].operations.bytes == text_bytes("edit 3")
+        assert plan.steps[1].operations.bytes == text_bytes("edit 4")
+        let other = try read(f.path) { mut s => try { s.replay_plan(at, "other", 1, [])? } }
+        assert other is .Err(_)
+    }
+}
+
+test "a person follows an agent until they edit" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let track = f.info.default_track_id
+        let c = edit(f.path) { mut s => try s.start_collaboration(f.session, track, robot(), .Together) }?
+        assert c.base_revision == f.info.root_revision
+        assert edit(f.path) { mut s => try s.follow(f.session) }? == .Waiting
+        let made = add(f, c.agent_session, c.base_revision, "By the agent")?
+        assert read(f.path) { mut s => try { s.has_followed_work(f.session)? } }?
+        assert edit(f.path) { mut s => try s.follow(f.session) }? == .Advanced { to: made }
+        assert place(f, f.session)? == made
+        let own = add(f, f.session, made, "By the person")?
+        assert edit(f.path) { mut s => try s.follow(f.session) }? == .Split
+        assert edit(f.path) { mut s => try s.follow(f.session) }? == .Idle
+        let _ = add(f, c.agent_session, made, "More by the agent")?
+        assert place(f, f.session)? == own
+        let kept = read(f.path) { mut s => try { s.collaboration(c.agent_session)? } }?
+        assert kept is .Some(k) && k.status == .Split
+    }
+}
+
+test "a new agent ends the last one's following, and separate agents never move the person" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let track = f.info.default_track_id
+        let first = edit(f.path) { mut s => try s.start_collaboration(f.session, track, robot(), .Together) }?
+        let apart = edit(f.path) { mut s => try s.start_collaboration(f.session, track, robot(), .Separate) }?
+        assert read(f.path) { mut s => try { s.active_together(f.session)? } }? is .Some(c) && c.agent_session == first.agent_session
+        let _ = add(f, apart.agent_session, f.info.root_revision, "Apart")?
+        assert edit(f.path) { mut s => try s.follow(f.session) }? == .Waiting
+        let second = edit(f.path) { mut s => try s.start_collaboration(f.session, track, robot(), .Together) }?
+        assert read(f.path) { mut s => try { s.active_together(f.session)? } }? is .Some(c) && c.agent_session == second.agent_session
+        let refused = try edit(f.path) { mut s => try s.start_collaboration(f.session, track, person(), .Together) }
+        assert refused is .Err(_)
+    }
+}
+
+test "names are set, listed, changed, and cleared" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let root = f.info.root_revision
+        edit(f.path) { mut s => try s.name_revision(root, .Some("  First look ")) }?
+        assert read(f.path) { mut s => try { s.revision_names()? } }? == [(root, "First look")]
+        edit(f.path) { mut s => try s.name_revision(root, .Some("   ")) }?
+        assert read(f.path) { mut s => try { s.revision_names()? } }?.is_empty()
+        let long = ""
+        for _ in 0..81u32 { long.push("x") }
+        let refused = try edit(f.path) { mut s => try s.name_revision(root, .Some(long.clone())) }
+        assert refused is .Err(_)
+        let lost = Id.new()?
+        let missing = try edit(f.path) { mut s => try s.name_revision(lost, .Some("Lost")) }
+        assert missing is .Err(_)
+    }
+}
+
+test "files are kept once, by content" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let data: Vec<u8> = Vec.filled(200_000, 7u8)
+        let file = File.new("image/png", data.clone())
+        let at = f.info.root_revision
+        for i in 0..2u32 {
+            let next = step(f, f.session, at, "with a file $i")
+            next.files = [file.clone()]
+            at = edit(f.path) { mut s => try s.append(next) }?.id
+        }
+        let found = read(f.path) { mut s => try { s.file(file.sha256)? } }?
+        assert found is .Some(kept) && kept.bytes == data && kept.media_type == "image/png"
+        let st = std.sys.Fs.stat(f.path)?
+        assert st.len < 400_000
+        let bad = step(f, f.session, at, "bad")
+        bad.files = [File { sha256: digest([1u8]), media_type: "image/png", bytes: [2u8] }]
+        let refused = try edit(f.path) { mut s => try s.append(bad) }
+        assert refused is .Err(_)
+    }
+}
+
+test "a working copy left newer than its document is published by the next read" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let old = std.sys.Fs.read(f.path)?
+        let made = add(f, f.session, f.info.root_revision, "Saved but not published")?
+        // As if the program stopped between finishing the working copy and replacing the document.
+        std.sys.Fs.write(f.path, old)?
+        let past = std.sys.FileTime.At { value: std.time.Timestamp { ns: 1_600_000_000_000_000_000 } }
+        std.sys.Fs.set_times(f.path, past, past)?
+        assert place(f, f.session)? == made
+    }
+}
+
+test "a working copy older than its document is replaced" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let working = join(working_folder(f.path, f.info.project_id), WORKING)
+        let old = std.sys.Fs.read(working)?
+        let first = add(f, f.session, f.info.root_revision, "First")?
+        std.sys.Fs.write(working, old)?
+        let second = add(f, f.session, first, "Second")?
+        std.sys.Fs.write(working, text_bytes("not a database"))?
+        let third = add(f, f.session, second, "Third")?
+        assert place(f, f.session)? == third
+        std.sys.Fs.remove_tree(cache_root(f.path))?
+        let fourth = add(f, f.session, third, "Fourth")?
+        assert place(f, f.session)? == fourth
+    }
+}
+
+test "other files are not mistaken for documents" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("notes.spectrum")?
+        std.sys.Fs.write(path, text_bytes("just some notes, long enough to have a header if they were a database, which they are not at all"))?
+        let refused = try read(path) { mut s => try { s.info()? } }
+        assert refused is .Err(_)
+    }
+}
+
+test "removing a document removes its working copy" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        remove(f.path)?
+        assert !exists(f.path)
+        assert !exists(working_folder(f.path, f.info.project_id))
+        remove(f.path)?
+    }
+}
+
+test "the local session lasts" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("sessions/person")?
+        let first = local_session(dir)?
+        assert local_session(dir)? == first
+        assert std.sys.Fs.read("$dir/local-session-id")? == first.bytes()
+    }
+}
+
+test "ids read back from text and bytes" {
+    let id = Id { uuid: std.Uuid { hi: 0x0123456789ab4def, lo: 0x8123456789abcdef } }
+    assert "$id" == "01234567-89ab-4def-8123-456789abcdef"
+    assert Id.parse("$id") == .Some(id)
+    assert Id.from_bytes(id.bytes()) == .Some(id)
+    assert std.json.encode(id) == "\"01234567-89ab-4def-8123-456789abcdef\""
+    assert std.json.decode<Id>("\"01234567-89ab-4def-8123-456789abcdef\"")? == id
+    assert Id.parse("nope") == .None
+}
+
+test "a database another program has open is read with the commits still in its log" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = join(tmp.path(), "a.sqlite")
+        let writer = bsqlite.Database.open_rw_trusted(path)?
+        defer writer.close()
+        let _ = writer.exec("PRAGMA journal_mode=WAL")?
+        let _ = writer.exec("CREATE TABLE t(n INTEGER, s TEXT)")?
+        let _ = writer.exec("BEGIN")?
+        for i in 0..400u64 { let _ = writer.exec("INSERT INTO t VALUES($i, 'some text to fill pages with, again and again')")? }
+        let _ = writer.exec("COMMIT")?
+        let content = committed_content(path)?
+        assert content.len() > std.sys.Fs.stat(path)?.len
+        let copy = bsqlite.Database.open_memory(content, .Reader)?
+        defer copy.close()
+        let sum = copy.query("SELECT COUNT(*), SUM(n) FROM t")?
+        assert sum.rows[0].vals[0].as_i64() == .Some(400)
+        assert sum.rows[0].vals[1].as_i64() == .Some(79800)
+    }
+}

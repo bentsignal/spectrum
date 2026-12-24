@@ -1,0 +1,131 @@
+/// Who sees and edits which revision of an asset.
+///
+/// The person has one session in a library and edits from the revision they are looking at; nothing
+/// an agent does moves them. An agent works in its own session, starting from where the person is:
+/// either one chosen for it, or by default together with the person, who then follows the agent's
+/// revisions until they make an edit of their own.
+namespace sp.assets
+
+/// Whose view this service reads: the person's, an agent's chosen session, or the agent session the
+/// person is following.
+priv fn reader<M: sp.document.Model<D, C, O>, D, C, O>(s: Service, model: M, path: str) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if is_person(s) { return s.person }
+    if s.chosen is .Some(session) { return session }
+    if sp.document.following(model, path, s.person)? is .Some(c) { return c.agent_session }
+    s.person
+}
+
+/// Who this service's edits are made as.
+priv fn editor(s: Service) -> sp.document.Editor {
+    if is_person(s) { return .Joined { actor: s.actor.clone(), session: s.person } }
+    if s.chosen is .Some(session) { return .Existing { session } }
+    .Together { agent: s.actor.clone(), person: local_person(), person_session: s.person }
+}
+
+/// An asset's history: every revision oldest first, every session, the names, and where this person
+/// or agent is.
+pub fn Service.history(s: Service, id: sp.revisions.Id) -> sp.document.History needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    let path = s.index.path(asset)?
+    match asset.kind {
+        .Image => sp.document.history_of(ImageModel {}, path, reader(s, ImageModel {}, path)?)?
+        .Canvas => sp.document.history_of(CanvasModel {}, path, reader(s, CanvasModel {}, path)?)?
+        .Video => sp.document.history_of(VideoModel {}, path, reader(s, VideoModel {}, path)?)?
+        _ => fail no_history(asset.kind)
+    }
+}
+
+/// Where a person's or an agent's session is in an asset's history.
+pub fn Service.session_place(s: Service, id: sp.revisions.Id, session: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    let path = s.index.path(asset)?
+    match asset.kind {
+        .Image => sp.document.cursor_of(ImageModel {}, path, session)?
+        .Canvas => sp.document.cursor_of(CanvasModel {}, path, session)?
+        .Video => sp.document.cursor_of(VideoModel {}, path, session)?
+        _ => fail no_history(asset.kind)
+    }
+}
+
+/// Moves this person or agent to another revision of an asset. The next edit continues from there,
+/// branching when it has later work.
+pub fn Service.move_to(s: Service, id: sp.revisions.Id, revision: sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    let path = s.index.path(asset)?
+    match asset.kind {
+        .Image => { let _ = sp.document.execute(ImageModel {}, path, editor(s), .Some(revision), [], false)? }
+        .Canvas => { let _ = change_canvas(s, id, path, [], .Some(revision))? }
+        .Video => {
+            let _ = sp.document.execute(VideoModel {}, path, editor(s), .Some(revision), [], true)?
+            s.index_video(id)?
+        }
+        _ => fail no_history(asset.kind)
+    }
+}
+
+/// Names a revision, or with none clears its name. Naming is not an edit: no one moves.
+pub fn Service.name_revision(s: Service, id: sp.revisions.Id, revision: sp.revisions.Id, name: Option<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    let path = s.index.path(asset)?
+    match asset.kind {
+        .Image => sp.document.name_revision(ImageModel {}, path, revision, name)?
+        .Canvas => sp.document.name_revision(CanvasModel {}, path, revision, name)?
+        .Video => sp.document.name_revision(VideoModel {}, path, revision, name)?
+        _ => fail no_history(asset.kind)
+    }
+}
+
+/// Names the branch holding `revision`, or with none clears its name. Returns the revision that
+/// began the branch, which carries the name.
+pub fn Service.name_branch(s: Service, id: sp.revisions.Id, revision: sp.revisions.Id, name: Option<str>) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let history = s.history(id)?
+    let branch = history.branch_of(revision)
+    if branch.is_empty() { fail sp.base.Fault.new("the history has no revision $revision") }
+    let start = branch[0]
+    for named in history.names {
+        if named.revision != start && branch.contains(named.revision) { s.name_revision(id, named.revision, .None)? }
+    }
+    s.name_revision(id, start, name)?
+    start
+}
+
+/// For a person working together with an agent: moves to the agent's newest revision. Returns where
+/// the person is; compare it with what is on screen to know whether to read the asset again.
+pub fn Service.follow(s: Service, id: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    let path = s.index.path(asset)?
+    match asset.kind {
+        .Image => sp.document.follow(ImageModel {}, path, s.person)?
+        .Canvas => sp.document.follow(CanvasModel {}, path, s.person)?
+        .Video => sp.document.follow(VideoModel {}, path, s.person)?
+        _ => fail no_history(asset.kind)
+    }
+}
+
+/// Starts an agent session on an asset from where the person is. Together, the person follows the
+/// agent until they edit; separately, the person never moves.
+pub fn Service.start_agent(s: Service, id: sp.revisions.Id, mode: sp.revisions.CollaborationMode, name: Option<str> = .None) -> sp.revisions.Collaboration needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if is_person(s) { fail sp.base.Fault.new("agent sessions are started by agents") }
+    let actor = s.actor.clone()
+    if name is .Some(wanted) && !wanted.trim().is_empty() { actor.display_name = wanted.trim().clone() }
+    let asset = s.index.get(id)?
+    let path = s.index.path(asset)?
+    match asset.kind {
+        .Image => sp.document.start_collaboration(ImageModel {}, path, local_person(), s.person, actor, mode)?
+        .Canvas => sp.document.start_collaboration(CanvasModel {}, path, local_person(), s.person, actor, mode)?
+        .Video => sp.document.start_collaboration(VideoModel {}, path, local_person(), s.person, actor, mode)?
+        _ => fail no_history(asset.kind)
+    }
+}
+
+/// An agent session's collaboration with the person on an asset.
+pub fn Service.agent_status(s: Service, id: sp.revisions.Id, session: sp.revisions.Id) -> sp.revisions.Collaboration needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    let path = s.index.path(asset)?
+    match asset.kind {
+        .Image => sp.document.collaboration(ImageModel {}, path, session)?
+        .Canvas => sp.document.collaboration(CanvasModel {}, path, session)?
+        .Video => sp.document.collaboration(VideoModel {}, path, session)?
+        _ => fail no_history(asset.kind)
+    }
+}

@@ -1,0 +1,51 @@
+/// Durable documents for every kind of Spectrum asset. An engine says how its documents and
+/// commands work by implementing [[Model]]; this package keeps the document's history in a
+/// `.spectrum` file (snapshots, command batches, and the files it uses) with undo, redo, and
+/// sessions for the person and each agent.
+namespace sp.document
+
+/// A step through history.
+@derive(Copy, std.Eq)
+pub enum Step { Undo, Redo }
+
+/// A file a document or command uses. Its bytes go into the document, named by their hash; with
+/// `sha256` they must be exactly those, which is how imported fonts are pinned.
+@derive(std.Eq)
+pub struct FileUse { pub path: str, pub sha256: Option<str> = .None }
+
+/// What Spectrum needs to know about one kind of document. `D` is the document, `C` its command,
+/// and `O` what a command reports; `Self` is an empty struct that names the kind. Engines stay
+/// free of storage: the package that saves their documents implements this for them.
+pub trait Model<D, C, O> {
+    /// Stored in each file; files of another kind are refused.
+    fn application() -> str
+    /// The kind of document, for messages: "canvas", "image".
+    fn noun() -> str
+    /// Applies one command, leaving the document alone when it fails. An engine that needs files or
+    /// other services for that leaves this out, and its documents are read and changed through
+    /// `read_session_with`, `document_at_with`, and `execute_with`.
+    fn apply(mut _document: D, _command: C) -> O fails { sp.base.Fault } { fail sp.base.Fault.new("this kind of document applies its commands itself") }
+    /// A short description of what a command did, for history labels.
+    fn describe(output: O) -> str
+    /// What stepping through history reports.
+    fn stepped(step: Step) -> O
+    /// Undo or redo, if the command is one; they never reach `apply`.
+    fn step(command: C) -> Option<Step>
+    /// Whether a command only changes what is in memory, such as which layer is selected, and so
+    /// makes no revision.
+    fn transient(_command: C) -> bool { false }
+    /// The files a document uses.
+    fn files(document: D) -> Vec<FileUse>
+    /// Points a document at other copies of its files, in the order `files` gave them.
+    fn set_files(mut document: D, paths: Vec<str>)
+    /// The files a command brings in.
+    fn command_files(_command: C) -> Vec<FileUse> { [] }
+    /// Points a command at other copies of its files, in the order `command_files` gave them.
+    fn set_command_files(mut _command: C, _paths: Vec<str>) {}
+    /// What to keep of a command that cannot be replayed. The document after it is then stored whole.
+    fn unreplayable(_command: C) -> Option<C> { .None }
+    /// Checks a command read from a file before it is replayed.
+    fn check_stored(_command: C) fails { sp.base.Fault } {}
+    /// Checks a document read from a file before it is used.
+    fn loaded(mut _document: D) fails { sp.base.Fault } {}
+}

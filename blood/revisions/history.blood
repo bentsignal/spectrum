@@ -1,0 +1,221 @@
+namespace sp.revisions
+
+/// Where `session` is in the document, or none if it never joined.
+pub fn Store.session(mut s: Store, id: Id, track: Id) -> Option<Session> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT s.id, s.actor_id, s.actor_name, s.actor_kind, c.cursor_revision_id, c.updated_at_ms
+        FROM sessions s JOIN session_cursors c ON c.session_id = s.id WHERE s.id = ?1 AND c.track_id = ?2", [blob(id), blob(track)])?
+    if found.len() == 0 { return .None }
+    .Some(session_at(found.rows[0])?)
+}
+
+/// Every session, most recently used first.
+pub fn Store.sessions(mut s: Store, track: Id) -> Vec<Session> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT s.id, s.actor_id, s.actor_name, s.actor_kind, c.cursor_revision_id, c.updated_at_ms
+        FROM sessions s JOIN session_cursors c ON c.session_id = s.id WHERE c.track_id = ?1 ORDER BY c.updated_at_ms DESC, s.id", [blob(track)])?
+    let out: Vec<Session> = []
+    for row in found.rows { out.push(session_at(row)?) }
+    out
+}
+
+/// The place of whoever moved last.
+pub fn Store.most_recent_cursor(mut s: Store, track: Id) -> Id needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT cursor_revision_id FROM session_cursors WHERE track_id = ?1 ORDER BY updated_at_ms DESC, session_id LIMIT 1", [blob(track)])?
+    if found.len() == 0 { fail invalid("track $track does not have a session cursor") }
+    id_at(found.rows[0], 0)?
+}
+
+/// Adds a session at `fallback` unless it is already there, and returns it.
+pub fn Store.resume_session(mut s: Store, id: Id, actor: Actor, track: Id, fallback: Id) -> Session needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    check_actor(actor)?
+    if s.session(id, track)? is .Some(found) { return found }
+    let _ = s.revision(fallback)?
+    let at_ms = now_ms()
+    change(mut s) { mut s =>
+        insert_session(mut s, id, actor, fallback, track, at_ms)?
+        // Documents hold one track today; a session still gets a place on any others, as in Rust.
+        let others = query(mut s, "SELECT id, root_revision_id FROM tracks WHERE id != ?1 ORDER BY created_at_ms, id", [blob(track)])?
+        for row in others.rows {
+            let other = id_at(row, 0)?
+            let last = query(mut s, "SELECT cursor_revision_id FROM session_cursors WHERE track_id = ?1 ORDER BY updated_at_ms DESC, session_id LIMIT 1", [blob(other)])?
+            insert_cursor(mut s, id, other, if last.len() == 0 { id_at(row, 1)? } else { id_at(last.rows[0], 0)? }, at_ms)?
+        }
+    }?
+    Session { id, actor: actor.clone(), cursor: fallback, updated_at_ms: at_ms }
+}
+
+/// One revision, which must exist.
+pub fn Store.revision(mut s: Store, id: Id) -> Revision needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT $REVISION_COLUMNS FROM revisions WHERE id = ?1", [blob(id)])?
+    if found.len() == 0 { fail sp.base.Fault.new("revision $id does not exist") }
+    revision_at(found.rows[0])?
+}
+
+/// The revisions made from `parent`, oldest first.
+pub fn Store.children(mut s: Store, parent: Id) -> Vec<Id> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT id FROM revisions WHERE parent_id = ?1 ORDER BY created_at_ms, id", [blob(parent)])?
+    let out: Vec<Id> = []
+    for row in found.rows { out.push(id_at(row, 0)?) }
+    out
+}
+
+/// Every revision, oldest first.
+pub fn Store.revisions(mut s: Store, track: Id) -> Vec<Revision> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT $REVISION_COLUMNS FROM revisions WHERE track_id = ?1 ORDER BY created_at_ms, id", [blob(track)])?
+    let out: Vec<Revision> = []
+    for row in found.rows { out.push(revision_at(row)?) }
+    out
+}
+
+/// The later revision `session` last left by going back to `parent`.
+pub fn Store.preferred_child(mut s: Store, session: Id, parent: Id) -> Option<Id> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT child_revision_id FROM session_child_choices WHERE session_id = ?1 AND parent_revision_id = ?2", [blob(session), blob(parent)])?
+    if found.len() == 0 { return .None }
+    .Some(id_at(found.rows[0], 0)?)
+}
+
+/// Remembers which later revision `session` left, so that redo returns to it.
+pub fn Store.remember_child(mut s: Store, session: Id, parent: Id, child: Id) needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
+    if s.revision(child)?.parent_id != .Some(parent) { fail invalid("revision $child is not a child of $parent") }
+    change(mut s) { mut s =>
+        run(mut s, "INSERT INTO session_child_choices(session_id, parent_revision_id, child_revision_id) VALUES (?1, ?2, ?3)
+            ON CONFLICT(session_id, parent_revision_id) DO UPDATE SET child_revision_id = excluded.child_revision_id", [blob(session), blob(parent), blob(child)])?
+    }?
+}
+
+/// The session on `track`, which must be where the caller last saw it.
+priv fn expected_session(mut s: Store, id: Id, track: Id, expected: Id) -> Session needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(found) = s.session(id, track)? else { fail sp.base.Fault.new("session $id does not exist") }
+    if found.cursor != expected { fail sp.base.Fault.new("session $id moved from expected revision $expected to ${found.cursor}") }
+    found
+}
+
+/// Records a session's new place, both on the track and, for the main track, on the session itself.
+priv fn set_cursor(mut s: Store, session: Id, track: Id, cursor: Id, at_ms: i64) needs { std.sys.Fs } fails { sp.base.Fault } {
+    run(mut s, "UPDATE session_cursors SET cursor_revision_id = ?1, updated_at_ms = ?2 WHERE session_id = ?3 AND track_id = ?4",
+        [blob(cursor), .Int(at_ms), blob(session), blob(track)])?
+    if required_id(mut s, "default_track_id")? == track {
+        run(mut s, "UPDATE sessions SET cursor_revision_id = ?1, updated_at_ms = ?2 WHERE id = ?3", [blob(cursor), .Int(at_ms), blob(session)])?
+    } else {
+        run(mut s, "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2", [.Int(at_ms), blob(session)])?
+    }
+}
+
+/// Moves a session to another revision of its document.
+pub fn Store.move_session(mut s: Store, session: Id, expected: Id, target: Id) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let track = s.revision(target)?.track_id
+    let at_ms = now_ms()
+    change(mut s) { mut s =>
+        let _ = expected_session(mut s, session, track, expected)?
+        set_cursor(mut s, session, track, target, at_ms)?
+    }?
+}
+
+/// Adds a revision after the one its session is on, and moves the session to it.
+pub fn Store.append(mut s: Store, next: NewRevision) -> Revision needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if next.application_version.trim().is_empty() { fail invalid("application version is required") }
+    if next.command_count == 0 { fail invalid("a non-root revision requires at least one command") }
+    check_payload(next.operations)?
+    if next.snapshot is .Some(snapshot) { check_payload(snapshot)? }
+    check_files(next.files)?
+    let id = Id.new()?
+    let change_set_id = Id.new()?
+    let at_ms = now_ms()
+    change(mut s) { mut s =>
+        let session = expected_session(mut s, next.session, next.track, next.expected_parent)?
+        if s.revision(next.expected_parent)?.track_id != next.track { fail invalid("revision ${next.expected_parent} does not belong to track ${next.track}") }
+        let revision = Revision {
+            id, track_id: next.track, change_set_id, parent_id: .Some(next.expected_parent), actor: session.actor.clone()
+            session_id: next.session, created_at_ms: at_ms, application_version: next.application_version.clone()
+            label: next.label.clone(), command_count: next.command_count
+        }
+        insert_revision(mut s, revision)?
+        insert_payload(mut s, "operation_payloads", id, next.operations)?
+        if next.snapshot is .Some(snapshot) { insert_payload(mut s, "snapshots", id, snapshot)? }
+        for file in next.files { insert_file(mut s, file)? }
+        set_cursor(mut s, next.session, next.track, id, at_ms)?
+        revision
+    }?
+}
+
+/// The file a document names by its content's SHA-256.
+pub fn Store.file(mut s: Store, sha256: [u8]) -> Option<File> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT media_type, bytes FROM assets WHERE sha256 = ?1", [bsqlite.OwnedVal.blob(sha256)])?
+    if found.len() == 0 { return .None }
+    .Some(File { sha256: sha256.to_vec(), media_type: text(found.rows[0], 0)?, bytes: bytes(found.rows[0], 1)? })
+}
+
+/// The payload stored for a revision in `table` that this version can read, preferring the newest.
+priv fn payload(mut s: Store, table: str, revision: Id, family: str, version: u32, capabilities: [str]) -> Option<Payload> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT capabilities_json, bytes, sha256 FROM $table WHERE revision_id = ?1 AND family = ?2 AND version = ?3 ORDER BY capabilities_json DESC",
+        [blob(revision), bsqlite.OwnedVal.text(family), .Int(version.to_i64())])?
+    for row in found.rows {
+        let json = text(row, 0)?
+        let needed = std.json.decode<Vec<str>>(json) catch { _ => fail corrupt("a payload's capabilities are unreadable") }
+        let readable = true
+        for n in needed { if !capabilities.any({ c => c == n }) { readable = false } }
+        if !readable { continue }
+        let data = bytes(row, 1)?
+        if digest(data) != bytes(row, 2)? { fail corrupt("payload hash mismatch for revision $revision") }
+        return .Some(Payload { encoding: Encoding { family: family.clone(), version, required_capabilities: needed }, bytes: data })
+    }
+    .None
+}
+
+/// How to rebuild `target`: its nearest snapshot, and the edits from there. `family` names the
+/// document's payloads, `<family>.snapshot` and `<family>.operations`.
+pub fn Store.replay_plan(mut s: Store, target: Id, family: str, version: u32, snapshot_capabilities: [str]) -> ReplayPlan needs { std.sys.Fs } fails { sp.base.Fault } {
+    let steps: Vec<ReplayStep> = []
+    let at = target
+    loop {
+        if payload(mut s, "snapshots", at, "$family.snapshot", version, snapshot_capabilities)? is .Some(snapshot) {
+            steps.reverse()
+            return ReplayPlan { snapshot: snapshot.clone(), steps }
+        }
+        let revision = s.revision(at)?
+        // An edit this version cannot read may still have a readable snapshot after it, which the
+        // walk would have met first, so nothing earlier can help.
+        let .Some(operations) = payload(mut s, "operation_payloads", at, "$family.operations", version, [])? else {
+            fail sp.base.Fault.new("revision $target has no compatible replay path")
+        }
+        steps.push(ReplayStep { command_count: revision.command_count, operations })
+        let .Some(parent) = revision.parent_id else { fail sp.base.Fault.new("revision $target has no compatible replay path") }
+        at = parent
+    }
+}
+
+/// The longest name a revision can have, in characters.
+pub const MAX_REVISION_NAME: u64 = 80
+const NAME_PREFIX: str = "revision_name:"
+
+/// Names a revision, or with none (or a blank name) clears its name.
+pub fn Store.name_revision(mut s: Store, revision: Id, name: Option<str>) needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
+    let _ = s.revision(revision)?
+    let trimmed = match name { .Some(n) => n.trim(), .None => "" }
+    if std.text.char_count(trimmed) > MAX_REVISION_NAME { fail invalid("a revision name has at most $MAX_REVISION_NAME characters") }
+    let key = "$NAME_PREFIX$revision"
+    change(mut s) { mut s =>
+        run(mut s, "DELETE FROM spectrum_meta WHERE key = ?1", [bsqlite.OwnedVal.text(key)])?
+        if !trimmed.is_empty() { write_meta(mut s, key, text_bytes(trimmed))? }
+    }?
+}
+
+/// Every named revision and its name.
+pub fn Store.revision_names(mut s: Store) -> Vec<(Id, str)> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT key, value FROM spectrum_meta WHERE key >= ?1 AND key < ?2 ORDER BY key",
+        [bsqlite.OwnedVal.text(NAME_PREFIX), bsqlite.OwnedVal.text("revision_name;")])?
+    let out: Vec<(Id, str)> = []
+    for row in found.rows {
+        let key = text(row, 0)?
+        let .Some(id) = Id.parse(key[NAME_PREFIX.len()..]) else { fail corrupt("bad revision name key $key") }
+        let .Some(name) = utf8(bytes(row, 1)?) else { fail corrupt("revision name $key is not text") }
+        out.push((id, name))
+    }
+    out
+}
+
+/// How many bytes the file kept under this SHA-256 has, or none if it is not in the document.
+pub fn Store.file_length(mut s: Store, sha256: [u8]) -> Option<u64> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT byte_length FROM assets WHERE sha256 = ?1", [bsqlite.OwnedVal.blob(sha256)])?
+    if found.len() == 0 { return .None }
+    .Some(int(found.rows[0], 0)?.to_u64())
+}

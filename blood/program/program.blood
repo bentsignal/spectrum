@@ -16,6 +16,8 @@ pub linear struct Program {
     priv recent: Vec<Recent>
     /// Files that would not open, so playback does not try them again for every frame.
     priv broken: Vec<Broken>
+    /// Why assets have no file, for those where it is known.
+    priv missing: Vec<Missing>
     /// Why the last frame or sound is missing something. Exports stop on it.
     priv problem: Option<sp.base.Fault>
 }
@@ -54,6 +56,8 @@ priv struct Size { width: u32, height: u32 }
 /// An asset whose sound, or whose picture, would not open.
 priv struct Broken { asset: str, sound: bool }
 
+priv struct Missing { asset: str, why: sp.base.Fault }
+
 /// An image or canvas, fitted.
 priv struct Still { asset: str, fit: Size, picture: sp.imaging.Pixels }
 
@@ -61,7 +65,7 @@ priv struct Recent { asset: str, index: i64, fit: Size, picture: sp.imaging.Pixe
 
 pub fn Program.new() -> Program {
     Program {
-        files: [], readers: Vec.new_linear(), sounds: Vec.new_linear(), windows: [], stills: [], recent: [], broken: [], problem: .None
+        files: [], readers: Vec.new_linear(), sounds: Vec.new_linear(), windows: [], stills: [], recent: [], broken: [], missing: [], problem: .None
     }
 }
 
@@ -81,6 +85,12 @@ pub fn Program.set_file(mut p: Program, asset: str, path: str) needs { sp.media.
         return
     }
     p.files.push(File { asset: asset.clone(), path: path.clone(), copy: .None })
+}
+
+/// Says why an asset has no file, for `problem` and exports to report if one of its clips shows.
+pub fn Program.set_missing(mut p: Program, asset: str, why: sp.base.Fault) {
+    p.missing.retain { m => m.asset != asset }
+    p.missing.push(Missing { asset: asset.clone(), why: why.clone() })
 }
 
 /// Reads footage's pictures from a playback copy, turned clockwise by the original's `rotation`
@@ -145,6 +155,7 @@ priv fn mend(mut p: Program, asset: str) { p.broken.retain { b => b.asset != ass
 priv fn file_of(p: Program, asset: str, sound: bool) -> File fails { sp.base.Fault } {
     for b in p.broken { if b.asset == asset && b.sound == sound { fail sp.base.Fault.new("a file this video uses cannot be read") } }
     for f in p.files { if f.asset == asset { return File { asset: f.asset.clone(), path: f.path.clone(), copy: f.copy.clone() } } }
+    for m in p.missing { if m.asset == asset { fail m.why.clone() } }
     fail sp.base.Fault.new("a file this video uses is missing")
 }
 

@@ -17,4 +17,4 @@ pub fn Fault.because(fault: Fault, attempt: str) -> Fault {
 }
 
 pub fn io(e: std.sys.IoError, attempt: str) -> Fault { Fault { message: "$attempt: $e" } }
-pub fn json(e: std.json.Bad, attempt: str) -> Fault { Fault { message: "$attempt: $e" } }
+pub fn json(e: std.json.Bad, attempt: str) -> Fault { Fault { message: "$attempt: ${e.format()}" } }

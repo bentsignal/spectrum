@@ -1,0 +1,203 @@
+/// The `.spectrum` revision store: a SQLite file holding one document's whole history. Snapshots and
+/// command batches hang off a tree of revisions, and each person or agent has a session with its own
+/// place in that tree. The Rust version reads and writes the same files.
+namespace sp.revisions
+
+/// An open store. A writer keeps every other program out until it is closed.
+pub linear struct Store {
+    priv db: bsqlite.Database
+    /// Whether something failed because another program changed or replaced the file meanwhile.
+    priv interrupted: bool = false
+}
+
+/// How long to wait for another program to finish with a file.
+pub const PATIENCE_NS: u64 = 5_000_000_000
+
+priv fn corrupt(what: str) -> sp.base.Fault { sp.base.Fault.new("revision store is corrupt: $what") }
+priv fn invalid(what: str) -> sp.base.Fault { sp.base.Fault.new("invalid revision data: $what") }
+
+/// Why the database refused, in words. A busy file is another program's doing, so say that.
+priv fn database_fault(e: bsqlite.Error) -> sp.base.Fault {
+    match e {
+        .Busy => sp.base.Fault.new("another program has this document open; close it there, or try again in a moment")
+        _ => sp.base.Fault.new("revision database error: ${bsqlite.error_text(e)}")
+    }
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn query(mut s: Store, sql: str, params: [bsqlite.OwnedVal]) -> bsqlite.RowSet needs { std.sys.Fs } fails { sp.base.Fault } {
+    s.db.query_params(sql, params) catch {
+        e => {
+            if e is .Busy { s.interrupted = true }
+            fail database_fault(e)
+        }
+    }
+}
+
+priv fn run(mut s: Store, sql: str, params: [bsqlite.OwnedVal]) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = s.db.exec_params(sql, params) catch {
+        e => {
+            if e is .Busy { s.interrupted = true }
+            fail database_fault(e)
+        }
+    }
+}
+
+priv fn exec(mut s: Store, sql: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = s.db.exec(sql) catch {
+        e => {
+            if e is .Busy { s.interrupted = true }
+            fail database_fault(e)
+        }
+    }
+}
+
+/// Runs `body` as one transaction and marks the store changed; a failure leaves it as it was.
+priv fn change<T>(mut s: Store, body: |mut Store| -> T from {} fails E) -> T needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault, E } {
+    exec(mut s, "BEGIN IMMEDIATE")?
+    let committed = false
+    defer { if !committed { let _ = try s.db.exec("ROLLBACK") } }
+    let value = body(mut s)?
+    bump_generation(mut s)?
+    exec(mut s, "COMMIT")?
+    committed = true
+    value
+}
+
+/// Finishes with a store, folding its write-ahead log into the file.
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { db, .. } = move s
+    db.close()
+}
+
+/// Opens a store to read, as it is on disk.
+priv fn open_reader(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
+    Store { db: open_to_read(path)? }
+}
+
+/// Opens a store to change. The file is one Spectrum wrote, so its B-trees are not all walked first.
+priv fn open_writer(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
+    let s = Store { db: bsqlite.Database.open_rw_trusted(path)? }
+    let ready = try s.db.exec("PRAGMA foreign_keys = ON")
+    if ready is .Err(e) {
+        s.close()
+        fail e
+    }
+    s
+}
+
+/// Refuses files that are not Spectrum documents, or that a different format wrote.
+priv fn check_header(mut s: Store) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let app = query(mut s, "PRAGMA application_id", [])?
+    if app.len() == 0 || int(app.rows[0], 0)? != APPLICATION_ID { fail sp.base.Fault.new("file is not a Spectrum revision store") }
+    let version = query(mut s, "PRAGMA user_version", [])?
+    let found = if version.len() == 0 { 0 } else { int(version.rows[0], 0)? }
+    if found != CONTAINER_FORMAT { fail invalid("this document uses container format $found; this Spectrum reads format $CONTAINER_FORMAT") }
+    if meta(mut s, "project_id")?.is_none() { fail sp.base.Fault.new("file is not a Spectrum revision store") }
+}
+
+/// Creates a store at `path`, a file that does not exist yet, and closes it.
+priv fn create_store(path: str, project: NewProject) -> ProjectInfo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if project.application_id.trim().is_empty() || project.application_version.trim().is_empty() { fail invalid("application id and version are required") }
+    check_actor(project.actor)?
+    if project.track_kind.trim().is_empty() || project.track_label.trim().is_empty() { fail invalid("initial track kind and label are required") }
+    check_payload(project.snapshot)?
+    check_files(project.files)?
+    let s = open_writer(path) catch { e => fail database_fault(e) }
+    let made = try fill_store(mut s, project)
+    s.close()
+    made?
+}
+
+priv fn fill_store(mut s: Store, project: NewProject) -> ProjectInfo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    exec(mut s, "PRAGMA journal_mode = WAL")?
+    exec(mut s, "PRAGMA application_id = $APPLICATION_ID")?
+    exec(mut s, "PRAGMA user_version = $CONTAINER_FORMAT")?
+    let info = ProjectInfo {
+        project_id: Id.new()?, application_id: project.application_id.clone(), created_at_ms: now_ms()
+        default_track_id: Id.new()?, root_revision: Id.new()?
+    }
+    exec(mut s, "BEGIN IMMEDIATE")?
+    for table in schema() { exec(mut s, table)? }
+    write_meta(mut s, "project_id", info.project_id.bytes())?
+    write_meta(mut s, "application_id", text_bytes(info.application_id))?
+    write_meta(mut s, "created_at_ms", text_bytes("${info.created_at_ms}"))?
+    write_meta(mut s, "root_revision", info.root_revision.bytes())?
+    write_meta(mut s, "default_track_id", info.default_track_id.bytes())?
+    write_meta(mut s, "storage_generation", text_bytes("1"))?
+    write_meta(mut s, "storage_state_id", Id.new()?.bytes())?
+    run(mut s, "INSERT INTO tracks(id, kind, label, root_revision_id, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)", [
+        blob(info.default_track_id), bsqlite.OwnedVal.text(project.track_kind), bsqlite.OwnedVal.text(project.track_label)
+        blob(info.root_revision), .Int(info.created_at_ms)
+    ])?
+    insert_revision(mut s, Revision {
+        id: info.root_revision, track_id: info.default_track_id, change_set_id: Id.new()?, parent_id: .None
+        actor: project.actor.clone(), session_id: project.session, created_at_ms: info.created_at_ms
+        application_version: project.application_version.clone(), label: project.root_label.clone(), command_count: 0
+    })?
+    insert_payload(mut s, "snapshots", info.root_revision, project.snapshot)?
+    for file in project.files { insert_file(mut s, file)? }
+    insert_session(mut s, project.session, project.actor, info.root_revision, info.default_track_id, info.created_at_ms)?
+    exec(mut s, "COMMIT")?
+    info
+}
+
+priv fn text_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(text.len())
+    out.push_bytes(text)
+    out
+}
+
+priv fn write_meta(mut s: Store, key: str, value: Vec<u8>) needs { std.sys.Fs } fails { sp.base.Fault } {
+    run(mut s, "INSERT INTO spectrum_meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.blob(value)])?
+}
+
+/// What the store's metadata holds under `key`.
+priv fn meta(mut s: Store, key: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT value FROM spectrum_meta WHERE key = ?1", [bsqlite.OwnedVal.text(key)])?
+    if found.len() == 0 { return .None }
+    .Some(bytes(found.rows[0], 0)?)
+}
+
+/// Every change raises the generation and picks a new state id, so a working copy can be told from
+/// the document it was copied from.
+priv fn bump_generation(mut s: Store) needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
+    let next = generation(mut s)? + 1
+    write_meta(mut s, "storage_generation", text_bytes("$next"))?
+    write_meta(mut s, "storage_state_id", Id.new()?.bytes())?
+}
+
+priv fn generation(mut s: Store) -> u64 needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(value) = meta(mut s, "storage_generation")? else { return 0 }
+    let .Some(text) = utf8(value) else { fail corrupt("storage generation is not UTF-8") }
+    std.num.parse_u64(text) catch { _ => fail corrupt("storage generation is invalid") }
+}
+
+priv fn utf8(bytes: [u8]) -> Option<str> {
+    try { .Some(std.text.from_utf8_slice(bytes)?) } catch { _ => .None }
+}
+
+/// What a store says about itself.
+pub fn Store.info(mut s: Store) -> ProjectInfo needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(application_id) = utf8(required(mut s, "application_id")?) else { fail corrupt("application id is not UTF-8") }
+    let .Some(created) = utf8(required(mut s, "created_at_ms")?) else { fail corrupt("creation time is not UTF-8") }
+    ProjectInfo {
+        project_id: required_id(mut s, "project_id")?
+        application_id
+        created_at_ms: std.num.parse_i64(created) catch { _ => fail corrupt("creation time is invalid") }
+        default_track_id: required_id(mut s, "default_track_id")?
+        root_revision: required_id(mut s, "root_revision")?
+    }
+}
+
+priv fn required(mut s: Store, key: str) -> Vec<u8> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(value) = meta(mut s, key)? else { fail corrupt("missing metadata key $key") }
+    value
+}
+
+priv fn required_id(mut s: Store, key: str) -> Id needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(id) = Id.from_bytes(required(mut s, key)?) else { fail corrupt("invalid $key") }
+    id
+}

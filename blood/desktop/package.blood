@@ -14,7 +14,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["GetOpenFileNameW", "GetSaveFileNameW", "GlobalAlloc", "GlobalFree", "waveOut*"]
-        windows: Link { libs: ["comdlg32", "kernel32", "winmm"] }
+        symbols: ["GetOpenFileNameW", "GetSaveFileNameW", "GlobalAlloc", "GlobalFree", "GetActiveWindow", "MessageBoxW", "waveOut*"]
+        windows: Link { libs: ["comdlg32", "kernel32", "user32", "winmm"] }
     }
 }

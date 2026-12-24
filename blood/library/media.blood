@@ -1,0 +1,67 @@
+/// Imported footage and audio, kept once each and named by content: `media/<sha256>.<ext>`. This
+/// version does not import any yet, but deletes what purged assets of the Rust version leave.
+namespace sp.library
+
+/// How many seconds a file no asset uses may wait for the import that is bringing it in.
+const UNCLAIMED: i64 = 24 * 3600
+
+/// Whether `name` is a stored media file's: 64 lowercase hex digits, a dot, and a short extension.
+pub fn is_store_name(name: str) -> bool {
+    let b: [u8] = name
+    if b.len() < 66 || b.len() > 77 || b[64] != '.' { return false }
+    for i in 0..b.len() {
+        let c = b[i]
+        let digit = c >= '0' && c <= '9'
+        if i < 64 && !digit && !(c >= 'a' && c <= 'f') { return false }
+        if i > 64 && !digit && !(c >= 'a' && c <= 'z') { return false }
+    }
+    true
+}
+
+/// Records that an asset uses a stored media file.
+pub fn Library.use_media(l: Library, asset: sp.revisions.Id, file: str) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    if !is_store_name(file) { fail sp.base.Fault.new("$file is not a media store file") }
+    let _ = writing(l) { mut x => try run(mut x, "INSERT OR IGNORE INTO media_uses VALUES(?1,?2)", [key(asset), text(file)]) }?
+}
+
+/// Deletes media files no asset uses: those that `forget` released, and any left by an import that
+/// never finished. Returns their names.
+pub fn Library.delete_unused_media(l: Library) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let dir = sp.revisions.join(l.root, "media")
+    let deleted: Vec<str> = []
+    if !sp.revisions.exists(dir) { return deleted }
+    let entries = std.sys.Fs.list(dir) catch { e => fail sp.base.io(e, "could not read $dir") }
+    let (used, released) = reading(l) { mut x => try {
+        (names(mut x, "SELECT DISTINCT file FROM media_uses")?, names(mut x, "SELECT file FROM media_released")?)
+    } }?
+    for entry in entries {
+        let stored = is_store_name(entry.name)
+        if !stored && !entry.name.starts_with(".incoming-") { continue }
+        if used.contains(entry.name) { continue }
+        let path = sp.revisions.join(dir, entry.name)
+        let st = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not read $path") }
+        // A file not claimed yet may belong to an import still running.
+        let stale = now() - st.modified.ns / 1_000_000_000 > UNCLAIMED
+        if stored && !stale && !released.contains(entry.name) { continue }
+        std.sys.Fs.remove(path) catch { e => fail sp.base.io(e, "could not delete $path") }
+        if stored { delete_derived(dir, entry.name) }
+        deleted.push(entry.name.clone())
+    }
+    if !released.is_empty() { let _ = writing(l) { mut x => try run(mut x, "DELETE FROM media_released", []) }? }
+    deleted
+}
+
+priv fn names(mut x: Index, sql: str) -> Vec<str> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<str> = []
+    for row in query(mut x, sql, [])?.rows { out.push(text_at(row, 0)?) }
+    out
+}
+
+/// Deletes files made from a stored one, such as its playback copy.
+priv fn delete_derived(dir: str, name: str) needs { std.sys.Fs } {
+    let cache = sp.revisions.join(dir, ".cache")
+    let made = try std.sys.Fs.list(cache)
+    if made is .Ok(found) {
+        for entry in found { if entry.name.starts_with(name) { let _ = try std.sys.Fs.remove(sp.revisions.join(cache, entry.name)) } }
+    }
+}

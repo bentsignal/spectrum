@@ -1,0 +1,153 @@
+namespace sp.library
+
+const LIVE: str = "a.id NOT IN (SELECT asset FROM removed)"
+
+priv fn asset_at(row: bsqlite.OutRow) -> Asset fails { sp.base.Fault } {
+    Asset { id: id_at(row, 0)?, kind: AssetKind.parse(text_at(row, 1)?)?, name: text_at(row, 2)?, document: text_at(row, 3)? }
+}
+
+priv fn assets_where(mut x: Index, clause: str, params: [bsqlite.OwnedVal]) -> Vec<Asset> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let rows = query(mut x, "SELECT a.id,a.kind,a.name,a.document FROM assets a $clause", params)?
+    let out: Vec<Asset> = []
+    for row in rows.rows { out.push(asset_at(row)?) }
+    out
+}
+
+priv fn lookup(mut x: Index, id: sp.revisions.Id) -> Asset needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = assets_where(mut x, "WHERE a.id=?1", [key(id)])?
+    if found.is_empty() { fail sp.base.Fault.new("asset not found") }
+    found[0].clone()
+}
+
+priv fn live(mut x: Index, id: sp.revisions.Id) -> Asset needs { std.sys.Fs } fails { sp.base.Fault } {
+    let asset = lookup(mut x, id)?
+    if removed_record(mut x, id)?.is_some() { fail sp.base.Fault.new("asset is in the trash") }
+    asset
+}
+
+/// Adds the asset held by `path`, a document in the library.
+pub fn Library.register(l: Library, kind: AssetKind, name: str, path: str) -> Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let full = sp.revisions.canonical(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    let .Some(document) = inside(l.root, full) else { fail sp.base.Fault.new("document must belong to the library") }
+    let asset = Asset { id: sp.revisions.Id.new()?, kind, name: name.clone(), document }
+    let _ = writing(l) { mut x => try run(mut x, "INSERT INTO assets VALUES(?1,?2,?3,?4)", [key(asset.id), text(kind.name()), text(asset.name), text(asset.document)]) }?
+    asset
+}
+
+/// What follows the folder `root` in `path`, when it is inside it.
+priv fn inside(root: str, path: str) -> Option<str> {
+    if !path.starts_with(root) { return .None }
+    let rest = path[root.len()..]
+    let b: [u8] = rest
+    if b.len() < 2 || b[0] != '\\' && b[0] != '/' { return .None }
+    .Some(rest[1..].clone())
+}
+
+/// Whether a full path is in the library's folder.
+pub fn Library.holds(l: Library, path: str) -> bool { path == l.root || inside(l.root, path).is_some() }
+
+/// Renames an asset.
+pub fn Library.rename(l: Library, id: sp.revisions.Id, name: str) -> Asset needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let trimmed = name.trim()
+    if trimmed.is_empty() { fail sp.base.Fault.new("asset name cannot be empty") }
+    changing(l) { mut x => try rename_in(mut x, id, trimmed) }?
+}
+
+priv fn rename_in(mut x: Index, id: sp.revisions.Id, name: str) -> Asset needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = live(mut x, id)?
+    let _ = run(mut x, "UPDATE assets SET name=?2 WHERE id=?1", [key(id), text(name)])?
+    lookup(mut x, id)?
+}
+
+/// A live asset. One in the trash is refused.
+pub fn Library.get(l: Library, id: sp.revisions.Id) -> Asset needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { reading(l) { mut x => try live(mut x, id) }? }
+
+/// An indexed asset, including one in the trash.
+pub fn Library.lookup(l: Library, id: sp.revisions.Id) -> Asset needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { reading(l) { mut x => try lookup(mut x, id) }? }
+
+/// Live assets by name.
+pub fn Library.list(l: Library) -> Vec<Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try assets_where(mut x, "WHERE $LIVE ORDER BY a.name,a.id", []) }?
+}
+
+/// Live assets that are in no project.
+pub fn Library.unassigned(l: Library) -> Vec<Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try assets_where(mut x, "WHERE $LIVE AND a.id NOT IN (SELECT asset FROM project_assets) ORDER BY a.name,a.id", []) }?
+}
+
+/// The full path of an asset's document, which must exist in the library.
+pub fn Library.path(l: Library, asset: Asset) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let path = sp.revisions.join(l.root, asset.document)
+    let full = sp.revisions.canonical(path) catch { e => fail sp.base.io(e, "could not open ${asset.name}'s document") }
+    if inside(l.root, full).is_none() { fail sp.base.Fault.new("asset document escaped library") }
+    full
+}
+
+/// Whether any indexed asset, including a trashed one, is in `document`.
+pub fn Library.document_in_use(l: Library, document: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try { query(mut x, "SELECT 1 FROM assets WHERE document=?1 LIMIT 1", [text(document)])?.len() > 0 } }?
+}
+
+/// A use of one asset by another: which layer or clip, and what it shows.
+@derive(std.Eq)
+pub struct Link { pub slot: str, pub target: sp.revisions.Id }
+
+/// Replaces what an asset uses, refusing cycles and kinds it cannot use. Links to purged assets are
+/// left out; whatever has them draws placeholders.
+pub fn Library.references(l: Library, owner: sp.revisions.Id, links: Vec<Link>) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let (kept, same) = reading(l) { mut x => try check_links(mut x, owner, links) }?
+    if same { return }
+    changing(l) { mut x => try replace_links(mut x, owner, kept) }?
+}
+
+/// The links that can be kept, and whether they are what is recorded already.
+priv fn check_links(mut x: Index, owner: sp.revisions.Id, links: Vec<Link>) -> (Vec<Link>, bool) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let kind = lookup(mut x, owner)?.kind
+    let kept: Vec<Link> = []
+    for link in links {
+        if removed_record(mut x, link.target)? is .Some(r) && r.purged { continue }
+        let target = lookup(mut x, link.target)?.kind
+        if !kind.accepts(target) { fail sp.base.Fault.new("${kind.name()} cannot reference ${target.name()}") }
+        kept.push(link.clone())
+    }
+    let rows = query(mut x, "SELECT slot,target FROM refs WHERE owner=?1", [key(owner)])?
+    let same = rows.len() == kept.len()
+    for row in rows.rows {
+        let current = Link { slot: text_at(row, 0)?, target: id_at(row, 1)? }
+        if !kept.any({ k => k == current }) { same = false }
+    }
+    (kept, same)
+}
+
+priv fn replace_links(mut x: Index, owner: sp.revisions.Id, links: Vec<Link>) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = run(mut x, "DELETE FROM refs WHERE owner=?1", [key(owner)])?
+    for link in links { let _ = run(mut x, "INSERT INTO refs VALUES(?1,?2,?3)", [key(owner), text(link.slot), key(link.target)])? }
+    if reach(mut x, owner, "target", "owner")?.contains(owner) { fail sp.base.Fault.new("asset references cannot form a cycle") }
+}
+
+/// Everything reached from an asset by following references one way, any number of times.
+priv fn reach(mut x: Index, from: sp.revisions.Id, to_column: str, by_column: str) -> Vec<sp.revisions.Id> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found: Vec<sp.revisions.Id> = []
+    let next: Vec<sp.revisions.Id> = [from]
+    while !next.is_empty() {
+        let ahead: Vec<sp.revisions.Id> = []
+        for id in next {
+            for row in query(mut x, "SELECT $to_column FROM refs WHERE $by_column=?1", [key(id)])?.rows {
+                let other = id_at(row, 0)?
+                if !found.contains(other) {
+                    found.push(other)
+                    ahead.push(other)
+                }
+            }
+        }
+        next = move ahead
+    }
+    found
+}
+
+/// Every asset that uses this one, directly or through another.
+pub fn Library.dependents(l: Library, id: sp.revisions.Id) -> Vec<sp.revisions.Id> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let found = reading(l) { mut x => try reach(mut x, id, "owner", "target") }?
+    found.sort()
+    found
+}

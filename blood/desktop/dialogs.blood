@@ -38,8 +38,14 @@ pub extern service Dialogs {
     fn alloc(flags: u32, bytes: std.ffi.CSize) -> std.ffi.MutPtr<u16> = "GlobalAlloc"
     @target(os = "windows")
     fn free(at: std.ffi.MutPtr<u16>) -> u64 = "GlobalFree"
+    /// The app's window, which a dialog stays in front of.
+    @target(os = "windows")
+    fn active() -> u64 = "GetActiveWindow"
+    @target(os = "windows")
+    fn say(owner: u64, words: std.ffi.MutPtr<u16>, title: std.ffi.MutPtr<u16>, kind: u32) -> i32 = "MessageBoxW"
 }
 
+priv const WARNING: u32 = 0x30
 priv const ZEROED: u32 = 0x40
 priv const ROOM: u64 = 65536
 priv const EXPLORER: u32 = 0x80000
@@ -56,6 +62,15 @@ priv fn lend(text: str, room: u64) -> std.ffi.MutPtr<u16> needs { Dialogs, std.U
     let at = Dialogs.alloc(ZEROED, std.ffi.CSize.from_u64(size * 2))
     if !at.is_null() { for i in 0..units.len() { at.write_at(i, if units[i] == 124 { 0 } else { units[i] }) } }
     at
+}
+
+/// Says something in a box of its own, for a problem that leaves no window to say it in.
+pub fn tell(title: str, words: str) needs { Dialogs, std.Unsafe } {
+    if std.os.target_os() != 2 { return }
+    let name = lend(title, 0)
+    let said = lend(words, 0)
+    if !name.is_null() && !said.is_null() { let _ = Dialogs.say(0, said, name, WARNING) }
+    for at in [name, said] { if !at.is_null() { let _ = Dialogs.free(at) } }
 }
 
 /// Files the person picked: none when they cancelled.
@@ -78,7 +93,7 @@ priv fn ask(title: str, filter: str, name: str, extension: str, flags: u32, savi
     let file = lend(name, ROOM)
     if !words.is_null() && !kinds.is_null() && !ending.is_null() && !file.is_null() {
         let spec = OpenFileName {
-            title: words.raw(), filter: kinds.raw(), default_extension: ending.raw(), file: file.raw(), file_len: ROOM.to_u32()
+            owner: Dialogs.active(), title: words.raw(), filter: kinds.raw(), default_extension: ending.raw(), file: file.raw(), file_len: ROOM.to_u32()
             flags: flags | EXPLORER | KEEP_FOLDER | HIDE_READ_ONLY
         }
         let picked = if saving { Dialogs.save(mut spec) } else { Dialogs.open(mut spec) }

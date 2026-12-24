@@ -2,4 +2,5 @@
 Package {
     name: "sp.revisions"
     deps: [Dep { name: "sp.base" }, Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+    test_caps: [.Env]
 }

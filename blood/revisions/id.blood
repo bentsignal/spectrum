@@ -1,0 +1,53 @@
+namespace sp.revisions
+
+/// Names a document, revision, session, track, or library asset: a random UUID, written as text in
+/// JSON and as its sixteen bytes in a `.spectrum` file.
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct Id { pub uuid: std.Uuid }
+
+impl std.Show for Id {
+    fn show(id: Id, mut out: str) { id.uuid.push_text(mut out) }
+}
+
+impl std.Json for Id {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.uuid.text()) }
+    fn from_json(bytes: [u8], mut at: u64) -> Id fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let text = std.json.get_str(bytes, mut at)?
+        let .Some(id) = Id.parse(text) else { fail std.json.Bad { at: start, expected: "an id", found: .Str } }
+        id
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Id fails { std.json.Bad } { Id.from_json(bytes, mut at)? }
+    fn absent() -> Id fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "an id", found: .Missing } }
+}
+
+/// A new random id.
+pub fn Id.new() -> Id needs { std.sys.Random } fails { sp.base.Fault } {
+    let uuid = std.Uuid.v4() catch { e => fail sp.base.Fault.new("the system gave no random bytes: $e") }
+    Id { uuid }
+}
+
+/// The id `text` spells, or none.
+pub fn Id.parse(text: str) -> Option<Id> {
+    try { .Some(Id { uuid: std.Uuid.parse(text)? }) } catch { _ => .None }
+}
+
+/// The id as the sixteen bytes a `.spectrum` file holds.
+pub fn Id.bytes(id: Id) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(16)
+    for i in 0..8u64 { out.push(((id.uuid.hi >> (56 - i * 8)) & 255).to_u8()) }
+    for i in 0..8u64 { out.push(((id.uuid.lo >> (56 - i * 8)) & 255).to_u8()) }
+    out
+}
+
+/// The id held in sixteen bytes, or none for any other length.
+pub fn Id.from_bytes(bytes: [u8]) -> Option<Id> {
+    if bytes.len() != 16 { return .None }
+    let hi: u64 = 0
+    let lo: u64 = 0
+    for i in 0..8u64 {
+        hi = (hi << 8) | bytes[i].to_u64()
+        lo = (lo << 8) | bytes[i + 8].to_u64()
+    }
+    .Some(Id { uuid: std.Uuid { hi, lo } })
+}

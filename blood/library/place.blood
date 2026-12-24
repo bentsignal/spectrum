@@ -1,0 +1,15 @@
+namespace sp.library
+
+/// Where this version of Spectrum keeps its library and caches. It is separate from the Rust
+/// version's "Spectrum" folder beside it, so trying this one never touches a real library.
+pub fn data_root() -> str needs { std.sys.Env } fails { sp.base.Fault } {
+    if std.sys.Env.var("APPDATA") is .Some(base) { return "$base/Spectrum Blood/data" }
+    if std.sys.Env.var("HOME") is .Some(home) { return "$home/Library/Application Support/Spectrum Blood" }
+    fail sp.base.Fault.new("there is no folder for Spectrum's data: APPDATA and HOME are not set")
+}
+
+/// The library: `SPECTRUM_LIBRARY` if set, or "Library" in the data folder.
+pub fn default_root() -> str needs { std.sys.Env } fails { sp.base.Fault } {
+    if std.sys.Env.var("SPECTRUM_LIBRARY") is .Some(path) { return path }
+    "${data_root()?}/Library"
+}

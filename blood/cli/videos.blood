@@ -1,0 +1,508 @@
+/// Footage, audio, and videos: `spectrum footage`, `spectrum audio`, and `spectrum video`.
+///
+/// These answers are laid out as they are: their numbers are 64-bit, apart from a clip's opacity
+/// and gain, which are written out here as the 64-bit ones they widen to.
+namespace sp.cli
+
+/// Footage is imported video with its sound. Import with `spectrum import`.
+@derive(cli.Command)
+pub enum Footage {
+    /// List footage assets.
+    List,
+    /// Show what footage holds: size, frame rate, frames, codec, sound tracks.
+    Info {
+        @cli.Command(positional: true)
+        asset: str
+    },
+    /// Save the frame showing at a time as an image outside the library.
+    Frame {
+        @cli.Command(positional: true)
+        asset: str
+        /// A .png or .jpg path.
+        @cli.Command(positional: true)
+        path: str
+        /// Seconds (1.5), frames (36f), or timecode (00:00:01:12).
+        @cli.Command(default: "0")
+        at: str
+        /// Longest edge in pixels; full size when omitted.
+        max_size: Option<u32>
+    },
+    /// Make the playback copy that heavy footage (larger than HD, or more than 8 bits) scrubs and
+    /// plays from. The app makes it on its own.
+    Prepare {
+        @cli.Command(positional: true)
+        asset: str
+    },
+    /// Copy the imported file, unchanged, outside the library.
+    Export {
+        @cli.Command(positional: true)
+        asset: str
+        @cli.Command(positional: true)
+        path: str
+    },
+}
+
+/// Audio is an imported sound file. Import with `spectrum import`.
+@derive(cli.Command)
+pub enum Audio {
+    /// List audio assets.
+    List,
+    /// Show what audio holds: duration, codec, rate, channels, tracks.
+    Info {
+        @cli.Command(positional: true)
+        asset: str
+    },
+    /// Copy the imported file, unchanged, outside the library.
+    Export {
+        @cli.Command(positional: true)
+        asset: str
+        @cli.Command(positional: true)
+        path: str
+    },
+}
+
+/// A video is an edit: tracks of clips that use footage, audio, images, and canvases. Times take
+/// seconds (1.5), frames (36f), or timecode (00:00:01:12).
+@derive(cli.Command)
+pub enum Video {
+    /// List video assets.
+    List,
+    /// Make a video. `--like` takes a footage asset's size and frame rate.
+    New {
+        @cli.Command(positional: true)
+        name: str
+        /// 1920 when omitted.
+        width: Option<u32>
+        /// 1080 when omitted.
+        height: Option<u32>
+        /// Frames a second: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60, or a fraction such as
+        /// 30000/1001. 30 when omitted.
+        rate: Option<str>
+        like: Option<str>
+        project: Option<str>
+    },
+    /// Show a video's tracks and clips as JSON.
+    Inspect {
+        @cli.Command(positional: true)
+        video: str
+    },
+    /// Add footage, audio, an image, or a canvas at a time. Footage brings its sound, linked.
+    Add {
+        @cli.Command(positional: true)
+        video: str
+        @cli.Command(positional: true)
+        asset: str
+        @cli.Command(default: "0")
+        at: str
+        /// The track to put it on; the lowest of its kind when omitted.
+        track: Option<u64>
+        /// Push later clips along instead of overwriting them.
+        insert: bool
+    },
+    /// Set a clip's speed (its linked sound follows): velocity keyframes as time=percent pairs
+    /// ("0=100,1.5s=25,3s=-100"), a time remap as clip time=source time pairs ("0=2s,1s=2s,3s=0"),
+    /// or normal; or freeze a frame, or reverse the clip. Times count from the clip's start.
+    Speed(SpeedArguments),
+    /// Execute video Command JSON: one object, or an array applied as one edit. See `spectrum video
+    /// schema`.
+    Command {
+        @cli.Command(positional: true)
+        video: str
+        @cli.Command(positional: true)
+        json: str
+    },
+    /// Save the frame showing at a time as an image outside the library.
+    Frame {
+        @cli.Command(positional: true)
+        video: str
+        @cli.Command(positional: true)
+        path: str
+        @cli.Command(default: "0")
+        at: str
+        max_size: Option<u32>
+    },
+    /// Export the video outside the library.
+    Export(VideoExportArguments),
+    /// Fade a clip (and the clips linked to it) in or out, picture and sound: lengths like 1s, 15f,
+    /// or 0 for none.
+    Fade {
+        @cli.Command(positional: true)
+        video: str
+        @cli.Command(positional: true)
+        clip: u64
+        @cli.Command(long: "in")
+        fade_in: Option<str>
+        @cli.Command(long: "out")
+        fade_out: Option<str>
+    },
+    /// Set a video's size, frame rate, or background (the color where no clip covers the frame, as
+    /// rrggbb).
+    Settings {
+        @cli.Command(positional: true)
+        video: str
+        width: Option<u32>
+        height: Option<u32>
+        rate: Option<str>
+        background: Option<str>
+    },
+    /// Show the command formats with examples.
+    Schema,
+}
+
+@derive(cli.Command)
+pub struct SpeedArguments {
+    @cli.Command(positional: true)
+    pub video: str
+    @cli.Command(positional: true)
+    pub clip: u64
+    @cli.Command(allow_hyphen_values: true)
+    pub velocity: Option<str>
+    @cli.Command(conflicts: "velocity", allow_hyphen_values: true)
+    pub remap: Option<str>
+    pub normal: bool
+    /// Hold the frame at this time, for --hold or to the clip's end.
+    pub freeze: Option<str>
+    /// How long a freeze lasts.
+    pub hold: Option<str>
+    /// Play the clip's frames backward, after any other change.
+    pub reverse: bool
+    /// Keep the clip's timing as velocity or remap keyframes (every frame stays where it is).
+    @cli.Command(long: "as")
+    pub form: Option<str>
+    /// How each keyframe moves to the next: smooth, linear, fast, slow, sharp, or hold.
+    @cli.Command(default: "smooth")
+    pub curve: str
+    /// Frames made in slow motion: off, blend, or motion.
+    pub interpolate: Option<str>
+    /// Whether the sound follows the speed: follow or keep.
+    pub sound: Option<str>
+}
+
+@derive(cli.Command)
+pub struct VideoExportArguments {
+    @cli.Command(positional: true)
+    pub video: str
+    @cli.Command(positional: true)
+    pub path: str
+    /// h264 (MP4), hevc (MP4), or prores (MOV).
+    @cli.Command(default: "h264")
+    pub codec: str
+    pub width: Option<u32>
+    pub height: Option<u32>
+    /// Bits a second for H.264 and HEVC.
+    pub bitrate: Option<u64>
+    /// Frames a second (29.97, 30000/1001); the video's own by default.
+    pub rate: Option<str>
+    /// Where to start (1.5, 36f, 00:00:01:12); the beginning by default.
+    pub from: Option<str>
+    /// Where to stop; the end by default.
+    pub to: Option<str>
+    pub no_sound: bool
+}
+
+priv fn listed(s: sp.assets.Service, kind: sp.library.AssetKind) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let found: Vec<sp.library.Asset> = []
+    for asset in s.assets()? { if asset.kind == kind { found.push(asset.clone()) } }
+    std.json.encode(found)
+}
+
+/// Fails unless an asset is of kind `kind`.
+priv fn expect_kind(s: sp.assets.Service, id: sp.revisions.Id, kind: sp.library.AssetKind) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let asset = s.asset(id)?
+    if asset.kind != kind { fail sp.base.Fault.new("${asset.name} is a ${asset.kind.name()}, not ${kind.name()}") }
+}
+
+priv fn media_info(s: sp.assets.Service, id: sp.revisions.Id, kind: sp.library.AssetKind) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    expect_kind(s, id, kind)?
+    let media = s.open_media(id)?.media
+    let info = std.json.encode(media.info)
+    let out = Answer { text: info[1..info.len() - 1].clone() }
+        .with("asset", id).with("name", s.asset(id)?.name).with("original_name", media.original_name).with("bytes", media.bytes)
+        .with("duration_seconds", media.info.duration.seconds())
+    if kind == .Footage {
+        let copy = if s.playback_copy(id)?.is_some() { "ready" } else if sp.media.needs_playback_copy(media.info) { "needed" } else { "not needed" }
+        out = (move out).with("playback_copy", copy)
+    }
+    done(out)
+}
+
+priv fn export_original(s: sp.assets.Service, id: sp.revisions.Id, kind: sp.library.AssetKind, path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    expect_kind(s, id, kind)?
+    s.export_original(id, path)?
+    done(answer().with("exported", path))
+}
+
+priv fn on_audio(s: sp.assets.Service, command: Audio) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    match command {
+        .List => listed(s, .Audio)?
+        .Info { asset } => media_info(s, id_of(asset)?, .Audio)?
+        .Export { asset, path } => export_original(s, id_of(asset)?, .Audio, path)?
+    }
+}
+
+priv fn on_footage(s: sp.assets.Service, command: Footage) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+    match command {
+        .List => listed(s, .Footage)?
+        .Info { asset } => media_info(s, id_of(asset)?, .Footage)?
+        .Export { asset, path } => export_original(s, id_of(asset)?, .Footage, path)?
+        .Prepare { asset } => {
+            let id = id_of(asset)?
+            expect_kind(s, id, .Footage)?
+            done(answer().with("asset", id).with("playback_copy", s.make_playback_copy(id) { _ => true }?))
+        }
+        .Frame { asset, path, at, max_size } => {
+            s.check_export(path)?
+            let id = id_of(asset)?
+            let rate: Option<sp.time.FrameRate> = .None
+            if s.open_media(id)?.media.info.video is .Some(video) { rate = .Some(video.rate) }
+            let frame = s.footage_frame(id, sp.time.Time.parse(at, rate)?, max_size)?
+            save_frame(frame.image, path)?
+            done(answer().with("exported", path).with("frame", frame.index).with("time_seconds", frame.time.seconds()).with("decoded_by", "software"))
+        }
+    }
+}
+
+priv fn save_frame(picture: sp.imaging.Pixels, path: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let format: sp.imaging.ExportFormat = match sp.image.file_extension(path) {
+        "png" => .Png, "jpg" | "jpeg" => .Jpeg, "tif" | "tiff" => .Tiff, "webp" => .Webp
+        _ => fail sp.base.Fault.new("could not write $path: its name must end in png, jpg, tif, or webp")
+    }
+    let bytes = sp.image.encode(picture, format, 75)?
+    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "could not write $path") }
+}
+
+priv fn on_videos(s: sp.assets.Service, command: Video) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    match command {
+        .List => listed(s, .Video)?
+        .New { name, width, height, rate, like, project } => {
+            let into = optional_id(project)?
+            if into is .Some(p) { let _ = s.project(p)? }
+            let format = (width ?? 1920, height ?? 1080, sp.time.FrameRate.from_text(rate ?? "30")?)
+            if like is .Some(footage) {
+                if width.is_some() || height.is_some() || rate.is_some() { fail sp.base.Fault.new("give --like, or --width, --height, and --rate, not both") }
+                let .Some(video) = s.open_media(id_of(footage)?)?.media.info.video else { fail sp.base.Fault.new("not footage") }
+                format = (video.width, video.height, video.rate)
+            }
+            std.json.encode(s.create_video(name, format.0 / 2 * 2, format.1 / 2 * 2, format.2, into)?)
+        }
+        .Inspect { video } => widen_levels(std.json.encode(s.video(id_of(video)?)?))?
+        .Add { video, asset, at, track, insert } => {
+            let id = id_of(video)?
+            let time = sp.time.Time.parse(at, .Some(s.video(id)?.rate))?
+            let clips = s.add_to_video(id, id_of(asset)?, time, track, if insert { .Insert } else { .Overwrite })?
+            done(answer().with("video", id).with("clips", clips))
+        }
+        .Speed(what) => set_speed(s, what)?
+        .Command { video, json } => {
+            let id = id_of(video)?
+            let commands: Vec<sp.video.Command> = []
+            if json.trim().starts_with("[") {
+                commands = std.json.decode<Vec<sp.video.Command>>(json) catch { e => fail sp.base.json(e, "the commands could not be read") }
+            } else {
+                commands.push(std.json.decode<sp.video.Command>(json) catch { e => fail sp.base.json(e, "the command could not be read") })
+            }
+            edited(s, id, commands)?
+        }
+        .Frame { video, path, at, max_size } => {
+            s.check_export(path)?
+            let id = id_of(video)?
+            let edit = s.video(id)?
+            let time = sp.time.Time.parse(at, .Some(edit.rate))?
+            let long = std.num.max(edit.width, edit.height)
+            let scale = std.f64.min((max_size ?? long).to_f64() / long.to_f64(), 1.0)
+            let width = std.num.max(std.f64.round(edit.width.to_f64() * scale).to_u32(), 1)
+            let height = std.num.max(std.f64.round(edit.height.to_f64() * scale).to_u32(), 1)
+            save_frame(s.video_frame(id, time, width, height)?, path)?
+            done(answer().with("exported", path).with("frame", edit.rate.frame_at(time)))
+        }
+        .Export(what) => export_video(s, what)?
+        .Fade { video, clip, fade_in, fade_out } => {
+            let id = id_of(video)?
+            let rate = s.video(id)?.rate
+            let results = s.edit_video(id, [.SetFades { clip, fade_in: optional_time(fade_in, rate)?, fade_out: optional_time(fade_out, rate)? }])?.outputs
+            done(answer().with("video", id).with("clip", clip).with("results", results))
+        }
+        .Settings { video, width, height, rate, background } => {
+            let id = id_of(video)?
+            let edit = s.video(id)?
+            let commands: Vec<sp.video.Command> = []
+            if width.is_some() || height.is_some() || rate.is_some() {
+                let wanted = if rate is .Some(text) { sp.time.FrameRate.from_text(text)? } else { edit.rate }
+                commands.push(.SetFormat { width: width ?? edit.width, height: height ?? edit.height, rate: wanted })
+            }
+            if background is .Some(text) { commands.push(.SetBackground { color: color_of(text)? }) }
+            if commands.is_empty() { fail sp.base.Fault.new("give --width, --height, --rate, or --background") }
+            edited(s, id, commands)?
+        }
+        .Schema => video_schema()
+    }
+}
+
+/// Runs commands as one edit and answers with what each did.
+priv fn edited(s: sp.assets.Service, id: sp.revisions.Id, commands: Vec<sp.video.Command>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    done(answer().with("video", id).with("results", s.edit_video(id, commands)?.outputs))
+}
+
+priv fn optional_time(text: Option<str>, rate: sp.time.FrameRate) -> Option<sp.time.Time> fails { sp.base.Fault } {
+    if text is .Some(t) { .Some(sp.time.Time.parse(t, .Some(rate))?) } else { .None }
+}
+
+/// A color as rrggbb; a leading # is fine.
+priv fn color_of(text: str) -> sp.video.Color fails { sp.base.Fault } {
+    let digits: [u8] = text.trim().replace("#", "")
+    let values: Vec<u8> = []
+    for d in digits {
+        if d >= '0' && d <= '9' { values.push(d - '0') } else if d >= 'a' && d <= 'f' { values.push(d - 'a' + 10) } else if d >= 'A' && d <= 'F' { values.push(d - 'A' + 10) }
+    }
+    if digits.len() != 6 || values.len() != 6 { fail sp.base.Fault.new("$text is not a color like 1a1a1a") }
+    sp.video.Color { red: values[0] * 16 + values[1], green: values[2] * 16 + values[3], blue: values[4] * 16 + values[5] }
+}
+
+priv fn export_video(s: sp.assets.Service, what: VideoExportArguments) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let id = id_of(what.video)?
+    let edit = s.video(id)?
+    let from = optional_time(what.from, edit.rate)?
+    let to = optional_time(what.to, edit.rate)?
+    let range: Option<(sp.time.Time, sp.time.Time)> = .None
+    if from.is_some() || to.is_some() { range = .Some((from ?? sp.time.Time.zero(), to ?? edit.duration())) }
+    let codec: sp.media.VideoCodec = match what.codec {
+        "h264" => .H264, "hevc" | "h265" => .Hevc, "prores" => .ProRes
+        _ => fail sp.base.Fault.new("${what.codec} is not h264, hevc, or prores")
+    }
+    let settings = sp.media.ExportSettings {
+        codec, width: (what.width ?? edit.width) / 2 * 2, height: (what.height ?? edit.height) / 2 * 2
+        rate: if what.rate is .Some(text) { sp.time.FrameRate.from_text(text)? } else { edit.rate }
+        bitrate: what.bitrate, sound: !what.no_sound
+    }
+    let started = std.sys.Clock.now()
+    let encoder = s.export_video_with(id, what.path, settings, range) { _ => true }?
+    done(answer().with("exported", what.path).with("encoder", encoder).with("seconds", (std.sys.Clock.now() - started).to_f64() / 1_000_000_000.0))
+}
+
+/// Keyframes as time=value pairs.
+priv fn pairs_of(text: str, rate: sp.time.FrameRate) -> Vec<(sp.time.Time, str)> fails { sp.base.Fault } {
+    let out: Vec<(sp.time.Time, str)> = []
+    for pair in std.text.split(text, ",") {
+        let middle = std.text.find(pair, "=") catch { _ => fail sp.base.Fault.new("keyframes are time=value pairs") }
+        out.push((sp.time.Time.parse(pair[..middle], .Some(rate))?, pair[middle + 1..].trim().clone()))
+    }
+    out
+}
+
+priv fn percent_of(text: str) -> f64 fails { sp.base.Fault } {
+    let digits = text.replace("%", "")
+    std.num.parse_f64(digits) catch { _ => fail sp.base.Fault.new("\"$text\" is not a percentage") }
+}
+
+priv fn set_speed(s: sp.assets.Service, what: SpeedArguments) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let id = id_of(what.video)?
+    let clip = what.clip
+    let edit = s.video(id)?
+    let rate = edit.rate
+    if what.normal && (what.velocity.is_some() || what.remap.is_some()) { fail sp.base.Fault.new("--normal cannot be used with --velocity or --remap") }
+    if what.hold.is_some() && what.freeze.is_none() { fail sp.base.Fault.new("--hold needs --freeze") }
+    let curve = std.json.decode<sp.video.Curve>(std.json.encode(what.curve)) catch { _ => fail sp.base.Fault.new("${what.curve} is not a curve") }
+    let commands: Vec<sp.video.Command> = []
+    if what.velocity is .Some(text) {
+        let keys: Vec<sp.video.VelocityKey> = []
+        for pair in pairs_of(text, rate)? { keys.push(sp.video.VelocityKey { at: pair.0, percent: percent_of(pair.1)?, curve }) }
+        commands.push(.SetSpeed { clip, speed: .Velocity { keys } })
+    } else if what.remap is .Some(text) {
+        let keys: Vec<sp.video.RemapKey> = []
+        for pair in pairs_of(text, rate)? { keys.push(sp.video.RemapKey { at: pair.0, source: sp.time.Time.parse(pair.1, .Some(rate))?, curve }) }
+        commands.push(.SetSpeed { clip, speed: .Remap { keys } })
+    } else if what.normal { commands.push(.SetSpeed { clip, speed: .Normal }) }
+    if what.freeze is .Some(text) {
+        let .Some(place) = edit.find(clip) else { fail sp.base.Fault.new("no such clip") }
+        let start = edit.clip(place).start
+        commands.push(.Freeze { clip, at: start.plus(sp.time.Time.parse(text, .Some(rate))?), length: optional_time(what.hold, rate)? })
+    }
+    if what.reverse { commands.push(.Reverse { clip }) }
+    if what.form is .Some(form) {
+        let to = std.json.decode<sp.video.SpeedForm>(std.json.encode(form)) catch { _ => fail sp.base.Fault.new("$form is not velocity or remap") }
+        commands.push(.ConvertSpeed { clip, to })
+    }
+    let interpolation: Option<sp.video.Interpolation> = .None
+    if what.interpolate is .Some(text) {
+        interpolation = .Some(std.json.decode<sp.video.Interpolation>(std.json.encode(text)) catch { _ => fail sp.base.Fault.new("$text is not off, blend, or motion") })
+    }
+    let follows: Option<bool> = .None
+    if what.sound is .Some(text) {
+        match text {
+            "follow" => { follows = .Some(true) }
+            "keep" => { follows = .Some(false) }
+            _ => fail sp.base.Fault.new("$text is not follow or keep")
+        }
+    }
+    if interpolation.is_some() || follows.is_some() {
+        for linked in edit.linked(clip) { commands.push(.SetClip { clip: linked, interpolation, sound_follows_speed: follows }) }
+    }
+    if commands.is_empty() { fail sp.base.Fault.new("give --velocity, --remap, --normal, --freeze, --reverse, --interpolate, or --sound") }
+    done(answer().with("video", id).with("clip", clip).with("results", s.edit_video(id, commands)?.outputs))
+}
+
+/// A video's JSON with each clip's opacity and gain as the 64-bit numbers they widen to.
+priv fn widen_levels(json: str) -> str fails { sp.base.Fault } {
+    let value = std.json.Value.parse(json) catch { e => fail sp.base.json(e, "could not write the answer") }
+    let out = ""
+    write_levels(value, false, mut out)
+    out
+}
+
+priv fn write_levels(value: std.json.Value, level: bool, mut out: str) {
+    match value {
+        .Object { keys, values } => {
+            out.push("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push(",") }
+                out.push("${std.json.encode(keys[i])}:")
+                write_levels(values[i], keys[i] == "opacity" || keys[i] == "gain_db", mut out)
+            }
+            out.push("}")
+        }
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                write_levels(items[i], false, mut out)
+            }
+            out.push("]")
+        }
+        _ => out.push(if level { widened(value.encode()) } else { value.encode() })
+    }
+}
+
+priv fn video_schema() -> str {
+    let examples = [
+        r#"{"command":"split","at":705600000,"clips":[]}"#
+        r#"{"command":"trim","clip":3,"edge":"end","by":-352800000,"ripple":true}"#
+        r#"{"command":"move","clips":[3],"by":705600000,"tracks":1}"#
+        r#"{"command":"roll","clip":3,"by":23520000}"#
+        r#"{"command":"slip","clip":3,"by":23520000}"#
+        r#"{"command":"slide","clip":3,"by":23520000}"#
+        r#"{"command":"delete","clips":[3],"ripple":true}"#
+        r#"{"command":"set_clip","clip":3,"opacity":0.5,"gain_db":-6.0,"interpolation":"motion","sound_follows_speed":true}"#
+        r#"{"command":"set_speed","clip":3,"speed":{"kind":"velocity","origin":0,"keys":[{"at":0,"percent":100.0,"curve":"smooth"},{"at":705600000,"percent":-100.0,"curve":"linear"}]}}"#
+        r#"{"command":"set_speed","clip":3,"speed":{"kind":"remap","origin":0,"keys":[{"at":0,"source":1411200000,"curve":"hold"}]}}"#
+        r#"{"command":"freeze","clip":3,"at":705600000,"length":705600000}"#
+        r#"{"command":"reverse","clip":3}"#
+        r#"{"command":"convert_speed","clip":3,"to":"remap"}"#
+        r#"{"command":"set_track","track":1,"muted":true}"#
+        r#"{"command":"add_track","kind":"video"}"#
+        r#"{"command":"move_track","track":2,"to":0}"#
+        r#"{"command":"set_background","color":[16,16,16]}"#
+        r#"{"command":"set_fades","clip":3,"fade_in":705600000}"#
+        r#"{"command":"move","clips":[3],"by":-352800000,"crossfade":true}"#
+        r#"{"command":"undo"}"#
+    ]
+    let commands: Vec<str> = [
+        "rename", "set_format", "add_track", "remove_track", "move_track", "set_background", "set_track", "add_clip", "move", "trim"
+        "roll", "slip", "slide", "split", "delete", "link", "unlink", "set_clip", "set_fades", "set_speed", "freeze", "reverse"
+        "convert_speed", "undo", "redo"
+    ]
+    let listed = ""
+    for example in examples { listed.push(if listed.is_empty() { example } else { ",$example" }) }
+    done(answer()
+        .with("times", "flicks (1/705600000 s) in JSON; typed times in flags take 1.5, 36f, or 00:00:01:12")
+        .with_text("examples", "[$listed]").with("commands", commands))
+}

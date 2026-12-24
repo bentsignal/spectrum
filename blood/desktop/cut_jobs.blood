@@ -12,12 +12,16 @@ pub linear struct Player {
     /// Where playing began, and when, for when there is no sound to keep time by.
     pub began: sp.time.Time
     pub began_ns: u64
+    /// The export running in the background, if there is one.
+    pub exports: Vec<Export>
 }
 
-pub fn Player.new() -> Player { Player { program: sp.program.Program.new(), speaker: Speaker {}, began: sp.time.Time.zero(), began_ns: 0 } }
+pub fn Player.new() -> Player { Player { program: sp.program.Program.new(), speaker: Speaker {}, began: sp.time.Time.zero(), began_ns: 0, exports: Vec.new_linear() } }
 
-pub fn Player.close(move p: Player) needs { sp.media.Native, std.sys.Fs, Wave, Dialogs } {
-    let Player { program, speaker, .. } = move p
+pub fn Player.close(move p: Player) needs { std.sys.Process, sp.media.Native, std.sys.Fs, Wave, Dialogs } {
+    let Player { program, speaker, exports, .. } = move p
+    // An export still running when the window closes is let finish.
+    exports.drain_with { move e => outlast(move e) }
     speaker.close()
     program.close()
 }

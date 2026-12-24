@@ -1,0 +1,34 @@
+/// Exports in the background. Each runs in a second copy of the app with no window, which reads the
+/// saved asset, so the window stays live and edits made meanwhile are not in the file.
+namespace sp.desktop
+
+pub linear struct Export { child: std.sys.IoChild, path: str }
+
+/// The arguments that make a copy of the app export an asset and leave.
+pub fn export_arguments(library: str, id: str, path: str) -> Vec<str> { ["--export", id.clone(), "--to", path.clone(), "--library", library.clone()] }
+
+pub fn start_export(library: str, id: str, path: str) -> Export needs { std.sys.Process } fails { sp.base.Fault } {
+    let program = std.sys.Process.self_path() catch { e => fail sp.base.io(e, "could not start exporting") }
+    let command = std.sys.Command { program: move program, args: export_arguments(library, id, path), cwd: "", stdout: .Null, stderr: .Capture, timeout_ns: 0 }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: false, reset_sigpipe: false }) catch { e => fail sp.base.io(e, "could not start exporting") }
+    Export { child: move child, path: path.clone() }
+}
+
+/// Says when the export is done, or what went wrong.
+pub fn finish_exports(mut s: App, mut p: Player) needs { std.sys.Process } {
+    let e = p.exports.pop() catch { _ => return }
+    let over = try { e.child.try_wait()?.is_some() } catch { _ => true }
+    if !over { p.exports.push(move e); return }
+    s.exporting = false
+    let Export { child, path, .. } = move e
+    try {
+        let out = (move child).close()?
+        s.notice = if out.status is .Code { code } && code == 0 { "Exported to $path" } else if out.stderr.trim() == "" { "The export stopped before it was done." } else { out.stderr.trim().clone() }
+    } catch { f => { s.notice = "The export stopped: $f" } }
+}
+
+/// Waits for an export to end.
+pub fn outlast(move e: Export) needs { std.sys.Process } {
+    let Export { child, .. } = move e
+    let _ = (move child).wait() catch { _ => std.sys.Exit.Unknown }
+}

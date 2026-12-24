@@ -1,0 +1,41 @@
+/// History commands, the same for images and canvases.
+namespace sp.cli
+
+priv fn jump(s: sp.assets.Service, id: sp.revisions.Id, revision: Option<str>, to_session: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    if revision.is_some() && to_session.is_some() { fail sp.base.Fault.new("choose a revision or --to-session, not both") }
+    let target = if revision is .Some(r) { id_of(r)? } else if to_session is .Some(session) { s.session_place(id, id_of(session)?)? } else {
+        fail sp.base.Fault.new("choose a revision or --to-session")
+    }
+    s.move_to(id, target)?
+    done(answer().with("ok", true).with("action", "history_jump").with("revision", target))
+}
+
+priv fn name_branch(s: sp.assets.Service, id: sp.revisions.Id, revision: str, name: Option<str>, clear: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if clear && name.is_some() { fail sp.base.Fault.new("give a name or --clear, not both") }
+    if !clear && name.is_none() { fail sp.base.Fault.new("give a name, or --clear to remove one") }
+    let start = s.name_branch(id, id_of(revision)?, name)?
+    done(answer().with("ok", true).with("action", "history_name").with("branch_start", start).with("name", name))
+}
+
+priv fn preview(s: sp.assets.Service, id: sp.revisions.Id, revision: str, size: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let at = id_of(revision)?
+    done(answer().with("ok", true).with("revision", at).with("path", s.revision_preview(id, at, size)?))
+}
+
+/// A history as JSON: every revision, every session, and the names. With a search, `matches` lists
+/// the revisions whose name, description, or author contains it, ignoring case.
+priv fn history_answer(h: sp.document.History, search: Option<str>) -> Answer {
+    let names = answer()
+    for n in h.names { names = (move names).with("${n.revision}", n.name) }
+    let out = answer().with("ok", true).with("root", h.root).with("current", h.current).with("revisions", h.revisions).with("sessions", h.sessions).with_text("names", done(names))
+    let .Some(text) = search else { return out }
+    let wanted = text.lower()
+    let matches: Vec<sp.revisions.Id> = []
+    for r in h.revisions {
+        let hit = std.text.contains(r.actor.display_name.lower(), wanted)
+        if r.label is .Some(label) && std.text.contains(label.lower(), wanted) { hit = true }
+        if h.name_of(r.id) is .Some(name) && std.text.contains(name.lower(), wanted) { hit = true }
+        if hit { matches.push(r.id) }
+    }
+    (move out).with("matches", matches)
+}

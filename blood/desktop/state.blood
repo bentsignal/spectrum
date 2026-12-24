@@ -146,6 +146,8 @@ pub struct App {
     pub library: str = ""
     /// A problem or result to show until dismissed.
     pub notice: str = ""
+    /// An export is running in the background.
+    pub exporting: bool = false
     pub icons: Vec<ui.ImageId> = []
     pub jobs: Vec<Job> = []
 }

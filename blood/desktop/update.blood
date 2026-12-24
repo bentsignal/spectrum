@@ -82,7 +82,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             else { s.notice = "${s.cards[i].kind.label()} documents cannot be opened in this version yet." }
         }
         .Import => { s.jobs.push(.Import) }
-        .Export => { s.jobs.push(.Export) }
+        .Export => { finish_typing(mut s); if !s.exporting { s.jobs.push(.Export) } }
         .Trash => { s.jobs.push(.Trash) }
         .Restore => { s.jobs.push(.Restore) }
         .Undo => { finish_typing(mut s); s.jobs.push(.Undo) }

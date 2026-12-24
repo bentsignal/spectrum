@@ -1,0 +1,191 @@
+/// `spectrum canvas schema`: what an agent needs to know to edit canvases from the command line.
+namespace sp.cli
+
+priv fn canvas_schema() -> str {
+    done(answer()
+        .with_text("alignment", canvas_alignment())
+        .with("application", "Spectrum canvas")
+        .with_text("blend_modes", r#"["normal","dissolve","darken","multiply","color_burn","linear_burn","darker_color","lighten","screen","color_dodge","linear_dodge","lighter_color","overlay","soft_light","hard_light","vivid_light","linear_light","pin_light","hard_mix","difference","exclusion","subtract","divide","hue","saturation","color","luminosity"]"#)
+        .with("color", "RRGGBB or RRGGBBAA")
+        .with_text("command_protocol", done(answer().with("encoding", "serde tagged JSON").with("tag", "command").with_text("examples", canvas_examples())))
+        .with("coordinates", "canvas pixels; guides use canvas pixels; layer masks are normalized 0..1")
+        .with_text("dissolve", canvas_dissolve())
+        .with_text("future_group_compositing", canvas_future_group_compositing())
+        .with_text("gui_interactions", canvas_gui_interactions())
+        .with_text("layer_styles", canvas_layer_styles())
+        .with_text("layer_transfer", canvas_layer_transfer())
+        .with_text("layer_types", r#"["raster","text","rectangle","ellipse","path","paint"]"#)
+        .with_text("ok", r#"true"#)
+        .with_text("paint", canvas_paint())
+        .with_text("paths", canvas_paths())
+        .with_text("selection", canvas_selection())
+        .with_text("storage", canvas_storage())
+        .with("targeting", "spectrum canvas --asset <UUID> <command>; spectrum canvas new creates a canvas asset")
+        .with_text("typography", canvas_typography())
+        .with_text("vector_masks", canvas_vector_masks()))
+}
+
+priv fn canvas_alignment() -> str {
+    done(answer()
+        .with("cli", "spectrum canvas align <id> <left|horizontal-center|right|top|vertical-center|bottom> [--to-layer <id>]")
+        .with("geometry", "alignment and snapping use actual rotated visual bounds in canvas coordinates"))
+}
+
+priv fn canvas_dissolve() -> str {
+    done(answer()
+        .with("cli", "spectrum canvas blend <layer> dissolve [--seed <u32>]")
+        .with("kept_pixels", "effective alpha is the presence probability; present pixels composite fully opaque, matching conventional Dissolve semantics")
+        .with("parity", "export, tiled region rendering, and composite preview use the same core function")
+        .with("sampling", "source/mask/clip UNORM8 and once-rounded layer-opacity UNORM16 are combined by rounded integer UNORM multiplication; an integer-only hash of seed and absolute scaled-document x/y turns coverage into present/absent pixels")
+        .with("seed", "persisted per layer; defaults to zero and can be changed independently with set_dissolve_seed"))
+}
+
+priv fn canvas_future_group_compositing() -> str {
+    done(answer()
+        .with("default", "pass_through")
+        .with("dissolve", "an isolated group hashes its own seed at the group boundary; a pass-through group does not introduce a Dissolve boundary")
+        .with("isolated", "children composite onto a transparent intermediate, then group opacity and blend mode apply once to that result")
+        .with("pass_through", "children composite directly into the parent stack; group opacity scales each child effective opacity and the group has no independent blend operation")
+        .with("status", "semantic contract only; groups are not yet a canvas layer type"))
+}
+
+priv fn canvas_gui_interactions() -> str {
+    done(answer()
+        .with("brush", "B selects Brush; a canvas drag previews the exact core renderer and commits one nondestructive stroke revision on release; Escape cancels the local draft")
+        .with("drag_guides", "Persistent horizontal and vertical guides can be added numerically, then dragged directly on the canvas")
+        .with("eraser", "E selects Eraser; a canvas drag applies destination-out marks to the selected unlocked Paint layer and commits one nondestructive stroke revision on release")
+        .with("lasso", "L selects Lasso; one bounded freehand drag previews locally and commits exactly one fixed-point selection revision on release; Escape cancels")
+        .with("move_with_smart_guides", "Move gestures snap transformed edges and centers to the canvas, persistent guides, and other visible layers; the document Snap toggle controls this behavior")
+        .with("pen", "Pen clicks create editable anchors; dragging creates paired cubic handles; Enter finishes an open path, clicking the first anchor closes it, and Escape cancels the local draft")
+        .with("rotate_focused_object", "Option-R on macOS or Alt-R on Windows/Linux arms the next canvas drag; Shift snaps the absolute angle to 15-degree increments; Escape cancels"))
+}
+
+priv fn canvas_layer_styles() -> str {
+    done(answer()
+        .with("drop_shadow", "shadow <layer> [--x <px>] [--y <px>] [--blur <px>] [--color <RRGGBBAA>] [--clear]")
+        .with("effects", "effect <layer> <stroke|outer-glow|inner-glow|inner-shadow|color-overlay|gradient-overlay|satin|bevel> [--color <RRGGBBAA>] [--size <px>] [--spread <0..1>] [--position <outside|inside|center>] [--x <px>] [--y <px>] [--angle <deg>] [--distance <px>] [--depth <n>] [--altitude <deg>] [--bevel-style <inner|outer|emboss|pillow>] [--down <bool>] [--highlight <RRGGBBAA>] [--shadow-color <RRGGBBAA>] [--invert <bool>] [--mode <blend>] [--stop <POSITION:RRGGBBAA>]... [--gradient-kind <linear|radial|angle>] [--center-x <0..1>] [--center-y <0..1>] [--radius <n>] [--scale <n>] [--clear]; unset flags keep the layer's current values and other styles stay")
+        .with_text("gradient_contract", r#"{"geometry":"Radial and Angle use a source-local pixel metric; Linear preserves normalized-box legacy projection; angle zero begins at positive X; offset defaults to 0 and extent defaults to 1","interpolation":"premultiplied_srgb_v1","model":"spectrum_shape_gradient_v1","strict_json":"unknown and duplicate gradient or stop keys are rejected","structured_json_max_bytes":16384,"transparent_color":"modern fully transparent stops canonicalize hidden RGB to zero; grandfathered legacy two-stop Linear bytes remain unchanged"}"#)
+        .with("rendering", "portable CPU export and exact interactive composite preview share the same fixed-kernel shadow and shape sampler")
+        .with("shape_gradient", "gradient <shape> (--gradient-json <bounded strict object> | [--kind <linear|radial|angle>] [--angle <degrees>] [--spread <pad|repeat|reflect>] [--center-x <0..1>] [--center-y <0..1>] [--radius <positive normal>] [--offset <finite>] [--extent <positive normal>] (--stop <POSITION:RRGGBBAA> repeated 2..32 times | legacy --start <RRGGBBAA> and/or --end <RRGGBBAA>) | --clear); structured JSON, modern --stop, legacy endpoints, and --clear are mutually exclusive surfaces"))
+}
+
+priv fn canvas_layer_transfer() -> str {
+    done(answer()
+        .with("assets", "referenced raster and OpenType bytes are embedded by the destination revision; every layer kind, mask, style, gradient, and Clone Stamp source transfers")
+        .with("copy", "spectrum canvas --asset <source> layer-copy [<id>] --output <new-transfer.json>")
+        .with("format", "spectrum.canvas.layer")
+        .with("history", "layer-paste inserts and selects the new layer as one undoable revision")
+        .with("paste", "spectrum canvas --asset <destination> layer-paste <transfer.json> [--index <bottom-to-top-index>]")
+        .with("scope", "exactly one layer; document-local layer and embedded-font IDs are remapped on insertion")
+        .with_text("version", r#"1"#))
+}
+
+priv fn canvas_paint() -> str {
+    done(answer()
+        .with("cli", "paint add-layer --width <px> --height <px>; paint stroke <layer> <stroke.json> [--no-selection]; paint clone-source <raster-layer> <document-x> <document-y>; paint clone-stroke <paint-layer> <stroke.json> [--no-selection]; paint erase <any-layer> <canvas-space-stroke.json>")
+        .with("clone_stamp", "clone-source inverse-maps one document point into a Raster layer and interns its exact embedded bytes, identity, dimensions, transform, non-geometric Develop adjustments, pixel mask, and vector mask once in the document registry; every clone-stroke references that stable source identity with a frozen destination-to-source affine mapping, samples transparent outside it, and clips only its destination against the current selection")
+        .with("geometric_adjustments_v1", "Brush and Eraser fail closed on Paint layers with rotation, flips, straighten, or crop adjustments; reset those adjustments before painting and reapply them afterward")
+        .with("history", "one completed pointer drag is one AddBrushStroke revision; a first drag uses atomic AddPaintLayerWithStroke")
+        .with_text("limits", r#"{"clip_bytes_per_program":16777216,"dabs_per_program_and_document":262144,"dabs_per_stroke":32768,"requested_region_pixels":16777216,"samples_per_document":131072,"samples_per_stroke":4096,"strokes_per_layer":1024}"#)
+        .with("mask_order", "stroke clip, Paint pixel mask, adjustments, vector mask, then outer rectangular mask/clipping/shadow")
+        .with_text("modes", r#"["paint","erase","clone_stamp"]"#)
+        .with("pressure_v1", "pressure multiplies both dab diameter and coverage; mouse input records 1.0")
+        .with_text("program_version", r#"2"#)
+        .with("rendering", "ordered source-over Paint and destination-out Erase strokes share one global-coordinate tiled CPU sampler across preview, region render, and export")
+        .with("selection", "the current rectangular or soft-alpha selection is baked into Paint-local stroke clip coordinates when the stroke commits"))
+}
+
+priv fn canvas_paths() -> str {
+    done(answer()
+        .with_text("anchor_limit", r#"256"#)
+        .with("cli", "path add <geometry.json> [--name <label>] [--color <RRGGBBAA>] [--x <px>] [--y <px>]; path replace <id> <geometry.json>")
+        .with("geometry", "explicit local viewport with bounded cubic anchors and relative incoming/outgoing control handles; closed paths use even-odd fill")
+        .with_text("geometry_version", r#"1"#)
+        .with("history", "a finished creation or completed anchor/control-point drag is one durable command and revision"))
+}
+
+priv fn canvas_selection() -> str {
+    done(answer()
+        .with("clear", "selection clear removes the persistent pixel selection")
+        .with("combination", "replace uses the new lasso; add uses a+b-round(ab/255); subtract uses round(a*(255-b)/255); intersect uses round(ab/255)")
+        .with("crop", "selection crop atomically crops the canvas to the current selection and clears it in one revision")
+        .with("delete", "selection delete <layer> hides what the active selection covers on any layer: raster layers multiply it into their pixel mask, other kinds into a painted vector-mask alpha; originals remain immutable, the selection stays active, and empty, locked, already-deleted, or non-overlapping targets fail without a revision")
+        .with("fill", "selection fill [--color <RRGGBBAA>] [--name <label>] creates one new editable solid layer honoring rectangular or soft color-selection alpha without changing source pixels")
+        .with("history", "each completed Selection-tool drag, lasso drag, magic wand click, clear, fill, delete, or crop is one command and one durable revision")
+        .with("lasso", "selection lasso --point <x,y> --point <x,y> --point <x,y> [--mode <replace|add|subtract|intersect>] [--no-antialias] quantizes coordinates to 1/256 pixel and applies a deterministic even-odd polygon selection")
+        .with_text("lasso_limits", r#"{"input_points":8192,"mask_pixels":16777216,"raster_edge_tests":268435456,"simplified_vertices":1024}"#)
+        .with("magic_wand", "selection magic-wand <x> <y> [--tolerance <0..255>] [--noncontiguous] [--no-antialias] defaults tolerance to 20 and samples the exact CPU composite; tolerance is deterministic max-channel distance over premultiplied RGBA (hidden RGB at alpha 0 is ignored, alpha differences remain visible), and anti-aliasing adds one soft boundary pixel")
+        .with("rectangle", "selection rectangle <x> <y> <width> <height> uses integer document pixels and clips at canvas edges"))
+}
+
+priv fn canvas_storage() -> str {
+    done(answer()
+        .with("batching", "run arrays apply as one revision")
+        .with("document", "each canvas is one .spectrum document in the library")
+        .with("files", "images and fonts a canvas uses are embedded by content")
+        .with("history", "every edit is an attributed revision; undo, redo, and branches are kept"))
+}
+
+priv fn canvas_typography() -> str {
+    done(answer()
+        .with("discovery", "font-list --query <text> searches embedded family and style metadata")
+        .with("editable_default", "complete imported font bytes remain embedded as the immutable source snapshot so portable projects can introduce new characters in later edits")
+        .with_text("effects", r#"["outline","offset shadow"]"#)
+        .with("embedding_metadata", "font-import, font-list, and font-usage report the decoded OS/2 embedding class and technical subsetting result; preview/print and restricted classes, including bitmap-only flags, import directly for local text; malformed permissions fail closed and original bytes remain immutable")
+        .with("layout", "HarfBuzz shaping with default OpenType features; --language <BCP47> sets the shaping language")
+        .with("optimization_analysis", "font-usage [--font-id <id>] reports deterministic Unicode cmap subset-retention requirements, variation sequences, embedding metadata, provenance, and source size without changing font bytes")
+        .with("optimization_limitations", "analysis excludes symbol and other non-Unicode cmaps, shaping, and renderer fallback")
+        .with_text("paragraph", r#"["multiline","wrap","left/center/right alignment","line height","tracking"]"#)
+        .with("portable_fonts", "font-import binds a bounded no-follow regular-file snapshot and transactionally embeds those exact bytes as a content-addressed project asset; installable, editable, preview/print, and restricted embedding classes, including bitmap-only flags, import directly for local text, while malformed, unparseable, oversized, or unsafe sources fail closed; Windows final-handle proof rejects junction and 8.3 aliases unless the normalized handle path exactly matches")
+        .with("selection", "typography <layer> accepts --font-id or --family with optional --weight and --style")
+        .with_text("shaping", r#"{"engine":"bundled in-process HarfBuzz 8.2.2 with default OpenType features and default variation axes","fallback":"whole extended grapheme clusters resolve against the exact primary font snapshot, then bundled Ubuntu Light; operating-system fonts and locale are never consulted","language":"canonical BCP-47; omitted or und resolves deterministically to und","rasterization":"glyph IDs are rasterized from indexed ttf-parser outlines through tiny-skia","unicode_data":{"bidi":"16.0","grapheme":"17.0","line_break":"15.0","script":"17.0"}}"#))
+}
+
+priv fn canvas_vector_masks() -> str {
+    done(answer()
+        .with("cli", "vector-mask <layer> <closed-geometry.json> [--invert] or vector-mask <layer> --clear")
+        .with("fitting", "the path viewport is normalized and independently stretched to the complete target layer source width and height")
+        .with("painted", "selection delete <layer> and paint erase <layer> keep an alpha on non-image layers' vector masks, stretched over the layer and multiplied after the path, so text and shapes stay editable; image layers hide selections in source pixels")
+        .with("rendering", "closed nondegenerate fill alpha is applied after source adjustments and before layer transform, shadow, rectangular mask, and clipping")
+        .with("reuse", "the same immutable PathGeometry value can back a path layer and any number of vector masks"))
+}
+
+priv fn canvas_examples() -> str {
+    let examples = [
+        r#"{"command":"rename_document","name":"Campaign"}"#
+        r#"{"command":"set_dissolve_seed","id":1,"seed":305419896}"#
+        r#"{"color":[255,255,255,255],"command":"add_text","font_size":72.0,"name":null,"text":"Hello","x":100.0,"y":120.0}"#
+        r#"{"command":"import_font","path":"/fonts/Inter-Regular.ttf"}"#
+        r#"{"command":"set_text_typography","id":1,"typography":{"alignment":"center","box_width":480.0,"effects":{"outline_color":[0,0,0,255],"outline_width":1.0,"shadow_color":[0,0,0,128],"shadow_offset_x":4.0,"shadow_offset_y":6.0},"font_id":1,"line_height":1.3,"tracking":2.0}}"#
+        r#"{"command":"insert_layer","transfer":{"format":"spectrum.canvas.layer","layer":{"adjustments":{},"blend_mode":"normal","clip_to_below":false,"id":0,"kind":{"color":[174,123,255,255],"corner_radius":24.0,"height":180,"type":"rectangle","width":320},"locked":false,"mask":{},"name":"Card","opacity":1.0,"stroke":{},"transform":{},"visible":true},"version":1}}"#
+        r#"{"color":[247,178,102,255],"command":"add_ellipse","height":320,"name":"Badge","width":320,"x":100.0,"y":120.0}"#
+        r#"{"color":[255,255,255,255],"command":"add_path","geometry":{"anchors":[{"point":[20.0,200.0]},{"handle_in":[-80.0,0.0],"handle_out":[80.0,0.0],"point":[160.0,20.0]},{"point":[300.0,200.0]}],"closed":false,"fill_rule":"even_odd","height":240,"version":1,"width":320},"name":"Curve","x":100.0,"y":120.0}"#
+        r#"{"command":"add_paint_layer_with_stroke","height":1080,"name":"Paint","selection":{"source":"current"},"stroke":{"samples":[{"pressure":1.0,"x":120.0,"y":80.0}],"style":{"color":[255,255,255,255],"hardness":0.8,"mode":"paint","opacity":1.0,"size":32.0,"spacing":0.15}},"width":1920}"#
+        r#"{"command":"add_brush_stroke","id":1,"selection":{"source":"none"},"stroke":{"samples":[{"pressure":1.0,"x":160.0,"y":120.0},{"pressure":0.75,"x":240.0,"y":160.0}],"style":{"color":[255,255,255,255],"hardness":0.7,"mode":"erase","opacity":0.6,"size":48.0,"spacing":0.12}}}"#
+        r#"{"command":"set_clone_source","document_x":240.0,"document_y":160.0,"id":2}"#
+        r#"{"command":"add_brush_stroke","id":1,"selection":{"source":"current"},"stroke":{"samples":[{"pressure":1.0,"x":160.0,"y":120.0}],"source":{"type":"current_clone"},"style":{"color":[0,0,0,0],"hardness":0.7,"mode":"clone_stamp","opacity":0.6,"size":48.0,"spacing":0.12}}}"#
+        r#"{"command":"set_vector_mask","id":1,"mask":{"enabled":true,"invert":false,"path":{"anchors":[{"point":[50.0,0.0]},{"point":[100.0,100.0]},{"point":[0.0,100.0]}],"closed":true,"fill_rule":"even_odd","height":100,"version":1,"width":100}}}"#
+        r#"{"command":"set_shape_stroke","id":1,"stroke":{"color":[255,255,255,255],"enabled":true,"width":6.0}}"#
+        r#"{"command":"set_shape_fill","fill":{"angle":30.0,"kind":"linear","stops":[{"color":[93,216,199,255],"position":0.0},{"color":[174,123,255,255],"position":1.0}],"type":"gradient"},"id":1}"#
+        r#"{"command":"set_layer_style","id":1,"style":{"drop_shadow":{"blur_radius":10.0,"color":[0,0,0,160],"offset_x":12.0,"offset_y":12.0}}}"#
+        r#"{"command":"rasterize_shape","id":1,"path":"/generated/shape.png","scale":2.0}"#
+        r#"{"command":"set_transform","id":1,"transform":{"rotation":8.0,"scale_x":1.2,"scale_y":1.2,"x":220.0,"y":160.0}}"#
+        r#"{"command":"set_rotation","degrees":15.0,"id":1}"#
+        r#"{"alignment":"horizontal_center","command":"align_layer","id":1,"reference":{"kind":"canvas"}}"#
+        r#"{"command":"set_snapping","enabled":true}"#
+        r#"{"command":"set_selection","selection":{"height":360,"type":"rectangle","width":640,"x":120,"y":80}}"#
+        r#"{"antialias":true,"command":"magic_wand_selection","contiguous":true,"tolerance":32,"x":120,"y":80}"#
+        r#"{"antialias":true,"command":"lasso_selection","mode":"replace","points":[{"x":30720,"y":20480},{"x":153600,"y":20480},{"x":30720,"y":102400}]}"#
+        r#"{"color":[93,216,199,255],"command":"fill_selection","name":"Selection fill"}"#
+        r#"{"command":"delete_selected_pixels","id":1}"#
+        r#"{"command":"crop_to_selection"}"#
+        r#"{"command":"add_guide","orientation":"vertical","position":960.0}"#
+        r#"{"command":"move_guide","id":1,"position":800.0}"#
+        r#"{"command":"set_mask","id":1,"mask":{"enabled":true,"height":0.8,"invert":false,"width":0.8,"x":0.1,"y":0.1}}"#
+        r#"{"command":"adjust_layer","id":1,"patch":{"contrast":12.0,"exposure":0.5}}"#
+        r#"{"adjustments":{"curves":{"master":{"points":[{"x":0.0,"y":0.0},{"x":0.5,"y":0.6},{"x":1.0,"y":1.0}]}},"exposure":0.5},"command":"set_layer_adjustments","id":1}"#
+    ]
+    let listed = ""
+    for example in examples { listed.push(if listed.is_empty() { example } else { ",$example" }) }
+    "[$listed]"
+}

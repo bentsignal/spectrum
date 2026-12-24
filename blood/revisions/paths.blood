@@ -1,0 +1,37 @@
+namespace sp.revisions
+
+/// `name` inside the folder `dir`, with the separator `dir` uses. Windows takes only `\` in the
+/// full paths that begin with `\\?\`, which is how both versions of Spectrum name a library.
+pub fn join(dir: str, name: str) -> str {
+    let b: [u8] = dir
+    let windows = false
+    for c in b { if c == '\\' { windows = true } }
+    if b.len() > 0 && (b[b.len() - 1] == '/' || b[b.len() - 1] == '\\') { return "$dir$name" }
+    if windows { "$dir\\$name" } else { "$dir/$name" }
+}
+
+/// The full path of something that exists, spelled as the Rust version spells it.
+pub fn canonical(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.sys.Fs.resolve(path)?
+    let b: [u8] = full
+    if b.len() > 2 && b[1] == ':' { "\\\\?\\${full.replace("/", "\\")}" } else { full }
+}
+
+/// The folder a path is in, or ".".
+pub fn folder_of(path: str) -> str {
+    let at = name_start(path)
+    if at <= 1 { return if at == 0 { "." } else { path[0..1].clone() } }
+    path[0..at - 1].clone()
+}
+
+/// The last part of a path.
+pub fn name_of(path: str) -> str { path[name_start(path)..].clone() }
+
+priv fn name_start(path: str) -> u64 {
+    let b: [u8] = path
+    let at = b.len()
+    while at > 0 && b[at - 1] != '/' && b[at - 1] != '\\' { at -= 1 }
+    at
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }

@@ -1,0 +1,183 @@
+/// Pictures of assets: small ones for grids and histories, kept in the library and drawn once for
+/// each set of edits, and exports to files outside it.
+namespace sp.assets
+
+/// A picture of an asset at most `max` pixels on its longest edge, as a PNG file in the library. It
+/// is drawn once for each set of edits. A purged asset gives a placeholder.
+pub fn Service.thumbnail(s: Service, id: sp.revisions.Id, max: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    if s.index.removed(id)? is .Some(r) && r.purged { return placeholder(s, r.size)? }
+    let asset = s.index.lookup(id)?
+    let document = s.index.path(asset)?
+    match asset.kind {
+        .Image => {
+            // A thumbnail is a look at the asset, so the person follows an agent as when opening it.
+            if is_person(s) { let _ = sp.document.follow(ImageModel {}, document, s.person)? }
+            let image = sp.document.read_session(ImageModel {}, document, reader(s, ImageModel {}, document)?)?.document
+            let edits = "[${std.json.encode(image.path)},${std.json.encode(image.adjustments)},$max]"
+            let path = s.preview_path("$id-thumb-${hex_digest(edits)[0..24]}.png")
+            if !sp.revisions.exists(path) { save_picture(render_small(image, max)?, path)? }
+            path
+        }
+        .Canvas => {
+            if is_person(s) { let _ = sp.document.follow(CanvasModel {}, document, s.person)? }
+            let canvas = read_canvas(document, reader(s, CanvasModel {}, document)?)?.document
+            show_small_images(s, mut canvas, std.num.max(max * 2, 256))?
+            let path = s.preview_path("$id-thumb-${hex_digest("${std.json.encode(canvas)}$max")[0..24]}.png")
+            if !sp.revisions.exists(path) { save_picture(sp.canvas.render_document(canvas, max)?, path)? }
+            path
+        }
+        .Footage => s.media_thumbnail(id, max)?
+        .Audio => s.media_thumbnail(id, max)?
+        .Video => s.video_thumbnail(id, max)?
+        _ => fail sp.base.Fault.new("no thumbnail for ${asset.kind.name()} assets")
+    }
+}
+
+/// A picture of one revision of an asset, as `thumbnail` gives of the asset, moving no one.
+pub fn Service.revision_preview(s: Service, id: sp.revisions.Id, revision: sp.revisions.Id, max: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    let document = s.index.path(asset)?
+    let path = s.preview_path("$id-revision-$revision-$max.png")
+    // A revision never changes, so its picture does not either.
+    if sp.revisions.exists(path) { return path }
+    match asset.kind {
+        .Image => save_picture(render_small(sp.document.document_at(ImageModel {}, document, revision)?, max)?, path)?
+        .Canvas => {
+            let canvas = canvas_at(document, revision)?
+            show_small_images(s, mut canvas, std.num.max(max * 2, 256))?
+            save_picture(sp.canvas.render_document(canvas, max)?, path)?
+        }
+        .Video => save_picture(s.video_poster(sp.document.document_at(VideoModel {}, document, revision)?, max)?, path)?
+        _ => fail no_history(asset.kind)
+    }
+    path
+}
+
+/// Writes an asset to a file outside the library, whose name picks the format: .jpg, .jpeg, .png,
+/// .tif, .tiff, or .webp, or for a canvas only the first three. Footage and audio are copied as they
+/// were imported, and a video is written as .mp4 or .mov.
+pub fn Service.export(s: Service, id: sp.revisions.Id, destination: str, options: ExportOptions = ExportOptions {}) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    s.check_export(destination)?
+    let asset = s.index.get(id)?
+    match asset.kind {
+        .Image => {
+            let format = export_format(destination)?
+            let image = s.image(id)?
+            let drawn = sp.imaging.render(decode_photo(image)?, image.adjustments, options.max_size ?? 0)
+            let bytes = sp.image.encode(drawn, format, options.quality.to_u32())?
+            std.sys.Fs.write(destination, bytes) catch { e => fail sp.base.io(e, "could not write $destination") }
+        }
+        .Canvas => {
+            let canvas = s.saved_canvas(id)?
+            show_images(s, mut canvas)?
+            sp.canvas.export_document(canvas, destination, options.quality.to_u32(), options.max_size ?? 0)?
+        }
+        .Footage => s.export_original(id, destination)?
+        .Audio => s.export_original(id, destination)?
+        .Video => s.export_video(id, destination)?
+        _ => fail sp.base.Fault.new("exporting is not implemented for ${asset.kind.name()}")
+    }
+}
+
+/// The width and height an asset exports at when it is not made smaller.
+pub fn Service.export_size(s: Service, id: sp.revisions.Id) -> (u32, u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    match asset.kind {
+        .Image => image_size(s.image(id)?)
+        .Canvas => {
+            let canvas = s.saved_canvas(id)?
+            (canvas.width, canvas.height)
+        }
+        .Footage => {
+            let .Some(video) = s.open_media(id)?.media.info.video else { fail sp.base.Fault.new("footage has a picture") }
+            (video.width, video.height)
+        }
+        _ => fail sp.base.Fault.new("exporting is not implemented for ${asset.kind.name()}")
+    }
+}
+
+/// The size of an image with its edits.
+priv fn image_size(image: sp.image.Image) -> (u32, u32) { sp.imaging.adjusted_size(image.width, image.height, image.adjustments) }
+
+priv fn export_format(path: str) -> sp.imaging.ExportFormat fails { sp.base.Fault } {
+    match sp.image.file_extension(path) {
+        "jpg" | "jpeg" => .Jpeg
+        "png" => .Png
+        "tif" | "tiff" => .Tiff
+        "webp" => .Webp
+        _ => fail sp.base.Fault.new("export path must end in jpg, jpeg, png, tif, tiff, or webp")
+    }
+}
+
+/// Refuses destinations inside the library.
+pub fn Service.check_export(s: Service, path: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let full = if sp.revisions.exists(path) {
+        sp.revisions.canonical(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    } else {
+        let folder = sp.revisions.folder_of(path)
+        sp.revisions.canonical(folder) catch { e => fail sp.base.io(e, "could not find the folder $folder") }
+    }
+    if s.index.holds(full) { fail sp.base.Fault.new("exports must be outside Spectrum's managed library") }
+}
+
+pub fn Service.preview_path(s: Service, name: str) -> str { sp.revisions.join(sp.revisions.join(s.root, "previews"), name) }
+
+priv fn hex_digest(text: str) -> str { sp.document.hex(std.crypto.sha256(text)) }
+
+priv fn decode_photo(image: sp.image.Image) -> sp.imaging.Pixels needs { std.sys.Fs } fails { sp.base.Fault } {
+    if sp.image.is_raw_image(image.path) { fail sp.base.Fault.new("this photo is a camera RAW file, which this version of Spectrum cannot develop yet") }
+    let bytes = std.sys.Fs.read(image.path) catch { e => fail sp.base.io(e, "could not open ${image.path}") }
+    sp.image.decode(bytes) catch { e => fail e.because("could not decode ${image.path}") }
+}
+
+/// A small look at an edited photo. The photo shrinks before its edits apply, keeping enough pixels
+/// for its crop still to fill `max`.
+priv fn render_small(image: sp.image.Image, max: u32) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let adjustments = image.adjustments.sanitized()
+    let crop: f32 = 1.0
+    if adjustments.crop is .Some(c) { crop = std.num.max(std.num.min(c.width, c.height), 0.05) }
+    // Straightening zooms in a little; leave room for it.
+    let room: f32 = if adjustments.straighten > 0.01 || adjustments.straighten < -0.01 { 1.5 } else { 1.0 }
+    let working = (max.to_f32() / crop * room).ceil().to_u32()
+    sp.imaging.render(sp.imaging.downscale(decode_photo(image)?, working), adjustments, max)
+}
+
+/// Writes a picture beside its final name, then moves it into place, so no one reads part of one.
+priv fn save_picture(pixels: sp.imaging.Pixels, path: str) needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
+    let temporary = sp.revisions.join(sp.revisions.folder_of(path), "${sp.revisions.Id.new()?}.png")
+    let bytes = sp.image.encode(pixels, .Png, 100)?
+    std.sys.Fs.write(temporary, bytes) catch { e => fail sp.base.io(e, "could not write $temporary") }
+    let moved = try std.sys.Fs.rename(temporary, path)
+    if moved is .Err(e) {
+        let _ = try std.sys.Fs.remove(temporary)
+        // Someone else drew the same picture first, and it is being read.
+        if !sp.revisions.exists(path) { fail sp.base.io(e, "could not write $path") }
+    }
+}
+
+/// A neutral picture with a cross, the size of the one that is gone.
+priv fn placeholder(s: Service, size: Option<(u32, u32)>) -> str needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
+    let (width, height) = size ?? (1024, 768)
+    let path = s.preview_path("missing-${width}x$height.png")
+    if sp.revisions.exists(path) { return path }
+    let stroke = std.num.max(std.num.min(width, height) / 160, 1).to_f32()
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let length = (w * w + h * h).sqrt()
+    let out = sp.imaging.Pixels.filled(width, height, [38, 38, 38, 255])
+    for py in 0..height {
+        for px in 0..width {
+            let x = px.to_f32() + 0.5
+            let y = py.to_f32() + 0.5
+            let down = (h * x - w * y).abs() / length
+            let up = (h * x + w * y - w * h).abs() / length
+            let edge = x < stroke * 2.0 || y < stroke * 2.0 || x > w - stroke * 2.0 || y > h - stroke * 2.0
+            if down < stroke || up < stroke || edge {
+                let at = out.at(px, py)
+                for i in 0..3u64 { out.data[at + i] = 72 }
+            }
+        }
+    }
+    save_picture(out, path)?
+    path
+}

@@ -1,0 +1,151 @@
+/// Editing one image asset: its adjustments, crop, and history.
+namespace sp.cli
+
+/// Whether a command works on the image `--asset` names, rather than taking asset ids.
+priv fn is_editor_command(c: Images) -> bool {
+    !(c is .List | .Import(_) | .Adjust { .. } | .ApplyEdits { .. } | .Command { .. } | .Export { .. })
+}
+
+/// One command object, or an array of them.
+priv fn decode_commands(text: str) -> Vec<sp.image.Command> fails { sp.base.Fault } {
+    let commands: Vec<sp.image.Command> = []
+    if text.trim().starts_with("[") {
+        commands = std.json.decode<Vec<sp.image.Command>>(text) catch { e => fail unreadable(e, text, "commands") }
+    } else {
+        commands.push(std.json.decode<sp.image.Command>(text) catch { e => fail unreadable(e, text, "command") })
+    }
+    if commands.is_empty() { fail sp.base.Fault.new("there is nothing to do") }
+    commands
+}
+
+priv fn edit_image(s: sp.assets.Service, id: sp.revisions.Id, command: Images) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    match command {
+        .Inspect => return done(answer().with("ok", true).with("asset", id).with("image", s.image(id)?))
+        .History { search } => return done(history_answer(s.history(id)?, search).with("asset", id))
+        .HistoryJump { revision, to_session } => return jump(s, id, revision, to_session)?
+        .HistoryName { revision, name, clear } => return name_branch(s, id, revision, name, clear)?
+        .HistoryPreview { revision, size } => return preview(s, id, revision, size)?
+        _ => ()
+    }
+    let edits: Vec<sp.image.Command> = match command {
+        .Edit(e) => [.Adjust { patch: patch_of(e) }]
+        .Reset => [.Reset]
+        .Undo => [.Undo]
+        .Redo => [.Redo]
+        .Run { json } => decode_commands(json)?
+        _ => {
+            let adjustments = s.image(id)?.adjustments
+            change_adjustments(mut adjustments, command)?
+            [.SetAdjustments { adjustments }]
+        }
+    }
+    let results = s.edit_image(id, edits)?.outputs
+    done(answer().with("ok", true).with("asset", id).with("results", results).with("adjustments", s.image(id)?.adjustments))
+}
+
+priv fn patch_of(e: EditArguments) -> sp.imaging.AdjustmentPatch {
+    sp.imaging.AdjustmentPatch {
+        exposure: e.exposure, temperature: e.temperature, tint: e.tint, contrast: e.contrast, highlights: e.highlights
+        shadows: e.shadows, whites: e.whites, blacks: e.blacks, texture: e.texture, clarity: e.clarity, dehaze: e.dehaze
+        vibrance: e.vibrance, saturation: e.saturation, vignette: e.vignette, sharpening: e.sharpening, noise_reduction: e.noise_reduction
+    }
+}
+
+priv fn change_adjustments(mut a: sp.imaging.Adjustments, command: Images) fails { sp.base.Fault } {
+    match command {
+        .Crop { x, y, width, height, straighten, clear } => {
+            if clear { a.crop = .None } else if x.is_some() || y.is_some() || width.is_some() || height.is_some() {
+                let now = a.crop ?? sp.imaging.CropRect {}
+                a.crop = .Some(sp.imaging.CropRect { x: x ?? now.x, y: y ?? now.y, width: width ?? now.width, height: height ?? now.height })
+            }
+            a.straighten = straighten ?? a.straighten
+        }
+        .Hsl { color, hue, saturation, luminance, reset } => {
+            let bands = a.hsl.bands()
+            let at: u64 = match color { .Red => 0, .Orange => 1, .Yellow => 2, .Green => 3, .Aqua => 4, .Blue => 5, .Purple => 6, .Magenta => 7 }
+            let band = if reset { sp.imaging.HslBand {} } else { bands[at] }
+            bands[at] = sp.imaging.HslBand { hue: hue ?? band.hue, saturation: saturation ?? band.saturation, luminance: luminance ?? band.luminance }
+            a.hsl = sp.imaging.HslAdjustments.from_bands(bands)
+        }
+        .Curve { channel, points, reset } => {
+            let curve: Option<sp.imaging.ToneCurve> = if reset { .Some(sp.imaging.ToneCurve {}) } else { .None }
+            if points is .Some(text) { curve = .Some(parse_curve(text)?) }
+            if curve is .Some(c) {
+                match channel {
+                    .Master => { a.curves.master = c.clone() }
+                    .Red => { a.curves.red = c.clone() }
+                    .Green => { a.curves.green = c.clone() }
+                    .Blue => { a.curves.blue = c.clone() }
+                }
+            }
+        }
+        .Grade { range, hue, saturation, luminance, balance, reset } => {
+            let old = match range { .Shadows => a.color_grading.shadows, .Midtones => a.color_grading.midtones, .Highlights => a.color_grading.highlights }
+            if reset { old = sp.imaging.ColorGrade {} }
+            let grade = sp.imaging.ColorGrade { hue: hue ?? old.hue, saturation: saturation ?? old.saturation, luminance: luminance ?? old.luminance }
+            match range {
+                .Shadows => { a.color_grading.shadows = grade }
+                .Midtones => { a.color_grading.midtones = grade }
+                .Highlights => { a.color_grading.highlights = grade }
+            }
+            a.color_grading.balance = balance ?? a.color_grading.balance
+        }
+        .Spot { x, y, radius, opacity, clear } => {
+            if clear { a.spots = [] } else {
+                let .Some(at_x) = x else { fail sp.base.Fault.new("--x is required unless --clear is used") }
+                let .Some(at_y) = y else { fail sp.base.Fault.new("--y is required unless --clear is used") }
+                a.spots.push(sp.imaging.SpotRemoval { x: at_x, y: at_y, radius, opacity })
+            }
+        }
+        .Rotate { counterclockwise } => { a.rotation = (a.rotation + if counterclockwise { 270 } else { 90 }) % 360 }
+        .Flip { vertical, .. } => {
+            if vertical { a.flip_vertical = !a.flip_vertical } else { a.flip_horizontal = !a.flip_horizontal }
+        }
+        _ => fail sp.base.Fault.new("unknown image command")
+    }
+}
+
+priv fn parse_curve(text: str) -> sp.imaging.ToneCurve fails { sp.base.Fault } {
+    let points: Vec<sp.imaging.CurvePoint> = []
+    for item in std.text.split(text, ";") {
+        if item.trim().is_empty() { continue }
+        let parts = std.text.split(item, ",")
+        if parts.len() != 2 { fail sp.base.Fault.new("invalid curve point '$item'; expected x,y") }
+        points.push(sp.imaging.CurvePoint { x: curve_number(parts[0], "x")?, y: curve_number(parts[1], "y")? })
+    }
+    if points.len() < 2 { fail sp.base.Fault.new("a tone curve needs at least two points") }
+    let curve = sp.imaging.ToneCurve { points }
+    curve.sanitize()
+    curve
+}
+
+priv fn curve_number(text: str, axis: str) -> f32 fails { sp.base.Fault } {
+    std.num.parse_f32(text.trim()) catch { _ => fail sp.base.Fault.new("invalid curve $axis '$text'") }
+}
+
+priv fn image_schema() -> str {
+    let commands = done(answer()
+        .with_text("adjust", "{\"action\":\"adjust\",\"patch\":{\"exposure\":0.7,\"shadows\":18}}")
+        .with("set_adjustments", sp.image.Command.SetAdjustments { adjustments: sp.imaging.Adjustments {} })
+        .with("reset", sp.image.Command.Reset).with("undo", sp.image.Command.Undo).with("redo", sp.image.Command.Redo))
+    let ranges = answer().with_text("exposure", "{\"range\":[-5.0,5.0],\"unit\":\"stops\",\"default\":0.0}")
+    for name in ["temperature", "tint", "contrast", "highlights", "shadows", "whites", "blacks", "texture", "clarity", "dehaze", "vibrance", "saturation", "vignette"] {
+        ranges = (move ranges).with_text(name, "{\"range\":[-100,100],\"default\":0}")
+    }
+    for name in ["sharpening", "noise_reduction"] { ranges = (move ranges).with_text(name, "{\"range\":[0,100],\"default\":0}") }
+    let adjustments = done((move ranges)
+        .with_text("crop", "{\"type\":\"normalized rectangle\",\"fields\":[\"x\",\"y\",\"width\",\"height\"]}")
+        .with_text("straighten", "{\"range\":[-45,45],\"unit\":\"degrees\"}")
+        .with_text("hsl", "{\"colors\":[\"red\",\"orange\",\"yellow\",\"green\",\"aqua\",\"blue\",\"purple\",\"magenta\"],\"range\":[-100,100]}")
+        .with_text("curves", "{\"channels\":[\"master\",\"red\",\"green\",\"blue\"],\"points\":\"normalized x,y pairs\"}")
+        .with_text("color_grading", "{\"ranges\":[\"shadows\",\"midtones\",\"highlights\"],\"hue\":[0,360],\"saturation\":[0,100],\"luminance\":[-100,100],\"balance\":[-100,100]}")
+        .with_text("spots", "{\"type\":\"normalized repair dabs\",\"fields\":[\"x\",\"y\",\"radius\",\"opacity\"]}")
+        .with_text("rotation", "{\"values\":[0,90,180,270],\"unit\":\"degrees clockwise\"}")
+        .with_text("flip_horizontal", "{\"type\":\"boolean\"}").with_text("flip_vertical", "{\"type\":\"boolean\"}"))
+    done(answer().with("ok", true)
+        .with("output", "JSON on stdout; structured errors on stderr; nonzero exit on failure")
+        .with("targeting", "spectrum images --asset <UUID> <command>; spectrum library lists asset IDs")
+        .with("storage", "each image is one .spectrum document: its embedded source photo and a revision for every edit")
+        .with("history", "history lists revisions; undo, redo, and history-jump move through them")
+        .with_text("commands", commands).with_text("adjustments", adjustments))
+}

@@ -1,5 +1,13 @@
 /// The service the app and the command line save through.
 Package {
     name: "sp.assets"
-    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.library", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.document", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.image" }]
+    deps: [
+        Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.image" }
+        Dep { name: "sp.canvas", allow_ffi: true }, Dep { name: "sp.fonts", allow_ffi: true }
+        Dep { name: "sp.time" }, Dep { name: "sp.video" }
+        Dep { name: "sp.media", allow_ffi: true, caps: [.Clock, .Fs] }, Dep { name: "sp.program", allow_ffi: true, caps: [.Clock, .Fs] }
+        Dep { name: "sp.revisions", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sp.library", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.document", caps: [.Clock, .Fs, .Stdio] }
+    ]
+    test_caps: [.Env, .Process, .Scheduler]
 }

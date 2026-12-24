@@ -1,0 +1,20 @@
+/// The `spectrum` command line: library and editing operations, as JSON. An answer goes to standard
+/// output; a failure is `{"error":"…","ok":false}` on standard error, with exit code 1.
+namespace sp.cli
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native, sp.media.Native } {
+        cli.run_as<Arguments>("spectrum", "") { a =>
+            match try run(a) {
+                .Ok(text) => {
+                    let written = try std.sys.Stdio.write_out("$text\n")
+                    if written is .Ok(_) { 0 } else { 1 }
+                }
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("{\"error\":${std.json.encode(e.message)},\"ok\":false}")
+                    1
+                }
+            }
+        }
+    }
+}
