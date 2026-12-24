@@ -294,6 +294,14 @@ pub enum Images {
         @cli.Command(positional: true)
         json: str
     },
+    /// Run image rendering and editing performance workloads.
+    Benchmark {
+        /// Fail when any performance budget is missed.
+        strict: bool
+        /// Budget calibration: workstation feel or GitHub's shared Linux runner.
+        @cli.Command(default: "interactive")
+        profile: Profile
+    },
     /// Print the JSON command protocol and adjustment ranges.
     Schema,
 }
