@@ -1,0 +1,180 @@
+/// The Style mode: the selected layer's look, how it is arranged, and its effects, one section at a
+/// time.
+namespace sp.app
+
+priv const STYLE_NAMES: [str; 3] = ["Look", "Arrange", "Effects"]
+pub const STYLE_SECTIONS: u64 = 3
+
+pub fn style_sidebar(a: App) -> El {
+    let .Some(i) = a.canvas.selected_index() else {
+        return div().text_sm().text_color(rgb(FAINT)).say("Select a layer to style it. The canvas's size and background are in Canvas.")
+    }
+    let l = a.canvas.doc.layers[i]
+    let chips = div().flex().flex_wrap().gap(u(1.5))
+    for n in 0..STYLE_NAMES.len() {
+        chips = chips.child(chip(STYLE_NAMES[n], STYLE_NAMES[n], n == a.canvas_ui.style_section).flex_none().px(u(2.5)).on_click(.Canvas(.Side(.Section(n)))))
+    }
+    div().flex().flex_col().gap(u(5.0)).child(chips).child(match a.canvas_ui.style_section {
+        1 => arrange_section(a, l)
+        2 => effects_section(a, l.style)
+        _ => look_section(a, l)
+    })
+}
+
+// Look.
+
+/// A blend mode as the app writes it: "Linear burn".
+pub fn blend_name(m: sp.canvas.BlendMode) -> str {
+    let label = m.label()
+    let first = label[..label.find("(") catch { _ => label.len() }].trim()
+    let low = std.text.lower(first)
+    "${first[..1]}${low[1..]}"
+}
+
+pub fn open_blends(mut a: App) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let l = a.canvas.doc.layers[i]
+    let m = menu().min_w(CHOICES_WIDTH)
+    for b in sp.canvas.BlendMode.all() { m = m.checked(blend_name(b), b == l.blend_mode, .Canvas(.Side(.Do(Box.new(.SetBlendMode { id: l.id, blend_mode: b }))))) }
+    open_menu(mut a, m, .Under(named("blend")))
+}
+
+priv fn layer_slide(s: LayerSlide, value: f32, min: f32, max: f32, step: f32) -> Slide {
+    Slide { id: s.name(), value, min, max, step, on: .Canvas(.Side(.Slide(s))) }
+}
+
+priv fn look_section(a: App, l: sp.canvas.Layer) -> El {
+    let shown = l.opacity * 100.0
+    let e = div().flex().flex_col().gap(u(6.0)).child(group("Blending", .None).gap(u(4.0))
+        .child(choice_field(a.ui, "blend", blend_name(l.blend_mode), .Canvas(.Side(.Blends))))
+        .child(slider_row(a, "Opacity", "${fixed(shown, 0)}%", layer_slide(.Opacity, shown, 0.0, 100.0, 1.0))))
+    match l.kind {
+        .Text { font_size, color, typography, .. } => e = e.child(text_group(a, font_size, color, typography))
+        .Rectangle { color, corner_radius, .. } => e = e.child(fill_group(a, l, color, .Some(corner_radius)))
+        .Ellipse { color, .. } => e = e.child(fill_group(a, l, color, .None))
+        _ => {}
+    }
+    e.child(mask_section(a))
+}
+
+priv fn text_group(a: App, font_size: f32, color: sp.imaging.Rgba, t: sp.canvas.TextTypography) -> El {
+    let size = std.f32.max(font_size, 8.0)
+    let sides = [("Left", sp.fonts.Alignment.Left), ("Center", sp.fonts.Alignment.Center), ("Right", sp.fonts.Alignment.Right)]
+    let parts: Vec<Segment> = []
+    let on = 0u64
+    for i in 0..sides.len() {
+        parts.push(Segment { label: sides[i].0.clone(), msg: .Canvas(.Side(.Align(sides[i].1))) })
+        if sides[i].1 == t.alignment { on = i }
+    }
+    group("Text", .None).gap(u(4.0))
+        .child(field(a.ui, .Text, FieldLook {}).w(FIELD_WIDTH))
+        .child(font_chooser(a, t))
+        .child(segmented("text-align", parts, on))
+        .child(slider_row(a, "Size", fixed(size, 0), layer_slide(.TextSize, size, 8.0, 400.0, 1.0)))
+        .child(slider_row(a, "Line height", fixed(t.line_height, 2), layer_slide(.LineHeight, t.line_height, 0.8, 3.0, 0.05)))
+        .child(slider_row(a, "Tracking", fixed(t.tracking, 0), layer_slide(.Tracking, t.tracking, -20.0, 100.0, 1.0)))
+        .child(color_row("Color", color_well(a, "text-color", color, .Canvas(.Side(.TextColor)))))
+}
+
+priv fn fill_group(a: App, l: sp.canvas.Layer, color: sp.imaging.Rgba, corner: Option<f32>) -> El {
+    let gradient = l.shape_fill.is_some()
+    let e = group("Fill", .None).gap(u(4.0)).child(div().flex().gap(u(1.5))
+        .child(chip("fill-solid", "Solid", !gradient).on_click(.Canvas(.Side(.Solid))))
+        .child(chip("fill-gradient", "Gradient", gradient).on_click(.Canvas(.Side(.StartGradient)))))
+    e = e.child(if gradient { gradient_editor(a, .Fill) } else { color_row("Color", color_well(a, "fill-color", color, .Canvas(.Side(.ShapeColor)))) })
+    if corner is .Some(r) { e = e.child(slider_row(a, "Corner radius", fixed(r, 0), layer_slide(.Corner, r, 0.0, 200.0, 1.0))) }
+    e
+}
+
+// Arrange.
+
+priv fn arrange_section(a: App, l: sp.canvas.Layer) -> El {
+    let sides = [
+        ("Left", sp.canvas.Alignment.Left), ("Center", sp.canvas.Alignment.HorizontalCenter), ("Right", sp.canvas.Alignment.Right)
+        ("Top", sp.canvas.Alignment.Top), ("Middle", sp.canvas.Alignment.VerticalCenter), ("Bottom", sp.canvas.Alignment.Bottom)
+    ]
+    let grid = div().flex().flex_col().gap(u(1.5))
+    for row in 0..2u64 {
+        let line = div().flex().gap(u(1.5))
+        for i in row * 3..row * 3 + 3 {
+            let does = sp.canvas.Command.AlignLayer { id: l.id, alignment: sides[i].1, reference: .Canvas }
+            line = line.child(chip(sides[i].0, sides[i].0, false).on_click(.Canvas(.Side(.Do(Box.new(does))))))
+        }
+        grid = grid.child(line)
+    }
+    let turned = if l.transform.rotation > 180.0 { l.transform.rotation - 360.0 } else { l.transform.rotation }
+    div().flex().flex_col().gap(u(6.0))
+        .child(group("Align to canvas", .None).gap(u(4.0)).child(grid)
+            .child(slider_row(a, "Rotation", "${fixed(turned, 0)}°", layer_slide(.Rotation, turned, -180.0, 180.0, 1.0))))
+        .child(guides_section(a))
+}
+
+// Changing the selected layer.
+
+pub fn slide_layer(mut a: App, s: LayerSlide, v: f32) needs { Outside } {
+    match s {
+        .Opacity => on_selected(mut a) { id => .SetOpacity { id, opacity: v / 100.0 } }
+        .Rotation => on_selected(mut a) { id => .SetRotation { id, degrees: v } }
+        .TextSize => update_text(mut a, .None, .Some(v))
+        .Corner => update_shape(mut a, .None, .Some(v))
+        .LineHeight => update_typography(mut a) { mut t => t.line_height = v }
+        .Tracking => update_typography(mut a) { mut t => t.tracking = v }
+    }
+}
+
+/// Gives the selected text layer what its field says, and a new color or size.
+pub fn update_text(mut a: App, color: Option<sp.imaging.Rgba>, size: Option<f32>) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let id = a.canvas.doc.layers[i].id
+    let .Text { font_size: was, color: now, .. } = a.canvas.doc.layers[i].kind else { return }
+    let text = a.ui.value(.Text)
+    if text.trim().is_empty() { return }
+    canvas_commands(mut a, [.UpdateText { id, text, font_size: size ?? std.f32.max(was, 8.0), color: color ?? now }])
+}
+
+pub fn update_typography(mut a: App, change: (mut sp.canvas.TextTypography) -> ()) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let id = a.canvas.doc.layers[i].id
+    let .Text { typography: now, .. } = a.canvas.doc.layers[i].kind else { return }
+    let typography = now.clone()
+    change(mut typography)
+    canvas_commands(mut a, [.SetTextTypography { id, typography }])
+}
+
+/// Gives the selected rectangle or ellipse a new color or corner.
+pub fn update_shape(mut a: App, color: Option<sp.imaging.Rgba>, corner: Option<f32>) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let id = a.canvas.doc.layers[i].id
+    let c: sp.canvas.Command = match a.canvas.doc.layers[i].kind {
+        .Rectangle { width, height, color: now, corner_radius } => .UpdateRectangle { id, width, height, color: color ?? now, corner_radius: corner ?? corner_radius }
+        .Ellipse { width, height, color: now } => .UpdateEllipse { id, width, height, color: color ?? now }
+        _ => { return }
+    }
+    canvas_commands(mut a, [c])
+}
+
+/// The color of a rectangle or an ellipse.
+pub fn shape_color(k: sp.canvas.LayerKind) -> sp.imaging.Rgba {
+    match k { .Rectangle { color, .. } | .Ellipse { color, .. } => color, _ => sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 } }
+}
+
+/// The selected layer's text, in the sidebar and under the layer while it is edited on the canvas.
+/// Every change counts at once; only the last is saved.
+pub fn text_field(mut a: App, what: FieldEvent) needs { Outside } {
+    if what is .Change | .Enter { .. } && text_differs(a) { update_text(mut a, .None, .None) }
+    if what is .Enter { .. } | .Blur { stop_editing_text(mut a) }
+}
+
+/// The field also says so when it was made to show a layer's text, which is no change.
+priv fn text_differs(a: App) -> bool {
+    let .Some(i) = a.canvas.selected_index() else { return false }
+    let .Text { text, .. } = a.canvas.doc.layers[i].kind else { return false }
+    text != a.ui.value(.Text)
+}
+
+/// Ends editing text on the canvas, which leaves the keyboard to the shortcuts.
+pub fn stop_editing_text(mut a: App) needs { Outside } {
+    if a.canvas.editing.is_none() { return }
+    a.canvas.editing = .None
+    set_focus(mut a, .Workspace)
+}

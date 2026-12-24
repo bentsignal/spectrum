@@ -1,0 +1,44 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-2
+click 100 251
+key ctrl-3
+wait 500
+move 700 5
+shot line
+key ctrl-2
+click 100 289
+key ctrl-3
+wait 1500
+move 700 5
+shot text
+key alt-2
+wait 200
+shot text-arrange
+key alt-3
+wait 200
+shot text-effects
+key ctrl-2
+click 100 327
+key ctrl-3
+wait 300
+key alt-1
+wait 300
+move 700 5
+shot shape
+key alt-2
+wait 200
+shot shape-arrange
+key ctrl-2
+click 100 365
+key ctrl-3
+wait 300
+key alt-1
+wait 300
+move 700 5
+shot image
+key alt-2
+wait 200
+shot image-arrange

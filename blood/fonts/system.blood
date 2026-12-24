@@ -16,10 +16,13 @@ pub struct SystemFont {
 /// Every installed TrueType or OpenType file's face, by family, then upright first, then weight.
 /// Collections are left out because a canvas embeds whole font files. Folders and fonts that cannot
 /// be read are left out too.
-pub fn system_fonts() -> Vec<SystemFont> needs { std.sys.Fs, std.sys.Env } fails { sp.base.Fault } {
+pub fn system_fonts() -> Vec<SystemFont> needs { std.sys.Fs, std.sys.Env } fails { sp.base.Fault } { fonts_in(font_folders()) }
+
+/// The same for the folders given, which needs only files, so another thread can do it.
+pub fn fonts_in(folders: [str]) -> Vec<SystemFont> needs { std.sys.Fs } {
     let found: Vec<SystemFont> = []
     let seen: Set<str> = Set.new()
-    for folder in font_folders() { add_folder(folder, 0, mut seen, mut found) }
+    for folder in folders { add_folder(folder, 0, mut seen, mut found) }
     let keys: Vec<str> = []
     for f in found { keys.push(std.text.lower(f.family)) }
     let order: Vec<u64> = []
@@ -33,7 +36,7 @@ pub fn system_fonts() -> Vec<SystemFont> needs { std.sys.Fs, std.sys.Env } fails
 }
 
 /// Where this system keeps fonts.
-priv fn font_folders() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+pub fn font_folders() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let folders: Vec<str> = []
     if std.os.target_os() == 2 {
         folders.push("${std.sys.Env.var("SYSTEMROOT") ?? "C:\\Windows"}\\Fonts")

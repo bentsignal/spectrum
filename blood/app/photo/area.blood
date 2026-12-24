@@ -17,9 +17,6 @@ pub enum ImageDone { Nothing }
 @derive(Copy)
 pub enum ImagePaint { Nothing }
 
-@derive(Copy, std.Eq, std.Hash)
-pub enum GradientField { Hex }
-
 pub fn image_update(mut a: App, move m: ImageMsg, mut ev: Ev) needs { Outside } {}
 pub fn image_work(root: str, move w: ImageWork) -> ImageDone needs { Away } { .Nothing }
 pub fn image_done(mut a: App, move d: ImageDone) needs { Outside } {}
@@ -52,6 +49,5 @@ pub fn zoom_by(mut a: App, steps: i32) needs { Outside } {}
 /// Zooms what is open to `scale`, or to fit.
 pub fn zoom_any(mut a: App, scale: Option<f32>) needs { Outside } {}
 
-pub fn gradient_field(mut a: App, f: GradientField, what: FieldEvent) needs { Outside } {}
 /// A picker asked for a color from the canvas: the next click takes it, whatever the tool.
 pub fn start_sampling(mut a: App) needs { Outside } {}

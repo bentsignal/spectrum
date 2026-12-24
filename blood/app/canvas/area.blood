@@ -2,12 +2,11 @@
 /// messages, and its work on other threads. `state` holds the open canvas and is where to start.
 namespace sp.app
 
-pub const STYLE_SECTIONS: u64 = 4
-
 /// What stays when another canvas opens: the tools' settings and what the sidebar shows.
 pub struct CanvasControls {
     /// The section of Style shown.
     pub style_section: u64 = 0
+    pub side: CanvasSide = CanvasSide {}
     pub guides_visible: bool = true
     /// New layers take the foreground color; gradients run from it to the background color.
     pub fore: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 }
@@ -19,6 +18,7 @@ pub struct CanvasControls {
 pub enum CanvasMsg {
     ToggleSnapping
     ToggleGuides
+    Side(SideMsg)
     /// Edits have had a moment to go on: save them unless more came.
     SaveSoon
 }
@@ -31,12 +31,15 @@ pub enum CanvasWork {
     Save { token: u64, id: sp.revisions.Id, base: Option<sp.revisions.Id>, commands: Vec<sp.canvas.Command> }
     /// Reads images to add as layers that show them.
     Place { token: u64, ids: Vec<sp.revisions.Id> }
+    /// Finds the installed fonts.
+    Fonts(Vec<str>)
 }
 
 pub enum CanvasDone {
     Loaded { token: u64, edits: u64, view: std.Result<sp.assets.CanvasView, sp.base.Fault> }
     Saved { token: u64, id: sp.revisions.Id, saved: std.Result<SavedCanvas, sp.base.Fault> }
     Placed { token: u64, commands: std.Result<Vec<sp.canvas.Command>, sp.base.Fault> }
+    Fonts(Vec<FontFamily>)
 }
 
 @derive(Copy)
@@ -54,6 +57,7 @@ pub fn canvas_update(mut a: App, move m: CanvasMsg, mut ev: Ev) needs { Outside 
     match m {
         .ToggleSnapping => toggle_snapping(mut a)
         .ToggleGuides => toggle_guides(mut a)
+        .Side(m) => side_update(mut a, m, mut ev)
         .SaveSoon => {
             a.canvas.save_waiting = false
             save_canvas(mut a)
@@ -66,6 +70,7 @@ pub fn canvas_work(root: str, move w: CanvasWork) -> CanvasDone needs { Away } {
         .Load { token, id, edits } => .Loaded { token, edits, view: try read_canvas_view(root, id) }
         .Save { token, id, base, commands } => .Saved { token, id, saved: try write_canvas(root, id, base, commands) }
         .Place { token, ids } => .Placed { token, commands: try commands_to_place(root, ids) }
+        .Fonts(folders) => .Fonts(installed_families(folders))
     }
 }
 
@@ -73,6 +78,7 @@ pub fn canvas_done(mut a: App, move d: CanvasDone) needs { Outside } {
     match d {
         .Loaded { token, edits, view } => canvas_loaded(mut a, token, edits, view)
         .Saved { token, id, saved } => canvas_saved(mut a, token, id, saved)
+        .Fonts(all) => fonts_found(mut a, all)
         .Placed { token, commands } => {
             if a.canvas.token != token { return }
             match commands { .Ok(c) => canvas_commands(mut a, c), .Err(e) => a.say_error(e.message) }

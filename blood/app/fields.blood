@@ -32,7 +32,6 @@ pub fn on_field(mut a: App, key: FieldKey, what: FieldEvent) needs { Outside } {
         .Export(f) => export_field(mut a, f, what)
         .CanvasSize(f) => size_field(mut a, f, what)
         .Color(f) => color_field(mut a, f, what)
-        .Gradient(f) => gradient_field(mut a, f, what)
         .Video(f) => video_field(mut a, f, what)
     }
 }
