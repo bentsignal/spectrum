@@ -46,6 +46,7 @@ priv fn note_event(mut a: App, e: sp.program.Event) {
         .Behind(n) => a.record_value("player_frames_behind", n.to_f64())
         .Skipped(n) => a.record_value("player_skipped_frames", n.to_f64())
         .CaughtUp => a.record_value("player_catch_up", 1.0)
+        .Rendered => a.record_value("preview_frame", 0.0)
     }
 }
 
