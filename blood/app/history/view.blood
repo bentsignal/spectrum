@@ -68,7 +68,7 @@ pub fn tree_kept_on(at: f32, long: f32, room: f32) -> f32 {
 pub fn turn_tree(mut a: App, mut ev: Ev) needs { Outside } {
     ev.stop = true
     let now = a.ui.now
-    let .Some(t) = a.ui.gestures.read(ev, now) else { return }
+    let .Some(t) = a.history.gestures.read(ev, now) else { return }
     let pan = a.history.pan
     if t.gesture == .Pan {
         a.history.pan = (pan.0 + t.dx, pan.1 + t.dy)

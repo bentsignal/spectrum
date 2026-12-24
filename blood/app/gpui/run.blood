@@ -7,7 +7,7 @@ pub fn handle(mut a: App, move e: sp.window.Event) needs { Outside } {
         .Down { button, x, y, mods, clicks } => mouse_down(mut a, button, Ev { x, y, mods, clicks, held: .Some(button) })
         .Up { button, x, y, mods, clicks } => mouse_up(mut a, button, Ev { x, y, mods, clicks })
         .Move { x, y, mods, pressed } => mouse_move(mut a, Ev { x, y, mods, held: pressed })
-        .Wheel { x, y, dx, dy, lines, mods, phase } => mouse_wheel(mut a, lines, Ev { x, y, dx, dy, mods, begins: phase == .Started })
+        .Wheel { x, y, dx, dy, lines, mods, .. } => mouse_wheel(mut a, lines, Ev { x, y, dx, dy, mods })
         .Key { key, mods, repeat, text } => { a.ui.mods = mods; key_down(mut a, KeyIn { key, mods, repeat, text }) }
         .KeyUp { key, mods } => { a.ui.mods = mods; key_up(mut a, KeyIn { key, mods }) }
         .Mods(mods) => mods_changed(mut a, mods)
