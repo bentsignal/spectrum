@@ -26,6 +26,9 @@ priv fn run_stage(mut a: App, mut e: sp.program.Engine) -> u32 needs { sp.window
     a.playback.rendering = e.previews.progress()
     a.playback.rendered = e.previews.count()
     a.playback.exporting = e.exports.progress()
+    let used = e.previews.used()
+    for _ in a.playback.from_render..used { a.record_value("preview_frame", 0.0) }
+    a.playback.from_render = used
     for event in move std.mem.replace(mut e.player.events, []) { note_event(mut a, event) }
     a.raise(.HoldCopies, if playing { 1 } else { 0 })
     take_answers(mut a, mut e)
@@ -43,6 +46,7 @@ priv fn note_event(mut a: App, e: sp.program.Event) {
         .Behind(n) => a.record_value("player_frames_behind", n.to_f64())
         .Skipped(n) => a.record_value("player_skipped_frames", n.to_f64())
         .CaughtUp => a.record_value("player_catch_up", 1.0)
+        .Rendered => a.record_value("preview_frame", 0.0)
     }
 }
 

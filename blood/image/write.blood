@@ -6,7 +6,7 @@ namespace sp.image
 priv fn kind_refused(what: str) -> sp.base.Fault { sp.base.Fault.new("$what files cannot hold a picture of this kind") }
 
 /// Encodes a photo for export with its samples as deep as the format can hold them.
-pub fn Photo.encode(p: Photo, format: sp.imaging.ExportFormat, quality: u32) -> Vec<u8> fails { sp.base.Fault } {
+pub fn Photo.encode(p: Photo, format: sp.imaging.ExportFormat, quality: u32) -> Vec<u8> needs { std.tasks.Tasks } fails { sp.base.Fault } {
     match format {
         .Tiff => tiff_write(p)?
         .Png => png_write(p)?
@@ -87,26 +87,14 @@ priv fn entry(mut out: Vec<u8>, tag: u32, kind: u32, count: u32, value: u32) {
 
 /// A PNG file of samples with 8 or 16 bits. Each row is kept as differences, from the left or from
 /// above, whichever are smaller.
-@overflow(wrap)
-priv fn png_write(p: Photo) -> Vec<u8> fails { sp.base.Fault } {
+priv fn png_write(p: Photo) -> Vec<u8> needs { std.tasks.Tasks } fails { sp.base.Fault } {
     if p.depth == .Float { fail kind_refused("PNG") }
     let deep = p.depth.size()
-    let pixel = p.channels * deep
-    let line = p.width.to_u64() * pixel
-    let height = p.height.to_u64()
-    let raw: Vec<u8> = Vec.with_capacity((line + 1) * height)
-    let before: Vec<u8> = Vec.filled(line, 0u8)
-    let row: Vec<u8> = Vec.filled(line, 0u8)
-    for y in 0..height {
-        for i in 0..line { row[i] = p.data[y * line + if deep == 2 { i ^ 1 } else { i }] }
-        let (left, up): (u64, u64) = (0, 0)
-        for i in 0..line {
-            left += small(row[i] - if i >= pixel { row[i - pixel] } else { 0 })
-            up += small(row[i] - before[i])
-        }
-        raw.push(if left <= up { 1 } else { 2 })
-        for i in 0..line { raw.push(row[i] - if left > up { before[i] } else if i >= pixel { row[i - pixel] } else { 0 }) }
-        let _ = std.slice.copy_from(mut before, row)
+    let line = p.width.to_u64() * p.channels * deep
+    let raw: Vec<u8> = Vec.filled((line + 1) * p.height.to_u64(), 0u8)
+    std.tasks.par_for_chunks_mut(mut raw, (line + 1) * 32) { k, mut part =>
+        let first = k * 32
+        for i in 0..part.len() / (line + 1) { p.png_row(first + i, line, mut part[i * (line + 1)..(i + 1) * (line + 1)]) }
     }
     let out: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
     let head: Vec<u8> = []
@@ -118,6 +106,27 @@ priv fn png_write(p: Photo) -> Vec<u8> fails { sp.base.Fault } {
     png_part(mut out, b"IDAT", std.compress.deflate.deflate_zlib_level(raw, 1))
     png_part(mut out, b"IEND", [])
     move out
+}
+
+/// Row `y` as differences, after the number that says from what.
+@overflow(wrap)
+priv fn Photo.png_row(p: Photo, y: u64, line: u64, mut out: [u8]) {
+    let pixel = p.channels * p.depth.size()
+    // PNG has the high byte of deep samples first.
+    let turned: u64 = if p.depth == .Sixteen { 1 } else { 0 }
+    let own = p.data[y * line..(y + 1) * line]
+    let above = if y > 0 { p.data[(y - 1) * line..y * line] } else { own }
+    let (left, up): (u64, u64) = (0, 0)
+    for i in 0..line {
+        let v = own[i]
+        left += small(v - if i >= pixel { own[i - pixel] } else { 0 })
+        up += small(v - if y > 0 { above[i] } else { 0 })
+    }
+    out[0] = if left <= up { 1 } else { 2 }
+    for i in 0..line {
+        let j = i ^ turned
+        out[i + 1] = own[j] - if left > up { if y > 0 { above[j] } else { 0 } } else if i >= pixel { own[j - pixel] } else { 0 }
+    }
 }
 
 /// How far a difference is from none.

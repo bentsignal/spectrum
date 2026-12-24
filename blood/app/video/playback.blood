@@ -51,6 +51,8 @@ pub struct Playback {
     /// How much of a preview render is done, while one runs, and how many frames are rendered.
     pub rendering: Option<f32> = .None
     pub rendered: u64 = 0
+    /// How many frames came from a render so far.
+    pub from_render: u64 = 0
     /// How much of an export is written, while one runs.
     pub exporting: Option<f32> = .None
     /// Sounds' levels, 50 a second, by `sound_key`: empty while they are being read.
