@@ -283,15 +283,17 @@ priv fn sizes() -> Choices { Choices { items: ["4K UHD", "1080 square", "1080 po
 
 test "searching a select lights the first match, and the arrows go round" {
     let c = sizes()
-    c.search(" 1080 ")
+    c.search(" 1080 ", 5)
     assert c.matches().len() == 2
+    // It shows that it searches for a tenth of a second.
+    assert c.is_searching(5 + 99 * MS) && !c.is_searching(5 + 100 * MS)
     assert c.at == .Some(0)
     c.step(true)
     c.step(true)
     assert c.at == .Some(0)
     c.step(false)
     assert c.at == .Some(1)
-    c.search("uhd")
+    c.search("uhd", 5)
     assert c.matches()[0] == "4K UHD"
 }
 
@@ -346,11 +348,11 @@ test "a tooltip goes after the pointer, or before it at the window's edge" {
 test "a field in a popover hears the keyboard before the shortcuts do" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
-        a.ui.add_field(.Color(.Hex), "")
-        open_panel(mut a, 7, .Nothing)
-        set_focus(mut a, .Field(.Color(.Hex)))
+        a.ui.add_field(.Color(.Hex(7)), "")
+        open_panel(mut a, 7, false, .Nothing)
+        set_focus(mut a, .Field(.Color(.Hex(7))))
         for c in ["f", "0", "a"] { key_down(mut a, KeyIn { key: c.clone(), text: c.clone() }) }
-        assert a.ui.value(.Color(.Hex)) == "f0a"
+        assert a.ui.value(.Color(.Hex(7))) == "f0a"
     }
 }
 
@@ -367,5 +369,47 @@ test "moving from one tooltip to the next element makes that one's wait at once"
         a.ui.now += 2000 * MS
         let _ = run_timers(mut a)
         assert if a.ui.tip is .Showing { text, .. } { text == "Second" } else { false }
+    }
+}
+
+test "a popover that keeps itself open stays under what opens next, and is on top again after" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        open_panel(mut a, 7, true, .Nothing)
+        open_panel(mut a, 8, false, .Nothing)
+        assert a.ui.floats(7) && a.ui.floats(8)
+        assert a.ui.floating_mark(7) != FLOATING && a.ui.floating_mark(8) == FLOATING
+        close_floating(mut a, 8)
+        assert a.ui.floats(7) && !a.ui.floats(8)
+        assert a.ui.floating_mark(7) == FLOATING
+        // No longer kept, it closes like any other.
+        a.ui.keep_panel(7, false)
+        open_panel(mut a, 8, false, .Nothing)
+        assert !a.ui.floats(7) && a.ui.kept.is_empty()
+    }
+}
+
+priv fn with_field_popover(a: App) -> El {
+    div().child(popover(a.ui, "well", div().size(20.0), .Some(field(a.ui, .Color(.Hex(7)), FieldLook {}).w(200.0)), false, .Nothing))
+}
+
+test "the menu of a field in a popover opens over it, and a press beside it closes only the menu" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        let well = named("well")
+        a.ui.add_field(.Color(.Hex(7)), "")
+        for _ in 0..2 { a.show(with_field_popover(a)) }
+        open_panel(mut a, well, false, .Nothing)
+        for _ in 0..2 { a.show(with_field_popover(a)) }
+        let at = a.at_spot(FLOATING)
+        a.press(.Right, at.x + 60.0, at.y + 28.0)
+        assert a.ui.floats(well)
+        assert if a.ui.menu is .Some(m) { m.field == .Some(.Color(.Hex(7))) } else { false }
+        for _ in 0..2 { a.show(with_field_popover(a)) }
+        a.click(900.0, 700.0)
+        assert a.ui.floats(well) && a.ui.kept.is_empty()
+        for _ in 0..2 { a.show(with_field_popover(a)) }
+        a.click(900.0, 700.0)
+        assert a.ui.menu.is_none()
     }
 }

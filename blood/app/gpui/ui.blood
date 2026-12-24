@@ -60,6 +60,8 @@ pub struct Ui {
     pub asked: Option<Msg> = .None
 
     pub menu: Option<OpenMenu> = .None
+    /// Popovers that stay open under it, the oldest first.
+    pub kept: Vec<OpenMenu> = []
     pub selects: Map<u64, Choices> = Map.new()
     pub dialogs: Vec<Dialog> = []
     pub notices: Vec<Notice> = []

@@ -11,6 +11,8 @@ pub struct Choices {
     pub settled: Option<u64> = .None
     pub value: Option<str> = .None
     pub on: Msg
+    /// When the search last changed. Its field shows that it searches for a moment.
+    pub searched: i64 = 0
     /// Bring the one lit into view in the next frame.
     pub reveal: bool = true
     pub bar: Bar = Bar {}
@@ -62,10 +64,11 @@ pub fn Choices.step(mut c: Choices, down: bool) {
 }
 
 /// Takes a new search: the first match lights up.
-pub fn Choices.search(mut c: Choices, typed: str) {
+pub fn Choices.search(mut c: Choices, typed: str, now: i64) {
     let find = typed.trim()
     if find == c.query { return }
     c.query = find
+    c.searched = now
     c.at = .Some(0)
     c.reveal = true
 }
@@ -78,7 +81,7 @@ pub fn Ui.forget_choice(mut ui: Ui, id: u64) {
 }
 
 pub fn open_choices(mut a: App, id: u64) needs { Outside } {
-    close_menu(mut a)
+    make_room(mut a)
     if a.ui.selects.remove(id) is .Some(c) {
         c.bar = Bar {}
         a.ui.selects.insert(id, c)
@@ -90,8 +93,7 @@ pub fn open_choices(mut a: App, id: u64) needs { Outside } {
 
 /// Closes the list as Escape does: the choice stays, and the select keeps the keyboard.
 pub fn cancel_choices(mut a: App, id: u64) needs { Outside } {
-    a.ui.menu = .None
-    a.ui.stale = true
+    a.ui.uncover()
     a.ui.forget_choice(id)
     set_focus(mut a, .On(id))
 }
@@ -114,8 +116,7 @@ pub fn choose(mut a: App, id: u64, at: Option<u64>) needs { Outside } {
     let made = c.value.is_some()
     let does = c.on.clone()
     a.ui.selects.insert(id, c)
-    a.ui.menu = .None
-    a.ui.stale = true
+    a.ui.uncover()
     set_focus(mut a, .On(id))
     if !made { return }
     let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
@@ -143,7 +144,7 @@ pub fn select(ui: Ui, name: str) -> El {
         let at = ui.marks.get_cloned(id) ?? NOWHERE
         let list = v_flex().occlude().mt(u(1.5)).bg(rgb(KIT_BACKGROUND)).border_1().border_color(rgb(KIT_BORDER))
             .rounded(KIT_RADIUS).shadow_md().child(choice_list(ui, id, c, shown))
-        let under = div().occlude().w(at.w).on(.DownOut, .Ui(.MenuAway)).child(list)
+        let under = div().occlude().w(at.w).on(.DownOut, .Ui(.MenuAway(id))).child(list)
         under.n[0].mark = FLOATING
         inside = inside.child(deferred(anchored().snap_to_window(8.0).child(under)).priority(1))
     }
@@ -159,7 +160,7 @@ pub const LIST_PAD: f32 = 4.0
 pub fn choice_height() -> f32 { Type { size: 0.875 * REM }.line_height() + u(2.0) }
 
 priv fn choice_list(ui: Ui, id: u64, c: Choices, shown: Vec<str>) -> El {
-    let search = div().px(u(2.0)).border_b(1.0).border_color(rgb(KIT_BORDER)).child(search_field(ui, id))
+    let search = div().px(u(2.0)).border_b(1.0).border_color(rgb(KIT_BORDER)).child(search_field(ui, id, c.is_searching(ui.now)))
     let rows = v_flex().flex_grow().relative().size_full().max_h(LIST_MOST).overflow_hidden()
     if shown.is_empty() {
         rows = rows.child(h_flex().justify_center().py(u(6.0)).text_color(faded(rgb(KIT_MUTED), 0.6)).child(icon(.Inbox).size(28.0)))
@@ -182,15 +183,21 @@ priv fn choice_row(id: u64, i: u64, name: str, lit: bool) -> El {
         .child(row.child(h_flex().w_full().justify_between().gap_x(u(1.0)).child(div().w_full().child(div().nowrap().say(name.clone())))))
 }
 
-priv fn search_field(ui: Ui, id: u64) -> El {
-    field(ui, .Find(id), FieldLook { appearance: false, prefix: .Some(icon_of(.Search, .Medium).text_color(rgb(KIT_MUTED))), cleanable: true, pad: .Some(0.0) })
+/// A list shows a turning mark for this long after each change of the search, however fast it is.
+priv const SEARCHING: i64 = 100 * MS
+
+pub fn Choices.is_searching(c: Choices, now: i64) -> bool { c.searched > 0 && now - c.searched < SEARCHING }
+
+priv fn search_field(ui: Ui, id: u64, searching: bool) -> El {
+    field(ui, .Find(id), FieldLook { appearance: false, prefix: .Some(icon_of(.Search, .Medium).text_color(rgb(KIT_MUTED))), cleanable: true, loading: searching, pad: .Some(0.0) })
 }
 
 /// Takes in what was typed in the search since the last frame, scrolls the one lit into view,
 /// and keeps the scroll bar.
 pub fn Ui.settle_choices(mut ui: Ui, id: u64) {
     let .Some(c) = ui.selects.remove(id) else { return }
-    c.search(ui.value(.Find(id)))
+    c.search(ui.value(.Find(id)), ui.now)
+    if c.is_searching(ui.now) { ui.moving = true }
     let key = mixed(id, 1)
     let count = c.matches().len()
     let all = LIST_PAD * 2.0 + choice_height() * count.to_f32()
