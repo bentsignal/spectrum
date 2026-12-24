@@ -24,6 +24,10 @@ pub fn Window.open(o: Options) -> Window needs { Native } fails { sp.base.Fault 
     w
 }
 
+/// Finding the graphics card is most of what `open` takes. Called first thing, this does it while the
+/// program gets everything else ready.
+pub fn warm() needs { Native } { Native.warm() }
+
 /// A window that was never opened, for tests of what holds one. It has no size and hears nothing.
 pub fn Window.none() -> Window { Window {} }
 

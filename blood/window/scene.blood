@@ -4,6 +4,9 @@ namespace sp.window
 
 /// What the window shows: cleared and filled again for each frame. `clip` cuts a shape off.
 pub struct Scene {
+    /// How much emoji cover: they have colors of their own, so the color's alpha is not for them.
+    /// GPUI uses the opacity of the element here.
+    pub emoji_opacity: f32 = 1.0
     priv scale: f32 = 1.0
     priv tree: BoundsTree = BoundsTree {}
     /// The order everything inside the open layers gets; 0 where there is none.
@@ -33,7 +36,7 @@ priv struct Picture { order: u32, at: Rect, clip: Rect, corners: Corners, id: Im
 
 /// A line of text in logical pixels; its baseline is that far below its top.
 @derive(Copy)
-priv struct Words { order: u32, line: TextLine, x: f32, top: f32, baseline: f32, clip: Rect, color: Hsla }
+priv struct Words { order: u32, line: TextLine, x: f32, top: f32, baseline: f32, clip: Rect, color: Hsla, emoji: f32 }
 
 /// How many numbers each kind of shape takes.
 priv const SHADOW: u64 = 18
@@ -47,6 +50,7 @@ pub fn Scene.new() -> Scene { Scene {} }
 
 pub fn Scene.clear(mut s: Scene, scale: f32) {
     s.scale = scale
+    s.emoji_opacity = 1.0
     s.tree.clear()
     s.layers.truncate(0)
     s.shadows.clear()
@@ -180,7 +184,7 @@ pub fn Scene.glyphs(mut s: Scene, line: TextLine, x: f32, y: f32, line_height: f
     let order = s.order(row.intersect(clip).scaled(s.scale))
     if order == 0 || color.a <= 0.0 { return }
     let above = (line_height - line.ascent - line.descent) / 2.0
-    s.words.push(Words { order, line, x, top: y, baseline: above + line.ascent, clip, color: to_hsla(color) })
+    s.words.push(Words { order, line, x, top: y, baseline: above + line.ascent, clip, color: to_hsla(color), emoji: s.emoji_opacity })
 }
 
 /// A shape made with `PathBuilder`.

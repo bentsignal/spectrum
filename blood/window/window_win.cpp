@@ -201,6 +201,8 @@ static void CALLBACK pump(void *) {
             // The wait is for the screen now, not for what the app asked.
             ms = (DWORD)PACE_MS;
         }
+        uint32_t rest = gfx_rest();
+        if (rest < ms && !w.wait) ms = rest;
         DWORD got = MsgWaitForMultipleObjectsEx(n, on, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         // Waiting took the signal, and `ready` must not wait for it again.
         if (n == 2 && got == WAIT_OBJECT_0 + 1) w.pacing = false;

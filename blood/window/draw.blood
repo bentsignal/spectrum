@@ -222,7 +222,7 @@ priv fn Drawing.add_words(mut d: Drawing, mut text: Text, s: Scene) needs { Nati
             if g.emoji == 0 {
                 put_letter(mut d.letters, w.order, at, clip, w.color, stamp.tile)
             } else {
-                put_picture(mut d.images, w.order, at, clip, Corners {}, w.color.a, false, stamp.tile)
+                put_picture(mut d.images, w.order, at, clip, Corners {}, w.emoji, false, stamp.tile)
             }
         }
     }

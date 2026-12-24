@@ -72,6 +72,8 @@ pub shareable extern service Native {
     priv fn pick(what: i32, many: i32, prompt: [u8], folder: [u8], name: [u8]) -> i32 = "sp_window_pick"
 
     @target(os = "windows")
+    priv fn warm() = "sp_gfx_warm"
+    @target(os = "windows")
     priv fn texture(kind: i32, w: i32, h: i32) -> i32 = "sp_gfx_texture"
     @target(os = "windows")
     priv fn upload(texture: i32, x: i32, y: i32, w: i32, h: i32, pixels: [u8]) = "sp_gfx_upload"

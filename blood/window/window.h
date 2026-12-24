@@ -105,6 +105,8 @@ int32_t sp_window_pick(int32_t what, int32_t many, const char *prompt, size_t pr
 enum { SP_SHADOWS, SP_QUADS, SP_UNDERLINES, SP_MASKS, SP_IMAGES };
 enum { SP_ALPHA, SP_RGBA };
 
+/// Starts looking for the graphics card on a thread of its own, for the window that is opened next.
+void sp_gfx_warm(void);
 /// A new texture of SP_ALPHA or SP_RGBA: its number, or -1.
 int32_t sp_gfx_texture(int32_t kind, int32_t w, int32_t h);
 void sp_gfx_upload(int32_t texture, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *pixels, size_t len);

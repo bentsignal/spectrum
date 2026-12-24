@@ -54,6 +54,8 @@ void shell_poll(void);
 // gfx_win.cpp
 int32_t gfx_open(HWND h);
 void gfx_close(void);
+/// Gives memory back when there is some to give. How many milliseconds until it wants to be called.
+uint32_t gfx_rest(void);
 /// Signalled when the next frame may be drawn, or null.
 HANDLE gfx_pace(void);
 struct ID3D11Device;

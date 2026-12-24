@@ -31,8 +31,11 @@ priv fn side_of(a: Vec2, b: Vec2, p: Vec2) -> f64 {
     (b.x.to_f64() - ax) * (p.y.to_f64() - ay) - (b.y.to_f64() - ay) * (p.x.to_f64() - ax)
 }
 
-priv fn filled(steps: [Step]) -> Vec<Vec2> {
+/// The triangles of a shape, and its highest point. A line without an inside has only that: GPUI
+/// counts it as part of the shape's bounds, which a gradient spans.
+priv fn filled(steps: [Step], mut top: Option<Vec2>) -> Vec<Vec2> {
     let walls = walls_of(steps)
+    for w in walls { if top is .Some(t) { if is_below(t, w.a) { top = .Some(w.a) } } else { top = .Some(w.a) } }
     crossed(mut walls)
     if walls.is_empty() { return [] }
     if swept(walls) is .Some(out) { return out }

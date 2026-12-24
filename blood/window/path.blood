@@ -2,7 +2,7 @@
 namespace sp.window
 
 /// Triangles in logical pixels, for `Scene.path`.
-pub struct Path { priv points: Vec<Vec2> = [], priv bounds: Rect = Rect {} }
+pub struct Path { priv points: Vec<Vec2> = [], pub bounds: Rect = Rect {} }
 
 /// Where the path is; `move_to`, `line_to`, and the rest go on from there.
 pub struct PathBuilder {
@@ -73,7 +73,7 @@ pub fn PathBuilder.arc_to(mut b: PathBuilder, rx: f32, ry: f32, rotation: f32, l
         b.add(.Line(to))
         return
     }
-    let arc = arc_between(b.now, to, at(rx, ry), rotation * PI / 180.0, large, sweep)
+    let arc = arc_between(b.now, to, at(rx, ry), rotation * (PI / 180.0), large, sweep)
     let off = b.now.minus(arc.center)
     if std.f32.abs(off.x) < 1.0e-6 && std.f32.abs(off.y) < 1.0e-6 { return }
     let start = off.angle() - arc.turn
@@ -107,7 +107,7 @@ pub fn PathBuilder.scale(mut b: PathBuilder, k: f32) {
 /// Clockwise, in degrees, around the point 0, 0.
 pub fn PathBuilder.rotate(mut b: PathBuilder, degrees: f32) {
     let p = b.place
-    let turn = degrees * PI / 180.0
+    let turn = degrees * (PI / 180.0)
     let u = at(p.a, p.b).turned(turn)
     let v = at(p.c, p.d).turned(turn)
     let o = at(p.x, p.y).turned(turn)
@@ -128,8 +128,9 @@ pub fn PathBuilder.build(move b: PathBuilder) -> Path {
             .End(closed) => Step.End(closed)
         }
     }
+    let top: Option<Vec2> = .None
     let points: Vec<Vec2> = if b.width <= 0.0 {
-        filled(b.steps)
+        filled(b.steps, mut top)
     } else if b.dashes.is_empty() {
         stroked(b.steps, b.width)
     } else {
@@ -137,7 +138,7 @@ pub fn PathBuilder.build(move b: PathBuilder) -> Path {
     }
     let bounds = Rect {}
     if points.len() > 0 {
-        let low = points[0]
+        let low = top ?? points[0]
         let high = low
         for p in points {
             low = at(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y))
@@ -267,4 +268,16 @@ priv fn outline_start(steps: [Step], end: u64) -> Vec2 {
         if steps[i] is .Begin(p) { return p }
     }
     Vec2 {}
+}
+
+/// How much its triangles cover, those that lie over each other twice.
+pub fn Path.area(p: Path) -> f32 {
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i + 2 < p.points.len() {
+        let one = p.points[i + 1].minus(p.points[i]).cross(p.points[i + 2].minus(p.points[i])) / 2.0
+        sum += if one < 0.0 { -one } else { one }
+        i += 3
+    }
+    sum
 }

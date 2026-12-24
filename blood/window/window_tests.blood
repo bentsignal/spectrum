@@ -94,18 +94,6 @@ test "colors survive the trip to hue and back" {
     assert red.r > 0.999 && red.g < 0.001 && red.a == 0.25
 }
 
-/// The area of a path's triangles.
-priv fn area(p: Path) -> f32 {
-    let sum: f32 = 0.0
-    let i: u64 = 0
-    while i + 2 < p.points.len() {
-        let one = p.points[i + 1].minus(p.points[i]).cross(p.points[i + 2].minus(p.points[i])) / 2.0
-        sum += if one < 0.0 { -one } else { one }
-        i += 3
-    }
-    sum
-}
-
 priv fn is_about(a: f32, b: f32, off: f32) -> bool { a - b < off && b - a < off }
 
 priv fn add_square(mut b: PathBuilder, x: f32, y: f32, side: f32) {
@@ -120,7 +108,7 @@ test "a filled path covers its inside once, without its holes" {
     let b = PathBuilder.fill()
     add_square(mut b, 0.0, 0.0, 10.0)
     add_square(mut b, 2.0, 2.0, 5.0)
-    assert is_about(area(b.build()), 75.0, 0.001)
+    assert is_about(b.build().area(), 75.0, 0.001)
     // Where a line crosses itself, the parts it goes around twice are outside.
     let star = PathBuilder.fill()
     star.move_to(0.0, 0.0)
@@ -128,24 +116,24 @@ test "a filled path covers its inside once, without its holes" {
     star.line_to(10.0, 0.0)
     star.line_to(0.0, 10.0)
     star.close()
-    assert is_about(area(star.build()), 50.0, 0.001)
+    assert is_about(star.build().area(), 50.0, 0.001)
     let disc = PathBuilder.fill()
     disc.move_to(0.0, 10.0)
     disc.arc_to(10.0, 10.0, 0.0, false, true, 20.0, 10.0)
     disc.arc_to(10.0, 10.0, 0.0, false, true, 0.0, 10.0)
     disc.close()
-    assert is_about(area(disc.build()), 314.16, 3.0)
+    assert is_about(disc.build().area(), 314.16, 3.0)
 }
 
 test "a stroked line is as wide as asked, with square corners" {
     let b = PathBuilder.stroke(2.0)
     b.move_to(0.0, 0.0)
     b.line_to(10.0, 0.0)
-    assert is_about(area(b.build()), 20.0, 0.001)
+    assert is_about(b.build().area(), 20.0, 0.001)
     let c = PathBuilder.stroke(2.0)
     add_square(mut c, 0.0, 0.0, 10.0)
     let p = c.build()
-    assert is_about(area(p), 80.0, 0.01)
+    assert is_about(p.area(), 80.0, 0.01)
     assert is_about(p.bounds.x, -1.0, 0.001) && is_about(p.bounds.w, 12.0, 0.001)
 }
 
@@ -154,7 +142,7 @@ test "dashes leave their gaps open" {
     b.dash([3.0, 2.0])
     b.move_to(0.0, 0.0)
     b.line_to(20.0, 0.0)
-    assert is_about(area(b.build()), 12.0, 0.01)
+    assert is_about(b.build().area(), 12.0, 0.01)
 }
 
 priv fn named(code: u32, plain: u32, shifted: u32, shift: bool) -> str {

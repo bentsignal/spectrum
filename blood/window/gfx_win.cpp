@@ -61,29 +61,60 @@ static struct {
     Texture *textures;
     int32_t texture_count;
     bool drew;
+    size_t sent;        // bytes of textures since the driver was last asked to let go
+    ULONGLONG sent_at;
 } g;
+enum { REST_BYTES = 32 << 20, REST_MS = 1000 };
 
 ID3D11Device *gfx_device(void) { return g.device; }
 ID3D11DeviceContext *gfx_context(void) { return g.context; }
 uint32_t gfx_age(void) { return g.age; }
 HANDLE gfx_pace(void) { return g.pace; }
 
-static HRESULT make_device(void) {
+static HRESULT find_device(ID3D11Device **device, ID3D11DeviceContext **context) {
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1};
     // The first card, and Windows' own software one when no card will do.
     D3D_DRIVER_TYPE kinds[] = {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
     HRESULT got = E_FAIL;
     for (D3D_DRIVER_TYPE kind : kinds) {
         got = D3D11CreateDevice(nullptr, kind, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 3, D3D11_SDK_VERSION,
-                                &g.device, nullptr, &g.context);
+                                device, nullptr, context);
         if (FAILED(got)) continue;
         D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS has = {};
-        g.device->CheckFeatureSupport(D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, &has, sizeof has);
+        (*device)->CheckFeatureSupport(D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, &has, sizeof has);
         if (has.ComputeShaders_Plus_RawAndStructuredBuffers_Via_Shader_4_x) return S_OK;
-        release(g.device);
-        release(g.context);
+        release(*device);
+        release(*context);
         got = DXGI_ERROR_UNSUPPORTED;
     }
+    return got;
+}
+
+// A device being made ahead of the window.
+static struct {
+    HANDLE thread;
+    ID3D11Device *device;
+    ID3D11DeviceContext *context;
+    HRESULT got;
+} early;
+
+extern "C" void sp_gfx_warm(void) {
+    if (early.thread || g.device) return;
+    auto find = [](void *) -> DWORD {
+        early.got = find_device(&early.device, &early.context);
+        return 0;
+    };
+    early.thread = CreateThread(nullptr, 0, find, nullptr, 0, nullptr);
+}
+
+static HRESULT make_device(void) {
+    if (!early.thread) return find_device(&g.device, &g.context);
+    WaitForSingleObject(early.thread, INFINITE);
+    CloseHandle(early.thread);
+    g.device = early.device;
+    g.context = early.context;
+    HRESULT got = early.got;
+    early = {};
     return got;
 }
 
@@ -314,6 +345,24 @@ extern "C" void sp_gfx_upload(int32_t texture, int32_t x, int32_t y, int32_t w, 
     if (len < (size_t)row * (size_t)h) return;
     D3D11_BOX box = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
     g.context->UpdateSubresource(t->texture, 0, &box, pixels, row, 0);
+    g.sent += (size_t)row * (size_t)h;
+    g.sent_at = GetTickCount64();
+}
+
+// The driver keeps the memory that pictures passed through, up to hundreds of megabytes. It is asked
+// to let go once no more have come for a moment.
+uint32_t gfx_rest(void) {
+    if (!g.device || g.sent < REST_BYTES) return INFINITE;
+    ULONGLONG since = GetTickCount64() - g.sent_at;
+    if (since < REST_MS) return (uint32_t)(REST_MS - since);
+    g.sent = 0;
+    IDXGIDevice3 *dxgi = nullptr;
+    if (SUCCEEDED(g.device->QueryInterface(&dxgi))) {
+        g.context->ClearState();
+        dxgi->Trim();
+    }
+    release(dxgi);
+    return INFINITE;
 }
 
 extern "C" void sp_gfx_free(int32_t texture) {
