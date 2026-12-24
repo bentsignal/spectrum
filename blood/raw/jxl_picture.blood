@@ -14,7 +14,8 @@ priv struct JxlLayer { grids: Vec<JxlGrid>, colors: u64, painted: bool = false }
 pub fn read_jxl(src: [u8]) -> JxlPicture needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let b = JxlBits { at: 0, over: false }
     let h = JxlHeader.read(src, mut b)?
-    if h.preview { fail sp.base.Fault.new("a JPEG XL picture with a preview in front is not supported") }
+    // A small copy may stand in front. It is stepped over, read as if it were as large as the picture, as rawler does.
+    if h.preview { let _ = JxlFrameHeader.read(src, mut b, h)?.sections(src, mut b)? }
     let kept: [Option<JxlStored>; 4] = [.None, .None, .None, .None]
     let means: [Option<JxlStored>; 4] = [.None, .None, .None, .None]
     let frames: u64 = 0
