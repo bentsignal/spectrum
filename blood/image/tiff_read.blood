@@ -1,0 +1,266 @@
+namespace sp.image
+
+// Reading a TIFF file's samples: its strips or tiles are unpacked one after another, and each row
+// is put where it belongs.
+
+/// The most a picture may take while it is read, as in Spectrum's Rust version.
+const TIFF_ROOM: u64 = 536870912
+
+/// Reads a TIFF file's picture with its samples as the file has them.
+priv fn tiff_photo(d: [u8]) -> Photo fails { sp.base.Fault } {
+    let l = tiff_layout(d)?
+    let deep: u64 = match l.depth { .Eight => 1, .Sixteen => 2, .Float => 4 }
+    let shown = if l.inked { 3 } else { l.used }
+    let pixels = l.width * l.height
+    if pixels > TIFF_ROOM || pixels * deep * (shown + l.used) > TIFF_ROOM { fail sp.base.Fault.new("the image is too large: ${l.width}x${l.height}") }
+    if l.inked && l.planar { fail strange_tiff() }
+    let spare = TIFF_ROOM - pixels * deep * (shown + l.used)
+    let data = tiff_samples(d, l, spare)?
+    if l.planar && l.used > 1 { data = woven(data, pixels, l.used, deep) }
+    if l.bits == 1 { data = tiff_bits(data, l.width, l.height) }
+    if l.inked { data = if deep == 1 { inks8(data) } else { inks16(data) } }
+    Photo { width: l.width.to_u32(), height: l.height.to_u32(), channels: shown, depth: l.depth, data: move data }
+}
+
+/// The samples in rows, little-endian, planes one after another.
+priv fn tiff_samples(d: [u8], l: TiffLayout, spare: u64) -> Vec<u8> fails { sp.base.Fault } {
+    if l.bits == 1 && l.predictor != 1 { fail strange_tiff() }
+    if l.predictor == 3 && l.depth != .Float { fail strange_tiff() }
+    // Samples that lie together in the file, and those of them the picture uses.
+    let kept: u64 = if l.planar { 1 } else { l.samples }
+    let used: u64 = if l.planar { 1 } else { l.used }
+    let packed = (l.across * l.bits * kept + 7) / 8
+    let line = (l.width * l.bits * used + 7) / 8
+    let columns = (l.width - 1) / l.across + 1
+    if columns > 1 && l.across * l.bits * used % 8 != 0 { fail strange_tiff() }
+    let planes: u64 = if l.planar { l.used } else { 1 }
+    let each = l.places.len() / (if l.planar { l.samples } else { 1 })
+    let out: Vec<u8> = Vec.filled(line * l.height * planes, 0u8)
+    let held: Vec<u8> = []
+    for i in 0..each {
+        let left = i % columns * l.across
+        let top = i / columns * l.rows
+        let rows = std.num.min(l.rows, l.height - top)
+        let width = (std.num.min(l.across, l.width - left) * l.bits * used + 7) / 8
+        for plane in 0..planes {
+            let k = i + plane * each
+            if l.sizes[k] > spare { fail sp.base.Fault.new("the image is too large: ${l.width}x${l.height}") }
+            let start = plane * line * l.height + top * line + left * l.bits * used / 8
+            let bytes = unpacked(d, l, k, rows * packed, packed, mut held)?
+            // Fractions kept as steps are put back together with all the file's samples, used or not.
+            if kept == used || l.predictor == 3 {
+                for y in 0..rows {
+                    let from = bytes[y * packed..(y + 1) * packed]
+                    let at = start + y * line
+                    if l.predictor == 3 { float_steps(from, kept, mut out[at..at + width]) }
+                    else {
+                        let _ = std.slice.copy_from(mut out[at..at + width], from[0..width])
+                        settle(mut out[at..at + width], l, kept)
+                    }
+                    if l.inverted { invert(mut out[at..at + width]) }
+                }
+            } else {
+                // The tiff crate goes on over the whole width here, past the tile's own part, and counts
+                // the samples it has left out among the neighbors; the results have to match.
+                let (whole, part) = (kept * l.bits / 8, used * l.bits / 8)
+                for y in 0..rows {
+                    let at = start + y * line
+                    let end = std.num.min(at + line, plane * line * l.height + line * l.height)
+                    for x in 0..std.num.min(packed / whole, (end - at) / part) {
+                        for b in 0..part { out[at + x * part + b] = bytes[y * packed + x * whole + b] }
+                    }
+                    settle(mut out[at..end], l, kept)
+                }
+            }
+        }
+    }
+    move out
+}
+
+/// The first `need` bytes of a strip or tile whose rows are `row` bytes.
+priv fn unpacked(d: [u8], l: TiffLayout, index: u64, need: u64, row: u64, mut held: Vec<u8>) -> [u8] from { d, held } fails { sp.base.Fault } {
+    let at = l.places[index]
+    if at > d.len() { fail damaged_tiff() }
+    let size = l.sizes[index]
+    let own = d[at..at + std.num.min(size, d.len() - at)]
+    match l.packing {
+        // Rows as they are need no size.
+        1 => { if need > d.len() - at { fail damaged_tiff() }; return d[at..at + need] }
+        4 => {
+            if l.across > 65535 || l.rows > 65535 { fail damaged_tiff() }
+            let stride = (l.across + 7) / 8
+            held = fax_rows(own, l.across, std.num.min((need + stride - 1) / stride, l.rows))?
+        }
+        5 => {
+            if held.len() != need { held = Vec.filled(need, 0u8) }
+            lzw(own, mut held)?
+        }
+        7 => { held = tiff_jpeg(own, size, l.tables)? }
+        8 | 32946 => {
+            held = Vec.with_capacity(need)
+            let _ = std.compress.deflate.inflate_zlib_prefix_into(d[at..], std.compress.deflate.Options { max_out: need, max_blocks: u64.MAX }, mut held) catch { _ => fail damaged_tiff() }
+        }
+        32773 => {
+            if held.len() != need { held = Vec.filled(need, 0u8) }
+            pack_bits(own, mut held)?
+        }
+        _ => { fail strange_tiff() }
+    }
+    if held.len() < need { fail damaged_tiff() }
+    held[0..need]
+}
+
+/// A strip or tile that is a JPEG file, whose tables may be kept apart. Its colors stay as they are.
+priv fn tiff_jpeg(own: [u8], size: u64, tables: [u8]) -> Vec<u8> fails { sp.base.Fault } {
+    if tables.len() == 0 { return sp.raw.jpeg_stored(own)? }
+    if size < 2 || own.len() < 2 { fail damaged_tiff() }
+    let whole: Vec<u8> = Vec.with_capacity(tables.len() + own.len())
+    whole.push_bytes(tables[0..tables.len() - 2])
+    whole.push_bytes(own[2..])
+    sp.raw.jpeg_stored(whole)?
+}
+
+/// Runs of bytes, each after a count.
+priv fn pack_bits(src: [u8], mut out: [u8]) fails { sp.base.Fault } {
+    let at: u64 = 0
+    let to: u64 = 0
+    while to < out.len() {
+        if at + 1 >= src.len() { fail damaged_tiff() }
+        let n = src[at].to_u64()
+        at += 1
+        if n == 128 { continue }
+        if n > 128 {
+            let v = src[at]
+            at += 1
+            let end = std.num.min(to + 257 - n, out.len())
+            while to < end { out[to] = v; to += 1 }
+            continue
+        }
+        let many = std.num.min(std.num.min(n + 1, out.len() - to), src.len() - at)
+        let _ = std.slice.copy_from(mut out[to..to + many], src[at..at + many])
+        at += many
+        to += many
+    }
+}
+
+/// LZW with the highest bits first. A string of bytes is kept as the place in `out` it first was.
+priv fn lzw(src: [u8], mut out: [u8]) fails { sp.base.Fault } {
+    let starts: [u32; 4096] = [0; 4096]
+    let lens: [u32; 4096] = [0; 4096]
+    let next: u64 = 258
+    let size: u32 = 9
+    let bits: u64 = 0
+    let count: u32 = 0
+    let at: u64 = 0
+    let to: u64 = 0
+    // The string before this one, or none after a new start.
+    let (last, last_len): (u64, u64) = (0, 0)
+    while to < out.len() {
+        while count < size {
+            if at >= src.len() { fail damaged_tiff() }
+            bits = (bits << 8) | src[at].to_u64()
+            at += 1
+            count += 8
+        }
+        let code = (bits >> (count - size)) & ((1u64 << size) - 1)
+        count -= size
+        bits = bits & ((1u64 << count) - 1)
+        if code == 256 { next = 258; size = 9; last_len = 0; continue }
+        if code == 257 { fail damaged_tiff() }
+        let start = to
+        if code < 256 { out[to] = code.to_u8(); to += 1 }
+        else {
+            if last_len == 0 || code > next { fail damaged_tiff() }
+            let (from, len) = if code == next { (last, last_len + 1) } else { (starts[code].to_u64(), lens[code].to_u64()) }
+            let end = std.num.min(to + len, out.len())
+            // A string may reach into itself, so it is copied byte by byte.
+            let k = from
+            while to < end { out[to] = out[k]; to += 1; k += 1 }
+        }
+        if last_len != 0 && next < 4096 {
+            // The string before and the first byte of this one lie side by side already.
+            starts[next] = last.to_u32()
+            lens[next] = (last_len + 1).to_u32()
+            next += 1
+            if next + 1 >= 1u64 << size && size < 12 { size += 1 }
+        }
+        last = start
+        last_len = to - start
+    }
+}
+
+/// Turns a row's bytes around if the file has them the other way, and adds up differences.
+@overflow(wrap)
+priv fn settle(mut row: [u8], l: TiffLayout, apart: u64) {
+    if l.depth == .Eight {
+        if l.predictor == 2 { for i in apart..row.len() { row[i] = row[i] + row[i - apart] } }
+        return
+    }
+    let size: u64 = if l.depth == .Sixteen { 2 } else { 4 }
+    if l.big {
+        for i in 0..row.len() / size {
+            for k in 0..size / 2 {
+                let v = row[i * size + k]
+                row[i * size + k] = row[i * size + size - 1 - k]
+                row[i * size + size - 1 - k] = v
+            }
+        }
+    }
+    if l.predictor != 2 { return }
+    for i in apart..row.len() / size {
+        let carry: u32 = 0
+        for k in 0..size {
+            let v = row[i * size + k].to_u32() + row[(i - apart) * size + k].to_u32() + carry
+            row[i * size + k] = v.to_u8()
+            carry = v >> 8
+        }
+    }
+}
+
+/// Fractions kept as differences of their bytes, all first bytes first.
+@overflow(wrap)
+priv fn float_steps(src: [u8], apart: u64, mut out: [u8]) {
+    let row: Vec<u8> = src.to_vec()
+    for i in apart..row.len() { row[i] = row[i] + row[i - apart] }
+    let n = row.len() / 4
+    for i in 0..out.len() / 4 { for k in 0..4u64 { out[i * 4 + k] = row[(3 - k) * n + i] } }
+}
+
+priv fn invert(mut row: [u8]) { for i in 0..row.len() { row[i] = 255 - row[i] } }
+
+/// Planes one after another, woven into pixels.
+priv fn woven(data: [u8], pixels: u64, channels: u64, deep: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(data.len(), 0u8)
+    for c in 0..channels { for i in 0..pixels { for b in 0..deep { out[(i * channels + c) * deep + b] = data[(c * pixels + i) * deep + b] } } }
+    move out
+}
+
+/// Bits as black or white bytes.
+priv fn tiff_bits(data: [u8], width: u64, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(width * height)
+    let line = (width + 7) / 8
+    for y in 0..height { for x in 0..width { out.push(if (data[y * line + x / 8] >> (7 - x % 8).to_u8()) & 1 == 1 { 255 } else { 0 }) } }
+    move out
+}
+
+priv fn inks8(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() / 4 * 3)
+    for i in 0..data.len() / 4 {
+        let light = 1.0f32 - data[i * 4 + 3].to_f32() / 255.0
+        for c in 0..3u64 { out.push(((255.0 - data[i * 4 + c].to_f32()) * light).to_u8()) }
+    }
+    move out
+}
+
+priv fn inks16(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() / 4 * 3)
+    for i in 0..data.len() / 8 {
+        let light = 1.0f32 - sample16(data, i * 4 + 3).to_f32() / 65535.0
+        for c in 0..3u64 {
+            let v = ((65535.0 - sample16(data, i * 4 + c).to_f32()) * light).to_u16()
+            out.push((v & 255).to_u8())
+            out.push((v >> 8).to_u8())
+        }
+    }
+    move out
+}

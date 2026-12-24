@@ -81,7 +81,7 @@ pub fn unpack12_fields(src: [u8], second: u64, width: u64, height: u64, dummy: b
     let s = Samples.new(width, height, dummy)?
     if dummy || width == 0 || height == 0 { return move s }
     let stride = width * 12 / 8
-    if (height - 1) / 2 * stride + (if height > 1 { second } else { 0 }) > src.len() { fail cut_short() }
+    if (height - 1) / 2 * stride > src.len() || (height > 1 && (height / 2 - 1) * stride + second > src.len()) { fail cut_short() }
     std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
         unpack_row(src[row / 2 * stride + (if row % 2 == 1 { second } else { 0 })..], .Be12, mut line)
     }

@@ -1,0 +1,108 @@
+namespace sp.image
+
+/// A decoded photo with its samples as the file has them, so that an export loses nothing.
+pub struct Photo {
+    pub width: u32
+    pub height: u32
+    /// Gray, gray and alpha, red green blue, or those and alpha: 1 to 4.
+    pub channels: u64
+    pub depth: Depth
+    /// Rows from the top, tightly packed, deeper samples with the low byte first.
+    pub data: Vec<u8>
+}
+
+pub fn Depth.size(d: Depth) -> u64 { match d { .Eight => 1, .Sixteen => 2, .Float => 4 } }
+
+@inline(always)
+priv fn sample16(data: [u8], i: u64) -> u32 { data[i * 2].to_u32() | (data[i * 2 + 1].to_u32() << 8) }
+
+@inline(always)
+priv fn sample_float(data: [u8], i: u64) -> f32 { std.f32.from_bits(sample16(data, i * 2) | (sample16(data, i * 2 + 1) << 16)) }
+
+/// One sample in 8 bits.
+@inline(always)
+priv fn Photo.byte(p: Photo, i: u64) -> u8 {
+    match p.depth {
+        .Eight => p.data[i]
+        .Sixteen => ((sample16(p.data, i) + 128) / 257).to_u8()
+        .Float => {
+            let v = sample_float(p.data, i)
+            // What is not a number counts as 1.
+            std.f32.round((if v < 1.0 { std.f32.max(v, 0.0) } else { 1.0 }) * 255.0).to_u8()
+        }
+    }
+}
+
+/// The photo in the form Spectrum works on.
+pub fn Photo.pixels(move p: Photo) -> sp.imaging.Pixels {
+    if p.channels == 4 && p.depth == .Eight { return sp.imaging.Pixels { width: p.width, height: p.height, data: move p.data } }
+    let n = p.width.to_u64() * p.height.to_u64()
+    let out: Vec<u8> = Vec.filled(n * 4, 255u8)
+    if p.channels == 3 && p.depth == .Eight {
+        for i in 0..n { for c in 0..3u64 { out[i * 4 + c] = p.data[i * 3 + c] } }
+    } else {
+        let gray = p.channels < 3
+        for i in 0..n {
+            for c in 0..3u64 { out[i * 4 + c] = p.byte(i * p.channels + if gray { 0 } else { c }) }
+            if p.channels % 2 == 0 { out[i * 4 + 3] = p.byte(i * p.channels + p.channels - 1) }
+        }
+    }
+    sp.imaging.Pixels { width: p.width, height: p.height, data: move out }
+}
+
+/// A finished picture with 8 bits a sample, its alpha only when it has a use.
+priv fn Photo.of(move p: sp.imaging.Pixels, alpha: bool) -> Photo {
+    if alpha { return Photo { width: p.width, height: p.height, channels: 4, depth: .Eight, data: move p.data } }
+    let n = p.width.to_u64() * p.height.to_u64()
+    let out: Vec<u8> = Vec.filled(n * 3, 0u8)
+    for i in 0..n { for c in 0..3u64 { out[i * 3 + c] = p.data[i * 4 + c] } }
+    Photo { width: p.width, height: p.height, channels: 3, depth: .Eight, data: move out }
+}
+
+/// Reads a photo of any kind but camera RAW with all its samples.
+pub fn read_photo(bytes: [u8]) -> Photo fails { sp.base.Fault } {
+    if is_tiff(bytes) { return tiff_photo(bytes)? }
+    let alpha = true
+    if image.probe(bytes, caps()) is .Some(h) { alpha = h.has_alpha }
+    Photo.of(decode(bytes)?, alpha)
+}
+
+priv fn is_tiff(d: [u8]) -> bool { d.len() >= 4 && ((d[0] == 'I' && d[1] == 'I' && d[2] == 42 && d[3] == 0) || (d[0] == 'M' && d[1] == 'M' && d[2] == 0 && d[3] == 42)) }
+
+/// The photo with its edits, no larger than `max_size` if that is not 0. Unless they touch its
+/// colors its samples stay as deep as they were.
+pub fn Photo.drawn(move p: Photo, adjustments: sp.imaging.Adjustments, max_size: u32) -> Photo needs { std.tasks.Tasks } {
+    let a = adjustments.sanitized()
+    if a.straighten > 0.01 || a.straighten < -0.01 || sp.imaging.has_pixel_adjustments(a) { return Photo.of(sp.imaging.render(p.pixels(), a, max_size), true) }
+    let (w, h) = sp.imaging.adjusted_size(p.width, p.height, a)
+    if max_size > 0 && (w > max_size || h > max_size) {
+        let alpha = p.channels % 2 == 0
+        return Photo.of(sp.imaging.render(p.pixels(), a, max_size), alpha)
+    }
+    if a.rotation == 0 && !a.flip_horizontal && !a.flip_vertical && a.crop is .None { return move p }
+    p.placed(a)
+}
+
+/// Turned, flipped, then cropped.
+priv fn Photo.placed(p: Photo, a: sp.imaging.Adjustments) -> Photo {
+    let (w, h) = (p.width.to_u64(), p.height.to_u64())
+    let turned = a.rotation == 90 || a.rotation == 270
+    let (out_w, out_h) = if turned { (p.height, p.width) } else { (p.width, p.height) }
+    let keep = sp.imaging.PixelRegion { x: 0, y: 0, width: out_w, height: out_h }
+    if a.crop is .Some(c) { keep = c.pixels(out_w, out_h) }
+    let size = p.channels * p.depth.size()
+    let out: Vec<u8> = Vec.with_capacity(keep.width.to_u64() * keep.height.to_u64() * size)
+    for row in 0..keep.height.to_u64() {
+        let y = keep.y.to_u64() + row
+        if a.flip_vertical { y = out_h.to_u64() - 1 - y }
+        for column in 0..keep.width.to_u64() {
+            let x = keep.x.to_u64() + column
+            if a.flip_horizontal { x = out_w.to_u64() - 1 - x }
+            let sx = if a.rotation == 90 { y } else if a.rotation == 180 { w - 1 - x } else if a.rotation == 270 { w - 1 - y } else { x }
+            let sy = if a.rotation == 90 { h - 1 - x } else if a.rotation == 180 { h - 1 - y } else if a.rotation == 270 { x } else { y }
+            let from = (sy * w + sx) * size
+            for b in 0..size { out.push(p.data[from + b]) }
+        }
+    }
+    Photo { width: keep.width, height: keep.height, channels: p.channels, depth: p.depth, data: move out }
+}

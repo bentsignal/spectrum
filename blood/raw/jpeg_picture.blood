@@ -212,7 +212,13 @@ priv fn Jpeg.show_rows(mut j: Jpeg, count: u64, from: Shown) fails { sp.base.Fau
         let b = if j.parts.len() > 1 { j.parts[1].rows(from)[y * wide..(y + 1) * wide] } else { a }
         let c = if j.parts.len() > 2 { j.parts[2].rows(from)[y * wide..(y + 1) * wide] } else { a }
         let d = if j.parts.len() > 3 { j.parts[3].rows(from)[y * wide..(y + 1) * wide] } else { a }
-        color_row(j.tones, a, b, c, d, mut j.out[j.done..j.done + row])
+        if j.tones == .Stored {
+            let parts = j.out_parts
+            for k in 0..parts {
+                let line = j.parts[k].rows(from)[y * wide..(y + 1) * wide]
+                for x in 0..j.width { j.out[j.done + x * parts + k] = low_byte(line[x]) }
+            }
+        } else { color_row(j.tones, a, b, c, d, mut j.out[j.done..j.done + row]) }
         j.done += row
     }
 }
@@ -223,6 +229,18 @@ priv fn JpegPart.rows(p: JpegPart, from: Shown) -> [i16] {
         .Held => p.held,
         .Grown => if p.growth.across == 1 && p.growth.down == 1 { p.raw } else { p.grown },
     }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn low_byte(v: i16) -> u8 { v.to_u8() }
+
+/// Decodes a JPEG file whose colors are left as they are stored, as TIFF files need them.
+pub fn jpeg_stored(src: [u8]) -> Vec<u8> fails { sp.base.Fault } {
+    let j = Jpeg.open(src)?
+    j.tones = .Stored
+    j.out_parts = j.parts.len()
+    jpeg_read(move j, src)?.data
 }
 
 /// Decodes a JPEG file as a picture.

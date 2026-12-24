@@ -10,14 +10,16 @@ priv fn unreadable(e: image.Error) -> sp.base.Fault {
 
 priv fn caps() -> image.Caps { image.Caps { max_pixels: image.MAX_RASTER_PIXELS } }
 
-/// Decodes PNG, JPEG, WebP, GIF, and BMP files to straight RGBA.
+/// Decodes PNG, JPEG, WebP, TIFF, GIF, and BMP files to straight RGBA.
 pub fn decode(bytes: [u8]) -> sp.imaging.Pixels fails { sp.base.Fault } {
+    if is_tiff(bytes) { return tiff_photo(bytes)?.pixels() }
     let decoded = image.decode(bytes, caps()) catch { e => fail unreadable(e) }
     sp.imaging.Pixels { width: decoded.w, height: decoded.h, data: move decoded.pixels }
 }
 
 /// An image file's size, from its header alone.
 pub fn dimensions(bytes: [u8]) -> (u32, u32) fails { sp.base.Fault } {
+    if is_tiff(bytes) { return tiff_dimensions(bytes)? }
     if image.probe(bytes, caps()) is .Some(h) { return (h.w, h.h) }
     fail sp.base.Fault.new("this kind of image file is not supported yet")
 }
@@ -29,49 +31,7 @@ pub fn encode(pixels: sp.imaging.Pixels, format: sp.imaging.ExportFormat, qualit
         .Png => try image.png_encode(source)
         .Jpeg => try image.jpeg_encode(source, std.num.min(std.num.max(quality, 1), 100))
         .Webp => try image.webp_encode(source)
-        .Tiff => { return tiff_encode(pixels) }
+        .Tiff => { return tiff_write(Photo { width: pixels.width, height: pixels.height, channels: 4, depth: .Eight, data: pixels.data.clone() })? }
     }
     match move bytes { .Ok(b) => move b, .Err(e) => { fail unreadable(e) } }
-}
-
-/// Uncompressed baseline RGBA TIFF, little-endian, in one strip.
-priv fn tiff_encode(p: sp.imaging.Pixels) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(p.data.len() + 256)
-    let size = p.data.len().to_u32()
-    out.push_bytes([0x49, 0x49, 42, 0])
-    put32(mut out, 8 + size)
-    out.push_bytes(p.data[0..p.data.len()])
-    let after = 8 + size + 2 + 11 * 12 + 4
-    put16(mut out, 11)
-    entry(mut out, 256, 4, 1, p.width)
-    entry(mut out, 257, 4, 1, p.height)
-    entry(mut out, 258, 3, 4, after)
-    entry(mut out, 259, 3, 1, 1)
-    entry(mut out, 262, 3, 1, 2)
-    entry(mut out, 273, 4, 1, 8)
-    entry(mut out, 277, 3, 1, 4)
-    entry(mut out, 278, 4, 1, p.height)
-    entry(mut out, 279, 4, 1, size)
-    entry(mut out, 284, 3, 1, 1)
-    entry(mut out, 338, 3, 1, 2)
-    put32(mut out, 0)
-    for _ in 0..4u32 { put16(mut out, 8) }
-    out
-}
-
-priv fn put16(mut out: Vec<u8>, v: u32) {
-    out.push((v & 255).to_u8())
-    out.push(((v >> 8) & 255).to_u8())
-}
-
-priv fn put32(mut out: Vec<u8>, v: u32) {
-    put16(mut out, v & 65535)
-    put16(mut out, v >> 16)
-}
-
-priv fn entry(mut out: Vec<u8>, tag: u32, kind: u32, count: u32, value: u32) {
-    put16(mut out, tag)
-    put16(mut out, kind)
-    put32(mut out, count)
-    put32(mut out, value)
 }

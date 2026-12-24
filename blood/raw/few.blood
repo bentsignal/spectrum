@@ -61,10 +61,10 @@ pub fn mos_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
         let end = at + 44
         while end < e.data.len() && e.data[end] != 0 { end += 1 }
         if end < e.data.len() {
-            let words: Vec<f32> = []
-            for w in text_of(e.data[at + 44..end]).split("\n") { words.push(std.num.parse_f32(w) ?? NO_WB) }
             // A line's end at the end of the text starts no further word.
-            if e.data[end - 1] == 10 && end > at + 44 { let _ = words.pop() ?? 0.0 }
+            let stop = if end > at + 44 && e.data[end - 1] == 10 { end - 1 } else { end }
+            let words: Vec<f32> = []
+            for w in text_of(e.data[at + 44..stop]).split("\n") { words.push(std.num.parse_f32(w) ?? NO_WB) }
             if words.len() == 4 { wb = [words[0] / words[1], words[0] / words[2], words[0] / words[3], NO_WB] }
         }
     }

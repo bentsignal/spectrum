@@ -105,7 +105,7 @@ pub fn lean(near: [i16], far: [i16], mut to: [i16]) {
 
 /// What a JPEG's parts hold.
 @derive(std.Copy, std.Eq)
-pub enum Tones { Gray, Rgb, Cmyk, Ycck, Ycc, Unknown }
+pub enum Tones { Gray, Rgb, Cmyk, Ycck, Ycc, Unknown, Stored }
 
 @inline(always)
 @overflow(wrap)
@@ -127,6 +127,7 @@ pub fn color_row(tones: Tones, a: [i16], b: [i16], c: [i16], d: [i16], mut out: 
     }
     let n = out.len() / 3
     match tones {
+        .Stored => {},
         .Rgb => for x in 0..n {
             out[x * 3] = a[x].to_u8()
             out[x * 3 + 1] = b[x].to_u8()

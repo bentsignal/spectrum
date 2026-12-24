@@ -227,7 +227,11 @@ priv fn Jpeg.start_scan(mut j: Jpeg, src: [u8]) fails { sp.base.Fault } {
 
 /// Decodes a JPEG file.
 pub fn jpeg_image(src: [u8]) -> JpegImage fails { sp.base.Fault } {
-    let j = Jpeg.open(src)?
+    jpeg_read(Jpeg.open(src)?, src)?
+}
+
+/// Decodes what follows the head of a JPEG file.
+pub fn jpeg_read(move j: Jpeg, src: [u8]) -> JpegImage fails { sp.base.Fault } {
     j.lay_out()?
     j.out = Vec.filled(j.width * j.height * j.out_parts, 0)
     if j.progressive { j.read_passes(src)? } else { j.read_plain(src)? }
