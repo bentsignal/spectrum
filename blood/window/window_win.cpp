@@ -12,7 +12,7 @@ HWND sp_hwnd;
 Bytes sp_text_out;
 
 static const wchar_t CLASS_NAME[] = L"SpectrumWindow";
-enum { LOOP_TIMER = 1, PACE_MS = 40 };
+enum { LOOP_TIMER = 1, PACE_MS = 40, SOON_MS = 50 };
 
 static struct {
     void *app, *pump;            // fibers
@@ -20,6 +20,10 @@ static struct {
     HANDLE wake;
     volatile LONG woken;
     ULONGLONG until;
+    // Windows ends an ordinary wait on its next tick, up to 16 ms late: too late for a frame that is
+    // being made. A wait of a few milliseconds ends with this timer instead, which keeps signaled.
+    HANDLE soon;
+    bool timed;
     HANDLE wait;                 // what wait_for waits for
     SpEvent *events;
     size_t head, count, room;
@@ -174,8 +178,8 @@ static bool ready(void) {
     if (w.wait) return WaitForSingleObject(w.wait, 0) == WAIT_OBJECT_0;
     shell_poll();
     if (InterlockedExchange(&w.woken, 0)) tell(SP_WAKE, 0, 0, 0);
-    if (w.drawing && screen_open()) return true;
-    return w.count || GetTickCount64() >= w.until;
+    if (w.count || (w.drawing && screen_open())) return true;
+    return w.timed ? WaitForSingleObject(w.soon, 0) == WAIT_OBJECT_0 : GetTickCount64() >= w.until;
 }
 
 /// Lets the app run from inside a loop of Windows' own.
@@ -197,20 +201,25 @@ static void CALLBACK pump(void *) {
             SwitchToFiber(w.app);
             continue;
         }
-        HANDLE on[2] = {w.wait ? w.wait : w.wake};
+        HANDLE on[3] = {w.wait ? w.wait : w.wake};
         DWORD n = 1;
+        bool paced = false;
         ULONGLONG now = GetTickCount64();
-        DWORD ms = w.wait || w.until == ~0ull ? INFINITE : (DWORD)(w.until > now ? w.until - now : 0);
+        DWORD ms = w.wait || w.timed || w.until == ~0ull ? INFINITE : (DWORD)(w.until > now ? w.until - now : 0);
         if (w.drawing && w.pacing && !w.wait) {
             HANDLE pace = gfx_pace();
-            if (pace) on[n++] = pace;
+            if (pace) {
+                on[n++] = pace;
+                paced = true;
+            }
             if (ms > (DWORD)PACE_MS) ms = (DWORD)PACE_MS;
         }
+        if (w.timed && !w.wait) on[n++] = w.soon;
         uint32_t rest = gfx_rest();
         if (rest < ms && !w.wait) ms = rest;
         DWORD got = MsgWaitForMultipleObjectsEx(n, on, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         // Waiting took the signal, and `ready` must not wait for it again.
-        if (n == 2 && got == WAIT_OBJECT_0 + 1) w.pacing = false;
+        if (paced && got == WAIT_OBJECT_0 + 1) w.pacing = false;
     }
 }
 
@@ -223,6 +232,9 @@ extern "C" int32_t sp_window_poll(uint32_t wait_ms, int32_t drawing) {
     if (!sp_hwnd) return 0;
     w.drawing = drawing != 0;
     w.until = wait_ms == ~0u ? ~0ull : GetTickCount64() + wait_ms;
+    LARGE_INTEGER after;
+    after.QuadPart = -(LONGLONG)wait_ms * 10000;
+    w.timed = w.soon && wait_ms > 0 && wait_ms <= SOON_MS && SetWaitableTimer(w.soon, &after, 0, nullptr, nullptr, FALSE);
     run_pump();
     return (int32_t)w.count;
 }
@@ -415,6 +427,7 @@ extern "C" int32_t sp_window_open(const char *title, size_t title_len, const uin
     memset(w.caption, 0, sizeof w.caption);
     input_reset();
     if (!w.wake) w.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!w.soon) w.soon = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!w.app) {
         w.app = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiberEx(nullptr, FIBER_FLAG_FLOAT_SWITCH);
         w.pump = CreateFiberEx(0, 1 << 20, FIBER_FLAG_FLOAT_SWITCH, pump, nullptr);

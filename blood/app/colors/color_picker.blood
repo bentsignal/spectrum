@@ -115,9 +115,12 @@ pub fn stop_sampling(mut a: App) -> bool {
 }
 
 pub fn open_color_picker(mut a: App, well: u64, color: sp.imaging.Rgba, move on: Msg) {
+    // Opened again on the same color, it shows it as it was typed.
+    let same = a.colors.picking.well == well && a.colors.picking.color() == color
     if a.colors.picking.well != well { a.colors.picking = Picking { well } }
     a.colors.picking.on = on
-    if a.colors.picking.color() != color { a.colors.picking.set(color) }
+    if same { return }
+    a.colors.picking.set(color)
     write_picked(mut a)
 }
 
@@ -171,7 +174,7 @@ pub fn color_well(a: App, name: str, color: sp.imaging.Rgba, move on: Msg) -> El
     let open = a.ui.menu_open(name)
     let swatch = div().size(24.0).rounded_md().border_1().border_color(rgb(0x3a3a3a)).bg(seen(color))
     let content: Option<El> = if open { .Some(color_picker(a)) } else { .None }
-    let e = popover(a.ui, name, button(name).ghost().child(swatch).el().p(0.0), move content, open && a.colors.picking.sampling, .Color(.Shut))
+    let e = popover(a.ui, name, button(name).ghost().selected(open).child(swatch).el().p(0.0), move content, open && a.colors.picking.sampling, .Color(.Shut))
     // Runs before the popover's own listener, so the picker is right in its first frame.
     if open { e } else { e.on(.Down(.Left), .Color(.Open { well: named(name), color, on: Box.new(on) })) }
 }

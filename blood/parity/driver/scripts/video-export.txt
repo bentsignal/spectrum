@@ -1,0 +1,72 @@
+size 1280 960
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+key ctrl-5
+wait 700
+shot export
+click 144 250
+wait 400
+shot codec-list
+key down
+key enter
+wait 400
+shot codec
+click 144 332
+wait 400
+shot size-list
+key down
+key down
+key enter
+wait 400
+shot size
+click 144 332
+wait 400
+text vert
+wait 400
+shot size-search
+key enter
+wait 400
+shot vertical
+click 70 370
+key ctrl-a
+text 1000
+key enter
+wait 400
+shot typed-width
+click 30 396
+wait 300
+click 200 370
+key ctrl-a
+text 333
+key enter
+wait 400
+shot typed-height
+click 144 492
+wait 400
+shot rate-list
+key down
+key enter
+wait 400
+shot rate
+click 144 529
+text 12.5
+key tab
+wait 300
+click 144 604
+text 7.5
+key enter
+wait 400
+shot bitrate
+click 210 723
+wait 300
+shot in-to-out
+click 30 800
+wait 300
+shot no-sound
+click 700 700
+key i
+key shift-right
+key o
+wait 900
+shot marked

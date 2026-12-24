@@ -96,8 +96,7 @@ priv fn menu_row(item: MenuItem, i: u64, marks: bool, picked: bool, small: bool)
 }
 
 priv fn picking(move row: El, i: u64, picked: bool) -> El {
-    let lit = Change { fill: .Some(.Solid(rgb(KIT_ACCENT))) }
-    row.hover(lit).when(picked, { move e => e.bg(rgb(KIT_ACCENT)) }).on(.Down(.Left), .Stop).on_click(.Ui(.MenuPick(i)))
+    row.when(picked, { move e => e.bg(rgb(KIT_ACCENT)) }).on(.Down(.Left), .Stop).on_click(.Ui(.MenuPick(i)))
 }
 
 /// The mark before an item, or its room when another item has one.

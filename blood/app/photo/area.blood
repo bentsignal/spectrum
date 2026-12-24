@@ -173,6 +173,7 @@ pub fn image_done(mut a: App, move d: ImageDone) needs { Outside } {
 
 pub fn image_frame(mut a: App) needs { Outside } {
     ensure_preview(mut a)
+    show_original(mut a)
     step_photo_zoom(mut a)
     look_up_uses(mut a)
 }

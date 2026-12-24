@@ -86,7 +86,7 @@ pub fn set_mode(mut a: App, mode: Mode) needs { Outside } {
     a.mode = mode
     // Crop shows the whole frame; other modes show the crop.
     switch_image_view(mut a)
-    if mode == .Color && a.open is .Canvas(_) { load_layer_color(mut a) }
+    if mode == .Color && a.open is .Canvas(_) { show_layer_color(mut a) }
     if mode == .History { load_history(mut a) }
     if mode == .Format || mode == .Export { sync_video_settings(mut a) }
     if mode == .Settings { ensure_listed(mut a) }

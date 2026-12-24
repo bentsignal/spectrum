@@ -101,13 +101,15 @@ test "samples kept as steps from the pixel before add up" {
 }
 
 test "a TIFF export is the file Spectrum's Rust version writes" {
-    let small = read_photo(one_strip(3, 2, 8, 3, 2, 1, counted(18)))?
-    let out = small.encode(.Tiff, 92)?
-    assert out.len() == 228 && sum_of(out) == 0x5657c2552d8b801a
-    let deep: Vec<u8> = []
-    for i in 1..19u32 { number(mut deep, i * 3000, 2, true) }
-    let out = read_photo(one_strip(3, 2, 16, 3, 2, 1, deep, true))?.encode(.Tiff, 92)?
-    assert out.len() == 246 && sum_of(out) == 0x60e1e05e3eeea0e4
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let small = read_photo(one_strip(3, 2, 8, 3, 2, 1, counted(18)))?
+        let out = small.encode(.Tiff, 92)?
+        assert out.len() == 228 && sum_of(out) == 0x5657c2552d8b801a
+        let deep: Vec<u8> = []
+        for i in 1..19u32 { number(mut deep, i * 3000, 2, true) }
+        let out = read_photo(one_strip(3, 2, 16, 3, 2, 1, deep, true))?.encode(.Tiff, 92)?
+        assert out.len() == 246 && sum_of(out) == 0x60e1e05e3eeea0e4
+    }
 }
 
 test "a turned and cropped photo keeps its depth in a PNG file" {
