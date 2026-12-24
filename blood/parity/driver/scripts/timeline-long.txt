@@ -1,0 +1,1908 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+shot opened
+key ctrl-0
+wait 1500
+shot whole
+# Scrolling and zooming.
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1 shift
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wheel 700 620 0 1
+wait 1
+wait 800
+shot zoomed
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wheel 700 620 0 -1 shift
+wait 1
+wait 800
+shot scrolled
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+wheel 700 620 0 -1
+wait 1
+key ctrl-0
+wait 800
+wheel 366 620 0 3
+wait 100
+wheel 366 620 0 3
+wait 100
+wheel 366 620 0 3
+wait 100
+wait 800
+shot near
+# Trimming, moving, and scrubbing.
+move 480 680
+wait 100
+down 480 680
+drag 480 680
+wait 1
+drag 480 680
+wait 1
+drag 481 680
+wait 1
+drag 482 680
+wait 1
+drag 482 680
+wait 1
+drag 483 680
+wait 1
+drag 484 680
+wait 1
+drag 484 680
+wait 1
+drag 485 680
+wait 1
+drag 486 680
+wait 1
+drag 486 680
+wait 1
+drag 487 680
+wait 1
+drag 488 680
+wait 1
+drag 488 680
+wait 1
+drag 489 680
+wait 1
+drag 490 680
+wait 1
+drag 490 680
+wait 1
+drag 491 680
+wait 1
+drag 492 680
+wait 1
+drag 492 680
+wait 1
+drag 493 680
+wait 1
+drag 494 680
+wait 1
+drag 494 680
+wait 1
+drag 495 680
+wait 1
+drag 496 680
+wait 1
+drag 496 680
+wait 1
+drag 497 680
+wait 1
+drag 498 680
+wait 1
+drag 498 680
+wait 1
+drag 499 680
+wait 1
+drag 500 680
+wait 1
+drag 500 680
+wait 1
+drag 501 680
+wait 1
+drag 502 680
+wait 1
+drag 502 680
+wait 1
+drag 503 680
+wait 1
+drag 504 680
+wait 1
+drag 504 680
+wait 1
+drag 505 680
+wait 1
+drag 506 680
+wait 1
+drag 506 680
+wait 1
+drag 507 680
+wait 1
+drag 508 680
+wait 1
+drag 508 680
+wait 1
+drag 509 680
+wait 1
+drag 510 680
+wait 1
+drag 510 680
+wait 1
+drag 511 680
+wait 1
+drag 512 680
+wait 1
+drag 512 680
+wait 1
+drag 513 680
+wait 1
+drag 514 680
+wait 1
+drag 514 680
+wait 1
+drag 515 680
+wait 1
+drag 516 680
+wait 1
+drag 516 680
+wait 1
+drag 517 680
+wait 1
+drag 518 680
+wait 1
+drag 518 680
+wait 1
+drag 519 680
+wait 1
+drag 520 680
+wait 1
+drag 520 680
+wait 1
+drag 521 680
+wait 1
+drag 522 680
+wait 1
+drag 522 680
+wait 1
+drag 523 680
+wait 1
+drag 524 680
+wait 1
+drag 524 680
+wait 1
+drag 525 680
+wait 1
+drag 526 680
+wait 1
+drag 526 680
+wait 1
+drag 527 680
+wait 1
+drag 528 680
+wait 1
+drag 528 680
+wait 1
+drag 529 680
+wait 1
+drag 530 680
+wait 1
+drag 530 680
+wait 1
+drag 531 680
+wait 1
+drag 532 680
+wait 1
+drag 532 680
+wait 1
+drag 533 680
+wait 1
+drag 534 680
+wait 1
+drag 534 680
+wait 1
+drag 535 680
+wait 1
+drag 536 680
+wait 1
+drag 536 680
+wait 1
+drag 537 680
+wait 1
+drag 538 680
+wait 1
+drag 538 680
+wait 1
+drag 539 680
+wait 1
+drag 540 680
+wait 1
+drag 540 680
+wait 1
+drag 541 680
+wait 1
+drag 542 680
+wait 1
+drag 542 680
+wait 1
+drag 543 680
+wait 1
+drag 544 680
+wait 1
+drag 544 680
+wait 1
+drag 545 680
+wait 1
+drag 546 680
+wait 1
+drag 546 680
+wait 1
+drag 547 680
+wait 1
+drag 548 680
+wait 1
+drag 548 680
+wait 1
+drag 549 680
+wait 1
+drag 550 680
+wait 1
+drag 550 680
+wait 1
+drag 551 680
+wait 1
+drag 552 680
+wait 1
+drag 552 680
+wait 1
+drag 553 680
+wait 1
+drag 554 680
+wait 1
+drag 554 680
+wait 1
+drag 555 680
+wait 1
+drag 556 680
+wait 1
+drag 556 680
+wait 1
+drag 557 680
+wait 1
+drag 558 680
+wait 1
+drag 558 680
+wait 1
+drag 559 680
+wait 1
+drag 560 680
+wait 1
+drag 560 680
+wait 1
+drag 559 680
+wait 1
+drag 558 680
+wait 1
+drag 558 680
+wait 1
+drag 557 680
+wait 1
+drag 556 680
+wait 1
+drag 556 680
+wait 1
+drag 555 680
+wait 1
+drag 554 680
+wait 1
+drag 554 680
+wait 1
+drag 553 680
+wait 1
+drag 552 680
+wait 1
+drag 552 680
+wait 1
+drag 551 680
+wait 1
+drag 550 680
+wait 1
+drag 550 680
+wait 1
+drag 549 680
+wait 1
+drag 548 680
+wait 1
+drag 548 680
+wait 1
+drag 547 680
+wait 1
+drag 546 680
+wait 1
+drag 546 680
+wait 1
+drag 545 680
+wait 1
+drag 544 680
+wait 1
+drag 544 680
+wait 1
+drag 543 680
+wait 1
+drag 542 680
+wait 1
+drag 542 680
+wait 1
+drag 541 680
+wait 1
+drag 540 680
+wait 1
+drag 540 680
+wait 1
+drag 539 680
+wait 1
+drag 538 680
+wait 1
+drag 538 680
+wait 1
+drag 537 680
+wait 1
+drag 536 680
+wait 1
+drag 536 680
+wait 1
+drag 535 680
+wait 1
+drag 534 680
+wait 1
+drag 534 680
+wait 1
+drag 533 680
+wait 1
+drag 532 680
+wait 1
+drag 532 680
+wait 1
+drag 531 680
+wait 1
+drag 530 680
+wait 1
+drag 530 680
+wait 1
+drag 529 680
+wait 1
+drag 528 680
+wait 1
+drag 528 680
+wait 1
+drag 527 680
+wait 1
+drag 526 680
+wait 1
+drag 526 680
+wait 1
+drag 525 680
+wait 1
+drag 524 680
+wait 1
+drag 524 680
+wait 1
+drag 523 680
+wait 1
+drag 522 680
+wait 1
+drag 522 680
+wait 1
+drag 521 680
+wait 1
+drag 520 680
+wait 1
+up 520 680
+wait 1200
+shot moved-sound
+move 480 624
+wait 100
+down 480 624
+drag 480 624
+wait 1
+drag 480 624
+wait 1
+drag 481 624
+wait 1
+drag 481 624
+wait 1
+drag 482 624
+wait 1
+drag 482 624
+wait 1
+drag 483 624
+wait 1
+drag 483 624
+wait 1
+drag 484 624
+wait 1
+drag 484 624
+wait 1
+drag 485 624
+wait 1
+drag 485 624
+wait 1
+drag 486 624
+wait 1
+drag 486 624
+wait 1
+drag 487 624
+wait 1
+drag 487 624
+wait 1
+drag 488 624
+wait 1
+drag 488 624
+wait 1
+drag 489 624
+wait 1
+drag 489 624
+wait 1
+drag 490 624
+wait 1
+drag 490 624
+wait 1
+drag 491 624
+wait 1
+drag 491 624
+wait 1
+drag 492 624
+wait 1
+drag 492 624
+wait 1
+drag 493 624
+wait 1
+drag 493 624
+wait 1
+drag 494 624
+wait 1
+drag 494 624
+wait 1
+drag 495 624
+wait 1
+drag 495 624
+wait 1
+drag 496 624
+wait 1
+drag 496 624
+wait 1
+drag 497 624
+wait 1
+drag 497 624
+wait 1
+drag 498 624
+wait 1
+drag 498 624
+wait 1
+drag 499 624
+wait 1
+drag 499 624
+wait 1
+drag 500 624
+wait 1
+drag 500 624
+wait 1
+drag 501 624
+wait 1
+drag 501 624
+wait 1
+drag 502 624
+wait 1
+drag 502 624
+wait 1
+drag 503 624
+wait 1
+drag 503 624
+wait 1
+drag 504 624
+wait 1
+drag 504 624
+wait 1
+drag 505 624
+wait 1
+drag 505 624
+wait 1
+drag 506 624
+wait 1
+drag 506 624
+wait 1
+drag 507 624
+wait 1
+drag 507 624
+wait 1
+drag 508 624
+wait 1
+drag 508 624
+wait 1
+drag 509 624
+wait 1
+drag 509 624
+wait 1
+drag 510 624
+wait 1
+drag 510 624
+wait 1
+drag 511 624
+wait 1
+drag 511 624
+wait 1
+drag 512 624
+wait 1
+drag 512 624
+wait 1
+drag 513 624
+wait 1
+drag 513 624
+wait 1
+drag 514 624
+wait 1
+drag 514 624
+wait 1
+drag 515 624
+wait 1
+drag 515 624
+wait 1
+drag 516 624
+wait 1
+drag 516 624
+wait 1
+drag 517 624
+wait 1
+drag 517 624
+wait 1
+drag 518 624
+wait 1
+drag 518 624
+wait 1
+drag 519 624
+wait 1
+drag 519 624
+wait 1
+drag 520 624
+wait 1
+drag 520 624
+wait 1
+drag 521 624
+wait 1
+drag 521 624
+wait 1
+drag 522 624
+wait 1
+drag 522 624
+wait 1
+drag 523 624
+wait 1
+drag 523 624
+wait 1
+drag 524 624
+wait 1
+drag 524 624
+wait 1
+drag 525 624
+wait 1
+drag 525 624
+wait 1
+drag 526 624
+wait 1
+drag 526 624
+wait 1
+drag 527 624
+wait 1
+drag 527 624
+wait 1
+drag 528 624
+wait 1
+drag 528 624
+wait 1
+drag 529 624
+wait 1
+drag 529 624
+wait 1
+drag 530 624
+wait 1
+drag 530 624
+wait 1
+drag 531 624
+wait 1
+drag 531 624
+wait 1
+drag 532 624
+wait 1
+drag 532 624
+wait 1
+drag 533 624
+wait 1
+drag 533 624
+wait 1
+drag 534 624
+wait 1
+drag 534 624
+wait 1
+drag 535 624
+wait 1
+drag 535 624
+wait 1
+drag 536 624
+wait 1
+drag 536 624
+wait 1
+drag 537 624
+wait 1
+drag 537 624
+wait 1
+drag 538 624
+wait 1
+drag 538 624
+wait 1
+drag 539 624
+wait 1
+drag 539 624
+wait 1
+drag 540 624
+wait 1
+drag 540 624
+wait 1
+drag 539 624
+wait 1
+drag 539 624
+wait 1
+drag 538 624
+wait 1
+drag 538 624
+wait 1
+drag 537 624
+wait 1
+drag 537 624
+wait 1
+drag 536 624
+wait 1
+drag 536 624
+wait 1
+drag 535 624
+wait 1
+drag 535 624
+wait 1
+drag 534 624
+wait 1
+drag 534 624
+wait 1
+drag 533 624
+wait 1
+drag 533 624
+wait 1
+drag 532 624
+wait 1
+drag 532 624
+wait 1
+drag 531 624
+wait 1
+drag 531 624
+wait 1
+drag 530 624
+wait 1
+drag 530 624
+wait 1
+drag 529 624
+wait 1
+drag 529 624
+wait 1
+drag 528 624
+wait 1
+drag 528 624
+wait 1
+drag 527 624
+wait 1
+drag 527 624
+wait 1
+drag 526 624
+wait 1
+drag 526 624
+wait 1
+drag 525 624
+wait 1
+drag 525 624
+wait 1
+drag 524 624
+wait 1
+drag 524 624
+wait 1
+drag 523 624
+wait 1
+drag 523 624
+wait 1
+drag 522 624
+wait 1
+drag 522 624
+wait 1
+drag 521 624
+wait 1
+drag 521 624
+wait 1
+drag 520 624
+wait 1
+drag 520 624
+wait 1
+drag 519 624
+wait 1
+drag 519 624
+wait 1
+drag 518 624
+wait 1
+drag 518 624
+wait 1
+drag 517 624
+wait 1
+drag 517 624
+wait 1
+drag 516 624
+wait 1
+drag 516 624
+wait 1
+drag 515 624
+wait 1
+drag 515 624
+wait 1
+drag 514 624
+wait 1
+drag 514 624
+wait 1
+drag 513 624
+wait 1
+drag 513 624
+wait 1
+drag 512 624
+wait 1
+drag 512 624
+wait 1
+drag 511 624
+wait 1
+drag 511 624
+wait 1
+drag 510 624
+wait 1
+up 510 624
+wait 1200
+shot moved
+move 420 560
+wait 100
+down 420 560
+drag 420 560
+wait 1
+drag 422 560
+wait 1
+drag 424 560
+wait 1
+drag 427 560
+wait 1
+drag 429 560
+wait 1
+drag 431 560
+wait 1
+drag 434 560
+wait 1
+drag 436 560
+wait 1
+drag 438 560
+wait 1
+drag 441 560
+wait 1
+drag 443 560
+wait 1
+drag 445 560
+wait 1
+drag 448 560
+wait 1
+drag 450 560
+wait 1
+drag 452 560
+wait 1
+drag 455 560
+wait 1
+drag 457 560
+wait 1
+drag 459 560
+wait 1
+drag 462 560
+wait 1
+drag 464 560
+wait 1
+drag 466 560
+wait 1
+drag 469 560
+wait 1
+drag 471 560
+wait 1
+drag 473 560
+wait 1
+drag 476 560
+wait 1
+drag 478 560
+wait 1
+drag 480 560
+wait 1
+drag 483 560
+wait 1
+drag 485 560
+wait 1
+drag 487 560
+wait 1
+drag 490 560
+wait 1
+drag 492 560
+wait 1
+drag 494 560
+wait 1
+drag 497 560
+wait 1
+drag 499 560
+wait 1
+drag 501 560
+wait 1
+drag 504 560
+wait 1
+drag 506 560
+wait 1
+drag 508 560
+wait 1
+drag 511 560
+wait 1
+drag 513 560
+wait 1
+drag 515 560
+wait 1
+drag 518 560
+wait 1
+drag 520 560
+wait 1
+drag 522 560
+wait 1
+drag 525 560
+wait 1
+drag 527 560
+wait 1
+drag 529 560
+wait 1
+drag 532 560
+wait 1
+drag 534 560
+wait 1
+drag 536 560
+wait 1
+drag 539 560
+wait 1
+drag 541 560
+wait 1
+drag 543 560
+wait 1
+drag 546 560
+wait 1
+drag 548 560
+wait 1
+drag 550 560
+wait 1
+drag 553 560
+wait 1
+drag 555 560
+wait 1
+drag 557 560
+wait 1
+drag 560 560
+wait 1
+drag 562 560
+wait 1
+drag 564 560
+wait 1
+drag 567 560
+wait 1
+drag 569 560
+wait 1
+drag 571 560
+wait 1
+drag 574 560
+wait 1
+drag 576 560
+wait 1
+drag 578 560
+wait 1
+drag 581 560
+wait 1
+drag 583 560
+wait 1
+drag 585 560
+wait 1
+drag 588 560
+wait 1
+drag 590 560
+wait 1
+drag 592 560
+wait 1
+drag 595 560
+wait 1
+drag 597 560
+wait 1
+drag 599 560
+wait 1
+drag 602 560
+wait 1
+drag 604 560
+wait 1
+drag 606 560
+wait 1
+drag 609 560
+wait 1
+drag 611 560
+wait 1
+drag 613 560
+wait 1
+drag 616 560
+wait 1
+drag 618 560
+wait 1
+drag 620 560
+wait 1
+drag 623 560
+wait 1
+drag 625 560
+wait 1
+drag 627 560
+wait 1
+drag 630 560
+wait 1
+drag 632 560
+wait 1
+drag 634 560
+wait 1
+drag 637 560
+wait 1
+drag 639 560
+wait 1
+drag 641 560
+wait 1
+drag 644 560
+wait 1
+drag 646 560
+wait 1
+drag 648 560
+wait 1
+drag 651 560
+wait 1
+drag 653 560
+wait 1
+drag 655 560
+wait 1
+drag 658 560
+wait 1
+drag 660 560
+wait 1
+drag 662 560
+wait 1
+drag 665 560
+wait 1
+drag 667 560
+wait 1
+drag 669 560
+wait 1
+drag 672 560
+wait 1
+drag 674 560
+wait 1
+drag 676 560
+wait 1
+drag 679 560
+wait 1
+drag 681 560
+wait 1
+drag 683 560
+wait 1
+drag 686 560
+wait 1
+drag 688 560
+wait 1
+drag 690 560
+wait 1
+drag 693 560
+wait 1
+drag 695 560
+wait 1
+drag 697 560
+wait 1
+drag 700 560
+wait 1
+drag 700 560
+wait 1
+drag 697 560
+wait 1
+drag 695 560
+wait 1
+drag 693 560
+wait 1
+drag 690 560
+wait 1
+drag 688 560
+wait 1
+drag 686 560
+wait 1
+drag 683 560
+wait 1
+drag 681 560
+wait 1
+drag 679 560
+wait 1
+drag 676 560
+wait 1
+drag 674 560
+wait 1
+drag 672 560
+wait 1
+drag 669 560
+wait 1
+drag 667 560
+wait 1
+drag 665 560
+wait 1
+drag 662 560
+wait 1
+drag 660 560
+wait 1
+drag 658 560
+wait 1
+drag 655 560
+wait 1
+drag 653 560
+wait 1
+drag 651 560
+wait 1
+drag 648 560
+wait 1
+drag 646 560
+wait 1
+drag 644 560
+wait 1
+drag 641 560
+wait 1
+drag 639 560
+wait 1
+drag 637 560
+wait 1
+drag 634 560
+wait 1
+drag 632 560
+wait 1
+drag 630 560
+wait 1
+drag 627 560
+wait 1
+drag 625 560
+wait 1
+drag 623 560
+wait 1
+drag 620 560
+wait 1
+drag 618 560
+wait 1
+drag 616 560
+wait 1
+drag 613 560
+wait 1
+drag 611 560
+wait 1
+drag 609 560
+wait 1
+drag 606 560
+wait 1
+drag 604 560
+wait 1
+drag 602 560
+wait 1
+drag 599 560
+wait 1
+drag 597 560
+wait 1
+drag 595 560
+wait 1
+drag 592 560
+wait 1
+drag 590 560
+wait 1
+drag 588 560
+wait 1
+drag 585 560
+wait 1
+drag 583 560
+wait 1
+drag 581 560
+wait 1
+drag 578 560
+wait 1
+drag 576 560
+wait 1
+drag 574 560
+wait 1
+drag 571 560
+wait 1
+drag 569 560
+wait 1
+drag 567 560
+wait 1
+drag 564 560
+wait 1
+drag 562 560
+wait 1
+up 562 560
+wait 1200
+shot moved-over
+move 400 524
+wait 100
+down 400 524
+drag 400 524
+wait 1
+drag 405 524
+wait 1
+drag 411 524
+wait 1
+drag 417 524
+wait 1
+drag 423 524
+wait 1
+drag 429 524
+wait 1
+drag 435 524
+wait 1
+drag 440 524
+wait 1
+drag 446 524
+wait 1
+drag 452 524
+wait 1
+drag 458 524
+wait 1
+drag 464 524
+wait 1
+drag 470 524
+wait 1
+drag 475 524
+wait 1
+drag 481 524
+wait 1
+drag 487 524
+wait 1
+drag 493 524
+wait 1
+drag 499 524
+wait 1
+drag 505 524
+wait 1
+drag 510 524
+wait 1
+drag 516 524
+wait 1
+drag 522 524
+wait 1
+drag 528 524
+wait 1
+drag 534 524
+wait 1
+drag 540 524
+wait 1
+drag 545 524
+wait 1
+drag 551 524
+wait 1
+drag 557 524
+wait 1
+drag 563 524
+wait 1
+drag 569 524
+wait 1
+drag 575 524
+wait 1
+drag 580 524
+wait 1
+drag 586 524
+wait 1
+drag 592 524
+wait 1
+drag 598 524
+wait 1
+drag 604 524
+wait 1
+drag 610 524
+wait 1
+drag 615 524
+wait 1
+drag 621 524
+wait 1
+drag 627 524
+wait 1
+drag 633 524
+wait 1
+drag 639 524
+wait 1
+drag 645 524
+wait 1
+drag 650 524
+wait 1
+drag 656 524
+wait 1
+drag 662 524
+wait 1
+drag 668 524
+wait 1
+drag 674 524
+wait 1
+drag 680 524
+wait 1
+drag 685 524
+wait 1
+drag 691 524
+wait 1
+drag 697 524
+wait 1
+drag 703 524
+wait 1
+drag 709 524
+wait 1
+drag 715 524
+wait 1
+drag 720 524
+wait 1
+drag 726 524
+wait 1
+drag 732 524
+wait 1
+drag 738 524
+wait 1
+drag 744 524
+wait 1
+drag 750 524
+wait 1
+drag 755 524
+wait 1
+drag 761 524
+wait 1
+drag 767 524
+wait 1
+drag 773 524
+wait 1
+drag 779 524
+wait 1
+drag 785 524
+wait 1
+drag 790 524
+wait 1
+drag 796 524
+wait 1
+drag 802 524
+wait 1
+drag 808 524
+wait 1
+drag 814 524
+wait 1
+drag 820 524
+wait 1
+drag 825 524
+wait 1
+drag 831 524
+wait 1
+drag 837 524
+wait 1
+drag 843 524
+wait 1
+drag 849 524
+wait 1
+drag 855 524
+wait 1
+drag 860 524
+wait 1
+drag 866 524
+wait 1
+drag 872 524
+wait 1
+drag 878 524
+wait 1
+drag 884 524
+wait 1
+drag 890 524
+wait 1
+drag 895 524
+wait 1
+drag 901 524
+wait 1
+drag 907 524
+wait 1
+drag 913 524
+wait 1
+drag 919 524
+wait 1
+drag 925 524
+wait 1
+drag 930 524
+wait 1
+drag 936 524
+wait 1
+drag 942 524
+wait 1
+drag 948 524
+wait 1
+drag 954 524
+wait 1
+drag 960 524
+wait 1
+drag 965 524
+wait 1
+drag 971 524
+wait 1
+drag 977 524
+wait 1
+drag 983 524
+wait 1
+drag 989 524
+wait 1
+drag 995 524
+wait 1
+drag 1000 524
+wait 1
+drag 1006 524
+wait 1
+drag 1012 524
+wait 1
+drag 1018 524
+wait 1
+drag 1024 524
+wait 1
+drag 1030 524
+wait 1
+drag 1035 524
+wait 1
+drag 1041 524
+wait 1
+drag 1047 524
+wait 1
+drag 1053 524
+wait 1
+drag 1059 524
+wait 1
+drag 1065 524
+wait 1
+drag 1070 524
+wait 1
+drag 1076 524
+wait 1
+drag 1082 524
+wait 1
+drag 1088 524
+wait 1
+drag 1094 524
+wait 1
+drag 1100 524
+wait 1
+drag 1100 524
+wait 1
+drag 1094 524
+wait 1
+drag 1088 524
+wait 1
+drag 1082 524
+wait 1
+drag 1076 524
+wait 1
+drag 1070 524
+wait 1
+drag 1065 524
+wait 1
+drag 1059 524
+wait 1
+drag 1053 524
+wait 1
+drag 1047 524
+wait 1
+drag 1041 524
+wait 1
+drag 1035 524
+wait 1
+drag 1030 524
+wait 1
+drag 1024 524
+wait 1
+drag 1018 524
+wait 1
+drag 1012 524
+wait 1
+drag 1006 524
+wait 1
+drag 1000 524
+wait 1
+drag 995 524
+wait 1
+drag 989 524
+wait 1
+drag 983 524
+wait 1
+drag 977 524
+wait 1
+drag 971 524
+wait 1
+drag 965 524
+wait 1
+drag 960 524
+wait 1
+drag 954 524
+wait 1
+drag 948 524
+wait 1
+drag 942 524
+wait 1
+drag 936 524
+wait 1
+drag 930 524
+wait 1
+drag 925 524
+wait 1
+drag 919 524
+wait 1
+drag 913 524
+wait 1
+drag 907 524
+wait 1
+drag 901 524
+wait 1
+drag 895 524
+wait 1
+drag 890 524
+wait 1
+drag 884 524
+wait 1
+drag 878 524
+wait 1
+drag 872 524
+wait 1
+drag 866 524
+wait 1
+drag 860 524
+wait 1
+drag 855 524
+wait 1
+drag 849 524
+wait 1
+drag 843 524
+wait 1
+drag 837 524
+wait 1
+drag 831 524
+wait 1
+drag 825 524
+wait 1
+drag 820 524
+wait 1
+drag 814 524
+wait 1
+drag 808 524
+wait 1
+drag 802 524
+wait 1
+drag 796 524
+wait 1
+drag 790 524
+wait 1
+drag 785 524
+wait 1
+drag 779 524
+wait 1
+drag 773 524
+wait 1
+drag 767 524
+wait 1
+drag 761 524
+wait 1
+drag 755 524
+wait 1
+up 755 524
+wait 1200
+shot scrubbed
