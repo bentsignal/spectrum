@@ -1,0 +1,19 @@
+namespace sp.app
+
+test "an export's size follows its share, percent, or width" {
+    let s = ExportSettings { full: (4000, 3001) }
+    assert s.size("") == (4000, 3001) && s.longest("").is_none()
+    s.share = 2
+    assert s.size("") == (2000, 1501) && s.longest("") == .Some(2000)
+    s.share = EXPORT_SHARES.len()
+    assert s.size(" 10 ") == (400, 300)
+    // Nothing typed, or nothing sensible, is full size; larger than full size is too.
+    assert s.size("wide") == (4000, 3001) && s.size("250") == (4000, 3001)
+    s.in_pixels = true
+    assert s.size("1000") == (1000, 750) && s.longest("1000") == .Some(1000)
+}
+
+test "an exported file is named without the ending the asset has" {
+    assert without_extension("Dusk.CR3") == "Dusk" && without_extension("Mr. Moss v1.2.png") == "Mr. Moss v1.2"
+    assert without_extension("Dusk") == "Dusk" && without_extension(".hidden") == ".hidden"
+}
