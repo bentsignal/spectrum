@@ -238,7 +238,12 @@ pub fn Spot.tip_name(s: Spot, i: u32) -> u64 { if s.path != 0 { s.path } else { 
 priv fn Ui.leave_tip(mut ui: Ui, h: Heard) {
     match ui.tip {
         .Nothing => { return }
-        .Showing { path, over, .. } => { if !contains(over, ui.mouse.0, ui.mouse.1) || ui.pressed.any({ p => p.path == path }) { ui.stale = true } }
+        .Showing { path, over, .. } => {
+            let left = !contains(over, ui.mouse.0, ui.mouse.1)
+            if left || ui.pressed.any({ p => p.path == path }) { ui.stale = true }
+            // Gone at once, so that one for what the pointer came to can wait from this move on.
+            if left { ui.tip = .Nothing }
+        }
         .Waiting { path, .. } => {
             if !ui.pressed.any({ p => p.path == path }) && h.over.any({ i => h.frame.spots[i.to_u64()].tip_name(i) == path }) { return }
             ui.tip = .Nothing
