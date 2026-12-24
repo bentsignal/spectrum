@@ -131,8 +131,12 @@ test "looping stays between In and Out, and without it playing stops at the end"
                 e.player.play(1)
                 for _ in 0..20u64 { if e.player.playing() { let _ = watch(mut e, 500000000) } }
                 assert !e.player.playing()
-                assert e.player.now() == at(59)
+                // The playhead rests just past the last frame, which stays on screen and sharpens.
+                assert e.player.now() == at(60)
                 assert e.player.shown_index() == .Some(59)
+                if settle(mut e) is .Some(last_one) { assert last_one.index == 59 }
+                assert e.player.shows_sharp()
+                e.player.seek(at(59))
                 // A new version keeps the playhead, and the picture follows.
                 v.background = sp.video.Color { red: 200 }
                 for i in 0..v.tracks.len() { v.tracks[i].muted = true }
