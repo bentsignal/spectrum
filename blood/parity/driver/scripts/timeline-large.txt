@@ -1,0 +1,17 @@
+size 1920 1200
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+shot still
+click 480 1010
+wait 400
+shot selected
+key ctrl-2
+wait 500
+shot speed
+key ctrl-0
+wait 400
+shot fits
+key ctrl-3
+wait 900
+shot media

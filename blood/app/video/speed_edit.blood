@@ -1,0 +1,269 @@
+/// Changing a clip's speed: by its line on the timeline, from the menus, and typed. Editing in the
+/// view the keyframes are not kept as converts them first, keeping every frame, in the same undo
+/// step.
+namespace sp.app
+
+/// A clip as the keyframes the view shows: the command that converts it, if it is not kept that
+/// way, and the clip after.
+priv struct InView { commands: Vec<sp.video.Command>, clip: sp.video.Clip }
+
+priv fn VideoEditor.in_view(v: VideoEditor, id: u64) -> Option<InView> {
+    let .Some(found) = clip_of(v.doc, id) else { return .None }
+    if kept_as(found.speed, v.speed_view) { return .Some(InView { commands: [], clip: found }) }
+    let command = sp.video.Command.ConvertSpeed { clip: id, to: v.speed_view }
+    let .Some(after) = (try applied(v.doc, [command.clone()])).ok() else { return .None }
+    let .Some(clip) = clip_of(after, id) else { return .None }
+    .Some(InView { commands: [command], clip })
+}
+
+/// Changes the chosen keyframe's list in the view's form, as one edit. `change` gets the list and
+/// the keyframe's place, and says where it ends up, or nothing once it is gone.
+priv fn edit_key(mut a: App, change: (mut Vec<SpeedKey>, u64) -> Option<u64>) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some((clip, index)) = v.selected_key() else { return }
+    let .Some(now) = v.in_view(clip.id) else { return }
+    let place = index
+    if !now.commands.is_empty() {
+        let .Some(near) = nearest_key(now.clip.speed, speed_keys(clip.speed)[index].at) else { return }
+        place = near
+    }
+    let list = speed_keys(now.clip.speed)
+    let kept: Option<sp.time.Time> = if change(mut list, place) is .Some(i) { .Some(list[i].at) } else { .None }
+    let speed = with_speed_keys(now.clip.speed, list)
+    let chosen: Option<(u64, u64)> = .None
+    if kept is .Some(at) && key_place(speed, at) is .Some(i) { chosen = .Some((clip.id, i)) }
+    let commands = now.commands.clone()
+    commands.push(.SetSpeed { clip: clip.id, speed })
+    choose_key(mut a, chosen)
+    video_commands(mut a, commands)
+    sync_key_fields(mut a)
+}
+
+priv fn choose_key(mut a: App, key: Option<(u64, u64)>) { a.with_video() { mut v => v.key = key } }
+
+/// The chosen keyframe gets `curve` to the next.
+pub fn set_key_curve(mut a: App, curve: sp.video.Curve) needs { Outside } {
+    edit_key(mut a) { mut list, i =>
+        list[i].curve = curve
+        .Some(i)
+    }
+}
+
+pub fn delete_speed_key(mut a: App) needs { Outside } {
+    edit_key(mut a) { mut list, i =>
+        if list.len() > 1 { let _ = try list.remove(i) }
+        .None
+    }
+}
+
+/// A typed keyframe time (from the clip's start) or value (a percent, or a source time), in the
+/// view shown.
+priv fn type_key(mut a: App, time: bool, typed: str) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some((clip, _)) = v.selected_key() else { sync_key_fields(mut a); return }
+    let value: Option<f64> = if time || v.speed_view == .Remap { typed_seconds(typed, v.doc.rate) } else { typed_percent(typed) }
+    let .Some(to) = value else { sync_key_fields(mut a); return }
+    let origin = clip.speed.origin()
+    edit_key(mut a) { mut list, i =>
+        if time { list[i].at = sp.time.Time.of(std.num.max(sp.time.Time.from_seconds(to).plus(origin).flicks, 0)) } else { list[i].value = to }
+        .Some(i)
+    }
+}
+
+priv fn typed_seconds(typed: str, rate: sp.time.FrameRate) -> Option<f64> {
+    if (try sp.time.Time.parse(typed, .Some(rate))).ok() is .Some(t) { .Some(t.seconds()) } else { .None }
+}
+
+/// "150%" or "150".
+pub fn typed_percent(typed: str) -> Option<f64> {
+    let s = typed.trim().clone()
+    while s.ends_with("%") { s = s[..s.len() - 1].clone() }
+    (try std.num.parse_f64(s.trim())).ok()
+}
+
+/// Shows the chosen keyframe's time and value in the fields that open at it.
+pub fn sync_key_fields(mut a: App) {
+    let words: Option<(str, str)> = .None
+    if a.video is .Some(v) { if v.selected_key() is .Some((clip, index)) { words = key_words(v, clip, index) } }
+    let (time, value) = words ?? ("", "")
+    a.ui.set_value(timeline_box(.KeyTime), time)
+    a.ui.set_value(timeline_box(.KeyValue), value)
+}
+
+/// Opens a field at the chosen keyframe for its value or its time, from its right-click menu.
+pub fn edit_key_field(mut a: App, time: bool) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some((clip, index)) = v.selected_key() else { return }
+    let view = v.view()
+    let .Some(b) = v.box_of(view, clip) else { return }
+    let place: Option<(f32, f32)> = .None
+    for d in view.speed_dots(clip, b, v.speed_view) { if d.index == index { place = .Some((d.x, d.y)) } }
+    let .Some((x, y)) = place else { return }
+    sync_key_fields(mut a)
+    a.with_video() { mut v => v.timeline.key_field = .Some(KeyTyping { time, x, y }) }
+    set_focus(mut a, .Field(timeline_box(if time { .KeyTime } else { .KeyValue })))
+}
+
+/// Closes that field, back to the workspace's keys. Says whether it was open.
+pub fn close_key_field(mut a: App) -> bool needs { Outside } {
+    let .Some(v) = a.video else { return false }
+    if v.timeline.key_field.is_none() { return false }
+    a.with_video() { mut v => v.timeline.key_field = .None }
+    set_focus(mut a, .Workspace)
+    true
+}
+
+/// Enter, or leaving the field, takes what was typed.
+pub fn key_typed(mut a: App, time: bool, what: FieldEvent) needs { Outside } {
+    if !(what is .Enter { .. }) && what != .Blur { return }
+    let .Some(v) = a.video else { return }
+    let .Some(open) = v.timeline.key_field else { return }
+    if open.time != time { return }
+    let typed = a.ui.value(timeline_box(if time { .KeyTime } else { .KeyValue }))
+    // Closed first: what follows leaves the field, which would take it again.
+    a.with_video() { mut v => v.timeline.key_field = .None }
+    type_key(mut a, time, typed)
+    set_focus(mut a, .Workspace)
+}
+
+/// Shows speed as velocity or as a time remap; nothing changes.
+pub fn set_speed_view(mut a: App, to: sp.video.SpeedForm) needs { Outside } {
+    a.with_video() { mut v => v.speed_view = to }
+    sync_key_fields(mut a)
+}
+
+/// Holds the frame at the playhead for a second, then plays on; the keyframe where it plays on is
+/// chosen, so its time can be typed.
+pub fn freeze_frame(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some(clip) = v.speed_clip() else { return }
+    let now = a.playhead()
+    if !clip.covers(now) { a.say_error("Move the playhead onto the clip to freeze a frame"); return }
+    let length = sp.time.Time.from_seconds(1.0)
+    video_commands(mut a, [.Freeze { clip: clip.id, at: now, length: .Some(length) }])
+    let chosen: Option<(u64, u64)> = .None
+    let .Some(v) = a.video else { return }
+    if v.speed_clip() is .Some(frozen) {
+        let at = now.minus(clip.start).plus(length).plus(frozen.speed.origin())
+        if key_place(frozen.speed, at) is .Some(i) { chosen = .Some((frozen.id, i)) }
+        choose_key(mut a, chosen)
+    }
+    sync_key_fields(mut a)
+}
+
+/// Plays the clip's frames backward.
+pub fn reverse_clip(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some(id) = v.speed_clip_id() else { return }
+    choose_key(mut a, .None)
+    video_commands(mut a, [.Reverse(id)])
+}
+
+/// Back to the source's own speed.
+pub fn reset_speed(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some(id) = v.speed_clip_id() else { return }
+    choose_key(mut a, .None)
+    video_commands(mut a, [.SetSpeed { clip: id, speed: .Normal }])
+}
+
+/// Adds a keyframe at the playhead, keeping the timing there.
+pub fn add_speed_key(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some(clip) = v.speed_clip() else { return }
+    let now = a.playhead()
+    if !clip.covers(now) { return }
+    let .Some(seen) = v.in_view(clip.id) else { return }
+    let (speed, index) = with_key_at(seen.clip, now)
+    let commands = seen.commands.clone()
+    commands.push(.SetSpeed { clip: clip.id, speed })
+    choose_key(mut a, .Some((clip.id, index)))
+    video_commands(mut a, commands)
+    sync_key_fields(mut a)
+}
+
+/// The clip whose speed keyframe is under a window point, if any.
+priv fn VideoEditor.key_owner(v: VideoEditor, px: f32, py: f32) -> Option<u64> {
+    let view = v.view()
+    let (x, y) = v.local(px, py)
+    let .Some(row) = v.lines(view).row_at(y) else { return .None }
+    let .Some(i) = v.doc.track_index(row.track) else { return .None }
+    for c in v.doc.tracks[i].clips {
+        if !c.speed.is_normal() && view.speed_key_at(c, view.box_of(row, c), v.speed_view, x, y).is_some() { return .Some(c.id) }
+    }
+    .None
+}
+
+/// The keyframe of the clip whose line shows under a window point: its clip and place.
+pub fn VideoEditor.own_key_at(v: VideoEditor, px: f32, py: f32) -> Option<(u64, u64)> {
+    let view = v.view()
+    let (x, y) = v.local(px, py)
+    let .Some(clip) = v.speed_clip() else { return .None }
+    let .Some(b) = v.box_of(view, clip) else { return .None }
+    let .Some(index) = view.speed_key_at(clip, b, v.speed_view, x, y) else { return .None }
+    .Some((clip.id, index))
+}
+
+/// Presses on the speed line: a keyframe starts its drag; a double-click adds one there and drags it
+/// while held. Says whether the line took the press.
+pub fn speed_down(mut a: App, ev: Ev) -> bool {
+    let .Some(v) = a.video else { return false }
+    // A keyframe on another clip's line selects that clip first.
+    if v.key_owner(ev.x, ev.y) is .Some(other) && v.speed_clip_id() != .Some(other) {
+        a.with_video() { mut v => v.selected = v.doc.linked(other) }
+    }
+    let .Some(v) = a.video else { return false }
+    let .Some(clip) = v.speed_clip() else { return false }
+    let view = v.view()
+    let .Some(b) = v.box_of(view, clip) else { return false }
+    let (x, y) = v.local(ev.x, ev.y)
+    let time = view.time_at(x)
+    let hit = view.speed_key_at(clip, b, v.speed_view, x, y)
+    if hit.is_none() && !(ev.clicks == 2 && view.on_speed_line(clip, b, v.speed_view, x, y)) { return false }
+    let .Some(seen) = v.in_view(clip.id) else { return false }
+    let start = seen.clip.speed.clone()
+    let command: Option<sp.video.Command> = .None
+    let place = 0u64
+    if hit is .Some(index) {
+        place = index
+        if !seen.commands.is_empty() {
+            let .Some(near) = nearest_key(start, speed_keys(clip.speed)[index].at) else { return false }
+            place = near
+        }
+    } else {
+        // Added here, and dragged from here while the button holds.
+        let (speed, index) = with_key_at(seen.clip, time)
+        command = .Some(.SetSpeed { clip: clip.id, speed: speed.clone() })
+        start = speed
+        place = index
+    }
+    let added = command.is_some()
+    let drag = TimelineDrag {
+        base: v.doc.clone(), kind: .Key { clip: clip.id, index: place }, from: (time.seconds(), ev.y)
+        command, prefix: seen.commands.clone(), start: .Some(start), started: a.ui.now
+    }
+    a.with_video() { mut v =>
+        v.key = .Some((clip.id, place))
+        v.drag = .Some(drag.clone())
+    }
+    if added { preview_drag(mut a) }
+    true
+}
+
+/// The speed a keyframe drag to a point of the timeline makes.
+pub fn VideoEditor.key_drag(v: VideoEditor, view: LineView, d: TimelineDrag, id: u64, index: u64, x: f32, y: f32) -> Option<sp.video.Command> {
+    let .Some(c) = clip_of(d.base, id) else { return .None }
+    let .Some(start) = d.start else { return .None }
+    let .Some(p) = d.base.find(id) else { return .None }
+    let .Some(row) = view.layout(d.base, .None).row(d.base.tracks[p.track].id) else { return .None }
+    c.speed = start.clone()
+    .Some(.SetSpeed { clip: id, speed: dragged_speed(c, v.speed_view, index, d.base.snap(view.time_at(x)), y, view.box_of(row, c)) })
+}
+
+/// Sets a clip's slow-motion frames, or whether its sound follows, on it and the clips linked to it.
+pub fn set_speed_options(mut a: App, clip: u64, method: Option<sp.video.Interpolation>, follows: Option<bool>) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let commands: Vec<sp.video.Command> = []
+    for id in v.doc.linked(clip) { commands.push(.SetClip { clip: id, interpolation: method, sound_follows_speed: follows }) }
+    video_commands(mut a, commands)
+}

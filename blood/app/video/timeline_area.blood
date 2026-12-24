@@ -1,6 +1,11 @@
 /// The timeline below the monitor, its tracks, clips, menus, and speed lines, and the sidebar tabs
 /// about clips and media: what the player and the rest of the app ask of them. See `editor.blood`
 /// for how edits run, show, and save.
+///
+/// `timeline_layout`, `timeline_snap`, and `speed_graph` are the arithmetic; `timeline_view`,
+/// `timeline_tracks`, and `timeline_paint` draw; `timeline_input`, `speed_edit`, and `clip_edits`
+/// change things; `timeline_menu`, `clip_sidebar`, `speed_sidebar`, `media_sidebar`, and `adding`
+/// are what is offered around it.
 namespace sp.app
 
 /// How tall the timeline starts.
@@ -9,57 +14,155 @@ pub const TIMELINE_PANEL: f32 = 320.0
 pub const TIMELINE_HEADER: f32 = 76.0
 
 /// What only the timeline keeps, in `VideoEditor.timeline`.
-pub struct TimelineState {}
-
-pub enum TimelineMsg {
-    Nothing
-    /// The top edge of the transport was pressed: dragging it resizes the timeline.
-    Grip
+pub struct TimelineState {
+    /// Its place in the window.
+    pub at: sp.window.Rect = NOWHERE
+    pub adding: Option<Adding> = .None
+    pub key_field: Option<KeyTyping> = .None
 }
 
+/// The open "Add media" list: the chosen tile, and whether the arrow keys go to the grid.
 @derive(Copy)
-pub enum TimelinePaint { Nothing }
+pub struct Adding { pub index: u64 = 0, pub grid: bool = false }
+
+/// A field open at a speed keyframe for its time or its value, and where on the timeline.
+@derive(Copy)
+pub struct KeyTyping { pub time: bool, pub x: f32, pub y: f32 }
+
+pub enum TimelineMsg {
+    /// The top edge of the transport was pressed: dragging it resizes the timeline.
+    Grip
+    Down
+    RightDown
+    /// The pointer moved over the timeline, or anywhere while something is dragged.
+    Move
+    Follow
+    Release
+    Hover
+    Wheel
+    Drop
+    Track(sp.video.Command)
+    /// A command the palette and the menus list.
+    Do(VideoAct)
+    Tool(VideoTool)
+    /// The chosen keyframe's curve to the next.
+    Curve(sp.video.Curve)
+    TypeKey { time: bool }
+    DeleteKey
+    /// The Speed tab.
+    SlowMotion { clip: u64, to: sp.video.Interpolation }
+    SoundFollows { clip: u64, on: bool }
+    /// The Clip tab.
+    ListTools
+    Opacity
+    Volume
+    Media(sp.revisions.Id)
+    /// The nth tile of the "Add media" list.
+    AddTile(u64)
+    CloseAdding
+}
+
+/// As a message of the app.
+pub fn on_timeline(move m: TimelineMsg) -> Msg { .Video(.Timeline(m)) }
+
+@derive(Copy)
+pub enum TimelinePaint {
+    /// What is drawn over the clips: waveforms, fades, and speed lines.
+    Lines
+}
 
 @derive(Copy, std.Eq, std.Hash)
-pub enum TimelineField { Nothing }
+pub enum TimelineField {
+    /// The Media tab's search, and the "Add media" list's.
+    Media
+    Adding
+    /// The chosen speed keyframe's.
+    KeyTime
+    KeyValue
+}
 
-/// Media being dragged onto the timeline.
-pub struct DraggedMedia { pub id: sp.revisions.Id }
+pub fn timeline_box(f: TimelineField) -> FieldKey { .Video(.Timeline(f)) }
 
-/// What follows the pointer while it is dragged.
-pub fn media_ghost(a: App, m: DraggedMedia) -> El { div() }
+pub fn timeline_update(mut a: App, move m: TimelineMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Grip => start_panel_drag(mut a, ev)
+        .Down => timeline_down(mut a, ev)
+        .RightDown => timeline_right_down(mut a, ev)
+        .Move => { if !a.dragging_on_timeline() { timeline_move(mut a, ev) } }
+        .Follow => { if a.dragging_on_timeline() { timeline_move(mut a, ev) } }
+        .Release => timeline_release(mut a)
+        .Hover => { if !ev.over { a.with_video() { mut v => v.hover = .None } } }
+        .Wheel => timeline_wheel(mut a, ev)
+        .Drop => { if a.ui.dropped is .Some(d) && d is .Media(m) { drop_media(mut a, m.id, ev.x, ev.y) } }
+        .Track(c) => video_commands(mut a, [c])
+        .Do(what) => do_video_act(mut a, what)
+        .Tool(t) => set_video_tool(mut a, t)
+        .Curve(c) => set_key_curve(mut a, c)
+        .TypeKey(time) => edit_key_field(mut a, time)
+        .DeleteKey => delete_speed_key(mut a)
+        .SlowMotion { clip, to } => set_speed_options(mut a, clip, .Some(to), .None)
+        .SoundFollows { clip, on } => set_speed_options(mut a, clip, .None, .Some(on))
+        .ListTools => open_tools(mut a)
+        .Opacity => {
+            let to = ev.value / 100.0
+            change_selected_clips(mut a, .Some(.Video), { clip => sp.video.Command.SetClip { clip, opacity: .Some(to) } })
+        }
+        .Volume => {
+            let to = ev.value
+            change_selected_clips(mut a, .Some(.Audio), { clip => sp.video.Command.SetClip { clip, gain_db: .Some(to) } })
+        }
+        .Media(id) => {
+            a.with_video() { mut v => v.media = .Some(id) }
+            if ev.clicks == 2 { add_to_timeline(mut a, id, .Overwrite) }
+        }
+        .AddTile(i) => add_adding(mut a, i, if ev.mods.shift { .Insert } else { .Overwrite })
+        .CloseAdding => { let _ = close_adding(mut a) }
+    }
+}
 
-pub fn timeline_update(mut a: App, move m: TimelineMsg, mut ev: Ev) needs { Outside } {}
+pub fn App.dragging_on_timeline(a: App) -> bool { if a.video is .Some(v) { v.drag.is_some() } else { false } }
+
 /// Before each frame, while a video is open.
-pub fn timeline_frame(mut a: App) needs { Outside } {}
-pub fn paint_timeline(a: App, p: TimelinePaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
-pub fn add_timeline_fields(mut a: App) {}
-pub fn timeline_field(mut a: App, f: TimelineField, what: FieldEvent) needs { Outside } {}
+pub fn timeline_frame(mut a: App) needs { Outside } {
+    let (w, h) = (a.ui.width, a.ui.height)
+    let left = if a.sidebar_right { 0.0f32 } else { SIDEBAR_WIDTH }
+    a.with_view_kept() { mut v =>
+        // It ends where the window does.
+        let tall = held(v.panel, PANEL_MIN, panel_most(h))
+        v.timeline.at = rect(left, h - tall, w - SIDEBAR_WIDTH, tall)
+    }
+    request_clip_visuals(mut a)
+}
+
+/// Changes the open video's editor without asking for another frame.
+priv fn App.with_view_kept(mut a: App, does: (mut VideoEditor) -> ()) {
+    let stale = a.ui.stale
+    a.with_video(does)
+    a.ui.stale = stale
+}
+
+pub fn paint_timeline(a: App, p: TimelinePaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {
+    match p { .Lines => { if a.video is .Some(v) { paint_lines_over(a, v, at, mut pen) } } }
+}
+
+pub fn add_timeline_fields(mut a: App) {
+    a.ui.add_field(timeline_box(.Media), "Search media")
+    a.ui.add_field(timeline_box(.Adding), "Search media")
+    a.ui.add_field(timeline_box(.KeyTime), "Time")
+    a.ui.add_field(timeline_box(.KeyValue), "Value")
+}
+
+pub fn timeline_field(mut a: App, f: TimelineField, what: FieldEvent) needs { Outside } {
+    match f {
+        .Media => {}
+        .Adding => {}
+        .KeyTime => key_typed(mut a, true, what)
+        .KeyValue => key_typed(mut a, false, what)
+    }
+}
+
 /// Fills the fields and lists only the timeline has, when a video opens.
-pub fn open_timeline(mut a: App) needs { Outside } {}
-
-/// The timeline, under the transport.
-pub fn timeline(a: App) -> El { div() }
-/// The "Add media" list over the editor, while it is open.
-pub fn adding_overlay(a: App) -> Option<El> { .None }
-
-/// The one-key shortcuts of the timeline: tools, cutting, adding, linking, and enabling. Says
-/// whether the key was one. In and Out, playing, and preview renders are the player's.
-pub fn timeline_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
-
-pub fn video_edit_sidebar(a: App) -> El { div() }
-pub fn video_speed_sidebar(a: App) -> El { div() }
-pub fn video_media_sidebar(a: App) -> El { div() }
-pub fn video_tool_button(a: App) -> El { div() }
-
-/// The palette's list of tools and commands with `typed` in them.
-pub fn video_choices(typed: str) -> Vec<Choice> { [] }
-/// Keys its lists take before the shortcuts, such as the arrows in the media search.
-pub fn video_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
-pub fn jump_to_cut(mut a: App, forward: bool) needs { Outside } {}
-pub fn delete_video_clips(mut a: App, close_gap: bool) needs { Outside } {}
-pub fn zoom_timeline(mut a: App, steps: i32) needs { Outside } {}
-/// Closes the search for media to add, and the field a speed key is typed into. Each says whether
-/// it was open.
-pub fn close_adding(mut a: App) -> bool needs { Outside } { false }
-pub fn close_key_field(mut a: App) -> bool needs { Outside } { false }
+pub fn open_timeline(mut a: App) needs { Outside } {
+    a.ui.set_value(timeline_box(.Media), "")
+    sync_key_fields(mut a)
+}

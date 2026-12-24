@@ -1,0 +1,73 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+# In and Out, the switches, and a scrub that snaps.
+click 500 521
+wait 700
+shot playhead
+key i
+wait 300
+click 900 521
+wait 700
+key o
+wait 400
+shot in-and-out
+move 500 521
+down 500 521
+drag 520 521
+drag 600 521
+wait 400
+shot dragging-in
+up 600 521
+wait 300
+key alt-x
+wait 400
+shot no-marks
+move 800 521
+down 800 521
+drag 790 521 shift
+drag 755 521 shift
+wait 700
+shot scrub-snaps
+up 755 521
+wait 400
+click 327 562
+wait 800
+shot hidden-track
+click 347 616
+wait 700
+shot locked-track
+click 327 664
+wait 700
+shot muted-track
+move 327 706
+wait 300
+shot hover-switch
+# The menus.
+click 600 625 right
+wait 500
+shot clip-menu
+key escape
+wait 200
+click 300 616 right
+wait 500
+shot track-menu
+key escape
+wait 200
+click 1000 770 right
+wait 500
+shot timeline-menu
+key down
+key enter
+wait 800
+shot track-added
+click 1000 521 right
+wait 500
+shot ruler-menu
+key down
+key down
+key down
+key enter
+wait 400
+shot razor-by-menu

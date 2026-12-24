@@ -1,0 +1,101 @@
+/// Drawing the timeline: the grip, the ruler, the playhead, the razor's mark, and what is open over
+/// it. The tracks are in `timeline_tracks`.
+namespace sp.app
+
+priv const PLAYHEAD: u32 = 0xff5a5a
+priv const MARKS: u32 = 0x5b8def
+priv const RENDERED: u32 = 0x4caf6a
+
+/// The timeline, under the transport.
+pub fn timeline(a: App) -> El {
+    let .Some(v) = a.video else { return div() }
+    let view = v.view()
+    let width = std.f32.max(view.at.w, 400.0)
+    let e = div().id("timeline").relative().w_full().h(view.at.h).overflow_hidden().bg(rgb(BACKGROUND))
+        .child(timeline_grip()).child(timeline_ruler(v, view, width)).child(timeline_tracks(a, v, view, width))
+    let playhead = view.x_of(a.playhead())
+    if playhead >= TIMELINE_HEADER { e = e.child(div().absolute().top(LINE_GRIP).bottom(0.0).left(playhead).w(1.5).bg(rgb(PLAYHEAD))) }
+    e = e.maybe(razor_mark(v)).maybe(key_typing(a, v)).maybe(key_bubble(v))
+    // While a drag runs, it follows the pointer anywhere in the window, however the timeline moves
+    // under it.
+    if v.drag.is_some() { e = e.on(.AnyMove, on_timeline(.Follow)).on(.AnyUp, on_timeline(.Release)) } else if v.cursor is .Some(c) { e = e.cursor(c) }
+    e.on(.Down(.Left), on_timeline(.Down)).on(.Down(.Right), on_timeline(.RightDown))
+        .on(.Move, on_timeline(.Move)).on(.Up(.Left), on_timeline(.Release))
+        .on_hover(on_timeline(.Hover)).on_wheel(on_timeline(.Wheel)).on_drop(.Media, on_timeline(.Drop))
+}
+
+/// Drag it to give the timeline more or less room; a double-click resets it.
+priv fn timeline_grip() -> El {
+    div().id("timeline-grip").absolute().top(0.0).left(0.0).w_full().h(LINE_GRIP + 3.0).bg(rgb(SIDEBAR)).border_t(1.0).border_color(rgb(BORDER))
+        .flex().justify_center().pt(3.0).cursor(.ResizeRow)
+        .child(div().w(36.0).h(3.0).rounded_full().bg(rgb(FAINT)))
+}
+
+priv fn timeline_ruler(v: VideoEditor, view: LineView, width: f32) -> El {
+    let e = div().absolute().left(0.0).top(LINE_GRIP).w(width).h(LINE_RULER).bg(rgb(SIDEBAR)).border_b(1.0).border_color(rgb(BORDER))
+    let rate = v.doc.rate
+    let per = ruler_step(view.zoom, rate)
+    let index = rate.frame_at(sp.time.Time.from_seconds(view.scroll)) / per * per
+    let to = view.scroll + ((width - TIMELINE_HEADER) / view.zoom).to_f64()
+    while rate.time_of(index).seconds() <= to {
+        let time = rate.time_of(index)
+        let x = view.x_of(time)
+        if x >= TIMELINE_HEADER {
+            e = e.child(div().absolute().left(x).top(4.0).pl(u(1.0)).border_l(1.0).border_color(rgb(FAINT)).text_xs().text_color(rgb(FAINT)).say(time.timecode(rate)))
+        }
+        index += per
+    }
+    // In to Out, shaded.
+    if v.in_point.is_some() || v.out_point.is_some() {
+        let left = std.f32.max(view.x_of(v.in_point ?? sp.time.Time.zero()), TIMELINE_HEADER)
+        let right = std.f32.min(view.x_of(v.out_point ?? v.doc.duration()), width)
+        if right > left {
+            e = e.child(div().absolute().left(left).top(0.0).w(right - left).h(LINE_RULER - 1.0).bg(rgba(MARKS, 48.0 / 255.0))
+                .border_l(2.0).border_r(2.0).border_color(rgb(MARKS)))
+        }
+    }
+    // What is rendered ahead, along the bottom.
+    for r in v.strip.runs { e = e.child(div().absolute().left(r.0).bottom(1.0).w(r.1 - r.0).h(3.0).bg(rgb(RENDERED))) }
+    e
+}
+
+/// A razor beside the pointer (a crosshair) over the tracks.
+priv fn razor_mark(v: VideoEditor) -> Option<El> {
+    if v.tool != .Razor { return .None }
+    let .Some((px, py)) = v.hover else { return .None }
+    let (x, y) = v.local(px, py)
+    if x < TIMELINE_HEADER || y < LINE_TOP { return .None }
+    .Some(div().absolute().left(x + 9.0).top(y + 9.0).size(14.0).text_color(rgb(TEXT)).child(svg_icon(.Scissors).size(14.0)))
+}
+
+/// A keyframe's value, or its time, typed where it is.
+priv fn key_typing(a: App, v: VideoEditor) -> Option<El> {
+    let .Some(k) = v.timeline.key_field else { return .None }
+    let which = timeline_box(if k.time { .KeyTime } else { .KeyValue })
+    .Some(div().absolute().left(std.f32.max(k.x - 60.0, TIMELINE_HEADER)).top(std.f32.max(k.y - 40.0, LINE_TOP)).w(120.0).p(u(1.0))
+        .rounded_md().bg(rgb(0x101010)).border_1().border_color(rgb(BORDER)).shadow_lg()
+        .child(field(a.ui, which, FieldLook { size: .Small })))
+}
+
+/// A dragged speed keyframe's value, above the pointer.
+priv fn key_bubble(v: VideoEditor) -> Option<El> {
+    let .Some(d) = v.drag else { return .None }
+    let .Key { clip, index } = d.kind else { return .None }
+    let .Some((px, py)) = v.hover else { return .None }
+    let .Some(dragged) = clip_of(v.doc, clip) else { return .None }
+    let .Some((at, value)) = key_words(v, dragged, index) else { return .None }
+    let (x, y) = v.local(px, py)
+    .Some(div().absolute().left(x - 40.0).top(std.f32.max(y - 46.0, 0.0)).px(u(2.0)).py(u(1.0))
+        .rounded_md().bg(rgb(0x101010)).border_1().border_color(rgb(BORDER)).flex().flex_col().items_center()
+        .child(div().text_sm().text_color(rgb(TEXT)).say(value)).child(div().text_xs().text_color(rgb(FAINT)).say(at)))
+}
+
+/// A keyframe's time from the clip's start and its value, as the view shows them.
+pub fn key_words(v: VideoEditor, c: sp.video.Clip, index: u64) -> Option<(str, str)> {
+    let keys = speed_keys(c.speed)
+    if index >= keys.len() { return .None }
+    let rate = v.doc.rate
+    let value = key_reading(c, v.speed_view, index) ?? 0.0
+    let words = if v.speed_view == .Remap { sp.time.Time.from_seconds(value).timecode(rate) } else { "${fixed(value.to_f32(), 0)}%" }
+    .Some((keys[index].at.minus(c.speed.origin()).timecode(rate), words))
+}

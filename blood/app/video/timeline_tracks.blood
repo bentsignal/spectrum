@@ -1,0 +1,84 @@
+/// The tracks: names and switches on the left, clips to the right, cut to the tracks' area, so
+/// clips and their lines never draw over the names or the ruler.
+namespace sp.app
+
+/// A clip's sides, seen so far left of the names that only its fill shows there.
+priv const TUCKED: f32 = 4.0
+
+pub fn timeline_tracks(a: App, v: VideoEditor, view: LineView, width: f32) -> El {
+    let razor = v.tool == .Razor
+    let names = div().absolute().left(0.0).top(0.0).w(TIMELINE_HEADER).h_full()
+    let clips = div().absolute().left(TIMELINE_HEADER).right(0.0).top(0.0).bottom(0.0).overflow_hidden()
+    if razor { clips = clips.cursor(.Crosshair) }
+    let moving: Option<u64> = .None
+    if v.drag is .Some(d) && d.kind is .TrackOrder(track) { moving = .Some(track) }
+    let layout = v.lines(view)
+    for row in layout.rows {
+        let .Some(i) = v.doc.track_index(row.track) else { continue }
+        // Rows scrolled out of the area draw nothing.
+        if row.top + row.height < LINE_TOP - 4.0 || row.top > layout.height { continue }
+        let moves = moving == .Some(row.track)
+        let y = row.top - LINE_TOP
+        let lane = div().absolute().left(0.0).top(y).w_full().h(row.height).border_b(1.0).border_color(rgb(BORDER))
+        if moves { lane = lane.bg(rgba(0x5b8def, 34.0 / 255.0)) }
+        clips = clips.child(lane)
+        clips = v.clips_of(a, view, row, v.doc.tracks[i], width, clips)
+        names = names.child(track_name(v.doc.tracks[i], y, row.height, moves))
+            // The top edge drags the row taller or shorter.
+            .child(div().id_of("row-edge", row.track).absolute().left(0.0).top(y - 4.0).w(TIMELINE_HEADER).h(8.0).cursor(.ResizeRow))
+    }
+    // Lines and waveforms are drawn in points of the timeline, set back here.
+    clips = clips.child(canvas(.Video(.Timeline(.Lines))).absolute().left(-TIMELINE_HEADER).top(-LINE_TOP).w(width).h(layout.height))
+    div().absolute().left(0.0).top(LINE_TOP).w_full().h(std.f32.max(layout.height - LINE_TOP, 0.0)).overflow_hidden().child(clips).child(names)
+}
+
+/// Whether any of a clip is across the timeline's width.
+pub fn LineView.shows(v: LineView, c: sp.video.Clip, width: f32) -> bool {
+    c.end().seconds() >= v.scroll && c.start.seconds() <= v.scroll + ((width - TIMELINE_HEADER) / v.zoom).to_f64()
+}
+
+/// Adds a track's clips to `into`, and where the razor would cut one.
+priv fn VideoEditor.clips_of(v: VideoEditor, a: App, view: LineView, row: LineRow, t: sp.video.Track, width: f32, move into: El) -> El {
+    let e = into
+    for c in t.clips {
+        if !view.shows(c, width) { continue }
+        let b = view.box_of(row, c)
+        e = e.child(clip_box(a, c, b, row, v.selected.contains(c.id)))
+        if v.tool != .Razor { continue }
+        let .Some((px, py)) = v.hover else { continue }
+        let (x, y) = v.local(px, py)
+        if y < row.top || y >= row.top + row.height || x < b.left || x > b.right { continue }
+        let cut = view.x_of(v.doc.snap(view.time_at(x)))
+        e = e.child(div().absolute().left(cut - TIMELINE_HEADER).top(row.top - LINE_TOP + 1.0).w(1.0).h(row.height - 2.0).bg(rgb(0xffffff)))
+    }
+    e
+}
+
+priv fn clip_box(a: App, c: sp.video.Clip, b: ClipBox, row: LineRow, selected: bool) -> El {
+    let left = std.f32.max(b.left, TIMELINE_HEADER - TUCKED)
+    let fill = if !c.enabled { 0x262626u32 } else if row.kind == .Video { 0x36404f } else { 0x34473d }
+    let e = div().absolute().left(left - TIMELINE_HEADER).top(b.top - LINE_TOP).w(std.f32.max(b.right - left, 2.0)).h(b.height)
+        .rounded(4.0).bg(rgb(fill)).border_1().border_color(rgb(if selected { 0xececec } else { 0x4a4a4a }))
+        .px(u(1.5)).py(u(1.0)).overflow_hidden().text_xs().text_color(rgb(TEXT)).flex().gap(u(1.5))
+    if a.clip_picture(c) is .Some(p) {
+        let wide = std.f32.max(std.f32.min((row.height - 14.0) * 16.0 / 9.0, b.right - left - 12.0), 0.0)
+        e = e.child(img(p.0, p.1, p.2).h_full().flex_none().rounded_sm().object_fit(.Cover).w(wide))
+    }
+    e.child(div().truncate().say(c.name.clone()))
+}
+
+priv fn track_name(t: sp.video.Track, y: f32, height: f32, moving: bool) -> El {
+    let e = div().absolute().left(0.0).top(y).w(TIMELINE_HEADER).h(height).bg(rgb(if moving { SELECTED } else { SIDEBAR }))
+        .border_r(1.0).border_b(1.0).border_color(rgb(BORDER)).flex().items_center().gap(u(1.0)).px(u(2.0)).text_xs()
+    if moving { e = e.cursor(.Grabbing) }
+    let sees: Icon = if t.kind == .Video { if t.muted { .EyeOff } else { .Eye } } else if t.muted { .VolumeOff } else { .Volume }
+    e.child(div().w(22.0).text_color(rgb(MUTED)).say(t.name.clone()))
+        .child(track_switch("mute", t.id, sees, !t.muted, .SetTrack { track: t.id, muted: .Some(!t.muted) }))
+        .child(track_switch("lock", t.id, if t.locked { .Lock } else { .LockOpen }, t.locked, .SetTrack { track: t.id, locked: .Some(!t.locked) }))
+}
+
+priv fn track_switch(name: str, track: u64, i: Icon, on: bool, move does: sp.video.Command) -> El {
+    div().id_of(name, track).size(18.0).flex().items_center().justify_center().rounded_sm().text_color(rgb(if on { TEXT } else { FAINT }))
+        .hover(lit(HOVER)).child(svg_icon(i).size(12.0))
+        .on(.Down(.Left), .Stop).on_click(on_timeline(.Track(does)))
+}
