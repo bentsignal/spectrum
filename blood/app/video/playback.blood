@@ -176,3 +176,13 @@ pub fn Playback.close(mut p: Playback) {
     p.reading = 0
     p.ask(.Close)
 }
+
+/// Where playing is, in a line, for scripts.
+pub fn played_state(a: App) -> str {
+    let p = a.playback
+    let shown = if p.picture is .Some(f) { "frame ${f.index}${if f.sharp { ", sharp" } else { "" }}" } else { "no frame" }
+    let saying: Vec<str> = []
+    for n in a.ui.notices { saying.push(n.message.clone()) }
+    let work = if p.exporting is .Some(share) { ", exporting ${fixed(share * 100.0, 0)}%" } else if p.rendering is .Some(share) { ", rendering ${fixed(share * 100.0, 0)}%" } else { "" }
+    "at ${fixed(p.now.seconds().to_f32(), 3)} of ${fixed(p.end().seconds().to_f32(), 3)}, speed ${p.speed}, $shown${if p.uses_copy { ", from the copy" } else { "" }}$work ${saying.join(" / ")}"
+}

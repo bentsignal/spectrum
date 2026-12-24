@@ -315,6 +315,13 @@ test "a select chooses with the keyboard and escape takes it back" {
         assert a.key("enter")
         assert a.ui.choice("size") == .Some("Large")
         assert a.ui.menu.is_none()
+        let _ = a.key("enter")
+        a.show(with_select(a))
+        for c in ["d", "d"] { key_down(mut a, KeyIn { key: c.clone(), text: c.clone() }) }
+        assert a.ui.value(.Find(id)) == "dd"
+        a.show(with_select(a))
+        key_down(mut a, KeyIn { key: "enter" })
+        assert a.ui.choice("size") == .Some("Middle")
     }
 }
 

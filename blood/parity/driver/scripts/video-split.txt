@@ -1,0 +1,42 @@
+size 1100 700
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+shot open
+key end
+wait 800
+shot end
+key left
+wait 1200
+shot last-frame
+key j
+wait 300
+key k
+wait 300
+key home
+wait 1000
+shot home
+key ctrl-b
+wait 900
+shot no-sidebar
+key ctrl-b
+wait 900
+click 1068 473
+wait 400
+move 600 100
+wait 400
+shot muted
+click 1068 473
+click 446 473
+wait 300
+key ctrl-a
+text 9.5
+key enter
+wait 1200
+shot typed
+click 446 473
+key ctrl-a
+text nonsense
+key enter
+wait 1200
+shot nonsense
