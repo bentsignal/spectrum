@@ -1,0 +1,34 @@
+# Going back in a video's history and editing from there: DEMO=out/branched. Rust's editor keeps
+# showing the newest edit, and the next one goes there; this app's shows the revision, and branches.
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 3000
+shot editor
+key ctrl-6
+wait 2500
+# The agent's branch, whose clips are split.
+click 660 476
+wait 5000
+shot at-cutter
+key ctrl-1
+wait 3000
+shot editor-cutter
+key ctrl-6
+wait 2500
+click 74 282
+wait 5000
+click 608 436
+wait 5000
+shot at-earlier
+key ctrl-1
+wait 2000
+key right
+key right
+key right
+key s
+wait 4000
+shot editor-split
+key ctrl-6
+wait 4000
+shot branched

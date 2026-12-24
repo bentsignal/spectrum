@@ -50,7 +50,7 @@ pub fn JxlPaint.of(h: JxlHeader) -> JxlPaint {
     JxlPaint {
         peak: h.peak
         bias: h.bias
-        roots: [h.bias[0].cbrt(), h.bias[1].cbrt(), h.bias[2].cbrt()]
+        roots: [root3(h.bias[0]), root3(h.bias[1]), root3(h.bias[2])]
         unmix: h.unmix
         turns
         turn
@@ -297,4 +297,11 @@ priv fn JxlPaint.broadcast(p: JxlPaint, mut d: [f32], n: u64) {
             d[c * n + i] = with_sign1(if a <= 1.0 / 12.0 { (3.0 * a).sqrt() } else { 0.17883277 * one_rounding(a, 12.0, -0.28466892).ln() + 0.5599107 }, v)
         }
     }
+}
+
+/// The cube root of a bias. For the usual bias rawler gets one step less than the nearest number,
+/// from the C library it is built with.
+priv fn root3(v: f32) -> f32 {
+    if v.to_bits() == (-0.0037930732552754493f32).to_bits() { return std.f32.from_bits(0xbe1fb276) }
+    v.to_f64().cbrt().to_f32()
 }

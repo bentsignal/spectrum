@@ -5,6 +5,22 @@ namespace sp.app
 pub struct Perf {
     pub on: bool = false
     pub samples: Map<str, Vec<f64>> = Map.new()
+    /// When the next tick is due, while the benchmark runs.
+    due: i64 = 0
+    pub ticks: bool = false
+}
+
+/// How often the loop is timed.
+priv const TICK: i64 = 4 * MS
+
+/// How long the loop may wait: no longer than until the next tick, in milliseconds.
+pub fn Perf.may_wait(p: Perf, wait: u32) -> u32 { if p.ticks { std.num.min(wait, (TICK / MS).to_u32()) } else { wait } }
+
+/// Counts how late the loop is for its tick: work that holds it up keeps the window from answering.
+pub fn App.tick(mut a: App) {
+    if !a.perf.ticks || a.ui.now < a.perf.due { return }
+    if a.perf.due > 0 { a.record_value("main_thread_lag", (a.ui.now - a.perf.due).to_f64() / MS.to_f64()) }
+    a.perf.due = a.ui.now + TICK
 }
 
 /// Keeps one measurement that is not a time, such as a distance.

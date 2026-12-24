@@ -96,10 +96,10 @@ pub fn show_color(mut a: App, well: str, color: sp.imaging.Rgba) {
 }
 
 /// Whether a picker is waiting for a color from the canvas.
-pub fn App.sampling_active(a: App) -> bool { a.colors.picking.sampling }
+pub fn App.is_sampling(a: App) -> bool { a.colors.picking.sampling }
 
-/// Gives a color from the canvas to the picker waiting for one. Says whether one was.
-pub fn give_sampled(mut a: App, color: sp.imaging.Rgba) -> bool needs { Outside } {
+/// Gives a color from the canvas to the picker that waits for one. Says whether one did.
+pub fn take_sampled(mut a: App, color: sp.imaging.Rgba) -> bool needs { Outside } {
     if !a.colors.picking.sampling { return false }
     a.colors.picking.sampling = false
     take_color(mut a, color)

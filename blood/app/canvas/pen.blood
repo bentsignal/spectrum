@@ -1,0 +1,140 @@
+/// The Pen: a click places a corner, a press and drag pulls out the handles of a curve, and Shift keeps
+/// a point or a handle at steps of 45 degrees. Enter or a click on the first point closes the shape
+/// into a layer filled with the foreground color, as the command line's `canvas path`; Escape gives
+/// it up.
+namespace sp.app
+
+/// How near the first point a click closes the shape, on screen.
+priv const PEN_CLOSES: f32 = 8.0
+
+/// A point and the handle that leaves it. The one that arrives mirrors it.
+@derive(Copy, std.Eq)
+pub struct PenPoint { pub at: (f32, f32), pub handle: (f32, f32) = ORIGIN }
+
+pub fn App.pen_started(a: App) -> bool { !a.canvas.pen.is_empty() }
+
+/// `to` moved onto the nearest line through `from` at a step of 45 degrees.
+priv fn along_eighths(from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+    let eighth = std.f32.PI / 4.0
+    let angle = std.f32.round(std.f32.atan2(dy, dx) / eighth) * eighth
+    let (x, y) = (std.f32.cos(angle), std.f32.sin(angle))
+    let long = dx * x + dy * y
+    (from.0 + long * x, from.1 + long * y)
+}
+
+priv fn pen_down(mut a: App, at: (f32, f32), shift: bool) needs { Outside } {
+    let (_, scale) = a.canvas_rect()
+    let count = a.canvas.pen.len()
+    if count >= 2 {
+        let first = a.canvas.pen[0].at
+        if std.f32.hypot(first.0 - at.0, first.1 - at.1) * scale <= PEN_CLOSES { finish_pen(mut a); return }
+    }
+    let to = if shift && count > 0 { along_eighths(a.canvas.pen[count - 1].at, at) } else { at }
+    a.canvas.pen.push(PenPoint { at: to })
+    a.canvas.pen_dragging = true
+}
+
+/// Pulls out the handles of the point just placed.
+priv fn pen_drag(mut a: App, at: (f32, f32), shift: bool) {
+    if !a.canvas.pen_dragging || a.canvas.pen.is_empty() { return }
+    let last = a.canvas.pen.len() - 1
+    let from = a.canvas.pen[last].at
+    let to = if shift { along_eighths(from, at) } else { at }
+    a.canvas.pen[last] = PenPoint { at: from, handle: (to.0 - from.0, to.1 - from.1) }
+}
+
+/// Makes the points a layer.
+pub fn finish_pen(mut a: App) needs { Outside } {
+    a.canvas.pen_dragging = false
+    a.ui.stale = true
+    let points = std.mem.take(mut a.canvas.pen)
+    if points.len() < 2 || points.len() < 3 && points.all({ p => p.handle == ORIGIN }) { return }
+    let color = a.canvas_ui.fore
+    match try pen_shape(points) {
+        .Ok(made) => canvas_commands(mut a, [.AddPath { name: .Some("Shape"), geometry: made.0.clone(), color, x: made.1, y: made.2 }])
+        .Err(e) => a.say_error(e.message)
+    }
+}
+
+/// The shape through the points, in a box that holds each of them with its handles, and where that is.
+priv fn pen_shape(points: [PenPoint]) -> (sp.canvas.PathGeometry, f32, f32) fails { sp.base.Fault } {
+    let (x0, y0, x1, y1) = (points[0].at.0, points[0].at.1, points[0].at.0, points[0].at.1)
+    for p in points {
+        for side in [-1.0f32, 0.0, 1.0] {
+            let (x, y) = (p.at.0 + p.handle.0 * side, p.at.1 + p.handle.1 * side)
+            x0 = std.f32.min(x0, x)
+            y0 = std.f32.min(y0, y)
+            x1 = std.f32.max(x1, x)
+            y1 = std.f32.max(y1, y)
+        }
+    }
+    let anchors: Vec<sp.canvas.PathAnchor> = []
+    for p in points {
+        anchors.push(sp.canvas.PathAnchor {
+            point: sp.imaging.Point.new(p.at.0 - x0, p.at.1 - y0)
+            handle_in: sp.imaging.Point.new(-p.handle.0, -p.handle.1)
+            handle_out: sp.imaging.Point.new(p.handle.0, p.handle.1)
+        })
+    }
+    let width = std.f32.max(std.f32.ceil(x1 - x0), 1.0).to_u32()
+    let height = std.f32.max(std.f32.ceil(y1 - y0), 1.0).to_u32()
+    (sp.canvas.PathGeometry.new(width, height, true, move anchors)?, x0, y0)
+}
+
+/// Gives up a shape being drawn. Says whether there was one.
+pub fn drop_pen(mut a: App) -> bool needs { Outside } {
+    if a.canvas.pen.is_empty() { return false }
+    a.canvas.pen.clear()
+    a.canvas.pen_dragging = false
+    a.ui.stale = true
+    true
+}
+
+/// The shape so far: its curves, one on to the pointer, the points, and their handles.
+priv fn paint_pen(a: App, b: Board, mut pen: Pen) {
+    let c = a.canvas
+    if c.tool != .Pen || c.pen.is_empty() { return }
+    let color = sp.window.Color.hsla(0.58, 0.8, 0.62, 1.0)
+    let path = sp.window.PathBuilder.stroke(1.5)
+    let from = b.at(c.pen[0].at)
+    path.move_to(from.0, from.1)
+    for i in 1..c.pen.len() {
+        let (p, q) = (c.pen[i - 1], c.pen[i])
+        let to = b.at(q.at)
+        let leave = b.at((p.at.0 + p.handle.0, p.at.1 + p.handle.1))
+        let come = b.at((q.at.0 - q.handle.0, q.at.1 - q.handle.1))
+        path.cubic_bezier_to(to.0, to.1, leave.0, leave.1, come.0, come.1)
+    }
+    if !c.pen_dragging && c.pointer is .Some(pointer) {
+        let last = c.pen[c.pen.len() - 1]
+        let to = b.at(pointer)
+        let leave = b.at((last.at.0 + last.handle.0, last.at.1 + last.handle.1))
+        path.cubic_bezier_to(to.0, to.1, leave.0, leave.1, to.0, to.1)
+    }
+    pen.path(path.build(), color)
+    for p in c.pen {
+        if p.handle != ORIGIN {
+            let come = b.at((p.at.0 - p.handle.0, p.at.1 - p.handle.1))
+            let leave = b.at((p.at.0 + p.handle.0, p.at.1 + p.handle.1))
+            paint_line(come, leave, 1.0, color.alpha(0.7), mut pen)
+            for end in [come, leave] { pen.quad(rect(end.0 - 3.0, end.1 - 3.0, 6.0, 6.0), round(3.0), .Solid(color), NO_SIDES, CLEAR) }
+        }
+        let (x, y) = b.at(p.at)
+        pen.quad(rect(x - 3.5, y - 3.5, 7.0, 7.0), NO_CORNERS, .Solid(white(1.0)), HAIRLINE, color)
+    }
+}
+
+test "Shift keeps the Pen at steps of 45 degrees" {
+    let (x, y) = along_eighths((10.0, 10.0), (30.0, 12.0))
+    assert std.f32.abs(x - 30.0) < 0.001 && std.f32.abs(y - 10.0) < 0.001
+    let (dx, dy) = along_eighths((0.0, 0.0), (10.0, 8.0))
+    assert std.f32.abs(dx - 9.0) < 0.001 && std.f32.abs(dy - 9.0) < 0.001
+}
+
+test "a shape's box holds its handles" {
+    let (g, x, y) = pen_shape([PenPoint { at: (10.0, 10.0), handle: (0.0, 20.0) }, PenPoint { at: (50.0, 10.0) }, PenPoint { at: (30.0, 20.0) }])?
+    assert (x, y) == (10.0, -10.0)
+    assert g.width == 40 && g.height == 40
+    assert g.anchors[0].point == sp.imaging.Point.new(0.0, 20.0)
+}

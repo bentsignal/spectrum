@@ -1,0 +1,112 @@
+/// The History mode on a long history: opens the tree, pans and zooms it with two fingers, zooms in
+/// until previews show, names the branch and finds it with the branch finder, goes to a revision on
+/// another branch and back and forward, and watches an agent's next edit arrive.
+namespace sp.app
+
+/// A two-finger gesture over the tree: sideways pans, up and down zooms.
+priv fn tree_gesture(mut a: App, mut e: sp.program.Engine, w: Works, dx: f32, dy: f32, steps: u32) needs { Outside } {
+    for step in 0..steps {
+        fingers(mut a, middle_of(a.ui.at("history")), dx, dy, step == 0)
+        pause(mut a, mut e, w, 16)
+    }
+    pause(mut a, mut e, w, 350)
+}
+
+/// Whether the photo shows a revision.
+pub fn App.is_at(a: App, image: sp.revisions.Id, revision: sp.revisions.Id) -> bool { a.image.edits.revisions.get_cloned(image) == .Some(revision) && a.image_idle() }
+
+priv fn long_history_run(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    let image = f.history.image
+    enter_project(mut a, f.project)
+    open_item(mut a, .Image(image))
+    let _ = until(mut a, mut e, w, 30000, { a => a.image_idle() })
+    let _ = a.drain()
+    let samples: Vec<(str, f64)> = []
+    let problems: Vec<str> = []
+
+    let began = clock_now()
+    set_mode(mut a, .History)
+    if until(mut a, mut e, w, 20000, { a => a.history_shown() }).is_some() { samples.push(("settle", ms_since(began))) } else { problems.push("the history never showed") }
+    if a.history_size() < MAIN_EDITS { problems.push("the tree shows ${a.history_size()} revisions") }
+
+    // Pan and zoom like a canvas.
+    let pan = a.history.pan
+    tree_gesture(mut a, mut e, w, -40.0, 0.0, 20)
+    if a.history.pan == pan { problems.push("a two-finger swipe did not pan the tree") }
+    let zoom = a.history.zoom
+    tree_gesture(mut a, mut e, w, 0.0, -40.0, 12)
+    tree_gesture(mut a, mut e, w, 0.0, 40.0, 24)
+    if a.history.zoom == zoom { problems.push("a two-finger zoom did not zoom the tree") }
+
+    // Zoomed in, revisions show previews.
+    let began = clock_now()
+    if a.history_place() is .Some(now) { zoom_on_revision(mut a, now, 3.0) }
+    if until(mut a, mut e, w, 20000, { a => a.history_pictured() }).is_some() { samples.push(("preview", ms_since(began))) } else { problems.push("zoomed in, no preview showed") }
+
+    // Typing a name while the history reloads underneath (anyone saving reloads it) keeps what is typed.
+    set_focus(mut a, .Field(.HistoryName))
+    a.ui.set_value(.HistoryName, "Typed so f")
+    load_history(mut a)
+    pause(mut a, mut e, w, 300)
+    if a.ui.value(.HistoryName) != "Typed so f" { problems.push("a reload replaced the name being typed") }
+    set_focus(mut a, .Workspace)
+    sync_history_name(mut a)
+
+    // Name the person's branch, then find it by searching.
+    a.ui.set_value(.HistoryName, "Benchmark pick")
+    name_current_branch(mut a)
+    let home = a.history_place()
+    if until(mut a, mut e, w, 10000, { a => a.history_branch() == "Benchmark pick" }).is_none() { problems.push("naming the branch did not show its name") }
+    let found = branch_choices(a, "benchmark pick").len()
+    if found != 1 { problems.push("finding the branch by name found $found branches") }
+
+    // Go to a revision on another branch: the photo shows it.
+    let target = f.history.elsewhere
+    let began = clock_now()
+    go_to_revision(mut a, target)
+    if until(mut a, mut e, w, 20000, { a => a.is_at(image, target) }).is_some() { samples.push(("jump", ms_since(began))) } else { problems.push("going to a revision did not show it") }
+
+    // Back returns to where the person was, Forward to the branch again.
+    history_back(mut a)
+    if until(mut a, mut e, w, 20000, { a => if home is .Some(id) { a.is_at(image, id) } else { false } }).is_none() { problems.push("Back did not return to the revision before") }
+    history_forward(mut a)
+    if until(mut a, mut e, w, 20000, { a => a.is_at(image, target) }).is_none() { problems.push("Forward did not return to the branch") }
+
+    // Watch the agent: its next edit arrives without the person asking.
+    watch_session(mut a, f.history.agent, "Helper")
+    if until(mut a, mut e, w, 10000, { a => a.watching_placed() && a.image_idle() }).is_none() { problems.push("watching did not go to the agent's place") }
+    match agent_turn(mut a, mut e, w, f) {
+        .Some((latest, began)) => {
+            if until(mut a, mut e, w, 10000, { a => a.is_at(image, latest) }).is_some() { samples.push(("watch", ms_since(began))) } else { problems.push("the watched agent's edit never showed") }
+        }
+        .None => problems.push("the agent could not edit")
+    }
+    a.history.watching = .None
+    set_mode(mut a, .Color)
+    pause(mut a, mut e, w, 50)
+    outcome(mut a, "history", samples, all_problems(problems))
+}
+
+/// The agent edits on a thread of its own while the app runs. The answer is what it made, and when it
+/// began.
+priv fn agent_turn(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Option<(sp.revisions.Id, i64)> needs { Outside } {
+    let began = clock_now()
+    let answer: std.sync.Channel<Option<sp.revisions.Id>> = std.sync.Channel.unbounded<Option<sp.revisions.Id>>()
+    let (root, image, agent) = (f.root.clone(), f.history.image, f.history.agent)
+    let made: Option<sp.revisions.Id> = .None
+    scope {
+        let task = fork { let _ = answer.send((try agent_edit(root, image, agent)).ok()) }
+        loop {
+            if answer.try_recv() is .Ok(id) { made = id; break }
+            spin(mut a, mut e, w, 5)
+        }
+        task.join_ok()
+    }
+    answer.release()
+    if made is .Some(id) { .Some((id, began)) } else { .None }
+}
+
+priv fn agent_edit(root: str, image: sp.revisions.Id, agent: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let s = sp.assets.Service.agent(root)?.with_session(.Some(agent))?
+    s.edit_image(image, [.SetAdjustments { adjustments: sp.imaging.Adjustments { vibrance: 33.0 } }])?.view.revision
+}

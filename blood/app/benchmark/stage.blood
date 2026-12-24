@@ -1,0 +1,90 @@
+/// How a scenario acts and waits. A scenario runs on the main thread, between turns of the app's own
+/// loop: whatever it asks for takes as long, and stalls as much, as when a person asks.
+namespace sp.app
+
+/// One turn of the app's loop, waiting at most so many milliseconds for something to happen.
+pub fn spin(mut a: App, mut e: sp.program.Engine, w: Works, ms: u32) needs { Outside } {
+    let nobody: Option<Script> = .None
+    let wait = ms
+    one_turn(mut a, mut e, mut nobody, w, mut wait)
+}
+
+/// Lets the app run for a while.
+pub fn pause(mut a: App, mut e: sp.program.Engine, w: Works, ms: u32) needs { Outside } {
+    let end = clock_now() + ms.to_i64() * MS
+    loop {
+        let now = clock_now()
+        if now >= end { return }
+        spin(mut a, mut e, w, ((end - now) / MS).to_u32())
+    }
+}
+
+/// Lets the app run until something is true. The answer is how many milliseconds that took, or nothing
+/// once `limit` milliseconds have passed.
+pub fn until(mut a: App, mut e: sp.program.Engine, w: Works, limit: u32, ready: App -> bool) -> Option<f64> needs { Outside } {
+    let began = clock_now()
+    loop {
+        if ready(a) { return .Some(ms_since(began)) }
+        if ms_since(began) > limit.to_f64() { return .None }
+        spin(mut a, mut e, w, 5)
+    }
+}
+
+/// Presses a key, as the keyboard does.
+pub fn strike(mut a: App, spec: str) needs { Outside } { handle(mut a, stroke(spec)) }
+
+priv const NO_MODS: sp.window.Mods = sp.window.Mods {}
+
+pub fn press_at(mut a: App, at: (f32, f32), clicks: u32 = 1) needs { Outside } {
+    move_to(mut a, at, false)
+    handle(mut a, .Down { button: .Left, x: at.0, y: at.1, mods: NO_MODS, clicks })
+}
+pub fn release_at(mut a: App, at: (f32, f32), clicks: u32 = 1) needs { Outside } { handle(mut a, .Up { button: .Left, x: at.0, y: at.1, mods: NO_MODS, clicks }) }
+pub fn move_to(mut a: App, at: (f32, f32), held: bool) needs { Outside } { handle(mut a, .Move { x: at.0, y: at.1, mods: NO_MODS, pressed: if held { .Some(.Left) } else { .None } }) }
+
+/// Presses at `path(0)`, moves along `path` for `ms` at 60 moves a second, and lets go at `path(1)`.
+pub fn drag_along(mut a: App, mut e: sp.program.Engine, w: Works, ms: u32, path: f32 -> (f32, f32)) needs { Outside } {
+    press_at(mut a, path(0.0))
+    let steps = std.num.max(ms / 16, 1)
+    for step in 1..steps + 1 {
+        move_to(mut a, path(step.to_f32() / steps.to_f32()), true)
+        pause(mut a, mut e, w, 16)
+    }
+    release_at(mut a, path(1.0))
+}
+
+pub fn click_at(mut a: App, mut e: sp.program.Engine, w: Works, at: (f32, f32)) needs { Outside } { drag_along(mut a, mut e, w, 16) { _ => at } }
+
+/// Turns the wheel, or moves two fingers, by so many pixels.
+pub fn fingers(mut a: App, at: (f32, f32), dx: f32, dy: f32, first: bool) needs { Outside } {
+    handle(mut a, .Wheel { x: at.0, y: at.1, dx, dy, lines: false, mods: NO_MODS, phase: if first { .Started } else { .Moved } })
+}
+
+pub fn middle_of(r: sp.window.Rect) -> (f32, f32) { (r.x + r.w / 2.0, r.y + r.h / 2.0) }
+
+/// A scenario's outcome: what was measured since the last one, and what it measured itself.
+pub fn outcome(mut a: App, name: str, extra: Vec<(str, f64)>, move problem: Option<str> = .None) -> Outcome {
+    let samples = a.drain()
+    for (kind, value) in extra { add_sample(mut samples, kind, value) }
+    Outcome { name: name.clone(), samples, problem }
+}
+
+priv fn add_sample(mut samples: Map<str, Vec<f64>>, kind: str, value: f64) {
+    let kept = samples.remove(kind) ?? Vec.new()
+    kept.push(value)
+    samples.insert(kind.clone(), kept)
+}
+
+/// Every problem as one, or none.
+pub fn all_problems(problems: Vec<str>) -> Option<str> {
+    if problems.is_empty() { return .None }
+    let out = problems[0].clone()
+    for p in problems[1..] { out.push("; $p") }
+    .Some(out)
+}
+
+/// Now, on the clock `ms_since` counts from.
+pub fn clock_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.now().to_i64() }
+
+/// A share of the way from one point to another.
+pub fn along(from: (f32, f32), to: (f32, f32), t: f32) -> (f32, f32) { (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t) }

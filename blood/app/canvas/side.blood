@@ -1,0 +1,133 @@
+/// The canvas's sidebars: the list of layers, the selected layer's style, text, and fonts, and the
+/// canvas's own settings. `state` says how to change the canvas; everything here reads the document as
+/// it is, so a slider or a picker shows an edit made anywhere else in the next frame.
+namespace sp.app
+
+/// What the sidebars keep between frames besides the document.
+pub struct CanvasSide {
+    pub fonts: FontBrowser = FontBrowser {}
+    /// The effect whose settings show below the list of effects.
+    pub effect: Effect = .Shadow
+    pub fill_stop: StopPick = StopPick {}
+    pub overlay_stop: StopPick = StopPick {}
+}
+
+pub fn CanvasSide.pick(s: CanvasSide, t: GradientTarget) -> StopPick { if t == .Fill { s.fill_stop } else { s.overlay_stop } }
+
+pub fn CanvasSide.set_pick(mut s: CanvasSide, t: GradientTarget, p: StopPick) { if t == .Fill { s.fill_stop = p } else { s.overlay_stop = p } }
+
+/// The sliders of Style that set one number of the selected layer.
+@derive(Copy, std.Eq)
+pub enum LayerSlide { Opacity, TextSize, LineHeight, Tracking, Corner, Rotation }
+
+priv const LAYER_SLIDES: [LayerSlide; 6] = [.Opacity, .TextSize, .LineHeight, .Tracking, .Corner, .Rotation]
+
+pub fn LayerSlide.name(s: LayerSlide) -> str {
+    match s { .Opacity => "opacity", .TextSize => "text-size", .LineHeight => "line-height", .Tracking => "tracking", .Corner => "corner", .Rotation => "rotation" }
+}
+
+pub enum SideMsg {
+    /// Runs one command as it is.
+    Do(Box<sp.canvas.Command>)
+    /// A row of the layer list was clicked, or pressed with the right button.
+    Layer(u64)
+    LayerMenu(u64)
+    Rename(u64)
+    /// The eye on a row.
+    See(u64)
+    /// A dragged row moved: the list marks where it would land.
+    OverList
+    Section(u64)
+    Blends
+    Slide(LayerSlide)
+    Align(sp.fonts.Alignment)
+    /// These take `ev.color`.
+    TextColor
+    ShapeColor
+    Background
+    Solid
+    StartGradient
+    Gradient { of: GradientTarget, does: GradientMsg }
+    Effect { of: Effect, does: EffectMsg }
+    Font(FontMsg)
+    Resize
+}
+
+pub fn side_update(mut a: App, move m: SideMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Do(c) => canvas_commands(mut a, [c.get()])
+        .Layer(id) => {
+            select_layer(mut a, .Some(id))
+            if ev.clicks == 2 { ask_layer_name(mut a, id) }
+        }
+        .LayerMenu(id) => open_layer_menu(mut a, id)
+        .Rename(id) => ask_layer_name(mut a, id)
+        .See(id) => {
+            // Only the eye: the row stays as it was.
+            ev.stop = true
+            if a.canvas.index_of(id) is .Some(i) {
+                let visible = !a.canvas.doc.layers[i].visible
+                canvas_commands(mut a, [.SetVisibility { id, visible }])
+            }
+        }
+        .OverList => mark_landing(mut a, ev)
+        .Section(n) => a.canvas_ui.style_section = n
+        .Blends => open_blends(mut a)
+        .Slide(s) => slide_layer(mut a, s, ev.value)
+        .Align(to) => update_typography(mut a) { mut t => t.alignment = to }
+        .TextColor => update_text(mut a, .Some(ev.color), .None)
+        .ShapeColor => update_shape(mut a, .Some(ev.color), .None)
+        .Background => set_canvas_background(mut a, ev.color)
+        .Solid => set_gradient(mut a, .Fill, .None)
+        .StartGradient => start_fill_gradient(mut a)
+        .Gradient { of, does } => gradient_update(mut a, of, does, mut ev)
+        .Effect { of, does } => effect_update(mut a, of, does, mut ev)
+        .Font(m) => font_update(mut a, m, mut ev)
+        .Resize => open_canvas_size(mut a)
+    }
+}
+
+/// Makes the sidebar's fields and pickers show the selected layer. Runs after an edit, a reload,
+/// and whenever another layer is selected; a field being typed in is left alone.
+pub fn sync_layer_controls(mut a: App) needs { Outside } {
+    if a.canvas.loaded { show_color(mut a, "canvas-color", a.canvas.doc.background) }
+    let .Some(i) = a.canvas.selected_index() else { return }
+    for s in LAYER_SLIDES { a.ui.settle_slider(s.name(), 0) }
+    let kind = a.canvas.doc.layers[i].kind.clone()
+    match kind {
+        .Text { text, color, .. } => {
+            show_color(mut a, "text-color", color)
+            // Text shows its family's weights, which are known once the installed fonts are.
+            ensure_fonts(mut a)
+            if !a.ui.is_focused(.Text) && a.ui.value(.Text) != text { a.ui.set_value(.Text, text) }
+        }
+        .Rectangle { color, .. } | .Ellipse { color, .. } => show_color(mut a, "fill-color", color)
+        _ => {}
+    }
+    sync_effects(mut a)
+    sync_gradients(mut a)
+    if a.mode == .Color { load_layer_color(mut a) }
+}
+
+pub fn load_layer_color(mut a: App) needs { Outside } {}
+
+pub fn set_canvas_background(mut a: App, background: sp.imaging.Rgba) needs { Outside } {
+    let (width, height) = (a.canvas.doc.width, a.canvas.doc.height)
+    canvas_commands(mut a, [.SetCanvas { width, height, background }])
+}
+
+pub fn add_side_fields(mut a: App) {}
+
+/// Keys the sidebar's lists take before the shortcuts, such as the arrows in the font browser.
+pub fn side_key(mut a: App, k: KeyIn) -> bool needs { Outside } { font_key(mut a, k) }
+
+/// The Canvas mode: its size, background, and guides.
+pub fn canvas_settings(a: App) -> El {
+    let doc = a.canvas.doc
+    div().flex().flex_col().gap(u(6.0))
+        .child(group("Canvas size", .None).child(div().flex().items_center().justify_between()
+            .child(div().text_sm().say("${doc.width} × ${doc.height} px"))
+            .child(button("resize-canvas").small().label("Resize…").on_click(.Canvas(.Side(.Resize))).el())))
+        .child(group("Background", .None).child(color_row("Background", color_well(a, "canvas-color", doc.background, .Canvas(.Side(.Background))))))
+        .child(guides_section(a))
+}

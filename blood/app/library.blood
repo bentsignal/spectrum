@@ -33,7 +33,7 @@ pub fn library_update(mut a: App, move m: LibraryMsg, mut ev: Ev) needs { Outsid
         .Show(view) => show(mut a, view)
         .ChooseImport => a.ui.ask_files(true, true, "Import", .Library(.Chosen))
         .Chosen => import_paths(mut a, ev.paths)
-        .Rename(what) => rename(mut a, what)
+        .Rename(what) => rename(mut a, what, mut ev)
         .CreateProject => { if !create_project(mut a) { ev.stop = true } }
         .ImportMenu => {
             let m = menu().min_w(256.0).item("From your computer…", .Library(.ChooseImport)).item("From your library…", .Library(.FromLibrary))
@@ -251,12 +251,12 @@ pub fn open_rename(mut a: App, title: str, now: str, what: Renaming) needs { Out
     set_focus(mut a, .Field(.Rename))
 }
 
-priv fn rename(mut a: App, what: Renaming) needs { Outside } {
+priv fn rename(mut a: App, what: Renaming, mut ev: Ev) needs { Outside } {
     let name = a.ui.value(.Rename)
     match what {
         .Asset(id) => change(mut a) { mut s => try s.service.rename(id, name) }
         .Project(id) => change(mut a) { mut s => try s.service.rename_project(id, name) }
-        .Layer(id) => rename_layer(mut a, id, name)
+        .Layer(id) => { if !rename_layer(mut a, id, name) { ev.stop = true } }
         .Revision(id) => rename_revision(mut a, id, name)
     }
 }

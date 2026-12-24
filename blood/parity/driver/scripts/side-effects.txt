@@ -1,0 +1,49 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-2
+click 100 327
+key ctrl-3
+wait 300
+key alt-3
+wait 200
+click 240 633
+wait 300
+move 700 5
+wait 200
+shot shadow
+click 37 306
+wait 300
+click 100 306
+move 700 5
+wait 200
+shot stroke
+click 100 340
+move 700 5
+wait 200
+shot outer-glow
+click 100 441
+move 700 5
+wait 200
+shot bevel
+click 100 475
+move 700 5
+wait 200
+shot satin
+click 100 508
+move 700 5
+wait 200
+shot overlay
+click 100 542
+move 700 5
+wait 200
+shot gradient
+click 100 374
+move 700 5
+wait 200
+shot inner-shadow
+click 100 408
+move 700 5
+wait 200
+shot inner-glow

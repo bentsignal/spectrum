@@ -1,5 +1,5 @@
-/// Where the photo editor's controls meet the canvas: the selected layer's color, and the header's
-/// zoom. The canvas editor fills these in.
+/// Where the photo editor's controls meet the canvas: Color edits the selected layer there, or the
+/// image it shows wherever that is used.
 namespace sp.app
 
 /// What Color edits on a canvas: the selected layer.
@@ -14,26 +14,37 @@ pub struct ColorLayer {
 }
 
 /// The selected layer, if there is one.
-pub fn App.color_layer(a: App) -> Option<ColorLayer> { .None }
+pub fn App.color_layer(a: App) -> Option<ColorLayer> {
+    let .Some(i) = a.canvas.selected_index() else { return .None }
+    let l = a.canvas.doc.layers[i]
+    let image: Option<sp.revisions.Id> = .None
+    if l.image_asset is .Some(name) { image = sp.revisions.Id.parse(name) }
+    .Some(ColorLayer { id: l.id, name: l.name.clone(), image, everywhere: image.is_some() && a.canvas.global, adjustments: l.adjustments.clone() })
+}
 
 /// Whether edits to the selected image layer change its image everywhere.
-pub fn set_color_everywhere(mut a: App, yes: bool) needs { Outside } {}
+pub fn set_color_everywhere(mut a: App, yes: bool) needs { Outside } {
+    a.canvas.global = yes
+    a.ui.stale = true
+}
 
 /// Gives a layer its adjustments, shown and saved as every other canvas edit.
-pub fn color_a_layer(mut a: App, id: u64, edits: sp.imaging.Adjustments) needs { Outside } {}
+pub fn color_a_layer(mut a: App, id: u64, edits: sp.imaging.Adjustments) needs { Outside } {
+    canvas_commands(mut a, [.SetLayerAdjustments { id, adjustments: edits.clone() }])
+}
 
-/// Shows an image behind the canvas's layers with `edits` before they are saved; `None` once its new
-/// look can be read from the library again.
-pub fn show_shared_edits(mut a: App, image: sp.revisions.Id, edits: Option<sp.imaging.Adjustments>) needs { Outside } {}
-
-/// The canvas's zoom where it is going, and whether it shows whole.
-pub fn App.canvas_zoom(a: App) -> (f32, bool) { (1.0, true) }
-
-/// Steps to the next zoom in or out.
-pub fn canvas_zoom_step(mut a: App, steps: i32) needs { Outside } {}
-
-/// Zooms smoothly to `scale`, or to fit.
-pub fn canvas_zoom_to(mut a: App, scale: Option<f32>) needs { Outside } {}
-
-/// Draws the layers showing an image again, now that its full picture is in the library.
-pub fn show_full_preview(mut a: App, image: sp.revisions.Id) needs { Outside } {}
+/// Shows an image behind the canvas's layers with `edits` before they are saved, drawn from the
+/// original file; `None` once its new look can be read from the library again.
+pub fn show_shared_edits(mut a: App, image: sp.revisions.Id, edits: Option<sp.imaging.Adjustments>) needs { Outside } {
+    let .Some(e) = edits else {
+        a.canvas.shared_edit = .None
+        rerender_canvas(mut a)
+        return
+    }
+    let original: Option<str> = .None
+    if a.store is .Some(s) && (try s.service.image(image)).ok() is .Some(i) { original = .Some(i.path.clone()) }
+    let .Some(path) = original else { return }
+    a.canvas.shared_edit = .Some(SharedEdit { asset: "$image", original: path, edits: e.clone() })
+    a.canvas.version += 1
+    draw_canvas(mut a)
+}
