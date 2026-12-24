@@ -28,6 +28,10 @@ pub fn Window.open(o: Options) -> Window needs { Native } fails { sp.base.Fault 
 /// program gets everything else ready.
 pub fn warm() needs { Native } { Native.warm() }
 
+/// Has the system run the whole program at full speed, with or without a window in sight: Windows gives
+/// it about a tenth of the processor otherwise, and an export takes ten times as long.
+pub fn full_speed() needs { Native } { Native.full_speed() }
+
 /// A window that was never opened, for tests of what holds one. It has no size and hears nothing.
 pub fn Window.none() -> Window { Window {} }
 

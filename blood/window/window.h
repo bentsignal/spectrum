@@ -63,6 +63,9 @@ typedef struct SpEvent {
     uint32_t text;  // bytes waiting in sp_window_text
 } SpEvent;
 
+/// Has Windows run the whole program at full speed. A program without a window, or with one that is
+/// out of sight, gets about a tenth of the processor otherwise.
+void sp_window_full_speed(void);
 /// Waits for something to happen, at most `wait_ms`, and returns how many events are ready. It also
 /// returns from inside the system's own loops while the user drags the window's edge, so the app
 /// keeps drawing. With `drawing` the app has a frame to show, and it returns as soon as the screen

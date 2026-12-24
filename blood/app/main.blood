@@ -5,6 +5,7 @@ namespace sp.app
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process } {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native, sp.program.Wave } {
         if updates_startup() { return 0 }
+        sp.window.full_speed()
         if called_spectrum() { return sp.cli.command_line() }
         sp.window.warm()
         let args = std.os.args()
