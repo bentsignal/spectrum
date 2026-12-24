@@ -51,7 +51,7 @@ pub fn Photo.pixels(move p: Photo) -> sp.imaging.Pixels {
 }
 
 /// A finished picture with 8 bits a sample, its alpha only when it has a use.
-priv fn Photo.of(move p: sp.imaging.Pixels, alpha: bool) -> Photo {
+pub fn Photo.of(move p: sp.imaging.Pixels, alpha: bool) -> Photo {
     if alpha { return Photo { width: p.width, height: p.height, channels: 4, depth: .Eight, data: move p.data } }
     let n = p.width.to_u64() * p.height.to_u64()
     let out: Vec<u8> = Vec.filled(n * 3, 0u8)

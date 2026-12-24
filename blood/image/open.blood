@@ -1,0 +1,65 @@
+namespace sp.image
+
+// Opening an image's source photo: any raster file as it is stored, and camera RAW developed.
+
+/// Pixels of camera RAW developed for the screen at most; an export has no limit.
+const SCREEN_PIXELS: u64 = 25_000_000
+/// Longest edge up to which a camera's own thumbnail is large enough.
+const THUMBNAIL: u32 = 320
+
+/// An image's source photo with all its samples, without its edits. With `for_screen`, camera RAW
+/// too large to develop while someone waits is refused.
+pub fn Image.photo(image: Image, for_screen: bool = false) -> Photo needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let path = image.path.clone()
+    if !is_raw_image(path) {
+        let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
+        return read_photo(bytes) catch { e => fail e.because("could not decode $path") }
+    }
+    if for_screen { check_screen(image.width.to_u64(), image.height.to_u64(), path)? }
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not decode Sony RAW $path") }
+    let raw = sp.raw.decode(bytes, false) catch { e => fail e.because("could not decode Sony RAW $path") }
+    if for_screen { check_screen(raw.width, raw.height, path)? }
+    let colors = raw.colors()
+    let (swap, _, _) = sp.raw.orientation_flips(raw.orientation)
+    let picture = sp.raw.develop(raw) catch { e => fail e.because("could not develop Sony RAW $path") }
+    let p = pixels_of(sp.raw.upright(move picture, raw.orientation))
+    if swap || colors == 4 { return Photo.of(move p, true) }
+    if colors == 3 { return Photo.of(move p, false) }
+    let gray: Vec<u8> = Vec.with_capacity(p.data.len() / 4)
+    for i in 0..p.data.len() / 4 { gray.push(p.data[i * 4]) }
+    Photo { width: p.width, height: p.height, channels: 1, depth: .Eight, data: move gray }
+}
+
+/// An image's source photo in the form Spectrum works on, without its edits.
+pub fn Image.pixels(image: Image, for_screen: bool = false) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } { image.photo(for_screen)?.pixels() }
+
+/// A look at an image's source photo for lists, at least `size` pixels long if the file has that.
+/// Camera RAW shows a picture the camera made, which looks close to the developed one.
+pub fn Image.proxy(image: Image, size: u32) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let path = image.path.clone()
+    if !is_raw_image(path) { return image.pixels()? }
+    let attempt = "could not decode embedded RAW display proxy $path"
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, attempt) }
+    let small = try { if size <= THUMBNAIL { sp.raw.thumbnail(bytes)? } else { sp.raw.preview(bytes)? } }
+    let picture = match move small { .Ok(p) => move p, .Err(e) => { fail e.because(attempt) } }
+    // Its orientation is not always given, so a photo that should stand is turned.
+    if (image.width >= image.height) != (picture.width >= picture.height) { picture = sp.raw.upright(move picture, 6) }
+    pixels_of(move picture)
+}
+
+priv fn pixels_of(move p: sp.raw.Picture) -> sp.imaging.Pixels { sp.imaging.Pixels { width: p.width.to_u32(), height: p.height.to_u32(), data: move p.rgba } }
+
+priv fn check_screen(width: u64, height: u64, path: str) fails { sp.base.Fault } {
+    if width * height > SCREEN_PIXELS {
+        fail sp.base.Fault.new("RAW $path is ${width}x$height (${width * height} pixels), above the $SCREEN_PIXELS-pixel authoritative development limit (1144 MiB working budget)")
+    }
+}
+
+/// A camera RAW file's size and how it was taken.
+priv fn raw_source(path: str, bytes: [u8]) -> (u32, u32, ImageMetadata) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let i = sp.raw.info(bytes) catch { e => fail e.because("could not inspect Sony RAW $path") }
+    (i.width.to_u32(), i.height.to_u32(), ImageMetadata {
+        camera_make: .Some(i.make.clone()), camera_model: .Some(i.model.clone()), lens: i.lens.clone(), iso: i.iso
+        focal_length_mm: i.focal, aperture: i.aperture, shutter_seconds: i.shutter, captured_at: i.captured.clone()
+    })
+}

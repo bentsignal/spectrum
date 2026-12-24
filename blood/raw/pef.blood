@@ -105,6 +105,11 @@ pub fn pef_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
             q.id = .Some((byte(e.data, 0), byte(e.data, 1)))
             q.mounts = ["k-mount"]
             lens = find_lens(q)
+            // The *ist D and DS call some lenses 4 that every later camera calls 7.
+            if lens is .None && byte(e.data, 0) == 4 && (camera.clean_model == "*ist DS" || camera.clean_model == "*ist D") {
+                q.id = .Some((7, byte(e.data, 1)))
+                lens = find_lens(q)
+            }
         }
     }
     Notes { camera: move camera, exif: Exif.read(root), lens: move lens }

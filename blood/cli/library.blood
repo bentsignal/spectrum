@@ -109,7 +109,7 @@ priv fn show_project(s: sp.assets.Service, id: sp.revisions.Id) -> str needs { s
     done(answer().with("project", s.project(id)?).with("assets", s.project_assets(id)?))
 }
 
-priv fn import(s: sp.assets.Service, what: ImportArguments) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+priv fn import(s: sp.assets.Service, what: ImportArguments) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native } fails { sp.base.Fault } {
     let project = optional_id(what.project)?
     let created = false
     if what.new_project is .Some(name) {

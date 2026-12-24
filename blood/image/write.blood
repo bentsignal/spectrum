@@ -34,9 +34,11 @@ priv fn tiff_write(p: Photo) -> Vec<u8> fails { sp.base.Fault } {
     let depths = shorts(mut out, bits, many)
     let formats = shorts(mut out, format, many)
     let places = out.len().to_u32()
-    for i in 0..strips { put32(mut out, (data + i * rows * line).to_u32()) }
+    // One strip's place and size are in the directory itself.
+    let listed = if strips == 1 { 0 } else { strips }
+    for i in 0..listed { put32(mut out, (data + i * rows * line).to_u32()) }
     let sizes = out.len().to_u32()
-    for i in 0..strips { put32(mut out, (std.num.min((i + 1) * rows * line, p.data.len()) - i * rows * line).to_u32()) }
+    for i in 0..listed { put32(mut out, (std.num.min((i + 1) * rows * line, p.data.len()) - i * rows * line).to_u32()) }
     let directory = out.len().to_u32()
     for i in 0..4u64 { out[4 + i] = ((directory >> (i * 8).to_u32()) & 255).to_u8() }
     put16(mut out, 14)

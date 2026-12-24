@@ -51,6 +51,13 @@ pub fn develop(raw: RawImage) -> Picture needs { std.tasks.Tasks } fails { sp.ba
     }
 }
 
+/// How many colors a photo is developed to: 1 for gray, else 3, or 4 when the camera's four are not
+/// known and stay as they are.
+pub fn RawImage.colors(raw: RawImage) -> u64 {
+    let parts = if raw.kind == .Linear { raw.cpp } else if raw.cfa.is_rgb() { 3 } else { 4 }
+    if parts == 4 && balance_of(raw).known { 3 } else { parts }
+}
+
 pub fn Rect.within(r: Rect, o: Rect) -> bool {
     r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h
 }

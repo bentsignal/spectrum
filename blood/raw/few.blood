@@ -175,7 +175,7 @@ pub fn mrw_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fai
     let src = rest(d, m.at)?
     let samples = if m.whole { unpack16(src, false, m.width, m.height, dummy)? }
         else if m.packed { unpack12(src, true, m.width, m.height, dummy)? }
-        else { unpack_run(src, .Be12Low, m.width, m.height, dummy)? }
+        else { unpack(src, .Be12Low, m.width, m.height, m.width * 2, dummy)? }
     let order: [u64; 4] = if m.camera.hint("swapped_wb") { [2, 0, 0, 1] } else { [0, 1, 2, 3] }
     let wb: [f32; 4] = [0.0; 4]
     for i in 0..4u64 { wb[i] = m.wb[order[i]].to_f32() }

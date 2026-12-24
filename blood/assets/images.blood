@@ -2,13 +2,13 @@ namespace sp.assets
 
 /// Imports images, footage, and audio as one batch, one asset each, and optionally adds them to a
 /// project. Every file is read before any is imported, so one bad file imports none.
-pub fn Service.import_files(s: Service, paths: [str], project: Option<sp.revisions.Id> = .None) -> Imported needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+pub fn Service.import_files(s: Service, paths: [str], project: Option<sp.revisions.Id> = .None) -> Imported needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native } fails { sp.base.Fault } {
     s.import_with_progress(paths, project) { _ => () }?
 }
 
 /// Imports as `import_files` does. `progress` hears the bytes of footage and audio copied so far,
 /// across the batch.
-pub fn Service.import_with_progress(s: Service, paths: [str], project: Option<sp.revisions.Id>, progress: u64 -> ()) -> Imported needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+pub fn Service.import_with_progress(s: Service, paths: [str], project: Option<sp.revisions.Id>, progress: u64 -> ()) -> Imported needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native } fails { sp.base.Fault } {
     if project is .Some(p) { let _ = s.index.project(p)? }
     if paths.len() == 0 { fail sp.base.Fault.new("choose at least one file to import") }
     let incoming: Vec<Incoming> = []

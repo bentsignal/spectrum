@@ -156,7 +156,7 @@ pub fn jump(mut e: Editor, desk: Desk, revision: str) needs { std.sys.Fs, std.sy
     take_view(mut e, desk, desk.service.open_image(id)?)?
 }
 
-pub fn import(s: App, desk: Desk, paths: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+pub fn import(s: App, desk: Desk, paths: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native } fails { sp.base.Fault } {
     let project: Option<sp.revisions.Id> = if s.project is .Some(p) { .Some(id_of(p)?) } else { .None }
     let _ = desk.service.import_files(paths, project)?
 }

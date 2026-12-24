@@ -192,7 +192,7 @@ priv fn Service.whole_image(s: Service, id: sp.revisions.Id) -> str needs { std.
     if image.adjustments.is_identity() && !sp.image.is_raw_image(image.path) { return image.path }
     let edits = "[${std.json.encode(image.path)},${std.json.encode(image.adjustments)}]"
     let path = s.preview_path("$id-${sp.document.hex(std.crypto.sha256(edits))}.png")
-    if !sp.revisions.exists(path) { save_picture(sp.imaging.render(decode_photo(image)?, image.adjustments, 0), path)? }
+    if !sp.revisions.exists(path) { save_picture(sp.imaging.render(image.pixels()?, image.adjustments, 0), path)? }
     path
 }
 

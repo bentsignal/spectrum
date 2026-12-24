@@ -26,15 +26,16 @@ pub struct Image {
     pub adjustments: sp.imaging.Adjustments = sp.imaging.Adjustments {}
 }
 
-/// Reads a photo's size, unedited. Camera RAW is refused: this version cannot read it yet.
-pub fn Image.import(path: str) -> Image needs { std.sys.Fs } fails { sp.base.Fault } {
+/// Reads a photo's size and, from camera RAW, how it was taken.
+pub fn Image.import(path: str) -> Image needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let format = file_extension(path)
-    if format == "arw" {
-        fail sp.base.Fault.new("$path is a camera RAW file, which this version of Spectrum cannot read yet; import a JPEG, PNG, or WebP instead")
-    }
     if !is_supported_image(path) { fail sp.base.Fault.new("unsupported image type: $path") }
     let full = std.sys.Fs.resolve(path) catch { e => fail sp.base.io(e, "could not find image $path") }
     let bytes = std.sys.Fs.read(full) catch { e => fail sp.base.io(e, "could not open $path") }
+    if is_raw_image(path) {
+        let (width, height, metadata) = raw_source(path, bytes)?
+        return Image { path: full, width, height, format, metadata }
+    }
     let (width, height) = dimensions(bytes) catch { e => fail e.because("could not read $path") }
     Image { path: full, width, height, format }
 }

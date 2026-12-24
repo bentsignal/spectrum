@@ -25,9 +25,9 @@ pub fn srw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
                 if at == 0 { fail misfit() }
                 srw_first(src, rest(d, at)?, width, height, dummy)?
             }
-            else if bits == 14 { unpack_run(src, .Le14Low, width, height, dummy)? }
+            else if bits == 14 { unpack(src, .Le14Low, width, height, width * 2, dummy)? }
             else if bits != 12 { fail unknown_packing() }
-            else if way == 32769 { unpack_run(src, .Le12Low, width, height, dummy)? }
+            else if way == 32769 { unpack(src, .Le12Low, width, height, width * 2, dummy)? }
             else { unpack12(src, !camera.hint("little_endian"), width, height, dummy)? }
         }
         32772 => srw_second(src, width, height, dummy)?

@@ -260,7 +260,7 @@ priv fn find_preview(s: Service, id: sp.revisions.Id) -> Preview needs { std.sys
 }
 
 priv fn draw_preview(image: sp.image.Image, path: str) needs { std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
-    save_picture(sp.imaging.render(decode_photo(image)?, image.adjustments, 0), path)?
+    save_picture(sp.imaging.render(image.pixels()?, image.adjustments, 0), path)?
 }
 
 /// The full-size picture a canvas draws for an image, as a file. One in the trash, or gone, gives a

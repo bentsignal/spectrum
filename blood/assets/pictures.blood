@@ -63,8 +63,7 @@ pub fn Service.export(s: Service, id: sp.revisions.Id, destination: str, options
         .Image => {
             let format = export_format(destination)?
             let image = s.image(id)?
-            let drawn = sp.imaging.render(decode_photo(image)?, image.adjustments, options.max_size ?? 0)
-            let bytes = sp.image.encode(drawn, format, options.quality.to_u32())?
+            let bytes = image.photo()?.drawn(image.adjustments, options.max_size ?? 0).encode(format, options.quality.to_u32())?
             std.sys.Fs.write(destination, bytes) catch { e => fail sp.base.io(e, "could not write $destination") }
         }
         .Canvas => {
@@ -124,14 +123,8 @@ pub fn Service.preview_path(s: Service, name: str) -> str { sp.revisions.join(sp
 
 priv fn hex_digest(text: str) -> str { sp.document.hex(std.crypto.sha256(text)) }
 
-priv fn decode_photo(image: sp.image.Image) -> sp.imaging.Pixels needs { std.sys.Fs } fails { sp.base.Fault } {
-    if sp.image.is_raw_image(image.path) { fail sp.base.Fault.new("this photo is a camera RAW file, which this version of Spectrum cannot develop yet") }
-    let bytes = std.sys.Fs.read(image.path) catch { e => fail sp.base.io(e, "could not open ${image.path}") }
-    sp.image.decode(bytes) catch { e => fail e.because("could not decode ${image.path}") }
-}
-
-/// A small look at an edited photo. The photo shrinks before its edits apply, keeping enough pixels
-/// for its crop still to fill `max`.
+/// A small look at an edited photo, which for camera RAW starts from the camera's own picture. The
+/// photo shrinks before its edits apply, keeping enough pixels for its crop still to fill `max`.
 priv fn render_small(image: sp.image.Image, max: u32) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let adjustments = image.adjustments.sanitized()
     let crop: f32 = 1.0
@@ -139,7 +132,7 @@ priv fn render_small(image: sp.image.Image, max: u32) -> sp.imaging.Pixels needs
     // Straightening zooms in a little; leave room for it.
     let room: f32 = if adjustments.straighten > 0.01 || adjustments.straighten < -0.01 { 1.5 } else { 1.0 }
     let working = (max.to_f32() / crop * room).ceil().to_u32()
-    sp.imaging.render(sp.imaging.downscale(decode_photo(image)?, working), adjustments, max)
+    sp.imaging.render(sp.imaging.downscale(image.proxy(max)?, working), adjustments, max)
 }
 
 /// Writes a picture beside its final name, then moves it into place, so no one reads part of one.
