@@ -80,7 +80,7 @@ pub shareable service Desk {
 /// What work needs from outside. It never touches the window.
 pub bundle Away = {
     std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks,
-    sp.fonts.Native, sp.media.Native, Desk
+    sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native, Desk
 }
 
 pub fn App.send(mut a: App, lane: Lane, move work: Work) { a.outbox.push(Sending { lane, work }) }

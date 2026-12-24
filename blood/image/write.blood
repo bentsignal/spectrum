@@ -9,7 +9,7 @@ priv fn kind_refused(what: str) -> sp.base.Fault { sp.base.Fault.new("$what file
 pub fn Photo.encode(p: Photo, format: sp.imaging.ExportFormat, quality: u32) -> Vec<u8> fails { sp.base.Fault } {
     match format {
         .Tiff => tiff_write(p)?
-        .Png => if p.channels == 4 && p.depth == .Eight { encode(p.clone().pixels(), .Png, quality)? } else { png_write(p)? }
+        .Png => png_write(p)?
         _ => encode(p.clone().pixels(), format, quality)?
     }
 }

@@ -3,20 +3,21 @@ namespace sp.app
 /// `spectrum-desktop [--library DIR]`. For checks against the Rust app, on a window nobody sees:
 /// `--script FILE`; see `script.blood`.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process } {
-    let args = std.os.args()
-    if args.contains("--version") {
-        say_line("${sp.library.app_name()} ${current_version() ?? VERSION}")
-        return 0
-    }
-    let script: Option<Script> = .None
-    let root = ""
-    try {
-        if option(args, "--script") is .Some(path) { script = .Some(Script.read(path)?) }
-        root = if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
-    } catch { e => return refuse(e) }
-    // Scripts play without sound.
-    let output: sp.program.Output = if script.is_some() { .Silent } else { .Speakers }
-    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.program.Wave } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native, sp.program.Wave } {
+        if updates_startup() { return 0 }
+        let args = std.os.args()
+        if args.contains("--version") {
+            say_line("${sp.library.app_name()} ${current_version() ?? VERSION}")
+            return 0
+        }
+        let script: Option<Script> = .None
+        let root = ""
+        try {
+            if option(args, "--script") is .Some(path) { script = .Some(Script.read(path)?) }
+            root = if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
+        } catch { e => return refuse(e) }
+        // Scripts play without sound.
+        let output: sp.program.Output = if script.is_some() { .Silent } else { .Speakers }
         let done: std.sync.Channel<Done> = std.sync.Channel.unbounded<Done>()
         defer done.release()
         try { begin(root, move script, output, done, Flags {})?; 0 } catch { e => refuse(e) }
@@ -50,6 +51,7 @@ priv fn start(root: str, move script: Option<Script>, output: sp.program.Output,
     a.ui.caret.active = a.ui.win.active()
     add_fields(mut a)
     a.updates.track = a.saved_track()
+    a.updates.current = current_version()
     open_library(mut a, false)
     start_following(mut a)
     watch_for_updates(mut a)

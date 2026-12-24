@@ -1,0 +1,99 @@
+/// Fetching a release and putting it in the app's place.
+namespace sp.velopack
+
+/// What the release at `base`, the folder its files are in, has for `channel`. Every release has a
+/// feed of its own, so this is also how an older one is installed.
+pub fn check(here: Install, base: str, channel: str, headers: Vec<sp.net.Header>) -> Found needs { sp.net.Native } fails { sp.base.Fault } {
+    choose(read_feed(sp.net.get("${folder_url(base)}releases.$channel.json", headers)?)?, here.manifest, channel)
+}
+
+priv fn folder_url(base: str) -> str { if base.ends_with("/") { base.clone() } else { "$base/" } }
+
+/// Where `asset` is once it is downloaded.
+pub fn kept_at(here: Install, asset: Asset) -> str { "${here.packages}\\${safe_name(asset.file_name)}" }
+
+/// Downloads `asset` into the install's packages and checks it. `progress` hears each twentieth of
+/// the way, from 5 to 100. Older packages go once the new one is there.
+pub fn fetch(here: Install, base: str, asset: Asset, headers: Vec<sp.net.Header>, progress: i32 -> ()) needs { Native, sp.net.Native, std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
+    std.sys.Fs.make_dir_all(here.packages) catch { e => fail sp.base.io(e, "could not create ${here.packages}") }
+    let lock = Lock.take("${here.packages}\\.velopack_lock")?
+    defer lock.release()
+    let path = kept_at(here, asset)
+    if exists(path) { return }
+    let partial = "${here.packages}\\${before_last(safe_name(asset.file_name), ".")}.partial"
+    let old = files_ending(here.packages, ".nupkg")
+    for p in files_ending(here.packages, ".partial") { old.push(p.clone()) }
+    let heard = 0i32
+    sp.net.download("${folder_url(base)}${asset.file_name}", headers, partial) { done, total =>
+        if total is .Some(all) && all > 0 {
+            let step = (done * 20 / all).to_i32() * 5
+            if step > heard {
+                heard = step
+                progress(step)
+            }
+        }
+    }?
+    verify(partial, asset)?
+    std.sys.Fs.rename(partial, path) catch { e => fail sp.base.io(e, "could not keep the download") }
+    // The package brings the updater that knows how to install it. Without it, the one here does.
+    let _ = try renew_updater(here, path)
+    for p in old { let _ = try std.sys.Fs.remove(p) }
+}
+
+priv const PART: u64 = 1024 * 1024
+
+/// Fails unless the file at `path` is, byte for byte, what the feed promises.
+pub fn verify(path: str, asset: Asset) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail sp.base.io(e, "could not read the download") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd) catch { e => fail sp.base.io(e, "could not read the download") }
+    if size != asset.size { fail sp.base.Fault.new("Size did not match for $path (expected ${asset.size}, actual $size)") }
+    // Feeds made before SHA-256 was added have only the other.
+    let strong = asset.sha256 != ""
+    let sha256 = std.crypto.Sha256.new()
+    let sha1 = std.crypto.Sha1.new()
+    let part = std.bytes.Bytes.with_capacity(PART)
+    let at = 0u64
+    loop {
+        part.clear()
+        let n = std.sys.Fs.read_at(fd, at, PART, mut part) catch { e => fail sp.base.io(e, "could not read the download") }
+        if n == 0 { break }
+        if strong { sha256.update(part) } else { sha1.update(part) }
+        at += n
+    }
+    let actual = if strong { hex(sha256.finish()) } else { hex(sha1.finish()) }
+    let expected = if strong { asset.sha256.clone() } else { asset.sha1.clone() }
+    if actual.lower() != expected.lower() { fail sp.base.Fault.new("Checksum did not match for $path (expected $expected, actual $actual)") }
+}
+
+priv fn hex(bytes: [u8]) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for b in bytes {
+        let high = (b >> 4).to_u64()
+        let low = (b & 15).to_u64()
+        out.push(digits[high..high + 1])
+        out.push(digits[low..low + 1])
+    }
+    out
+}
+
+/// Written over the old one in place, as Velopack does: it is not running now.
+priv fn renew_updater(here: Install, package: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(bytes) = read_from_package(package, "Squirrel.exe")? else { return }
+    let fd = std.sys.Fs.open(here.updater, .Truncate) catch { e => fail sp.base.io(e, "could not renew the updater") }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes) catch { e => fail sp.base.io(e, "could not renew the updater") }
+}
+
+/// Starts the updater, which waits for this program to end, puts the fetched `asset` in its place,
+/// and starts it again. The program must end right after.
+pub fn apply(here: Install, asset: Asset) needs { Native, std.sys.Env, std.sys.Fs } fails { sp.base.Fault } {
+    let path = kept_at(here, asset)
+    if !exists(path) { fail sp.base.Fault.new("File does not exist: $path") }
+    start(here.updater, apply_args(here, path, std.os.current_pid()), before_last(here.updater, "\\"))?
+}
+
+pub fn apply_args(here: Install, package: str, pid: u32) -> Vec<str> {
+    ["apply", "--package", package.clone(), "--waitPid", "$pid", "--root", here.root.clone(), "--packageDir", here.packages.clone()]
+}

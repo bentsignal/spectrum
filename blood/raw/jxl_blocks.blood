@@ -1,0 +1,261 @@
+namespace sp.raw
+
+// Lossy JPEG XL cuts the picture into blocks of many sizes. Here: which blocks there are, and
+// their frequencies as whole numbers.
+
+/// How a frame's three planes were thinned out, as JPEG does: 0 both ways, 1 not, 2 across only, 3
+/// down only, all relative to the others.
+@derive(std.Copy)
+pub struct JxlThin { how: [u32; 3] = [0; 3] }
+
+/// How many times a plane was halved, across and down.
+pub fn JxlThin.halved(t: JxlThin, c: u64) -> (u64, u64) {
+    let across = t.any_across()
+    let down = t.any_down()
+    let (h, v) = match t.how[c] { 0 => (across, down), 1 => (false, false), 2 => (false, down), _ => (across, false) }
+    (if h { 1 } else { 0 }, if v { 1 } else { 0 })
+}
+
+pub fn JxlThin.any_across(t: JxlThin) -> bool { (t.how[0] == 1 || t.how[0] == 2) || (t.how[1] == 1 || t.how[1] == 2) || (t.how[2] == 1 || t.how[2] == 2) }
+pub fn JxlThin.any_down(t: JxlThin) -> bool { (t.how[0] == 1 || t.how[0] == 3) || (t.how[1] == 1 || t.how[1] == 3) || (t.how[2] == 1 || t.how[2] == 3) }
+pub fn JxlThin.any(t: JxlThin) -> bool { t.how[0] + t.how[1] + t.how[2] > 0 }
+
+/// The size of a plane of a picture this large.
+pub fn JxlThin.size(t: JxlThin, c: u64, wide: u64, high: u64) -> (u64, u64) {
+    let (h, v) = t.halved(c)
+    let w = if !t.any_across() { wide } else if h == 1 { (wide + 1) / 2 } else { (wide + 1) / 2 * 2 }
+    let t = if !t.any_down() { high } else if v == 1 { (high + 1) / 2 } else { (high + 1) / 2 * 2 }
+    (w, t)
+}
+
+/// What picks a block's codes: thresholds of its averages and of how coarsely it was rounded.
+pub struct JxlContexts {
+    coarse: Vec<u32> = []
+    mean: [Vec<i32>; 3] = [[], [], []]
+    sets: Vec<u8>
+    count: u32 = 15
+}
+
+pub fn JxlContexts.read(src: [u8], mut b: JxlBits) -> JxlContexts fails { sp.base.Fault } {
+    if b.flag(src) {
+        return JxlContexts {
+            sets: [
+                0, 1, 2, 2, 3, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 9, 9, 10, 11, 12, 13, 14, 14, 14, 14, 14, 7, 8, 9, 9, 10, 11, 12, 13, 14, 14, 14, 14, 14
+            ]
+        }
+    }
+    let c = JxlContexts { sets: [] }
+    let size: u32 = 1
+    for k in 0..3u64 {
+        let n = b.take(src, 4)
+        size = size * (n + 1)
+        for _ in 0..n { c.mean[k].push(jxl_signed(b.pick(src, [(0, 4), (16, 8), (272, 16), (65808, 32)]))) }
+    }
+    let n = b.take(src, 4)
+    size = size * (n + 1)
+    for _ in 0..n { c.coarse.push(1 + b.pick(src, [(0, 2), (4, 3), (12, 5), (44, 8)])) }
+    b.check()?
+    let (count, sets) = read_sets(src, mut b, size * 39)?
+    c.count = count
+    c.sets = move sets
+    c
+}
+
+const NO_BLOCK: u8 = 255
+const INSIDE_BLOCK: u8 = 254
+
+/// The blocks of a part of the picture of up to 2048 by 2048 samples.
+pub struct JxlPart {
+    /// The averages of 8 by 8 units, for luma and the two color planes; empty when another frame
+    /// holds them.
+    means: Vec<JxlPlane>
+    extra: u32
+    /// Units across and down.
+    wide: u64
+    high: u64
+    /// For each unit, the kind of the block that starts there, or `INSIDE_BLOCK`.
+    kinds: Vec<u8>
+    /// How finely that block was rounded.
+    fine: Vec<i32>
+    /// How sharp each unit is, which the smoothing afterwards goes by.
+    sharp: Vec<f32>
+    /// How much of the color planes comes from luma, per 64 by 64 samples.
+    x_from_y: JxlPlane
+    b_from_y: JxlPlane
+}
+
+/// Smoothing that depends on how coarsely blocks were rounded: a factor, and one for each of 8 levels.
+@derive(std.Copy)
+pub struct JxlSharp { times: f32, levels: [f32; 8] }
+
+/// Reads which blocks a part has, after its averages.
+pub fn JxlPart.read_blocks(mut p: JxlPart, src: [u8], mut b: JxlBits, size: (u64, u64), shared: [JxlTree], stream: u32, depth: u32, smooth: Option<JxlSharp>) fails { sp.base.Fault } {
+    let (bw, bh) = (p.wide, p.high)
+    let count = 1 + b.take(src, jxl_ceil_log2((bw * bh).to_u32()))
+    let coarse = JxlChannel { wide: ((size.0 + 63) / 64).to_u32(), high: ((size.1 + 63) / 64).to_u32() }
+    let read = read_channels(src, mut b, [coarse, coarse, JxlChannel { wide: count, high: 2 }, JxlChannel { wide: bw.to_u32(), high: bh.to_u32() }], shared, stream, depth)?
+    p.kinds = Vec.filled(bw * bh, NO_BLOCK)
+    p.fine = Vec.filled(bw * bh, 0i32)
+    p.sharp = Vec.filled(bw * bh, 0.0f32)
+    let next: u64 = 0
+    for y in 0..bh { for x in 0..bw {
+        if p.kinds[y * bw + x] != NO_BLOCK { continue }
+        if next >= count.to_u64() { fail jxl_damaged() }
+        let kind = read[2].data[next].to_u8()
+        let fine = read[2].data[count.to_u64() + next]
+        next += 1
+        if kind > 26 || fine < 0 || fine == i32.MAX { fail jxl_damaged() }
+        fine += 1
+        let (w, h) = (JXL_KINDS[kind.to_u64()].0.to_u64(), JXL_KINDS[kind.to_u64()].1.to_u64())
+        if x % 32 + w > 32 || y % 32 + h > 32 || x + w > bw || y + h > bh { fail jxl_damaged() }
+        for dy in 0..h { for dx in 0..w {
+            let at = (y + dy) * bw + x + dx
+            if p.kinds[at] != NO_BLOCK { fail jxl_damaged() }
+            p.kinds[at] = if dx + dy == 0 { kind } else { INSIDE_BLOCK }
+            if smooth is .Some(s) {
+                let level = read[3].data[at]
+                if level < 0 || level > 7 { fail jxl_damaged() }
+                p.sharp[at] = s.times / fine.to_f32() * s.levels[level.to_u64()]
+            }
+        } }
+        p.fine[y * bw + x] = fine
+    } }
+    let planes = move read
+    p.x_from_y = std.mem.replace(mut planes[0], JxlPlane { wide: 0, high: 0, data: [] })
+    p.b_from_y = std.mem.replace(mut planes[1], JxlPlane { wide: 0, high: 0, data: [] })
+}
+
+/// One pass over the blocks' frequencies: in which order they come, and their codes.
+pub struct JxlPass { orders: Vec<Vec<u32>>, codes: JxlCodes }
+
+const ORDER_SIZES: [(u64, u64); 13] = [
+    (8, 8), (8, 8), (16, 16), (32, 32), (16, 8), (32, 8), (32, 16), (64, 64), (64, 32), (128, 128), (128, 64), (256, 256), (256, 128)
+]
+
+/// Frequencies from low to high, each as across and, above 16 bits, down.
+pub fn usual_order(which: u64) -> Vec<u32> {
+    let (bw, bh) = ORDER_SIZES[which]
+    let step = bw / bh
+    let (lw, lh) = (bw / 8, bh / 8)
+    let out: Vec<u32> = Vec.with_capacity(bw * bh)
+    for i in 0..lw * lh { out.push((i % lw).to_u32() | ((i / lw).to_u32() << 16)) }
+    for far in 1..2 * bw {
+        let margin = far.saturating_sub(bw)
+        for i in margin..far - margin {
+            let (x, y) = if far % 2 == 1 { (i, far - 1 - i) } else { (far - 1 - i, i) }
+            if (x < lw && y < lw) || y % step != 0 { continue }
+            out.push(x.to_u32() | ((y / step).to_u32() << 16))
+        }
+    }
+    out
+}
+
+/// Reads a pass. Orders it does not give are left empty where no block is `used`, and are the usual
+/// ones elsewhere.
+pub fn JxlPass.read(src: [u8], mut b: JxlBits, contexts: u32, used: [bool; 13]) -> JxlPass fails { sp.base.Fault } {
+    let given = b.pick(src, [(0x5f, 0), (0x13, 0), (0, 0), (0, 13)])
+    let orders: Vec<Vec<u32>> = []
+    if given != 0 {
+        let codes = JxlCodes.read(src, mut b, 8)?
+        let s = codes.begin(src, mut b)
+        for i in 0..13u64 {
+            let usual = if used[i] || (given >> i.to_u32()) & 1 != 0 { usual_order(i) } else { [] }
+            for _ in 0..3u64 {
+                if (given >> i.to_u32()) & 1 == 0 { orders.push(usual.clone()); continue }
+                let size = usual.len().to_u32()
+                let new = codes.order(src, mut b, mut s, size, size / 64)?
+                let order: Vec<u32> = Vec.with_capacity(usual.len())
+                for k in new { order.push(usual[k.to_u64()]) }
+                orders.push(move order)
+            }
+        }
+        codes.finish(s)?
+    } else {
+        for i in 0..13u64 { for _ in 0..3u64 { orders.push(if used[i] { usual_order(i) } else { [] }) } }
+    }
+    let codes = JxlCodes.read(src, mut b, contexts)?
+    JxlPass { orders: move orders, codes: move codes }
+}
+
+/// The frequencies of up to 256 by 256 samples, for each plane, where blocks lie.
+pub struct JxlGroup { wide: u64, high: u64, planes: [Vec<i32>; 3] }
+
+/// Which units of a part a group covers.
+@derive(std.Copy)
+pub struct JxlSpot { x: u64, y: u64, wide: u64, high: u64 }
+
+const NEAR_CONTEXTS: [u32; 63] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24,
+    25, 25, 25, 25, 26, 26, 26, 26, 27, 27, 27, 27, 28, 28, 28, 28, 29, 29, 29, 29, 30, 30, 30, 30,
+]
+
+priv fn left_context(left: u32) -> u32 {
+    if left < 2 { return left * 31 }
+    if left < 4 { 62 } else if left < 8 { 93 } else if left < 12 { 123 } else if left < 20 { 152 } else if left < 32 { 180 } else { 206 }
+}
+
+/// Adds what a pass says about a group's frequencies.
+@overflow(wrap)
+pub fn JxlGroup.read(mut g: JxlGroup, src: [u8], mut b: JxlBits, pass: JxlPass, presets: u32, contexts: JxlContexts, part: JxlPart, spot: JxlSpot, thin: JxlThin, shift: u32) fails { sp.base.Fault } {
+    let preset = b.take(src, jxl_ceil_log2(presets))
+    if preset >= presets { fail jxl_damaged() }
+    let base = (495 * contexts.count * preset).to_u64()
+    let s = pass.codes.begin(src, mut b)
+    let halved = [thin.halved(0), thin.halved(1), thin.halved(2)]
+    let filled: [Vec<u32>; 3] = [Vec.filled(spot.wide + 32, 0u32), Vec.filled(spot.wide + 32, 0u32), Vec.filled(spot.wide + 32, 0u32)]
+    let means_kinds = (contexts.mean[0].len() + 1) * (contexts.mean[1].len() + 1) * (contexts.mean[2].len() + 1)
+    let count = contexts.count
+    for y in 0..spot.high { for x in 0..spot.wide {
+        let at = (spot.y + y) * part.wide + spot.x + x
+        let kind = part.kinds[at].to_u64()
+        if kind > 26 { continue }
+        let (w, h, _, order) = JXL_KINDS[kind]
+        let (units, bits) = (w * h, jxl_ceil_log2(w * h))
+        let mean: u64 = 0
+        if part.means.len() == 3 {
+            for c in [0u64, 2, 1] {
+                mean = mean * (contexts.mean[c].len() + 1)
+                let plane = part.means[[1u64, 0, 2][c]]
+                let v = plane.data[((spot.y >> halved[c].1) + (y >> halved[c].1)) * plane.wide + (spot.x >> halved[c].0) + (x >> halved[c].0)]
+                for t in contexts.mean[c] { if v > t { mean += 1 } }
+            }
+        }
+        let coarse: u64 = 0
+        for t in contexts.coarse { if part.fine[at] > t.to_i32() { coarse += 1 } }
+        for i in 0..3u64 {
+            let c = [1u64, 0, 2][i]
+            let (sx, sy) = (x >> halved[c].0, y >> halved[c].1)
+            if halved[c] != (0u64, 0u64) {
+                if sx << halved[c].0 != x || sy << halved[c].1 != y { continue }
+                if part.kinds[(spot.y + sy) * part.wide + spot.x + sx] > 26 { continue }
+            }
+            let set = contexts.sets[((i * 13 + order.to_u64()) * (contexts.coarse.len() + 1) + coarse) * means_kinds + mean].to_u32()
+            let near = if sy == 0 { if sx == 0 { 32 } else { filled[c][sx - 1] } } else if sx == 0 { filled[c][0] } else { (filled[c][sx] + filled[c][sx - 1] + 1) >> 1 }
+            let near = if near >= 8 { 4 + near / 2 } else { near }
+            let left = pass.codes.number(src, mut b, mut s, pass.codes.sets[base + (set + near * count).to_u64()].to_u64(), 0)
+            if left > 63u32 << bits || b.over { fail jxl_damaged() }
+            let share = (left + units - 1) >> bits
+            for dx in 0..w.to_u64() { filled[c][sx + dx] = share }
+            if left == 0 { continue }
+            let swapped = jxl_swapped(kind)
+            let from = base + (set * 458 + 37 * count).to_u64()
+            let order: [u32] = pass.orders[order.to_u64() * 3 + c]
+            let start = sy * 8 * g.wide + sx * 8
+            let before: u32 = if left <= units * 4 { 1 } else { 0 }
+            for k in units.to_u64()..order.len() {
+                let context = (left_context((left - 1) >> bits) + NEAR_CONTEXTS[(k - units.to_u64()) >> bits.to_u64()]) * 2 + before
+                if context >= 458 { fail jxl_damaged() }
+                let v = pass.codes.number(src, mut b, mut s, pass.codes.sets[from + context.to_u64()].to_u64(), 0)
+                if v == 0 { before = 0; continue }
+                let place = order[k]
+                let (dx, dy) = if swapped { (place >> 16, place & 0xffff) } else { (place & 0xffff, place >> 16) }
+                g.planes[c][start + dy.to_u64() * g.wide + dx.to_u64()] += jxl_signed(v) << shift.to_i32()
+                before = 1
+                left -= 1
+                if left == 0 { break }
+            }
+            if b.over { fail jxl_damaged() }
+        }
+    } }
+    pass.codes.finish(s)?
+}

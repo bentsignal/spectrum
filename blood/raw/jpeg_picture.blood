@@ -238,7 +238,7 @@ priv fn low_byte(v: i16) -> u8 { v.to_u8() }
 /// Decodes a JPEG file whose colors are left as they are stored, as TIFF files need them.
 pub fn jpeg_stored(src: [u8]) -> Vec<u8> fails { sp.base.Fault } {
     let j = Jpeg.open(src)?
-    j.tones = .Stored
+    if j.parts.len() > 1 { j.tones = .Stored }
     j.out_parts = j.parts.len()
     jpeg_read(move j, src)?.data
 }

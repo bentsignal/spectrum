@@ -1,0 +1,548 @@
+namespace sp.raw
+
+// JPEG XL's lossless coder: channels of whole numbers, written sample by sample.
+
+/// A channel's samples.
+pub struct JxlPlane { wide: u64, high: u64, data: Vec<i32> }
+
+pub fn JxlPlane.new(wide: u64, high: u64) -> JxlPlane { JxlPlane { wide, high, data: Vec.filled(wide * high, 0i32) } }
+
+/// A channel's size, and how many times it was halved across and down, or -1 for a palette.
+@derive(std.Copy, std.Eq)
+pub struct JxlChannel { wide: u32, high: u32, across: i32 = 0, down: i32 = 0 }
+
+/// One step of the way samples were changed before writing, to be undone after reading.
+pub enum JxlChange {
+    /// Three color channels mixed together.
+    Mix { first: u64, kind: u32 }
+    /// Channels replaced by one that points into a table of colors.
+    Palette { first: u64, count: u64, colors: u32, deltas: u32, guess: u32 }
+    /// Channels split in two: the averages of pairs, and their differences.
+    Halve { steps: Vec<JxlHalve> }
+}
+
+@derive(std.Copy)
+pub struct JxlHalve { across: bool, in_place: bool, first: u32, count: u32 }
+
+/// What comes before a group of channels.
+pub struct JxlForm {
+    trust: JxlTrust
+    changes: Vec<JxlChange>
+    /// The channels as they are written, palettes first.
+    channels: Vec<JxlChannel>
+    palettes: u64
+    /// This group's own tree, or nothing when it uses the picture's.
+    own: Vec<JxlTree>
+}
+
+const CHANNEL_FORMS: [(u32, u32); 4] = [(0, 3), (8, 6), (72, 10), (1096, 13)]
+
+pub fn JxlForm.read(src: [u8], mut b: JxlBits, move channels: Vec<JxlChannel>) -> JxlForm fails { sp.base.Fault } {
+    let shared = b.flag(src)
+    let f = JxlForm { trust: JxlTrust.read(src, mut b), changes: [], channels: move channels, palettes: 0, own: [] }
+    let count = b.pick(src, [(0, 0), (1, 0), (2, 4), (18, 8)])
+    for _ in 0..count {
+        let kind = b.take(src, 2)
+        if kind == 3 { fail jxl_damaged() }
+        if kind == 2 {
+            let steps: Vec<JxlHalve> = []
+            for _ in 0..b.pick(src, [(0, 0), (1, 4), (9, 6), (41, 8)]) {
+                steps.push(JxlHalve {
+                    across: b.flag(src), in_place: b.flag(src), first: b.pick(src, CHANNEL_FORMS)
+                    count: b.pick(src, [(1, 0), (2, 0), (3, 0), (4, 4)])
+                })
+            }
+            f.changes.push(JxlChange.Halve { steps: move steps })
+            continue
+        }
+        let first = b.pick(src, CHANNEL_FORMS).to_u64()
+        if kind == 0 { f.changes.push(JxlChange.Mix { first, kind: b.pick(src, [(6, 0), (0, 2), (2, 4), (10, 6)]) }); continue }
+        let count = b.pick(src, [(1, 0), (3, 0), (4, 0), (1, 13)]).to_u64()
+        let colors = b.pick(src, [(0, 8), (256, 10), (1280, 12), (5376, 16)])
+        let deltas = b.pick(src, [(0, 0), (1, 8), (257, 10), (1281, 16)])
+        let guess = b.take(src, 4)
+        if guess > 13 { fail jxl_damaged() }
+        f.changes.push(JxlChange.Palette { first, count, colors, deltas, guess })
+    }
+    b.check()?
+    for i in 0..f.changes.len() {
+        let c = std.mem.replace(mut f.changes[i], JxlChange.Mix { first: 0, kind: 0 })
+        f.apply(mut c)?
+        f.changes[i] = move c
+    }
+    if f.channels.len() > 65536 { fail jxl_damaged() }
+    if !shared {
+        let samples: u64 = 0
+        for c in f.channels { samples += c.wide.to_u64() * c.high.to_u64() }
+        f.own.push(JxlTree.read(src, mut b, std.num.min(1024 + samples, 1u64 << 20))?)
+    }
+    f
+}
+
+/// What a change does to the list of channels.
+priv fn JxlForm.apply(mut f: JxlForm, mut c: JxlChange) fails { sp.base.Fault } {
+    match c {
+        .Mix { first, .. } => f.same_size(first, first + 3)?
+        .Palette { first, count, colors, .. } => {
+            f.same_size(first, first + count)?
+            if first < f.palettes {
+                if first + count > f.palettes { fail jxl_damaged() }
+                f.palettes = f.palettes + 2 - count
+            } else { f.palettes += 1 }
+            let after: Vec<JxlChannel> = [JxlChannel { wide: colors, high: count.to_u32(), across: -1, down: -1 }]
+            for i in 0..f.channels.len() { if i <= first || i >= first + count { after.push(f.channels[i]) } }
+            f.channels = move after
+        }
+        .Halve { steps } => {
+            let done: Vec<JxlHalve> = if steps.len() > 0 { steps.clone() } else { f.usual_steps()? }
+            for s in done { f.halve(s)? }
+            c = JxlChange.Halve { steps: move done }
+        }
+    }
+}
+
+priv fn JxlForm.same_size(f: JxlForm, from: u64, to: u64) fails { sp.base.Fault } {
+    if to > f.channels.len() { fail jxl_damaged() }
+    for i in from..to { if f.channels[i].wide != f.channels[from].wide || f.channels[i].high != f.channels[from].high { fail jxl_damaged() } }
+}
+
+/// The steps used when the file names none: colors once, then everything until it is at most 8 across.
+priv fn JxlForm.usual_steps(f: JxlForm) -> Vec<JxlHalve> fails { sp.base.Fault } {
+    let first = f.palettes
+    if first >= f.channels.len() { fail jxl_damaged() }
+    let (w, h) = (f.channels[first].wide, f.channels[first].high)
+    let steps: Vec<JxlHalve> = []
+    let count = (f.channels.len() - first).to_u32()
+    if count >= 3 && f.channels[first + 1].wide == w && f.channels[first + 1].high == h {
+        steps.push(JxlHalve { across: true, in_place: false, first: first.to_u32() + 1, count: 2 })
+        steps.push(JxlHalve { across: false, in_place: false, first: first.to_u32() + 1, count: 2 })
+    }
+    let across = JxlHalve { across: true, in_place: true, first: first.to_u32(), count }
+    let down = JxlHalve { across: false, in_place: true, first: first.to_u32(), count }
+    if h >= w && h > 8 { steps.push(down); h = (h + 1) / 2 }
+    while w > 8 || h > 8 {
+        if w > 8 { steps.push(across); w = (w + 1) / 2 }
+        if h > 8 { steps.push(down); h = (h + 1) / 2 }
+    }
+    steps
+}
+
+priv fn JxlForm.halve(mut f: JxlForm, s: JxlHalve) fails { sp.base.Fault } {
+    let (first, end) = (s.first.to_u64(), s.first.to_u64() + s.count.to_u64())
+    if end > f.channels.len() { fail jxl_damaged() }
+    if first < f.palettes {
+        if !s.in_place || end > f.palettes { fail jxl_damaged() }
+        f.palettes += s.count.to_u64()
+    }
+    let halves: Vec<JxlChannel> = []
+    for i in first..end {
+        let c = f.channels[i]
+        if c.wide == 0 || c.high == 0 || c.across > 30 || c.down > 30 { fail jxl_damaged() }
+        let d = c
+        if s.across {
+            c.wide = (c.wide + 1) / 2
+            d.wide = d.wide / 2
+            if c.across >= 0 { c.across += 1; d.across += 1 }
+        } else {
+            c.high = (c.high + 1) / 2
+            d.high = d.high / 2
+            if c.down >= 0 { c.down += 1; d.down += 1 }
+        }
+        f.channels[i] = c
+        halves.push(d)
+    }
+    if s.in_place {
+        for i in end..f.channels.len() { halves.push(f.channels[i]) }
+        f.channels.truncate(end)
+    }
+    for d in halves { f.channels.push(d) }
+}
+
+/// Empty planes for the channels as written.
+pub fn JxlForm.planes(f: JxlForm) -> Vec<JxlPlane> {
+    let out: Vec<JxlPlane> = []
+    for c in f.channels { out.push(JxlPlane.new(c.wide.to_u64(), c.high.to_u64())) }
+    out
+}
+
+/// Reads a group's channels: what comes first says how, unless `shared` does.
+pub fn read_channels(src: [u8], mut b: JxlBits, move channels: Vec<JxlChannel>, shared: [JxlTree], stream: u32, depth: u32) -> Vec<JxlPlane> fails { sp.base.Fault } {
+    let f = JxlForm.read(src, mut b, move channels)?
+    let planes = f.planes()
+    f.decode(src, mut b, shared, stream, mut planes, f.channels.len())?
+    f.undo(mut planes, depth)?
+    planes
+}
+
+/// Reads the samples of the first `count` channels.
+pub fn JxlForm.decode(f: JxlForm, src: [u8], mut b: JxlBits, shared: [JxlTree], stream: u32, mut planes: Vec<JxlPlane>, count: u64) fails { sp.base.Fault } {
+    if f.own.len() > 0 { return f.decode_with(src, mut b, f.own[0], stream, mut planes, count)? }
+    if shared.len() == 0 { fail jxl_damaged() }
+    f.decode_with(src, mut b, shared[0], stream, mut planes, count)?
+}
+
+priv fn JxlForm.decode_with(f: JxlForm, src: [u8], mut b: JxlBits, tree: JxlTree, stream: u32, mut planes: Vec<JxlPlane>, count: u64) fails { sp.base.Fault } {
+    let across: u32 = 0
+    for i in 0..count { across = std.num.max(across, f.channels[i].wide) }
+    let s = tree.codes.begin(src, mut b)
+    for i in 0..count {
+        let c = f.channels[i]
+        if c.wide == 0 || c.high == 0 { continue }
+        let before: Vec<u64> = []
+        for k in 0..i { if f.channels[i - 1 - k] == c { before.push(i - 1 - k) } }
+        let nodes = tree.for_channel(i.to_u32(), stream, before.len().to_u32())
+        let p = std.mem.replace(mut planes[i], JxlPlane { wide: 0, high: 0, data: [] })
+        let done = tree.codes.read_plane(src, mut b, mut s, nodes, f.trust, across, planes, before, mut p)
+        planes[i] = move p
+        if !done || b.over { fail jxl_damaged() }
+    }
+    tree.codes.finish(s)?
+}
+
+/// Reads one channel. False when the data ends early.
+priv fn JxlCodes.read_plane(
+    c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, nodes: [JxlNode], trust: JxlTrust, across: u32, planes: [JxlPlane], before: [u64], mut p: JxlPlane
+) -> bool {
+    let learns = false
+    let sloped = true
+    for n in nodes {
+        if n.prop == 15 || (n.prop == LEAF && n.guess == 6) { learns = true }
+        if n.prop == LEAF && (n.guess != 5 || n.value != 0 || n.times != 1) { sloped = false }
+    }
+    if nodes.len() == 1 && nodes[0].guess == 0 { return c.read_plain(src, mut b, mut s, nodes[0], across, mut p) }
+    if short_tree(nodes) is .Some(short) {
+        if sloped && short.prop == 9 {
+            let sets: Vec<u32> = []
+            for n in short.leaves { sets.push(nodes[n.to_u64()].set) }
+            return c.read_slopes(src, mut b, mut s, short.first, sets, across, mut p)
+        }
+        if !learns || short.prop != 15 { return c.read_guessed(src, mut b, mut s, nodes, .Some(short), if learns { .Some(JxlLearner.new(trust, p.wide)) } else { .None }, across, planes, before, mut p) }
+        return c.read_learned(src, mut b, mut s, nodes, short, JxlLearner.new(trust, p.wide), across, mut p)
+    }
+    if sloped && nodes.len() == 1 { return c.read_slopes(src, mut b, mut s, 0, [nodes[0].set], across, mut p) }
+    c.read_guessed(src, mut b, mut s, nodes, .None, if learns { .Some(JxlLearner.new(trust, p.wide)) } else { .None }, across, planes, before, mut p)
+}
+
+/// Samples written as they are.
+@overflow(wrap)
+priv fn JxlCodes.read_plain(c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, n: JxlNode, across: u32, mut p: JxlPlane) -> bool {
+    if c.always(n.set.to_u64()) is .Some(v) {
+        for i in 0..p.data.len() { p.data[i] = jxl_signed(v) * n.times + n.value }
+        return true
+    }
+    for y in 0..p.high {
+        for x in 0..p.wide { p.data[y * p.wide + x] = jxl_signed(c.number(src, mut b, mut s, n.set.to_u64(), across)) * n.times + n.value }
+        if b.over { return false }
+    }
+    true
+}
+
+/// Samples guessed from the slope of their neighbors, which also picks the codes.
+@overflow(wrap)
+priv fn JxlCodes.read_slopes(c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, first: i32, sets: [u32], across: u32, mut p: JxlPlane) -> bool {
+    let wide = p.wide
+    let last = sets.len() - 1
+    for y in 0..p.high {
+        let at = y * wide
+        let w = if y > 0 { p.data[at - wide] } else { 0 }
+        let nw = w
+        for x in 0..wide {
+            let n = if y > 0 { p.data[at + x - wide] } else { w }
+            if y == 0 { nw = w }
+            let slope = (n + w - nw).to_i64() - first.to_i64()
+            let set = sets[if slope <= 0 { 0u64 } else { std.num.min(slope.to_u64(), last) }]
+            w = jxl_signed(c.number(src, mut b, mut s, set.to_u64(), across)) + slope_guess(n, w, nw)
+            p.data[at + x] = w
+            nw = n
+        }
+        if b.over { return false }
+    }
+    true
+}
+
+/// Samples whose codes are picked by how wrong the learner was nearby.
+@overflow(wrap)
+priv fn JxlCodes.read_learned(
+    c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, nodes: [JxlNode], short: JxlShort, move l: JxlLearner, across: u32, mut p: JxlPlane
+) -> bool {
+    for y in 0..p.high {
+        for x in 0..p.wide {
+            let a = JxlAround.at(p.data, p.wide, x, y)
+            l.predict(a)
+            let n = nodes[short.leaf(l.worst)]
+            let v = jxl_signed(c.number(src, mut b, mut s, n.set.to_u64(), across)) * n.times + n.value
+            v += if n.guess == 6 { ((l.guess + 3) >> 3).to_i32() } else { a.guess(n.guess) }
+            p.data[y * p.wide + x] = v
+            l.learn(v)
+        }
+        if b.over { return false }
+    }
+    true
+}
+
+/// Samples in general: the tree is asked about each.
+@overflow(wrap)
+priv fn JxlCodes.read_guessed(
+    c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, nodes: [JxlNode], short: Option<JxlShort>, move learner: Option<JxlLearner>, across: u32, planes: [JxlPlane], before: [u64], mut p: JxlPlane
+) -> bool {
+    let learns = learner.is_some()
+    let l = learner ?? JxlLearner.new(JxlTrust {}, 1)
+    for y in 0..p.high {
+        let slope_before: i32 = 0
+        for x in 0..p.wide {
+            let a = JxlAround.at(p.data, p.wide, x, y)
+            if learns { l.predict(a) }
+            let n = nodes[0]
+            if short is .Some(t) { n = nodes[t.leaf(property(a, t.prop, x, y, slope_before, l.worst, planes, before))] }
+            else {
+                while n.prop != LEAF {
+                    let v = property(a, n.prop, x, y, slope_before, l.worst, planes, before)
+                    n = nodes[(if v > n.value { n.left } else { n.right }).to_u64()]
+                }
+            }
+            let v = jxl_signed(c.number(src, mut b, mut s, n.set.to_u64(), across)) * n.times + n.value
+            v += if n.guess == 6 { ((l.guess + 3) >> 3).to_i32() } else { a.guess(n.guess) }
+            p.data[y * p.wide + x] = v
+            if learns { l.learn(v) }
+            slope_before = a.w - a.nw + a.n
+        }
+        if b.over { return false }
+    }
+    true
+}
+
+/// What a tree may ask about a sample's surroundings.
+@inline(always)
+@overflow(wrap)
+priv fn property(a: JxlAround, prop: u32, x: u64, y: u64, slope_before: i32, worst: i32, planes: [JxlPlane], before: [u64]) -> i32 {
+    match prop {
+        2 => y.to_i32()
+        3 => x.to_i32()
+        4 => std.num.max(a.n, -a.n)
+        5 => std.num.max(a.w, -a.w)
+        6 => a.n
+        7 => a.w
+        8 => a.w - slope_before
+        9 => a.w - a.nw + a.n
+        10 => a.w - a.nw
+        11 => a.nw - a.n
+        12 => a.n - a.ne
+        13 => a.n - a.nn
+        14 => a.w - a.ww
+        15 => worst
+        _ => if prop < 16 { 0 } else { earlier_property(prop - 16, x, y, planes, before) }
+    }
+}
+
+/// The same place in an earlier channel, and how far it is from its neighbors' slope.
+@overflow(wrap)
+priv fn earlier_property(prop: u32, x: u64, y: u64, planes: [JxlPlane], before: [u64]) -> i32 {
+    let k = (prop / 4).to_u64()
+    if k >= before.len() { return 0 }
+    let p = planes[before[k]]
+    let at = y * p.wide + x
+    let v = p.data[at]
+    let kind = prop % 4
+    if kind == 0 { return std.num.max(v, -v) }
+    if kind == 1 { return v }
+    let near = if at == 0 { 0 } else if x == 0 { p.data[at - p.wide] } else if y == 0 { p.data[at - 1] }
+        else { slope_guess(p.data[at - p.wide], p.data[at - 1], p.data[at - p.wide - 1]) }
+    if kind == 2 { (v.to_i64() - near.to_i64()).abs().to_i32() } else { v - near }
+}
+
+/// Turns the channels as written back into the picture's.
+pub fn JxlForm.undo(f: JxlForm, mut planes: Vec<JxlPlane>, depth: u32) fails { sp.base.Fault } {
+    for k in 0..f.changes.len() {
+        match f.changes[f.changes.len() - 1 - k] {
+            .Mix { first, kind } => unmix(mut planes, first, kind)
+            .Palette { first, count, deltas, guess, .. } => fill_colors(mut planes, first, count, deltas.to_i32(), guess, f.trust, depth)
+            .Halve { steps } => {
+                for i in 0..steps.len() {
+                    let s = steps[steps.len() - 1 - i]
+                    let (first, count) = (s.first.to_u64(), s.count.to_u64())
+                    let from = if s.in_place { first + count } else { planes.len() - count }
+                    let after: Vec<JxlPlane> = []
+                    let halves: Vec<JxlPlane> = []
+                    let i: u64 = 0
+                    for p in move std.mem.take(mut planes) {
+                        if i >= from && i < from + count { halves.push(p) } else { after.push(p) }
+                        i += 1
+                    }
+                    for i in 0..count { after[first + i] = if s.across { join_across(after[first + i], halves[i]) } else { join_down(after[first + i], halves[i]) } }
+                    planes = move after
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn unmix(mut planes: Vec<JxlPlane>, first: u64, kind: u32) {
+    let gone = JxlPlane { wide: 0, high: 0, data: [] }
+    let a = std.mem.replace(mut planes[first], gone.clone())
+    let b = std.mem.replace(mut planes[first + 1], gone.clone())
+    let c = std.mem.replace(mut planes[first + 2], move gone)
+    let how = kind % 7
+    if how != 0 {
+        for i in 0..a.data.len() {
+            let (x, y, z) = (a.data[i], b.data[i], c.data[i])
+            if how == 6 {
+                let t = x - (z >> 1)
+                let g = z + t
+                let r = t - (y >> 1)
+                a.data[i] = r + y
+                b.data[i] = g
+                c.data[i] = r
+                continue
+            }
+            if how & 1 != 0 { z += x }
+            if how >> 1 == 1 { y += x } else if how >> 1 == 2 { y += (x + z) >> 1 }
+            b.data[i] = y
+            c.data[i] = z
+        }
+    }
+    let (i, j, k): (u64, u64, u64) = match kind / 7 {
+        1 => (1, 2, 0)
+        2 => (2, 0, 1)
+        3 => (0, 2, 1)
+        4 => (1, 0, 2)
+        5 => (2, 1, 0)
+        _ => (0, 1, 2)
+    }
+    planes[first + i] = move a
+    planes[first + j] = move b
+    planes[first + k] = move c
+}
+
+/// The slope a pair of samples has when nothing else is known, from the averages on both sides.
+@inline(always)
+@overflow(wrap)
+priv fn pair_slope(a: i32, b: i32, c: i32) -> i32 {
+    if a >= b && b >= c {
+        let x = (4 * a - 3 * c - b + 6) / 12
+        if x - (x & 1) > 2 * (a - b) { x = 2 * (a - b) + 1 }
+        if x + (x & 1) > 2 * (b - c) { x = 2 * (b - c) }
+        return x
+    }
+    if a <= b && b <= c {
+        let x = (4 * a - 3 * c - b - 6) / 12
+        if x + (x & 1) < 2 * (a - b) { x = 2 * (a - b) - 1 }
+        if x - (x & 1) < 2 * (b - c) { x = 2 * (b - c) }
+        return x
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn join_across(mean: JxlPlane, half: JxlPlane) -> JxlPlane {
+    let out = JxlPlane.new(mean.wide + half.wide, mean.high)
+    for y in 0..mean.high {
+        let row = mean.data[y * mean.wide..(y + 1) * mean.wide]
+        let diffs = half.data[y * half.wide..(y + 1) * half.wide]
+        let at = y * out.wide
+        let left = row[0]
+        for x in 0..half.wide {
+            let now = row[x]
+            let diff = diffs[x] + pair_slope(left, now, if x + 1 < row.len() { row[x + 1] } else { now })
+            let v = now + diff / 2
+            left = v - diff
+            out.data[at + x * 2] = v
+            out.data[at + x * 2 + 1] = left
+        }
+        if out.wide % 2 == 1 { out.data[at + out.wide - 1] = row[mean.wide - 1] }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn join_down(mean: JxlPlane, half: JxlPlane) -> JxlPlane {
+    let w = mean.wide
+    let out = JxlPlane.new(w, mean.high + half.high)
+    for y in 0..half.high {
+        let next = if y + 1 < mean.high { y + 1 } else { y }
+        for x in 0..w {
+            let now = mean.data[y * w + x]
+            let up = if y > 0 { out.data[(y * 2 - 1) * w + x] } else { now }
+            let diff = half.data[y * w + x] + pair_slope(up, now, mean.data[next * w + x])
+            let v = now + diff / 2
+            out.data[y * 2 * w + x] = v
+            out.data[(y * 2 + 1) * w + x] = v - diff
+        }
+    }
+    if out.high % 2 == 1 { for x in 0..w { out.data[(out.high - 1) * w + x] = mean.data[(mean.high - 1) * w + x] } }
+    out
+}
+
+// Small changes of color that every palette holds, for the entries below zero.
+const SMALL_CHANGES: [i32; 216] = [
+    0, 0, 0, 4, 4, 4, 11, 0, 0, 0, 0, -13, 0, -12, 0, -10, -10, -10, -18, -18, -18, -27, -27, -27, -18, -18, 0,
+    0, 0, -32, -32, 0, 0, -37, -37, -37, 0, -32, -32, 24, 24, 45, 50, 50, 50, -45, -24, -24, -24, -45, -45, 0, -24, -24,
+    -34, -34, 0, -24, 0, -24, -45, -45, -24, 64, 64, 64, -32, 0, -32, 0, -32, 0, -32, 0, 32, -24, -45, -24, 45, 24, 45,
+    24, -24, -45, -45, -24, 24, 80, 80, 80, 64, 0, 0, 0, 0, -64, 0, -64, -64, -24, -24, 45, 96, 96, 96, 64, 64, 0,
+    45, -24, -24, 34, -34, 0, 112, 112, 112, 24, -45, -45, 45, 45, -24, 0, -32, 32, 24, -24, 45, 0, 96, 96, 45, -24, 24,
+    24, -45, -24, -24, -45, 24, 0, -64, 0, 96, 0, 0, 128, 128, 128, 64, 0, 64, 144, 144, 144, 96, 96, 0, -36, -36, 36,
+    45, -24, -45, 45, -45, -24, 0, 0, -96, 0, 128, 128, 0, 96, 0, 45, 24, -45, -128, 0, 0, 24, -45, 24, -45, 24, -45,
+    64, 0, -64, 64, -64, -64, 96, 0, 96, 45, -45, 24, 24, 45, -45, 64, 64, -64, 128, 128, 0, 0, 0, -128, -24, 45, -45,
+]
+
+/// Puts colors where a channel points into a table of them.
+@overflow(wrap)
+priv fn fill_colors(mut planes: Vec<JxlPlane>, first: u64, count: u64, deltas: i32, guess: u32, trust: JxlTrust, depth: u32) {
+    let after: Vec<JxlPlane> = []
+    let table: Vec<i32> = []
+    let index = JxlPlane { wide: 0, high: 0, data: [] }
+    let i: u64 = 0
+    for p in move std.mem.take(mut planes) {
+        if i == 0 { table = p.data } else if i == first + 1 { index = move p } else { after.push(p) }
+        i += 1
+    }
+    let colors = if count > 0 { table.len() / count } else { 0 }
+    let has_deltas = false
+    for v in index.data { if v < deltas { has_deltas = true; break } }
+    let out: Vec<JxlPlane> = []
+    let full = (1i32 << (depth & 31).to_i32()) - 1
+    for c in 0..count {
+        let p = JxlPlane.new(index.wide, index.high)
+        for i in 0..index.data.len() {
+            let v = index.data[i]
+            if v >= 0 && v.to_u64() < colors { p.data[i] = table[c * colors + v.to_u64()]; continue }
+            if v >= 0 {
+                let k = v - colors.to_i32()
+                if k < 64 { p.data[i] = ((k >> ((2 * c) & 31).to_i32()) % 4) * full / 4 + (1i32 << depth.saturating_sub(3).to_i32()); continue }
+                k -= 64
+                for _ in 0..c { k = k / 5 }
+                p.data[i] = (k % 5) * full / 4
+                continue
+            }
+            if c >= 3 { continue }
+            let k = (-(v + 1)) % 143
+            let change = SMALL_CHANGES[((k + 1) >> 1).to_u64() * 3 + c]
+            if k & 1 == 0 { change = -change }
+            if depth > 8 { change = change << (std.num.min(depth, 24) - 8).to_i32() }
+            p.data[i] = change
+        }
+        if has_deltas { add_guesses(index.data, deltas, guess, trust, mut p) }
+        out.push(p)
+    }
+    planes = []
+    let i: u64 = 0
+    for p in move after {
+        if i == first { for q in move std.mem.take(mut out) { planes.push(q) } }
+        planes.push(p)
+        i += 1
+    }
+    for q in move out { planes.push(q) }
+}
+
+/// Entries below `deltas` are not colors but changes from what the samples around suggest.
+@overflow(wrap)
+priv fn add_guesses(index: [i32], deltas: i32, guess: u32, trust: JxlTrust, mut p: JxlPlane) {
+    let l = JxlLearner.new(trust, std.num.max(p.wide, 1))
+    for y in 0..p.high { for x in 0..p.wide {
+        let at = y * p.wide + x
+        let a = JxlAround.at(p.data, p.wide, x, y)
+        if guess == 6 { l.predict(a) }
+        if index[at] < deltas { p.data[at] += if guess == 6 { ((l.guess + 3) >> 3).to_i32() } else { a.guess(guess) } }
+        if guess == 6 { l.learn(p.data[at]) }
+    } }
+}
