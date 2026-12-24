@@ -101,7 +101,7 @@ priv fn dash(mut c: ui.canvas.Ctx, from: f32, to: f32, width: f32, rgb: u32) {
 pub fn slider(mut v: ui.View<Msg>, ix: u64, f: Field, value: f32, held: Option<Key>) {
     let span = f.max - f.min
     let at = std.f32.clamp((value - f.min) / span, 0.0, 1.0)
-    let rest = if f.plain { 0.0f32 } else { std.f32.clamp((f.rest - f.min) / span, 0.0, 1.0) }
+    let rest = if f.plain && f.min >= 0.0 { 0.0f32 } else { std.f32.clamp((f.rest - f.min) / span, 0.0, 1.0) }
     let reach = CONTENT - THUMB
     v.col_at("slider", ix, ui.Box { gap: 2.0 }) { mut v =>
         v.row("words", ui.Box { align: .Center }) { mut v =>
