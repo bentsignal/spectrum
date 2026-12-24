@@ -38,7 +38,9 @@ priv fn new_scaler(key: ScalerKey) -> Scaler needs { Native } fails { sp.base.Fa
 }
 
 priv fn set_up(context: u64, key: ScalerKey) needs { Native } fails { sp.base.Fault } {
-    let threads = std.num.clamp(Native.processors(), 1, 16)
+    // One for each quarter million pixels: starting a thread takes longer than converting fewer.
+    let pixels = std.num.max(key.width.to_i64() * key.height.to_i64(), key.out_width.to_i64() * key.out_height.to_i64())
+    let threads = std.num.clamp((pixels / 250000).to_i32(), 1, std.num.clamp(Native.processors(), 1, 16))
     let options: Vec<(str, i64)> = [
         ("srcw", key.width.to_i64()), ("srch", key.height.to_i64()), ("src_format", key.format.to_i64())
         ("dstw", key.out_width.to_i64()), ("dsth", key.out_height.to_i64()), ("dst_format", key.output.to_i64())

@@ -136,6 +136,17 @@ pub struct App {
     pub canvas: CanvasState = CanvasState {}
     pub player: Option<Player> = .None
     pub video: Option<VideoEditor> = .None
+    /// What plays, for either.
+    pub playback: Playback = Playback {}
+    /// The time last put in the transport's field, so it is set only when it changes.
+    pub shown_time: str = ""
+    /// When something was opened to play and when a video was last edited, until a frame shows it.
+    pub opened_at: Option<i64> = .None
+    pub edited_at: Option<i64> = .None
+    /// The scrub bar is being dragged.
+    pub scrubbing: bool = false
+    /// Videos closed with edits still to save.
+    pub parting: Vec<PartingVideo> = []
     pub history: HistoryView = HistoryView {}
     pub colors: Colors = Colors {}
     pub export: ExportSettings = ExportSettings {}
@@ -178,7 +189,7 @@ pub enum Msg {
 /// What the app needs from outside: files, the clock, the window, fonts, and FFmpeg.
 pub bundle Outside = {
     std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks,
-    sp.window.Native, sp.fonts.Native, sp.media.Native
+    sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native
 }
 
 pub fn update(mut a: App, move msg: Msg, mut ev: Ev) needs { Outside } {

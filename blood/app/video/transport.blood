@@ -1,0 +1,77 @@
+/// The row under the picture: the play button, a typeable timecode, a scrub bar, the length, and
+/// the mute button.
+namespace sp.app
+
+pub const TRANSPORT_HEIGHT: f32 = 56.0
+
+/// The row for what is open. Footage and audio have a scrub bar; a video has its timeline.
+priv fn transport(a: App, scrub: bool) -> El {
+    let playing = a.is_playing()
+    let p = a.playback
+    let e = div().id("transport").h(TRANSPORT_HEIGHT).flex_shrink_0().relative()
+    // In the video editor the top edge resizes the timeline too, as the grip under the transport
+    // does.
+    if !scrub {
+        e = e.child(div().id("transport-grip").absolute().top(0.0).left(0.0).w_full().h(6.0).cursor(.ResizeRow)
+            .on_mouse_down(.Left, .Video(.Timeline(.Grip))))
+    }
+    e = e.px(u(6.0)).flex().items_center().gap(u(4.0)).border_t(1.0).border_color(rgb(BORDER))
+        .child(button("play").ghost().icon(if playing { .Pause } else { .Play })
+            .tooltip(if playing { "Pause (Space)" } else { "Play (Space)" }).on_click(.Video(.TogglePlay)).el())
+    if !scrub && a.video is .Some(v) {
+        e = e.child(button("return-to-start").selected(v.return_to_start).ghost().small().icon(.RotateCcw)
+            .tooltip(if v.return_to_start { "Stopping returns to where play began (on)" } else { "Stopping stays where it stops (return to start is off)" })
+            .on_click(.Video(.ToggleReturn)).el())
+    }
+    e = e.child(div().w(120.0).child(field(a.ui, .Video(.Time), FieldLook { size: .Small })))
+        .child(if scrub { scrub_bar(a.played_share()) } else { div().flex_1() })
+        .child(div().text_sm().text_color(rgb(FAINT)).say(p.timing.duration.timecode(p.timing.rate)))
+    if p.sound {
+        e = e.child(button("mute").ghost().small().icon(if p.muted { .VolumeOff } else { .Volume })
+            .tooltip(if p.muted { "Unmute" } else { "Mute" }).on_click(.Video(.ToggleMute)).el())
+    }
+    if scrub { e = e.on_mouse_move(.Video(.ScrubMove)).on_mouse_up(.Left, .Video(.ScrubUp)) }
+    e
+}
+
+/// How much of what is open lies before the playhead.
+pub fn App.played_share(a: App) -> f32 {
+    let long = std.f64.max(a.playback.timing.duration.seconds(), 0.000000001)
+    std.num.clamp((a.playhead().seconds() / long).to_f32(), 0.0f32, 1.0f32)
+}
+
+priv fn scrub_bar(share: f32) -> El {
+    div().id("scrub").mark("scrub").flex_1().h(28.0).flex().items_center().cursor_pointer()
+        .child(div().relative().w_full().h(4.0).rounded_full().bg(rgb(BORDER))
+            .child(div().absolute().left(0.0).top(0.0).h_full().w_part(share).rounded_full().bg(rgb(MUTED)))
+            .child(div().absolute().top(-5.0).left_part(share).ml(-7.0).size(14.0).rounded_full().bg(rgb(TEXT))))
+        .on_mouse_down(.Left, .Video(.ScrubDown))
+}
+
+/// Moves the playhead to the scrub bar's point under the pointer.
+priv fn scrub_to(mut a: App, x: f32) {
+    let bar = a.ui.at("scrub")
+    let share = std.num.clamp((x - bar.x) / std.num.max(bar.w, 1.0f32), 0.0f32, 1.0f32)
+    let _ = seek(mut a, sp.time.Time.of((a.playback.timing.duration.flicks.to_f64() * share.to_f64()).to_i64()))
+}
+
+priv fn scrub_move(mut a: App, ev: Ev) {
+    if !a.scrubbing { return }
+    if ev.held == .Some(.Left) { scrub_to(mut a, ev.x) } else { a.scrubbing = false }
+}
+
+/// The timecode field follows the playhead unless someone is typing in it.
+priv fn follow_playhead(mut a: App) {
+    if !a.can_play() || a.ui.is_focused(.Video(.Time)) { return }
+    let text = a.playhead().timecode(a.playback.timing.rate)
+    if a.shown_time == text { return }
+    a.ui.set_value(.Video(.Time), text)
+    a.shown_time = text
+}
+
+/// Enter or leaving the field goes to the time typed, such as `1:05` or `00:00:03:12`.
+priv fn time_field(mut a: App, what: FieldEvent) needs { Outside } {
+    if what is .Enter { .. } { set_focus(mut a, .Workspace) } else if what != .Blur { return }
+    a.shown_time = ""
+    if (try sp.time.Time.parse(a.ui.value(.Video(.Time)), .Some(a.playback.timing.rate))).ok() is .Some(time) { let _ = seek(mut a, time) }
+}

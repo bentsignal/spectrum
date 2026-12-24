@@ -1,0 +1,23 @@
+# A small window, with the sidebar on either side: DEMO=out/branched.
+size 860 560
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image 9b10e54f-242f-4056-a216-0564843d9f66
+wait 1500
+key ctrl-4
+wait 2500
+shot small-tree
+wheel 140 400 0 -5
+wait 400
+shot small-scrolled
+click 265 26
+wait 500
+shot small-flipped
+key ctrl-p
+wait 500
+shot small-finder
+key escape
+wheel 300 300 0 4
+wait 300
+wheel 300 300 0 5
+wait 3000
+shot small-cards

@@ -1,0 +1,47 @@
+# Going through the photo's tree: DEMO=out/branched.
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image 9b10e54f-242f-4056-a216-0564843d9f66
+wait 1500
+key ctrl-4
+wait 2500
+# Two steps back on the row, then four.
+click 696 436
+wait 2000
+shot went
+click 608 436
+wait 2000
+shot went-again
+click 74 230
+wait 2000
+shot back
+click 206 230
+wait 2000
+shot forward
+# The finder.
+key ctrl-p
+wait 500
+shot finder
+text warm
+wait 400
+shot finder-warm
+key enter
+wait 2500
+shot at-warm
+click 100 190
+wait 500
+key down
+key down
+wait 300
+shot finder-down
+key enter
+wait 2500
+shot at-third
+key ctrl-p
+wait 400
+text nobody
+wait 300
+shot finder-none
+key escape
+wait 400
+shot closed

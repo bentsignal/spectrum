@@ -1,0 +1,39 @@
+namespace sp.net
+
+/// The parts of a web address the system asks for one by one.
+pub struct Address {
+    pub secure: bool
+    pub host: str
+    pub port: u16
+    /// From the first slash on, with the query.
+    pub path: str
+}
+
+/// Only `https`: what is read here can replace the app. This computer itself may be asked without,
+/// which tests do.
+pub fn Address.parse(url: str) -> Address fails { sp.base.Fault } {
+    let wrong = sp.base.Fault.new("$url is not a secure web address")
+    let secure = url.starts_with("https://")
+    if !secure && !url.starts_with("http://") { fail wrong }
+    let rest = url[if secure { 8 } else { 7 }..].clone()
+    let slash = rest.find("/") catch { _ => rest.len() }
+    let path = if slash == rest.len() { "/" } else { rest[slash..].clone() }
+    let place = rest[..slash].clone()
+    let colon = place.find(":") catch { _ => place.len() }
+    let host = place[..colon].clone()
+    let port = if secure { 443u64 } else { 80 }
+    if colon < place.len() { port = std.num.parse_u64(place[colon + 1..]) catch { _ => fail wrong } }
+    if host == "" || host.contains("@") || port > 65535 { fail wrong }
+    if !secure && host != "127.0.0.1" { fail wrong }
+    Address { secure, host, port: port.to_u16(), path }
+}
+
+/// `host:port` of a proxy named by its address. `None` for the kinds Windows cannot be told of
+/// here: those that need a password, and SOCKS.
+pub fn proxy_named(url: str) -> Option<str> {
+    let place = url.clone()
+    if place.starts_with("http://") { place = place[7..].clone() }
+    let end = place.find("/") catch { _ => place.len() }
+    place = place[..end].clone()
+    if place == "" || place.contains("@") || url.contains("://") && !url.starts_with("http://") { .None } else { .Some(place) }
+}

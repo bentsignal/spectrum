@@ -1,0 +1,112 @@
+/// Footage and audio on screen: the picture, or the sound's waveform, with the transport below; and
+/// the Info tab, which says what the file holds and which sound track plays.
+namespace sp.app
+
+pub fn player_main(a: App) -> El {
+    let .Some(p) = a.player else { return div() }
+    let picture = if p.media.info.video.is_some() { div().size_full().maybe(played_picture(a)) } else { waveform_view(p, a.played_share()) }
+    div().size_full().flex().flex_col()
+        .child(div().flex_1().min_h(0.0).bg(rgb(0x000000)).child(picture))
+        .child(transport(a, true))
+}
+
+/// The frame on screen, as large as fits.
+priv fn played_picture(a: App) -> Option<El> {
+    let .Some(f) = a.playback.picture else { return .None }
+    .Some(img(f.image, f.w, f.h).size_full().object_fit(.Contain))
+}
+
+priv fn waveform_view(p: Player, share: f32) -> El {
+    let wave = div().relative().w_full().h(WAVEFORM_TALL.to_f32())
+    if p.waveform is .Some(image) { wave = wave.child(img(image, WAVEFORM_LEVELS.to_f32() * 2.0, WAVEFORM_TALL.to_f32()).size_full().object_fit(.Fill)) }
+    div().size_full().flex().items_center().p(u(8.0))
+        .child(wave.child(div().absolute().top(-24.0).bottom(-24.0).left_part(share).w(2.0).bg(rgb(TEXT))))
+}
+
+/// The header's line about the open footage or audio.
+pub fn media_detail(a: App) -> str {
+    let .Some(p) = a.player else { return "" }
+    if p.media.info.video is .Some(v) { "Footage · ${v.width} × ${v.height} · ${v.rate}" } else { "Audio" }
+}
+
+priv fn fact(label: str, move value: str) -> El {
+    div().flex().justify_between().gap(u(4.0)).text_sm().child(div().text_color(rgb(MUTED)).say(label.clone())).child(div().truncate().say(value))
+}
+
+pub fn media_info_sidebar(a: App) -> El {
+    let .Some(p) = a.player else { return div() }
+    let info = p.media.info
+    let e = div().flex().flex_col().gap(u(7.0)).child(group("File", .None).gap(u(2.0))
+        .child(fact("Name", p.media.original_name.clone()))
+        .child(fact("Duration", info.duration.timecode(a.playback.timing.rate)))
+        .child(fact("Size", size_text(p.media.bytes)))
+        .child(fact("Format", format_name(p.media.original_name, info.container))))
+    if info.video is .Some(v) {
+        let from = if a.copy_progress(p.id) is .Some(share) { "Preparing ${fixed(share * 100.0, 0)}%" } else if a.playback.uses_copy { "Playback copy" } else { "Original" }
+        e = e.child(group("Picture", .None).gap(u(2.0))
+            .child(fact("Size", "${v.width} × ${v.height}"))
+            .child(fact("Frame rate", "${v.rate}"))
+            .child(fact("Frames", "${v.frames}"))
+            .child(fact("Codec", codec_name(v.codec)))
+            .child(fact("Color", "${v.bit_depth}-bit ${chroma(v.pixel_format)}"))
+            .child(fact("Range", match v.transfer { "arib-std-b67" => "HLG", "smpte2084" => "PQ (HDR10)", _ => "Standard" }))
+            .child(fact("Playback", from))
+            .child(fact("Decoding", if a.playback.hardware is .Some(name) { name.clone() } else { "Software" })))
+    }
+    if info.audio.is_empty() { return e }
+    let tracks = group("Sound", .None).gap(u(1.0))
+    for t in info.audio {
+        let kind = match t.channels { 1 => "Mono", 2 => "Stereo", n => "$n channels" }
+        let one = div().id_of("track", t.track).px(u(2.0)).py(u(1.5)).rounded_md().flex().flex_col().gap(u(0.5)).hover(lit(HOVER))
+        if a.playback.track == t.track { one = one.bg(rgb(HOVER)) }
+        tracks = tracks.child(one
+            .child(div().text_sm().say(if t.title is .Some(name) { name.clone() } else { "Track ${t.track + 1}" }))
+            .child(div().text_xs().text_color(rgb(FAINT)).say("${codec_name(t.codec)} · ${thousands(t.sample_rate)} kHz · $kind"))
+            .on_click(.Video(.ChooseTrack(t.track))))
+    }
+    e.child(tracks)
+}
+
+/// "44.1" for 44100.
+priv fn thousands(n: u32) -> str {
+    let rest = "${n % 1000 + 1000}"[1..].clone()
+    while rest.ends_with("0") { rest = rest[..rest.len() - 1].clone() }
+    if rest == "" { "${n / 1000}" } else { "${n / 1000}.$rest" }
+}
+
+priv fn size_text(bytes: u64) -> str {
+    let megabytes = bytes.to_f64() / 1048576.0
+    if megabytes >= 1024.0 { "${fixed((megabytes / 1024.0).to_f32(), 1)} GB" } else if megabytes >= 1.0 { "${fixed(megabytes.to_f32(), 0)} MB" } else { "${fixed((megabytes * 1024.0).to_f32(), 0)} KB" }
+}
+
+/// A codec as people know it: "PCM 24-bit" for "pcm_s24le".
+priv fn codec_name(codec: str) -> str {
+    if codec.starts_with("pcm_") {
+        let bits = ""
+        for c in codec[4..].chars() { if c >= '0' && c <= '9' { bits.push(std.text.from_scalar(c)) } }
+        return "PCM $bits-bit${if codec.starts_with("pcm_f") { " float" } else { "" }}"
+    }
+    match codec {
+        "h264" => "H.264"
+        "hevc" => "HEVC (H.265)"
+        "prores" => "ProRes"
+        "mp3" => "MP3"
+        "vorbis" => "Vorbis"
+        "opus" => "Opus"
+        "flac" => "FLAC"
+        "alac" => "Apple Lossless"
+        _ => codec.upper()
+    }
+}
+
+/// The file's format: its extension, or the container when it has none.
+priv fn format_name(original: str, container: str) -> str {
+    let extension = sp.image.file_extension(original)
+    if extension != "" { return extension.upper() }
+    container.split(",")[0].upper()
+}
+
+/// "4:2:2" from a pixel format such as "yuv422p10le".
+priv fn chroma(format: str) -> str {
+    if format.contains("444") || format.starts_with("rgb") || format.starts_with("gbr") { "4:4:4" } else if format.contains("422") { "4:2:2" } else { "4:2:0" }
+}

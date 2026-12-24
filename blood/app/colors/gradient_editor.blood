@@ -175,7 +175,7 @@ priv fn GradientShape.name(s: GradientShape) -> str {
 }
 
 /// As its slider shows it: degrees, or percent.
-priv fn shape_of(g: sp.imaging.Gradient, s: GradientShape) -> f32 {
+priv fn measure_of(g: sp.imaging.Gradient, s: GradientShape) -> f32 {
     match s { .Angle => g.angle, .CenterX => g.center.x * 100.0, .CenterY => g.center.y * 100.0, .Size => g.radius * 100.0, .Scale => g.extent * 100.0 }
 }
 
@@ -197,7 +197,7 @@ priv fn shape_row(a: App, t: GradientTarget, g: sp.imaging.Gradient, s: Gradient
         .Size => ("Size", 5.0f32, 300.0f32)
         .Scale => ("Scale", 10.0f32, 400.0f32)
     }
-    let value = shape_of(g, s)
+    let value = measure_of(g, s)
     slider_row(a, label, "${fixed(value, 0)}${if s == .Angle { "°" } else { "%" }}", Slide { id: s.name(), which: t.at(), value, min, max, on: gradient_message(t, .Shape(s)) })
 }
 

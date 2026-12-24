@@ -41,11 +41,16 @@ priv fn hardware_allowed() -> bool needs { Native } {
     (text_at(Native.environment(zero_ended("SPECTRUM_HARDWARE_DECODING"))) ?? "") != "off"
 }
 
+/// Whether a stream is MPEG-1 or -2, as playback copies are, which takes little to decode.
+priv fn light(parameters: u64) -> bool needs { Native } {
+    let codec = peek_i32(parameters + PARAMETERS_CODEC)
+    codec == CODEC_MPEG1 || codec == CODEC_MPEG2
+}
+
 /// Whether a stream may gain from hardware. MPEG-1 and -2 (playback copies among them) decode
 /// faster in software than they download from the graphics card, and Direct3D 11 decodes only 4:2:0.
 priv fn wants_hardware(parameters: u64) -> bool needs { Native } {
-    let codec = peek_i32(parameters + PARAMETERS_CODEC)
-    if codec == CODEC_MPEG1 || codec == CODEC_MPEG2 { return false }
+    if light(parameters) { return false }
     let details = Native.pixel_format_details(peek_i32(parameters + PARAMETERS_FORMAT))
     let rows = [0u8]
     if details != 0 { Native.copy_bytes(mut rows, details + PIXEL_COLOR_ROWS, 1) }

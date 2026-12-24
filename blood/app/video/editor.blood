@@ -1,0 +1,307 @@
+/// The open video: its edit as shown, the edits waiting to save, the selection, and the timeline's
+/// view. The app holds it in `App.video`; what plays, the playhead among it, is `App.playback`.
+///
+/// Every change is an `sp.video.Command`:
+///
+/// - `video_commands(mut a, commands)` applies them on screen at once and saves them as one
+///   revision after a pause in editing, so undo steps over them together. When one is refused, a
+///   notice says why and nothing changes. `Undo` and `Redo` go the same way; the edit is read from
+///   the library again once it has stepped.
+/// - While something is dragged, `preview_drag(mut a)` shows the edit as the drag's commands make
+///   it, without saving: the drag keeps the edit it began with in `TimelineDrag.base`, and each
+///   move applies its command to that again. `finish_drag(mut a)` goes back to the base and runs
+///   the commands for good, and `cancel_drag(mut a)` only goes back.
+/// - `show_video(mut a, doc)` shows another version of the edit: on the timeline and in the monitor.
+///
+/// Saves run one at a time, away from the app. When one fails, what the library holds shows again.
+namespace sp.app
+
+/// How long a pause in editing is before it saves.
+priv const SAVE_VIDEO_AFTER: i64 = 300 * MS
+
+pub struct VideoEditor {
+    pub id: sp.revisions.Id
+    /// The edit as shown, with everything not saved yet.
+    pub doc: sp.video.Video
+    /// The revision the next save edits from.
+    pub revision: sp.revisions.Id
+    /// Edits not saved yet, in order.
+    pub queue: Vec<sp.video.Command> = []
+    pub saving: bool = false
+    /// The timer that ends the pause in editing.
+    pub pause: Option<u64> = .None
+    pub changed_at: i64 = 0
+    /// An undo or redo waits to save; the edit is read again once it has.
+    pub reload: bool = false
+
+    /// The selected clips, by id.
+    pub selected: Vec<u64> = []
+    /// The selected speed keyframe: its clip and place.
+    pub key: Option<(u64, u64)> = .None
+    /// The media chosen in the Media sidebar, for , and .
+    pub media: Option<sp.revisions.Id> = .None
+
+    pub tool: VideoTool = .Select
+    pub snapping: bool = true
+    pub drag: Option<TimelineDrag> = .None
+    /// Timeline points per second.
+    pub zoom: f32
+    /// Timeline seconds at the left edge of the tracks.
+    pub scroll: f64 = 0.0
+    /// How far the tracks are scrolled up under the ruler.
+    pub scroll_y: f32 = 0.0
+    /// Rows dragged taller or shorter, by track, for this session.
+    pub heights: Map<u64, f32> = Map.new()
+    /// Where a track being moved would go, as a timeline height.
+    pub track_drop: Option<f32> = .None
+    /// How tall the timeline is, kept between launches.
+    pub panel: f32 = TIMELINE_PANEL
+    /// The pointer over the timeline, for the razor's mark.
+    pub hover: Option<(f32, f32)> = .None
+    /// The pointer's shape over what is under it: a clip's edge, In or Out, a track's name.
+    pub cursor: Option<sp.window.Cursor> = .None
+    /// Whether speed shows as velocity or as a time remap; either view shows the same timing.
+    pub speed_view: sp.video.SpeedForm = .Velocity
+    /// What the last right-click was on.
+    pub menu: TimelineTarget = .Timeline
+
+    /// Stopping returns the playhead to where play began, and where that was.
+    pub return_to_start: bool = true
+    pub played_from: Option<sp.time.Time> = .None
+    /// In and Out, which bound a preview render and an export.
+    pub in_point: Option<sp.time.Time> = .None
+    pub out_point: Option<sp.time.Time> = .None
+    pub strip: RenderedStrip = RenderedStrip {}
+
+    pub forms: VideoForms = VideoForms {}
+    /// What only the timeline keeps.
+    pub timeline: TimelineState = TimelineState {}
+}
+
+/// The edits of a video closed while an earlier save was still running.
+pub struct PartingVideo { pub id: sp.revisions.Id, pub queue: Vec<sp.video.Command> }
+
+/// Whether every edit is saved.
+pub fn VideoEditor.idle(v: VideoEditor) -> bool { !v.saving && v.queue.is_empty() }
+
+/// Opens a video in the editor.
+pub fn load_video(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let view = try {
+        let .Some(s) = a.store else { return }
+        s.service.open_video(id)?
+    } catch { e => { a.say_error(e.message); return } }
+    let seconds = std.f64.max(view.video.duration().seconds(), 10.0)
+    let kept = if a.pref("timeline_height") is .Some(v) { v.as_f64() } else { Option<f64>.None }
+    let returns = if a.pref("return_to_start") is .Some(v) && v is .Bool(on) { on } else { true }
+    a.playback.open_video("$id", view.video)
+    a.video = .Some(VideoEditor {
+        id, doc: view.video.clone(), revision: view.revision
+        // The whole edit fits at first.
+        zoom: (900.0 / seconds).to_f32()
+        panel: if kept is .Some(h) { h.to_f32() } else { TIMELINE_PANEL }
+        return_to_start: returns
+    })
+    open_video_forms(mut a)
+    open_timeline(mut a)
+    a.shown_time = ""
+    a.opened_at = .Some(a.ui.now)
+}
+
+/// Closes the editor, saving what waits.
+pub fn close_video(mut a: App) needs { Outside } {
+    let .Some(v) = std.mem.take(mut a.video) else { return }
+    a.playback.close()
+    a.playback.asks.push(.StopRender)
+    if v.pause is .Some(t) { a.ui.cancel(t) }
+    if v.queue.is_empty() { return }
+    // A save under way decides which revision these edit from.
+    if v.saving { a.parting.push(PartingVideo { id: v.id, queue: v.queue.clone() }); return }
+    let wrong = ""
+    if a.store is .Some(s) { wrong = problem(try save_parting(s, v)) }
+    if wrong != "" { a.say_error(wrong) }
+    forget_thumbnail(mut a, v.id)
+}
+
+priv fn save_parting(s: Store, v: VideoEditor) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let _ = s.service.edit_video(v.id, v.queue, .Some(v.revision))?
+}
+
+/// Whether every edit to a video is in the library, the closed ones' too.
+pub fn App.videos_saved(a: App) -> bool { a.parting.is_empty() && (if a.video is .Some(v) { v.idle() } else { true }) }
+
+/// Whether the open video is at rest: saved, nothing dragged, and its picture caught up.
+pub fn App.video_idle(a: App) -> bool { if a.video is .Some(v) { v.idle() && v.drag.is_none() && a.play_settled() } else { false } }
+
+/// Shows `doc` as the edit: on the timeline and in the monitor.
+pub fn show_video(mut a: App, doc: sp.video.Video) {
+    let .Some(v) = std.mem.take(mut a.video) else { return }
+    if v.doc != doc {
+        a.playback.update_video(doc)
+        v.selected.retain({ id => doc.find(id).is_some() })
+        v.doc = doc.clone()
+        a.edited_at = .Some(a.ui.now)
+        a.ui.stale = true
+    }
+    a.video = .Some(v)
+}
+
+priv fn is_step(c: sp.video.Command) -> bool { c is .Undo | .Redo }
+
+/// Applies edits: on screen at once, saved after a pause.
+pub fn video_commands(mut a: App, commands: Vec<sp.video.Command>) needs { Outside } {
+    let .Some(open) = a.video else { return }
+    let steps = commands.any({ c => is_step(c) })
+    if !steps {
+        match try applied(open.doc, commands) {
+            .Ok(doc) => show_video(mut a, doc)
+            .Err(e) => { a.say_error(e.message); return }
+        }
+    }
+    if std.mem.take(mut a.video) is .Some(v) {
+        v.reload = v.reload || steps
+        v.changed_at = a.ui.now
+        for c in commands { v.queue.push(c.clone()) }
+        a.video = .Some(v)
+    }
+    a.ui.stale = true
+    save_video(mut a)
+}
+
+/// `doc` after `commands`.
+pub fn applied(doc: sp.video.Video, commands: Vec<sp.video.Command>) -> sp.video.Video fails { sp.base.Fault } {
+    let to = doc.clone()
+    for c in commands { let _ = sp.video.apply(mut to, c)? }
+    to
+}
+
+/// Shows the edit as the drag under way makes it. A move the edit refuses leaves the last one that
+/// it took.
+pub fn preview_drag(mut a: App) {
+    let .Some(v) = a.video else { return }
+    let .Some(d) = v.drag else { return }
+    if (try applied(d.base, d.commands())).ok() is .Some(doc) { show_video(mut a, doc) }
+}
+
+/// Ends the drag and keeps what it did, as one edit.
+pub fn finish_drag(mut a: App) needs { Outside } {
+    let .Some(d) = a.take_drag() else { return }
+    let commands = d.commands()
+    if commands.is_empty() { return }
+    show_video(mut a, d.base)
+    video_commands(mut a, commands)
+}
+
+/// Ends the drag and puts back what it changed.
+pub fn cancel_drag(mut a: App) {
+    if a.take_drag() is .Some(d) { show_video(mut a, d.base) }
+}
+
+/// Takes the drag under way out of the editor.
+pub fn App.take_drag(mut a: App) -> Option<TimelineDrag> {
+    let .Some(v) = std.mem.take(mut a.video) else { return .None }
+    let d = std.mem.take(mut v.drag)
+    a.video = .Some(v)
+    a.ui.stale = true
+    d
+}
+
+/// Applies a command to each selected clip on tracks of `kind`, or on any track.
+pub fn change_selected_clips(mut a: App, kind: Option<sp.video.TrackKind>, command: u64 -> sp.video.Command) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let commands: Vec<sp.video.Command> = []
+    for id in v.selected {
+        let .Some(at) = v.doc.find(id) else { continue }
+        if kind is .Some(k) && v.doc.tracks[at.track].kind != k { continue }
+        commands.push(command(id))
+    }
+    if !commands.is_empty() { video_commands(mut a, commands) }
+}
+
+pub fn step_video_history(mut a: App, forward: bool) needs { Outside } { video_commands(mut a, [if forward { .Redo } else { .Undo }]) }
+
+/// Saves queued edits one batch at a time, after a pause in editing.
+pub fn save_video(mut a: App) needs { Outside } {
+    let now = a.ui.now
+    let .Some(v) = std.mem.take(mut a.video) else { return }
+    if !v.saving && !v.queue.is_empty() {
+        let quiet = now - v.changed_at
+        // Undo and redo do not wait: the screen shows nothing of them until they are saved.
+        if quiet < SAVE_VIDEO_AFTER && !is_step(v.queue[v.queue.len() - 1]) {
+            if v.pause.is_none() { v.pause = .Some(a.ui.after(((SAVE_VIDEO_AFTER - quiet) / MS).to_u32() + 1, .Video(.SaveNow))) }
+        } else {
+            v.saving = true
+            let commands = std.mem.replace(mut v.queue, [])
+            a.send(.Now, .Video(.Save { id: v.id, from: v.revision, commands, reload: v.reload }))
+            v.reload = false
+        }
+    }
+    a.video = .Some(v)
+}
+
+/// The pause in editing is over.
+priv fn end_pause(mut a: App) needs { Outside } {
+    if std.mem.take(mut a.video) is .Some(v) { v.pause = .None; a.video = .Some(v) }
+    save_video(mut a)
+}
+
+/// Saves a batch as one revision. Gives back its revision and, after undo or redo, the edit.
+priv fn save_batch(root: str, id: sp.revisions.Id, from: sp.revisions.Id, commands: Vec<sp.video.Command>, reload: bool) -> VideoSaved needs { Away } fails { sp.base.Fault } {
+    let started = std.sys.Clock.now()
+    let view = sp.assets.Service.open(root)?.edit_video(id, commands, .Some(from))?.view
+    let took = (std.sys.Clock.now() - started).to_f64() / 1000000.0
+    VideoSaved { revision: view.revision, doc: if reload { .Some(view.video.clone()) } else { .None }, took }
+}
+
+pub struct VideoSaved {
+    pub revision: sp.revisions.Id
+    pub doc: Option<sp.video.Video>
+    /// Milliseconds.
+    pub took: f64
+}
+
+/// A save is done, or `wrong` says why not.
+priv fn video_saved(mut a: App, id: sp.revisions.Id, saved: Option<VideoSaved>, wrong: str) needs { Outside } {
+    forget_thumbnail(mut a, id)
+    if saved is .Some(s) { a.record_value("video_save", s.took) }
+    if wrong != "" { a.say_error(wrong) }
+    if save_rest(mut a, id, saved) { return }
+    let .Some(v) = std.mem.take(mut a.video) else { return }
+    if v.id != id || !v.saving {
+        // It was closed and opened again while this saved: read what the save made.
+        let again = v.id == id && v.queue.is_empty()
+        a.video = .Some(v)
+        if again { show_saved_video(mut a) }
+        return
+    }
+    v.saving = false
+    if saved is .Some(s) { v.revision = s.revision } else { v.queue = [] }
+    a.video = .Some(v)
+    if saved is .Some(s) { if s.doc is .Some(doc) { show_under_waiting(mut a, doc) } } else { show_saved_video(mut a) }
+    save_video(mut a)
+}
+
+/// Shows the edit an undo or redo came to, with what was edited meanwhile on top.
+priv fn show_under_waiting(mut a: App, doc: sp.video.Video) {
+    let .Some(v) = a.video else { return }
+    let shown = (try applied(doc, v.queue)).ok() ?? doc.clone()
+    show_video(mut a, shown)
+}
+
+/// Sends what waited when the video closed. Says whether there was any.
+priv fn save_rest(mut a: App, id: sp.revisions.Id, saved: Option<VideoSaved>) -> bool {
+    let .Some(i) = a.parting.find_index({ p => p.id == id }) else { return false }
+    let rest = a.parting.try_remove(i)
+    if rest is .Some(p) && saved is .Some(s) { a.send(.Now, .Video(.Save { id, from: s.revision, commands: p.queue.clone(), reload: false })) }
+    true
+}
+
+/// Shows what the library holds, as after a save that failed or when something else changed it.
+pub fn show_saved_video(mut a: App) needs { Outside } {
+    let .Some(open) = a.video else { return }
+    let view = try {
+        let .Some(s) = a.store else { return }
+        s.service.open_video(open.id)?
+    } catch { e => { a.say_error(e.message); return } }
+    show_video(mut a, view.video)
+    if std.mem.take(mut a.video) is .Some(v) { v.revision = view.revision; a.video = .Some(v) }
+}

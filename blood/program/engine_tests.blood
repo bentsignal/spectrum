@@ -104,11 +104,11 @@ test "looping stays between In and Out, and without it playing stops at the end"
             let _ = counting_video(mut v, CLIP, 60)?
             run(QUIET) { mut e =>
                 e.player.open_video("an edit", v)
-                e.player.seek(at(20))
+                e.player.seek(at(45))
                 e.player.set_out()
                 e.player.seek(at(5))
                 e.player.set_in()
-                assert e.player.out_point == .Some(at(20))
+                assert e.player.out_point == .Some(at(45))
                 e.player.looping = true
                 e.player.set_volume(2.0)
                 assert e.player.volume() == 1.0
@@ -116,9 +116,9 @@ test "looping stays between In and Out, and without it playing stops at the end"
                 // On a busy machine, a time around may show no frame.
                 let around = 0u64
                 let last = 0i64
-                for _ in 0..20u64 {
+                for _ in 0..60u64 {
                     for (index, _) in watch(mut e, 500000000) {
-                        assert index >= 5 && index <= 20
+                        assert index >= 5 && index <= 45
                         if index < last { around += 1 }
                         last = index
                     }
@@ -131,8 +131,12 @@ test "looping stays between In and Out, and without it playing stops at the end"
                 e.player.play(1)
                 for _ in 0..20u64 { if e.player.playing() { let _ = watch(mut e, 500000000) } }
                 assert !e.player.playing()
-                assert e.player.now() == at(59)
+                // The playhead rests just past the last frame, which stays on screen and sharpens.
+                assert e.player.now() == at(60)
                 assert e.player.shown_index() == .Some(59)
+                if settle(mut e) is .Some(last_one) { assert last_one.index == 59 }
+                assert e.player.shows_sharp()
+                e.player.seek(at(59))
                 // A new version keeps the playhead, and the picture follows.
                 v.background = sp.video.Color { red: 200 }
                 for i in 0..v.tracks.len() { v.tracks[i].muted = true }

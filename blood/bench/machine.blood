@@ -34,7 +34,7 @@ pub extern service Machine {
     priv fn times(process: u64, mut created: u64, mut exited: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
 }
 
-/// Shows a small window, without taking the focus. Windows gives a program with a window its turn
+/// Shows a small window on top, without the focus. Windows gives a program with a window its turn
 /// at a busy processor much sooner than one without, so times taken without one say little about
 /// the app. Returns 0 where there is none.
 priv fn show_window() -> u64 needs { Machine } {

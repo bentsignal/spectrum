@@ -85,7 +85,7 @@ priv fn show_in_font(mut d: sp.canvas.Document, layer: u64, path: str) needs { A
 /// shadows and glows. It starts on a whole pixel of the canvas's own grid. With `clip`, in canvas
 /// units, only the part inside it is drawn.
 pub fn draw_alone(root: str, move s: CanvasScene, clip: Option<sp.canvas.Box>) -> LayerPicture needs { Away } fails { sp.base.Fault } {
-    let from = std.sys.Clock.now()
+    let from = std.sys.Clock.now().to_i64()
     settle_scene(mut s)?
     let density = s.density
     let doc = move s.doc
@@ -112,7 +112,7 @@ pub fn draw_alone(root: str, move s: CanvasScene, clip: Option<sp.canvas.Box>) -
 
 /// Draws all of `s`.
 pub fn draw_whole(root: str, move s: CanvasScene) -> WholePicture needs { Away } fails { sp.base.Fault } {
-    let from = std.sys.Clock.now()
+    let from = std.sys.Clock.now().to_i64()
     settle_scene(mut s)?
     let density = s.density
     let doc = move s.doc
@@ -150,8 +150,6 @@ priv fn shift_layers(mut d: sp.canvas.Document, dx: f32, dy: f32) {
         l.transform.y += dy
     }
 }
-
-priv fn ms_since(from: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - from).to_f64() / 1000000.0 }
 
 /// The canvas at one pixel for each unit, as it is exported.
 pub fn draw_flat(root: str, move d: sp.canvas.Document) -> sp.imaging.Pixels needs { Away } fails { sp.base.Fault } {

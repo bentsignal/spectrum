@@ -1,0 +1,59 @@
+/// What a package says about itself: the `.nuspec` inside it, which stays beside the installed app
+/// as `sq.version`.
+namespace sp.velopack
+
+pub struct Manifest {
+    pub id: str
+    pub version: semver.Version
+    pub main_exe: str
+    /// The feed the package was made for, such as `stable-win`.
+    pub channel: str
+    /// What Windows groups the app's windows and shortcuts by, when the package names it.
+    pub shortcut_aumid: str
+}
+
+pub fn Manifest.parse(text: str) -> Manifest fails { sp.base.Fault } {
+    let m = Manifest { id: "", version: semver.Version.new(0, 0, 0), main_exe: "", channel: "", shortcut_aumid: "" }
+    let s = xml.Scanner.new()
+    s.push(if text.starts_with("\u{feff}") { text[3..] } else { text[0..] })
+    s.finish()
+    // The elements around the text being read, the nearest last.
+    let within: Vec<str> = []
+    loop {
+        // What came before broken XML still counts, as in the Rust version.
+        let step = s.next() catch { _ => break }
+        let .Token(t) = step else { break }
+        let b = s.buffer()
+        match t.kind {
+            .StartTag => within.push(std.text.from_utf8_lossy(t.local(b)))
+            .EndTag => { let _ = try within.pop() }
+            .Text | .Cdata => {
+                if within.is_empty() { continue }
+                let words = if t.kind == .Text { xml.decode(t.content(b)) } else { std.text.from_utf8_lossy(t.content(b)) }
+                if words.trim() != "" { m.set(within[within.len() - 1], words.trim())? }
+            }
+            _ => {}
+        }
+    }
+    if m.id == "" { fail invalid("Missing required manifest property: id") }
+    if m.version == semver.Version.new(0, 0, 0) { fail invalid("Missing required manifest property: version") }
+    if m.main_exe == "" { fail invalid("Missing required manifest property: mainExe") }
+    m
+}
+
+priv fn Manifest.set(mut m: Manifest, name: str, value: str) fails { sp.base.Fault } {
+    match name {
+        "id" => { m.id = value.clone() }
+        "version" => { m.version = semver.Version.parse(value) catch { _ => fail invalid("$value is not a version") } }
+        "mainExe" => { m.main_exe = value.clone() }
+        "channel" => { m.channel = value.clone() }
+        // The second is how older packages spelled it.
+        "shortcutAumid" | "shortcutAmuid" => { m.shortcut_aumid = value.clone() }
+        _ => {}
+    }
+}
+
+/// What Windows should know the running app by.
+pub fn Manifest.app_user_model_id(m: Manifest) -> str { if m.shortcut_aumid != "" { m.shortcut_aumid.clone() } else { "velopack.${m.id}" } }
+
+pub fn invalid(why: str) -> sp.base.Fault { sp.base.Fault.new("This update package is invalid: $why.") }

@@ -1,0 +1,19 @@
+namespace sp.app
+
+test "the benchmark reads its options" {
+    assert bench_options(["--library", "x"]).is_none()
+    let .Some(o) = bench_options(["--benchmark", "--gate", "--profile", "ci", "--only", "history,image_open"]) else { assert false; return }
+    assert o.gate && !o.strict && o.profile == .Ci
+    assert (o.only ?? []) == ["history", "image_open"]
+}
+
+test "a budget is held against the statistic it names" {
+    let samples = [i.to_f64() for i in 0..101u32]
+    assert statistic(samples, "p50") == 50.0 && statistic(samples, "p95") == 95.0 && statistic(samples, "max") == 100.0
+    assert statistic(samples, "count") == 101.0 && statistic([], "max") == 0.0
+    let trail = budget("canvas_drag", "drag_lag", "p95", 1.0, 1.0)
+    assert limit_of(trail, .Ci) == 1.0
+    trail.stat = "max"
+    assert limit_of(trail, .Ci) == 3.0 && limit_of(trail, .Interactive) == 1.0
+    assert budgets().len() == 145
+}

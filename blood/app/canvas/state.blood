@@ -369,7 +369,7 @@ priv fn save_canvas(mut a: App) {
 }
 
 priv fn write_canvas(root: str, id: sp.revisions.Id, base: Option<sp.revisions.Id>, commands: Vec<sp.canvas.Command>) -> SavedCanvas needs { Away } fails { sp.base.Fault } {
-    let from = std.sys.Clock.now()
+    let from = std.sys.Clock.now().to_i64()
     let service = sp.assets.Service.open(root)?
     let (_, revision) = service.edit_canvas_from(id, base, commands)?
     SavedCanvas { revision, stamp: service.document_stamp(id), ms: ms_since(from) }

@@ -32,7 +32,7 @@ pub fn Gestures.read(mut g: Gestures, ev: Ev, now: i64) -> Option<Scrolled> {
     g.last = .Some(now)
     if ev.started || paused || ev.lines.is_some() { g.current = .None }
     if dx == 0.0 && dy == 0.0 { return .None }
-    let gesture = g.current ?? if ev.mods.ctrl || std.f32.abs(dx) > std.f32.abs(dy) { Gesture.Pan } else { Gesture.Zoom }
+    let gesture = g.current ?? if ev.mods.secondary() || std.f32.abs(dx) > std.f32.abs(dy) { Gesture.Pan } else { Gesture.Zoom }
     g.current = .Some(gesture)
     .Some(Scrolled { gesture, dx, dy, factor: sp.imaging.clamp(factor, 0.5, 2.0) })
 }

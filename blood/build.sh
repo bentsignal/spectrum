@@ -36,8 +36,9 @@ MINGW* | MSYS* | CYGWIN*)
   cp "$FFMPEG_DIR"/bin/*.dll "$out/"
   libraries="/LIBPATH:$(cygpath -w "$FFMPEG_DIR/lib")"
   resource
-  # A windowed program, so opening it brings no console along.
-  app="/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup $(cygpath -w "$PWD/out/app.res")"
+  # A windowed program, so opening it brings no console along. Blood adds a name and version of its own
+  # to every program: of two, the linker keeps the first, which is ours.
+  app="/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /FORCE:MULTIPLERES $(cygpath -w "$PWD/out/app.res")"
   ;;
 *)
   ext=
