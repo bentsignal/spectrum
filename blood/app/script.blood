@@ -16,7 +16,6 @@ pub struct Script {
     priv coming: Vec<(i64, sp.window.Event)> = []
     priv shot: str = ""
     priv started: bool = false
-    priv last: (f32, f32) = (0.0, 0.0)
 }
 
 pub fn Script.read(path: str) -> Script needs { std.sys.Fs } fails { sp.base.Fault } {

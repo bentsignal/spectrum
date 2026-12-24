@@ -32,6 +32,7 @@ priv fn start(args: Vec<str>) needs { Outside, std.sys.Process } fails { sp.base
     let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: script.is_some() })?
     let ui = Ui { win: move win, text: Lettering { text: sp.window.Text.open() }, tree: sp.flex.Tree.new(), scene: .Some(sp.window.Scene.new()), now: std.sys.Clock.now().to_i64(), wall: std.sys.Clock.wall().ns / 1000000000 }
     let a = App { ui: move ui, root: root.clone() }
+    a.ui.caret.active = a.ui.win.active()
     add_fields(mut a)
     a.updates.track = a.saved_track()
     open_library(mut a, false)
@@ -39,14 +40,15 @@ priv fn start(args: Vec<str>) needs { Outside, std.sys.Process } fails { sp.base
     watch_for_updates(mut a)
     run(mut a, script)
     a.ui.win.close()
-    // Work still under way, such as an export, ends here, as it does when any app is closed.
-    std.sys.Process.exit(0)
 }
 
 /// How many threads each lane has. Those that wait for work cost nothing.
 priv const WORKERS: [(Lane, u64); 5] = [(.Now, 4), (.Behind, 4), (.Thumbs, 1), (.Copies, 1), (.Export, 1)]
 
 priv fn Lane.at(l: Lane) -> u64 { match l { .Now => 0, .Behind => 1, .Thumbs => 2, .Copies => 3, .Export => 4 } }
+
+/// `Away` with the window, to wake it.
+priv bundle Crew = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, sp.fonts.Native, sp.media.Native, sp.window.Native }
 
 /// `App.flags` as every thread can read them.
 priv struct Flags {
@@ -57,18 +59,24 @@ priv struct Flags {
     e: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
 }
 
-priv fn Flags.of(f: Flags, i: u64) -> view std.sync.Atomic<u64> { match i { 0 => f.a, 1 => f.b, 2 => f.c, 3 => f.d, _ => f.e } }
+priv fn Flags.get(f: Flags, i: u64) -> u64 {
+    match i { 0 => f.a.load(.Acquire), 1 => f.b.load(.Acquire), 2 => f.c.load(.Acquire), 3 => f.d.load(.Acquire), _ => f.e.load(.Acquire) }
+}
+
+priv fn Flags.put(f: Flags, i: u64, to: u64) {
+    match i { 0 => f.a.store(to, .Release), 1 => f.b.store(to, .Release), 2 => f.c.store(to, .Release), 3 => f.d.store(to, .Release), _ => f.e.store(to, .Release) }
+}
 
 /// What work on another thread is told, and what it says.
 priv layer Office(done: std.sync.Channel<Done>, flags: Flags): Desk needs { sp.window.Native } {
-    fn flag(f: Flag) -> u64 { flags.of(f.at()).load(.Acquire) }
+    fn flag(f: Flag) -> u64 { flags.get(f.at()) }
     fn tell(move d: Done) {
         let _ = done.send(d)
         sp.window.wake()
     }
 }
 
-priv fn worker(root: str, jobs: std.sync.Channel<Work>, done: std.sync.Channel<Done>, flags: Flags) needs { Outside } {
+priv fn worker(root: str, jobs: std.sync.Channel<Work>, done: std.sync.Channel<Done>, flags: Flags) needs { Crew } {
     provide { Office(done, flags) } {
         while (try jobs.recv()).ok() is .Some(w) { Desk.tell(run_work(root, w)) }
     }
@@ -81,8 +89,9 @@ priv fn run(mut a: App, move script: Option<Script>) needs { Outside, std.sys.Pr
     let flags = Flags {}
     let root = a.root.clone()
     scope {
+        let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for i in 0..WORKERS.len() {
-            for _ in 0..WORKERS[i].1 { let _ = fork { worker(root, lanes[i], done, flags) } }
+            for _ in 0..WORKERS[i].1 { crew.push_linear(fork { worker(root, lanes[i], done, flags) }) }
         }
         let wait = 0u32
         while !a.ui.closing {
@@ -103,14 +112,16 @@ priv fn run(mut a: App, move script: Option<Script>) needs { Outside, std.sys.Pr
             hand_out(mut a, lanes, flags)
         }
         for i in 0..lanes.len_linear() { lanes[i].close() }
+        // Work still under way, such as an export, ends here, as it does when any app is closed.
         std.sys.Process.exit(0)
+        Vec.drain_with(move crew) { move t => t.join_ok() }
     }
     Vec.drain_with(move lanes) { move c => c.release() }
     done.release()
 }
 
 priv fn hand_out(mut a: App, lanes: Vec<std.sync.Channel<Work>>, flags: Flags) {
-    for i in 0..FLAGS { flags.of(i).store(a.flags[i], .Release) }
+    for i in 0..FLAGS { flags.put(i, a.flags[i]) }
     for s in move std.mem.take(mut a.outbox) {
         let Sending { lane, work } = move s
         let _ = lanes[lane.at()].send(move work)

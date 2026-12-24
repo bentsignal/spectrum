@@ -22,19 +22,20 @@ pub fn prepare_copies(mut a: App) {
     // What is open plays first: the footage in the player, then the open video's.
     let wanted = a.open_footage()
     let next: Option<sp.revisions.Id> = .None
-    a.with_store() { mut s =>
-        for e in s.entries {
-            if e.asset.kind == .Footage && e.purge_after.is_none() && s.copies.checked.insert(e.asset.id) { s.copies.queue.push(e.asset.id) }
-        }
-        if s.copies.making.is_none() && !s.copies.queue.is_empty() {
-            let at = 0u64
-            for w in wanted { if s.copies.queue.find_index({ q => q == w }) is .Some(i) { at = i; break } }
-            next = (try s.copies.queue.remove(at)).ok()
-            s.copies.making = next
-            s.copies.share = 0.0
-        }
-    }
+    a.with_store() { mut s => next = s.next_copy(wanted) }
     if next is .Some(id) { a.send(.Copies, .Copy(id)) }
+}
+
+priv fn Store.next_copy(mut s: Store, wanted: Vec<sp.revisions.Id>) -> Option<sp.revisions.Id> {
+    for e in s.entries {
+        if e.asset.kind == .Footage && e.purge_after.is_none() && s.copies.checked.insert(e.asset.id) { s.copies.queue.push(e.asset.id) }
+    }
+    if s.copies.making.is_some() || s.copies.queue.is_empty() { return .None }
+    let at = 0u64
+    for w in wanted { if s.copies.queue.find_index({ q => q == w }) is .Some(i) { at = i; break } }
+    s.copies.making = (try s.copies.queue.remove(at)).ok()
+    s.copies.share = 0.0
+    s.copies.making
 }
 
 /// Makes the copy if footage needs one. Says whether it did.

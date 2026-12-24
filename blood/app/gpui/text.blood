@@ -14,7 +14,7 @@ pub fn Lettering.lines(mut l: Lettering, s: str, t: Type) -> Vec<sp.window.TextL
 
 /// What the layout needs to know of a text to wrap or shorten it.
 pub fn Lettering.leaf(mut l: Lettering, s: str, t: Type, lines: Vec<sp.window.TextLine>, scale: f32) -> sp.flex.TextLeaf needs { sp.window.Native } {
-    let leaf = sp.flex.TextLeaf { text: s.clone(), line_height: std.f32.round(t.line_height() * scale) / scale, wrap: t.wrap, clamp: t.clamp, align: t.align, scale }
+    let leaf = sp.flex.TextLeaf { text: s.clone(), line_height: t.line_height(), wrap: t.wrap, clamp: t.clamp, align: t.align, scale }
     let from = 0u32
     for line in lines {
         let first = leaf.glyphs.len().to_u32()
@@ -66,10 +66,11 @@ pub fn Lettering.byte_at(l: Lettering, line: sp.window.TextLine, x: f32) -> u32 
 pub struct WantedMask { pub key: u32, pub icon: Icon, pub w: u32, pub h: u32 }
 
 pub fn Pen.icon(mut p: Pen, at: sp.window.Rect, i: Icon, c: sp.window.Color) {
+    // The width decides the size of the drawing, as in GPUI. Every icon is square.
     let (w, h) = p.scene.mask_size(at)
     if w == 0 || h == 0 { return }
     let key = i.number() * 1024 + w
-    p.masks.push(WantedMask { key, icon: i, w, h })
+    p.masks.push(WantedMask { key, icon: i, w, h: w })
     let color = p.shade(c)
     p.scene.icon(at, p.clip, key, color)
 }

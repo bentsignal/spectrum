@@ -92,10 +92,18 @@ fn handle(window: &Window) -> Option<isize> {
 pub fn run(ws: &mut Workspace, text: String, window: &mut Window, cx: &mut Context<Workspace>) {
     let _ = ws;
     hide(size_of(&text), window);
+    let hwnd = handle(window);
+    let scale = window.scale_factor();
+    let (w, h) = size_of(&text);
     cx.spawn_in(window, async move |this, cx| {
         let wait = async |cx: &mut AsyncWindowContext, ms: u64| {
             cx.background_executor().timer(Duration::from_millis(ms)).await;
         };
+        // GPUI misses a new size that comes while it is busy, as `hide` was: tell it again now.
+        if let Some(hwnd) = hwnd {
+            place(hwnd, (w + 1., h), scale);
+            place(hwnd, (w, h), scale);
+        }
         wait(cx, 1500).await;
         for (number, line) in text.lines().enumerate() {
             let line = line.trim();
@@ -229,15 +237,20 @@ pub fn run(ws: &mut Workspace, text: String, window: &mut Window, cx: &mut Conte
 fn hide((w, h): (f32, f32), window: &Window) {
     let Some(hwnd) = handle(window) else { return };
     let scale = window.scale_factor();
+    place(hwnd, (w, h), scale);
+    // Shown without activation.
+    unsafe { ShowWindow(hwnd, 4) };
+    place(hwnd, (w, h), scale);
+}
+
+/// Puts the window off the screen with an inside of this size. No activation, no change of order.
+fn place(hwnd: isize, (w, h): (f32, f32), scale: f32) {
     unsafe {
         let (mut outer, mut inner) = ([0i32; 4], [0i32; 4]);
         GetWindowRect(hwnd, outer.as_mut_ptr());
         GetClientRect(hwnd, inner.as_mut_ptr());
         let wide = (w * scale) as i32 + outer[2] - outer[0] - inner[2];
         let tall = (h * scale) as i32 + outer[3] - outer[1] - inner[3];
-        // No activation, no change of order; then shown without activation.
-        SetWindowPos(hwnd, 0, -6000, 100, wide, tall, 0x0014);
-        ShowWindow(hwnd, 4);
         SetWindowPos(hwnd, 0, -6000, 100, wide, tall, 0x0014);
     }
 }
