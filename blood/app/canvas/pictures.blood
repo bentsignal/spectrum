@@ -16,7 +16,6 @@ pub enum ArtPiece {
 }
 
 /// What the answer for a layer needs to remember of when it was asked for.
-@derive(Copy)
 pub struct LayerAsk {
     pub id: u64
     pub key: u64
@@ -30,6 +29,8 @@ pub struct LayerAsk {
     pub drag: Option<(f32, f32)>
     /// How many points of an erasing stroke it shows.
     pub points: Option<u64>
+    /// The file of the font it only tries.
+    pub font: Option<str> = .None
 }
 
 /// A picture of the whole canvas.
@@ -39,14 +40,17 @@ pub enum Whole {
     Above(u64)
 }
 
-@derive(Copy)
 pub struct WholeAsk {
     pub version: u64
+    /// How many edits the document had.
+    pub edits: u64
     /// What it shows, if it is worth keeping.
     pub key: Option<u64>
     pub drag: Option<(f32, f32)>
     /// How many points of a stroke it shows.
     pub points: Option<u64>
+    /// The file of the font it only tries.
+    pub font: Option<str> = .None
 }
 
 /// Asks for a picture of the first layer of `scene` with those inside it, or only of what is in `clip`.

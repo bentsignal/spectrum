@@ -78,7 +78,8 @@ pub fn draw_whole_canvas(mut a: App) needs { Outside } {
     }
     let points: Option<u64> = if a.canvas.live.is_some() || a.canvas.erasing.is_some() { .Some(a.canvas.points.len()) } else { .None }
     let doc = a.canvas.cut_out(0, a.canvas.shown().layers.len(), moved)
-    let ask = WholeAsk { version: a.canvas.version, key: if keep { .Some(key) } else { .None }, drag, points }
+    let tried: Option<str> = if a.canvas.font_preview is .Some(f) { .Some(f.1.clone()) } else { .None }
+    let ask = WholeAsk { version: a.canvas.version, edits: a.canvas.edits, key: if keep { .Some(key) } else { .None }, drag, points, font: tried }
     ask_whole(mut a, .All(ask), CanvasScene { doc, density, font: a.canvas.font_preview.clone(), stroke: a.canvas.erasing.clone() })
 }
 
@@ -95,9 +96,11 @@ priv fn canvas_drawn_whole(mut a: App, ask: WholeAsk, move made: std.Result<Whol
     a.canvas.art.drawn = ask.version
     if ask.drag.is_some() { a.canvas.art.drawn_drag = ask.drag }
     if ask.points is .Some(n) { a.canvas.art.stroke_shown = n }
+    // A new layer still being painted is only in its patch, and what is on screen is right without it.
+    if a.canvas.art.patch is .Some(p) && p.fresh && !p.committed { return }
     match made {
         // The Eraser may pass over nothing of its layer.
-        .Err(e) => { if ask.points.is_none() { a.say_error(e.message) } }
+        .Err(e) => { if ask.points.is_some() {} else if ask.font is .Some(path) { refuse_font(mut a, path) } else { a.say_error(e.message) } }
         .Ok(p) => {
             a.record_value("canvas_render", p.ms)
             // One that is not kept takes the place of the last such one.
@@ -106,6 +109,7 @@ priv fn canvas_drawn_whole(mut a: App, ask: WholeAsk, move made: std.Result<Whol
             if old.is_some() { a.canvas.art.whole = .None }
             let image = a.hang_pixels(p.pixels, old)
             let (wide, tall) = (p.pixels.width.to_f32(), p.pixels.height.to_f32())
+            if a.canvas.art.patch is .Some(p) && p.committed && ask.edits >= p.edits { drop_patch(mut a) }
             show_whole(mut a, Hung { image, wide, tall, x: 0.0, y: 0.0, w: a.canvas.size().0, h: a.canvas.size().1, density: p.density, bounds: a.canvas.area(), key: ask.key ?? 0 }, ask.key.is_some())
             // An older picture leaves the bounds that later edits moved.
             if ask.version == a.canvas.version && a.canvas.drag.is_none() {

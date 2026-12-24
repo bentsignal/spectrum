@@ -40,7 +40,7 @@ pub fn canvas_main(a: App) -> El {
     let c = a.canvas
     let view = a.canvas_view()
     // Places from here on are within the area the canvas shows in.
-    let b = a.board(rect(0.0, 0.0, view.w, view.h))
+    let b = a.board(view)
     let left = b.x - view.x
     let top = b.y - view.y
     let edge: Option<sp.window.Rect> = .None
@@ -100,7 +100,8 @@ priv fn App.shown_split(a: App) -> Option<([sp.window.ImageId; 2], Hung, Hung)> 
     let c = a.canvas
     let .Some(s) = c.art.split else { return .None }
     let moving = if c.drag is .Some(d) { d.id == s.layer } else { false }
-    if !moving && !c.settling { return .None }
+    let painted = c.live.is_some() && c.patching && c.live_layer() == s.layer
+    if !moving && !painted && !c.settling { return .None }
     let .Some(below) = s.below else { return .None }
     let .Some(alone) = s.alone else { return .None }
     let .Some(above) = s.above else { return .None }
@@ -125,7 +126,7 @@ priv fn paint_pictures(a: App, at: sp.window.Rect, mut pen: Pen) {
         let to = place_split_layer(alone, now, b.scale, b.pixel)
         pen.image(whole_place(whole, b), NO_CORNERS, sides[0])
         // Cut to the canvas, as the finished picture will be.
-        pen.within(b.rect()) { mut p => p.image(rect(b.x + to.x, b.y + to.y, to.w, to.h), NO_CORNERS, alone.image) }
+        pen.within(b.rect()) { mut p => paint_stack(c, b, [Placed { layer: s.layer, image: alone.image, at: to }], mut p) }
         pen.image(whole_place(whole, b), NO_CORNERS, sides[1])
         return
     }
@@ -136,6 +137,7 @@ priv fn paint_pictures(a: App, at: sp.window.Rect, mut pen: Pen) {
         let to = place_picture(part, c.area(), b.scale, b.pixel)
         pen.image(rect(b.x + to.x, b.y + to.y, to.w, to.h), NO_CORNERS, part.image)
     }
+    if c.art.patch is .Some(p) && p.fresh { pen.within(b.rect()) { mut p => paint_stack(c, b, [], mut p) } }
 }
 
 /// Where a picture of the whole canvas goes: pixel for pixel when it is drawn at the size on screen, or

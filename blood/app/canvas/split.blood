@@ -48,6 +48,7 @@ priv fn only_changes(c: sp.canvas.Command, layer: u64) -> bool {
         .SetShapeStroke { id, .. } => id
         .SetLayerStyle { id, .. } => id
         .SetShapeFill { id, .. } => id
+        .AddBrushStroke { id, .. } => id
         _ => { return false }
     }
     of == layer

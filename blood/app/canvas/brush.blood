@@ -12,7 +12,7 @@ priv const MOST_POINTS: u64 = 4096
 
 /// The Paint layer a stroke goes on: the selected one for the Brush, and the one it started on for the
 /// Eraser.
-priv fn CanvasState.paint_target(c: CanvasState) -> Option<u64> {
+pub fn CanvasState.paint_target(c: CanvasState) -> Option<u64> {
     let on = if c.tool == .Eraser { c.erase_target } else { c.selected }
     let .Some(id) = on else { return .None }
     let .Some(i) = c.index_of(id) else { return .None }
@@ -117,10 +117,15 @@ priv fn show_stroke(mut a: App) needs { Outside } {
         draw_canvas(mut a)
         return
     }
-    if a.canvas.live.is_none() { start_live(mut a) } else { extend_live(mut a) }
+    if a.canvas.live.is_none() {
+        a.canvas.patching = a.canvas.can_patch()
+        start_live(mut a)
+    } else {
+        extend_live(mut a)
+    }
     if a.canvas.live.is_none() { return }
-    if stackable(a.canvas.doc) {
-        paint_patch(mut a, a.canvas.live_layer())
+    if a.canvas.patching {
+        paint_patch(mut a, a.canvas.live_layer(), a.canvas.paint_target().is_none())
         a.canvas.art.stroke_shown = a.canvas.points.len()
     } else {
         a.canvas.version += 1
@@ -137,7 +142,7 @@ priv fn start_live(mut a: App) needs { Outside } {
 }
 
 /// The layer being painted on: the one the stroke is for, or the new one.
-priv fn CanvasState.live_layer(c: CanvasState) -> u64 { c.paint_target() ?? c.doc.next_id }
+pub fn CanvasState.live_layer(c: CanvasState) -> u64 { c.paint_target() ?? c.doc.next_id }
 
 priv fn extend_live(mut a: App) {
     let id = a.canvas.live_layer()
@@ -170,7 +175,7 @@ priv fn finish_stroke(mut a: App) needs { Outside } {
     let edits = a.canvas.edits
     if move command is .Some(c) { canvas_commands(mut a, [c]) }
     keep_patch(mut a, a.canvas.edits != edits)
-    refresh_layers(mut a)
+    draw_canvas(mut a)
     a.ui.stale = true
 }
 
