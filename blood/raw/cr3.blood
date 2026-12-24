@@ -1,0 +1,224 @@
+namespace sp.raw
+
+// Canon's CR3: boxes inside boxes, as in a movie file. Each track holds one of the photo's pictures,
+// and what other files keep in TIFF directories is in small TIFF files of its own.
+
+/// Where a box's content starts and ends.
+@derive(std.Copy)
+priv struct Span { at: u64, end: u64 }
+
+const CANON_BOX: [u8; 16] = [0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48]
+
+/// The `n`th box named `name` inside `s`, counting from 0. Boxes named "uuid" go by the 16 bytes
+/// after that: Canon's own is the only one looked for.
+priv fn box_at(d: [u8], s: Span, name: [u8], n: u64) -> Option<Span> {
+    let at = s.at
+    let left = n
+    while at + 8 <= s.end {
+        let size = be32(d, at).to_u64()
+        let from = at + 8
+        if size == 1 {
+            size = (be32(d, at + 8).to_u64() << 32) | be32(d, at + 12).to_u64()
+            from += 8
+        }
+        if size < from - at || size > s.end - at { return .None }
+        let named = has_at(d, at + 4, name)
+        if has_at(d, at + 4, b"uuid") {
+            named = named && has_at(d, from, CANON_BOX)
+            from += 16
+        }
+        if named {
+            if left == 0 { return if from <= at + size { .Some(Span { at: from, end: at + size }) } else { .None } }
+            left -= 1
+        }
+        at += size
+    }
+    .None
+}
+
+/// The box at the end of a path of names.
+priv fn box_in(d: [u8], s: Span, names: [[u8; 4]]) -> Option<Span> {
+    let now = s
+    for name in names {
+        if box_at(d, now, name, 0) is .Some(b) { now = b } else { return .None }
+    }
+    .Some(now)
+}
+
+pub fn is_cr3(d: [u8]) -> bool {
+    let all = Span { at: 0, end: d.len() }
+    has_at(d, 4, b"ftyp") && box_at(d, all, b"moov", 0) is .Some(_) && box_at(d, all, b"mdat", 0) is .Some(_)
+}
+
+priv fn need_box(b: Option<Span>) -> Span fails { sp.base.Fault } {
+    if b is .Some(s) { return s }
+    fail sp.base.Fault.new("the photo lacks a part every CR3 file has")
+}
+
+priv fn cr3_own(d: [u8]) -> Span fails { sp.base.Fault } { need_box(box_in(d, Span { at: 0, end: d.len() }, [b"moov", b"uuid"]))? }
+
+/// One of the four small TIFF files: the camera, how the photo was taken, Canon's notes, the place.
+priv fn cr3_tiff(d: [u8], name: [u8; 4]) -> Ifd fails { sp.base.Fault } {
+    let s = need_box(box_at(d, cr3_own(d)?, name, 0))?
+    read_tiff(d[s.at..s.end], [])?
+}
+
+/// The table of samples of track `n`.
+priv fn cr3_track(d: [u8], n: u64) -> Option<Span> {
+    let .Some(moov) = box_at(d, Span { at: 0, end: d.len() }, b"moov", 0) else { return .None }
+    let .Some(t) = box_at(d, moov, b"trak", n) else { return .None }
+    box_in(d, t, [b"mdia", b"minf", b"stbl"])
+}
+
+/// A track's first sample.
+priv fn cr3_sample(d: [u8], table: Span) -> [u8] from { d } fails { sp.base.Fault } {
+    let sizes = need_box(box_at(d, table, b"stsz", 0))?
+    let places = need_box(box_at(d, table, b"co64", 0))?
+    if sizes.end < sizes.at + 12 || places.end < places.at + 16 || be32(d, places.at + 4) == 0 { fail cut_short() }
+    let size = be32(d, sizes.at + 4)
+    if size == 0 { size = be32(d, sizes.at + 12) }
+    if be32(d, places.at + 8) != 0 { fail cut_short() }
+    part(d, be32(d, places.at + 12).to_u64(), size.to_u64())?
+}
+
+/// A box a track's description holds, past its own first 8 bytes.
+priv fn cr3_described(d: [u8], table: Span, name: [u8; 4]) -> Option<Span> {
+    let .Some(s) = box_at(d, table, b"stsd", 0) else { return .None }
+    if s.at + 8 > s.end { return .None }
+    box_at(d, Span { at: s.at + 8, end: s.end }, name, 0)
+}
+
+/// The camera's directory.
+pub fn cr3_root(d: [u8]) -> Ifd fails { sp.base.Fault } { cr3_tiff(d, b"CMT1")? }
+
+priv fn cr3_quality(notes: Ifd) -> u32 { if notes.get(CANON_SETTINGS) is .Some(e) { e.u16(3) } else { 0 } }
+
+priv fn cr3_camera(root: Ifd, notes: Ifd) -> Camera fails { sp.base.Fault } {
+    let mode = if notes.get(CANON_SETTINGS) is .Some(e) { match e.u16(3) { 4 => "raw", 7 => "craw", 130 | 131 => "crm", _ => "undefined" } } else { "undefined" }
+    named_camera(root, mode)?
+}
+
+/// The camera's color table, kept in a track of its own beside the photo.
+priv fn cr3_colors(d: [u8]) -> Option<CanonColors> fails { sp.base.Fault } {
+    let track: u64 = 0
+    loop {
+        let .Some(t) = cr3_track(d, track) else { return .None }
+        if cr3_described(d, t, b"CTMD") is .Some(_) { break }
+        track += 1
+    }
+    let .Some(t) = cr3_track(d, track) else { return .None }
+    let s = cr3_sample(d, t)?
+    let at: u64 = 0
+    let found: Option<CanonColors> = .None
+    while at + 12 <= s.len() {
+        let size = le32(s, at).to_u64()
+        if size < 12 || size > s.len() - at { fail cut_short() }
+        if le16(s, at + 4) == 8 {
+            let record = s[at + 12..at + size]
+            let p: u64 = 0
+            while p + 8 <= record.len() {
+                let len = le32(record, p).to_u64()
+                if len < 8 || len > record.len() - p { break }
+                if le16(record, p + 4) == MAKER_NOTE {
+                    // Only the first directory: what follows it is not a chain.
+                    let own = record[p + 8..p + len]
+                    let big = byte_order(own, 0)?
+                    let notes = Ifd.read(own, read32(own, 4, big), 0, 0, big, [])?
+                    if notes.get(CANON_COLORS) is .Some(e) { found = .Some(canon_colors(e)?) }
+                }
+                p += len
+            }
+        }
+        at += size
+    }
+    found
+}
+
+/// The number of the track that holds the photo as `kind`: 0 is the sensor's data.
+priv fn cr3_track_of(d: [u8], kind: u64) -> u64 fails { sp.base.Fault } {
+    let list = need_box(box_at(d, cr3_own(d)?, b"CCTP", 0))?
+    let inner = Span { at: list.at + 12, end: list.end }
+    let n: u64 = 0
+    loop {
+        let b = need_box(box_at(d, inner, b"CCDT", n))?
+        if b.end - b.at < 16 { fail cut_short() }
+        if be32(d, b.at) == 0 && be32(d, b.at + 4).to_u64() == kind {
+            let track = be32(d, b.at + 12).to_u64()
+            if track == 0 { fail misfit() }
+            return track - 1
+        }
+        n += 1
+    }
+}
+
+pub fn cr3_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let notes = cr3_tiff(d, b"CMT3")?
+    let camera = cr3_camera(root, notes)?
+    let colors = cr3_colors(d)?
+    let table = need_box(cr3_track(d, cr3_track_of(d, 0)?))?
+    let src = cr3_sample(d, table)?
+    let about = need_box(cr3_described(d, table, b"CRAW"))?
+    let inner = Span { at: about.at + 82, end: about.end }
+    let packed = need_box(box_at(d, inner, b"CMP1", 0))?
+    let form = CrxForm.read(d[packed.at..packed.end])?
+    check_size(form.width, form.height)?
+    let wb: [f32; 4] = [1.0, 1.0, 1.0, NO_WB]
+    let white = (1u32 << std.num.min(camera.bits ?? 16, 16)) - 1
+    let black: Option<Black> = .None
+    if colors is .Some(c) {
+        if cr3_quality(notes) != 130 { wb = canon_balance(c.wb) }
+        if c.black is .Some(b) { black = .Some(cfa_black(camera, b)?) }
+        if c.white is .Some(w) { white = w }
+    }
+    let data: Vec<u16> = if dummy { [] } else { crx_photo(src, form)? }
+    let out = mosaic(camera, wb, move black, .Some([white]), Samples { width: form.width, height: form.height, data: move data }, dummy)?
+    if box_in(d, inner, [b"CDI1"]) is .Some(c) && box_at(d, Span { at: c.at + 4, end: c.end }, b"IAD1", 0) is .Some(a) {
+        if a.end - a.at < 32 { fail cut_short() }
+        let kind = be16(d, a.at + 10)
+        let v = a.at + 16
+        let crop = cr3_rect(d, v, 1)?
+        out.crop = .Some(crop)
+        if kind == 2 {
+            if a.end - v < 32 { fail cut_short() }
+            let (x, y) = (be16(d, v + 24).to_u64(), be16(d, v + 26).to_u64())
+            let right = std.num.min(form.width, be16(d, v + 28).to_u64().saturating_sub(1))
+            let bottom = std.num.min(form.height, be16(d, v + 30).to_u64().saturating_sub(1))
+            out.active = .Some(Rect.between(y, x, bottom, right)?)
+        } else if kind == 0 { out.active = .Some(crop) } else { fail misfit() }
+    }
+    move out
+}
+
+/// Left, top, right, and bottom, with `more` past the last two.
+priv fn cr3_rect(d: [u8], at: u64, more: u64) -> Rect fails { sp.base.Fault } {
+    Rect.between(be16(d, at + 2).to_u64(), be16(d, at).to_u64(), be16(d, at + 6).to_u64() + more, be16(d, at + 4).to_u64() + more)?
+}
+
+pub fn cr3_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
+    let taken = cr3_tiff(d, b"CMT2")?
+    let notes = cr3_tiff(d, b"CMT3")?
+    let camera = cr3_camera(root, notes)?
+    let _ = cr3_colors(d)?
+    let exif = Exif {}
+    exif.extend(root)
+    exif.extend(taken)
+    let q = LensQuery.camera(camera)
+    if q.key.is_empty() && taken.root_get(LENS_MODEL) is .Some(l) && l.kind == ASCII { q.key = l.text() ?? "" }
+    let id: (u32, u32) = (0, 0)
+    if notes.root_get(CANON_SETTINGS) is .Some(e) && e.kind == SHORT {
+        if e.count < 23 { fail cut_short() }
+        id.0 = e.u32(22)
+    }
+    if notes.root_get(0x0093) is .Some(e) && e.kind == SHORT {
+        if e.count < 62 { fail cut_short() }
+        id.1 = e.u32(61)
+    }
+    q.id = .Some(id)
+    q.mounts = ["cn-mount", "ef-mount", "rf-mount"]
+    Notes { camera: move camera, exif: move exif, lens: find_lens(q) }
+}
+
+pub fn cr3_picture(d: [u8], size: Size) -> Option<Picture> fails { sp.base.Fault } {
+    if size != .Full { return .None }
+    .Some(jpeg_picture(cr3_sample(d, need_box(cr3_track(d, 0))?)?)?)
+}

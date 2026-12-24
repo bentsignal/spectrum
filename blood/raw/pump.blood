@@ -69,6 +69,28 @@ priv fn Bits.zeros(mut p: Bits, src: [u8]) -> u32 {
     }
 }
 
+/// Counts the zeros before the next one, and takes them and it.
+@inline(always)
+@overflow(wrap)
+pub fn Bits.zeros_and_one(mut p: Bits, src: [u8]) -> u32 {
+    if p.count < 32 { refill(mut p, src) }
+    if p.bits != 0 {
+        let z = p.bits.leading_zeros().to_u32()
+        p.skip(z + 1)
+        return z
+    }
+    let n: u32 = 0
+    while p.bits == 0 {
+        n += p.count
+        p.count = 0
+        refill(mut p, src)
+        if p.count == 0 { p.over = true; return n }
+    }
+    let z = p.bits.leading_zeros().to_u32()
+    p.skip(z + 1)
+    n + z
+}
+
 /// How many bytes were used up, counting one that is partly read as used.
 @inline
 pub fn Bits.used(p: Bits) -> u64 { p.at - (p.count >> 3).to_u64() }

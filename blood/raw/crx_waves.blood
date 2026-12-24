@@ -1,0 +1,288 @@
+namespace sp.raw
+
+// Canon's smaller files keep a photo as waves: a coarse picture and, for each doubling of its size,
+// what that leaves out across, down, and both ways. This puts rows together again.
+
+/// One doubling. `lines` holds three working rows and a ring of five finished ones.
+pub struct CrxWave {
+    lines: Vec<Vec<i32>>
+    width: u64
+    height: u64
+    row: u64 = 0
+    /// Finished rows not yet taken, and where in the ring the next goes. Tiles above or below others
+    /// can have a row taken before it is finished: rawler counts below zero then, and so does this.
+    ready: i64 = 0
+    place: u64 = 0
+}
+
+/// Which neighbors a tile has.
+@derive(std.Copy)
+pub struct Sides { above: bool = false, below: bool = false, left: bool = false, right: bool = false }
+
+pub fn CrxWave.new(width: u64, height: u64) -> CrxWave fails { sp.base.Fault } {
+    if width < 3 || height < 3 { fail misfit() }
+    let lines: Vec<Vec<i32>> = []
+    for _ in 0..8 { lines.push(Vec.filled(width, 0i32)) }
+    CrxWave { lines: move lines, width, height }
+}
+
+/// Where the oldest finished row is; it counts as taken.
+pub fn CrxWave.take_line(mut w: CrxWave) -> u64 {
+    let at = (w.place.to_i64() + 5 - w.ready).to_u64() % 5 + 3
+    w.ready -= 1
+    at
+}
+
+/// Doubles a row across: `low` is its coarse half and `high` what that leaves out.
+@overflow(wrap)
+priv fn across(low: [i32], high: [i32], sides: Sides, mut out: [i32]) fails { sp.base.Fault } {
+    let width = out.len()
+    let n = (width - 2) / 2
+    let odd = width & 1 == 1
+    let from: u64 = if sides.left { 1 } else { 0 }
+    let need_low = if odd || sides.right { n + 2 } else { n + 1 }
+    if low.len() < need_low || high.len() < from + n + (if sides.right { 2 } else { 1 }) { fail misfit() }
+    let before = if sides.left { low[0] - ((high[0] + high[1] + 2) >> 2) } else { low[0] - ((high[0] + 1) >> 1) }
+    out[0] = before
+    for i in 0..n {
+        let h = high[from + i]
+        let now = low[i + 1] - ((h + high[from + i + 1] + 2) >> 2)
+        out[i * 2 + 1] = h + ((now + before) >> 1)
+        out[i * 2 + 2] = now
+        before = now
+    }
+    let h = high[from + n]
+    if sides.right || odd {
+        let now = if sides.right { low[n + 1] - ((h + high[from + n + 1] + 2) >> 2) } else { low[n + 1] - ((h + 1) >> 1) }
+        out[n * 2 + 1] = h + ((now + before) >> 1)
+        if odd { out[n * 2 + 2] = now }
+    } else { out[n * 2 + 1] = before + h }
+}
+
+/// The same as `across` for the third row of a tile below another, with the places rawler writes to.
+@overflow(wrap)
+priv fn across_at_top(low: [i32], high: [i32], sides: Sides, mut out: [i32]) fails { sp.base.Fault } {
+    let width = out.len()
+    let n = (width - 2) / 2
+    let odd = width & 1 == 1
+    let from: u64 = if sides.left { 1 } else { 0 }
+    let need_low = if odd || sides.right { n + 2 } else { n + 1 }
+    if low.len() < need_low || high.len() < from + n + (if sides.right { 2 } else { 1 }) { fail misfit() }
+    out[0] = if sides.left { low[0] - ((high[0] + high[1] + 2) >> 2) } else { low[0] - ((high[0] + 1) >> 1) }
+    for i in 0..n {
+        let h = high[from + i]
+        let now = low[i + 1] - ((h + high[from + i + 1] + 2) >> 2)
+        out[1] = h + ((out[i * 2] + now) >> 1)
+        out[2] = now
+    }
+    let p = n * 2
+    let h = high[from + n]
+    if sides.right {
+        let now = low[n + 1] - ((h + high[from + n + 1] + 2) >> 2)
+        out[p + 1] = h + ((out[p] + now) >> 1)
+        if odd { out[p + 1] = now }
+    } else if odd {
+        let now = low[n + 1] - ((h + 1) >> 1)
+        out[p + 1] = h + ((out[p] + now) >> 1)
+        out[p + 2] = now
+    } else { out[p + 1] = h + out[p] }
+}
+
+/// A plane of one tile as it is put together.
+pub struct CrxPlane {
+    sides: Sides
+    version: u32 = 0
+    bands: Vec<CrxBand>
+    waves: Vec<CrxWave> = []
+    /// Its numbers once read, or why they cannot be.
+    rows: Vec<i32> = []
+    fault: Option<sp.base.Fault> = .None
+}
+
+/// The numbers of a band's last row; none when the band is empty.
+priv fn CrxBand.numbers(b: view CrxBand) -> [i32] from { b } { if b.size == 0 { b.now[0..0] } else { b.now[1..b.width + 1] } }
+
+/// Reads a band's next row and scales it.
+@overflow(wrap)
+priv fn CrxPlane.band(mut p: CrxPlane, src: [u8], steps: Vec<CrxSteps>, level: u64, at: u64) fails { sp.base.Fault } {
+    if p.bands[at].size == 0 { return }
+    if p.bands[at].data_starts_with_scale && steps.is_empty() { p.bands[at].read_scale(src)? }
+    p.bands[at].next_row(src)?
+    p.bands[at].scale(steps, level)?
+}
+
+@overflow(wrap)
+priv fn CrxBand.read_scale(mut b: CrxBand, src: [u8]) fails { sp.base.Fault } {
+    let v = b.number(src[b.at..b.at + b.size], 23, 8)
+    b.learn(v, 0)
+    b.q = (b.q.to_i32() + crx_signed(v)).to_u32()
+    if b.k > 7 { fail misfit() }
+}
+
+priv const STEPS: [u32; 6] = [0x28, 0x2d, 0x33, 0x39, 0x40, 0x48]
+
+/// How much one step of precision `q` is.
+@overflow(wrap)
+pub fn crx_step(q: i64) -> u32 {
+    let v = STEPS[q.to_u64() % 6]
+    if q / 6 >= 6 { v << ((q / 6 + 26) & 31).to_u32() } else { v >> ((6 - q / 6) & 31).to_u32() }
+}
+
+/// The precision of each part of a tile, at one size.
+pub struct CrxSteps { width: u64, steps: Vec<u32> }
+
+@inline(always)
+@overflow(wrap)
+priv fn CrxBand.scale_at(b: CrxBand, step: u32) -> i32 {
+    let v = b.step_base + ((step * b.step_multi) >> 3).to_i32()
+    if v < 1 { 1 } else if v > 0x168000 { 0x168000 } else { v }
+}
+
+@overflow(wrap)
+priv fn CrxBand.scale(mut b: CrxBand, steps: Vec<CrxSteps>, level: u64) fails { sp.base.Fault } {
+    if steps.is_empty() {
+        let by = crx_step(b.q.to_i64()).to_i32()
+        if by != 1 { for i in 1..b.width + 1 { b.now[i] = b.now[i] * by } }
+        return
+    }
+    let s = steps[level]
+    let row = b.row - 1
+    let held = b.first_columns + b.last_columns
+    if b.width <= held || b.height <= b.first_rows + b.last_rows { fail misfit() }
+    if row < b.first_rows { row = 0 }
+    else if row < b.height - b.last_rows {
+        if row < b.last_rows { fail misfit() }
+        row -= b.last_rows
+    } else { row = b.height - b.last_rows - b.first_rows - 1 }
+    let from = row * s.width
+    let last = (b.width - held - 1) >> b.level_shift
+    if from + last >= s.steps.len() { fail misfit() }
+    for i in 0..b.width {
+        let at = if i < b.first_columns { 0 } else if i < b.width - b.last_columns { (i - b.first_columns) >> b.level_shift } else { last }
+        b.now[i + 1] = b.now[i + 1] * b.scale_at(s.steps[from + at])
+    }
+}
+
+/// Reads the rows the first finished rows of every size need.
+@overflow(wrap)
+pub fn CrxPlane.start(mut p: CrxPlane, src: [u8], steps: Vec<CrxSteps>) fails { sp.base.Fault } {
+    for level in 0..p.waves.len() {
+        let b = level * 3
+        let low: Vec<i32> = []
+        if level > 0 {
+            let at = p.waves[level - 1].take_line()
+            low = p.waves[level - 1].lines[at].clone()
+        } else {
+            p.band(src, steps, 0, 0)?
+            low = p.bands[0].numbers().to_vec()
+        }
+        for k in 1..4u64 { p.band(src, steps, level, b + k)? }
+        let sides = p.sides
+        let second: u64 = if sides.above { 1 } else { 2 }
+        across(low, p.bands[b + 1].numbers(), sides, mut p.waves[level].lines[0])?
+        across(p.bands[b + 2].numbers(), p.bands[b + 3].numbers(), sides, mut p.waves[level].lines[second])?
+        let to = p.waves[level].place + 3
+        let done: Vec<i32> = std.mem.replace(mut p.waves[level].lines[to], [])
+        if sides.above {
+            p.band(src, steps, level, b + 3)?
+            p.band(src, steps, level, b + 2)?
+            across_at_top(p.bands[b + 2].numbers(), p.bands[b + 3].numbers(), sides, mut p.waves[level].lines[2])?
+            for i in 0..done.len() {
+                done[i] = p.waves[level].lines[0][i] - ((p.waves[level].lines[1][i] + p.waves[level].lines[2][i] + 2) >> 2)
+            }
+        } else {
+            for i in 0..done.len() { done[i] = p.waves[level].lines[0][i] - ((p.waves[level].lines[2][i] + 1) >> 1) }
+        }
+        p.waves[level].lines[to] = move done
+        if !sides.above {
+            p.read(src, steps, level)?
+            p.join(level)?
+        }
+    }
+}
+
+/// Reads the bands' rows the next finished rows need.
+pub fn CrxPlane.read(mut p: CrxPlane, src: [u8], steps: Vec<CrxSteps>, level: u64) fails { sp.base.Fault } {
+    if p.waves[level].ready != 0 { return }
+    let b = level * 3
+    let last = p.waves[level].height - 3 <= p.waves[level].row && !p.sides.below
+    if last && p.waves[level].height & 1 == 0 { return }
+    if level > 0 { p.read(src, steps, level - 1)? } else { p.band(src, steps, 0, 0)? }
+    p.band(src, steps, level, b + 1)?
+    if !last {
+        p.band(src, steps, level, b + 2)?
+        p.band(src, steps, level, b + 3)?
+    }
+}
+
+/// Finishes the next rows of a size.
+@overflow(wrap)
+pub fn CrxPlane.join(mut p: CrxPlane, level: u64) fails { sp.base.Fault } {
+    if p.waves[level].ready != 0 { return }
+    let b = level * 3
+    let sides = p.sides
+    let ending = p.waves[level].row >= p.waves[level].height - 3
+    let odd = p.waves[level].height & 1 == 1
+    if ending && sides.below == false && !odd {
+        let w = std.mem.replace(mut p.waves[level], CrxWave { lines: [], width: 0, height: 0 })
+        let (h0, h1) = (w.place + 3, (w.place + 1) % 5 + 3)
+        let to: Vec<i32> = std.mem.replace(mut w.lines[h1], [])
+        for i in 0..to.len() { to[i] = w.lines[h0][i] + w.lines[2][i] }
+        w.lines[h1] = move to
+        w.lines.swap(1, 2)
+        w.ready += 2
+        w.row += 2
+        w.place = (w.place + 2) % 5
+        p.waves[level] = move w
+        return
+    }
+    if ending && sides.below { return }
+    let taken: u64 = 0
+    let low: Vec<i32> = []
+    if level > 0 {
+        if p.waves[level - 1].ready == 0 { p.join(level - 1)? }
+        taken = p.waves[level - 1].take_line()
+        low = std.mem.replace(mut p.waves[level - 1].lines[taken], [])
+    }
+    let w = std.mem.replace(mut p.waves[level], CrxWave { lines: [], width: 0, height: 0 })
+    if level > 0 { across(low, p.bands[b + 1].numbers(), sides, mut w.lines[0])? }
+    else { across(p.bands[0].numbers(), p.bands[1].numbers(), sides, mut w.lines[0])? }
+    if level > 0 { p.waves[level - 1].lines[taken] = move low }
+    let closing = ending && !sides.below
+    if !closing { across(p.bands[b + 2].numbers(), p.bands[b + 3].numbers(), sides, mut w.lines[1])? }
+    w.lines.swap(1, 2)
+    let (h0, h1, h2) = (w.place + 3, (w.place + 1) % 5 + 3, (w.place + 2) % 5 + 3)
+    let first: Vec<i32> = std.mem.replace(mut w.lines[h1], [])
+    let second: Vec<i32> = std.mem.replace(mut w.lines[h2], [])
+    down(w.lines[0], w.lines[1], if closing { w.lines[1] } else { w.lines[2] }, w.lines[h0], mut first, mut second)
+    w.lines[h1] = move first
+    w.lines[h2] = move second
+    let n: u64 = if closing { 3 } else { 2 }
+    w.ready += n.to_i64()
+    w.row += n
+    w.place = (w.place + n) % 5
+    p.waves[level] = move w
+}
+
+/// Doubles downwards: from the coarse row, the details above and below it, and the row before.
+@overflow(wrap)
+priv fn down(coarse: [i32], above: [i32], below: [i32], before: [i32], mut first: [i32], mut second: [i32]) {
+    let n = first.len()
+    if coarse.len() < n || above.len() < n || below.len() < n || before.len() < n || second.len() < n { return }
+    let two = std.simd.i32x8.splat(2)
+    let one = std.simd.i32x8.splat(1)
+    let i: u64 = 0
+    while i + 8 <= n {
+        let a = std.simd.i32x8.load_slice(above, i)
+        let now = std.simd.i32x8.load_slice(coarse, i) - ((std.simd.i32x8.load_slice(below, i) + a + two) >> two)
+        std.simd.i32x8.store_slice(a + ((now + std.simd.i32x8.load_slice(before, i)) >> one), mut first, i)
+        std.simd.i32x8.store_slice(now, mut second, i)
+        i += 8
+    }
+    while i < n {
+        let now = coarse[i] - ((below[i] + above[i] + 2) >> 2)
+        first[i] = above[i] + ((now + before[i]) >> 1)
+        second[i] = now
+        i += 1
+    }
+}

@@ -7,12 +7,13 @@ namespace sp.raw
 pub enum Size { Thumbnail, Preview, Full }
 
 @derive(std.Copy, std.Eq)
-priv enum Form { Dng, Arw, Cr2 }
+priv enum Form { Dng, Arw, Cr2, Cr3 }
 
 /// A file as its maker's reader needs it.
 priv struct File { form: Form, root: Ifd }
 
 priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
+    if is_cr3(d) { return File { form: .Cr3, root: cr3_root(d)? } }
     let root = read_tiff(d, [])?
     if root.root_get(0xc612) is .Some(_) { return File { form: .Dng, root: move root } }
     let make = if root.root_get(0x010f) is .Some(e) { (e.text() ?? "").trim_end() } else { "" }
@@ -34,6 +35,7 @@ pub fn decode(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails 
         .Dng => dng_image(d, f.root, dummy)?
         .Arw => arw_image(d, f.root, dummy)?
         .Cr2 => cr2_image(d, f.root, dummy)?
+        .Cr3 => cr3_image(d, f.root, dummy)?
     }
 }
 
@@ -43,6 +45,7 @@ priv fn notes_of(d: [u8]) -> Notes needs { std.tasks.Tasks } fails { sp.base.Fau
         .Dng => dng_notes(f.root)?
         .Arw => arw_notes(d, f.root)?
         .Cr2 => cr2_notes(d, f.root)?
+        .Cr3 => cr3_notes(d, f.root)?
     }
 }
 
@@ -52,6 +55,7 @@ priv fn made_picture(d: [u8], f: File, size: Size) -> Option<Picture> needs { st
         .Dng => dng_picture(d, f.root, size)?
         .Arw => arw_picture(d, f.root, size)?
         .Cr2 => cr2_picture(d, f.root, size)?
+        .Cr3 => cr3_picture(d, size)?
     }
 }
 
