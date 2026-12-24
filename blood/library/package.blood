@@ -2,7 +2,7 @@
 Package {
     name: "sp.library"
     deps: [
-        Dep { name: "sp.base" }, Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sp.base" }, Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "sp.revisions", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.document", caps: [.Clock, .Fs, .Stdio] }
     ]
     test_caps: [.Env]
