@@ -46,6 +46,8 @@ pub struct Playback {
     pub picture: Option<PlayedFrame> = .None
     /// The frame on screen is the one last asked for: a scrub has caught up.
     pub settled: bool = false
+    /// Since when the frame on screen could be drawn better.
+    pub rough_since: Option<i64> = .None
     /// The longest edge frames are made at, in device pixels.
     pub size: u32 = 1280
     /// How much of a preview render is done, while one runs, and how many frames are rendered.
