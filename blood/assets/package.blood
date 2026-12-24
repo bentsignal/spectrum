@@ -1,0 +1,5 @@
+/// The service the app and the command line save through.
+Package {
+    name: "sp.assets"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.library", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.document", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.image" }]
+}

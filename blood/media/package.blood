@@ -1,0 +1,5 @@
+/// Footage and audio, read through FFmpeg's C libraries.
+Package {
+    name: "sp.media"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.time" }]
+}

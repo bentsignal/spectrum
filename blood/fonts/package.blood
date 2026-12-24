@@ -1,0 +1,5 @@
+/// Font files, shaping, and glyph outlines.
+Package {
+    name: "sp.fonts"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }]
+}

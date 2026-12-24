@@ -1,0 +1,5 @@
+/// A document with undo, sessions, and files.
+Package {
+    name: "sp.document"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.revisions", caps: [.Clock, .Fs, .Stdio] }]
+}

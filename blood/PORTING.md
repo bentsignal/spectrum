@@ -1,0 +1,92 @@
+# Spectrum in Blood
+
+This folder is Spectrum rewritten in [Blood](https://blood-lang.org). The Rust
+version beside it (`apps/`, `crates/`) is the reference: it stays until this
+one does everything it does. What Spectrum should be is unchanged; see
+[docs/DIRECTION.md](../docs/DIRECTION.md) and
+[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
+
+## Rules
+
+- **Same files.** Libraries and `.spectrum` documents are read and written by
+  both versions: same SQLite schemas, same JSON, same ids, same format number.
+  Check both ways, with the Rust CLI reading what Blood wrote.
+- **Same results.** Pixels, timing math, and command output match Rust. Compare
+  with real output from the Rust CLI, not with what the code seems to say.
+- **Never touch the user's library.** Always pass `--library <throwaway dir>` or
+  set `SPECTRUM_LIBRARY`. This version's own default library is separate.
+- Leave out what only existed to work around Rust or GPUI. Port behavior, not
+  structure: the Rust types, builders, and trait layers need no counterpart.
+- What is not ported fails with a message saying so. Nothing is quietly wrong.
+
+## Packages
+
+Package `sp.<name>` lives in `<name>/`. Dependencies point down this list.
+
+| Package | From | Holds |
+| --- | --- | --- |
+| `base` | | `Fault`, the one error type, and helpers |
+| `time` | spectrum-time | flicks, frame rates, timecode |
+| `imaging` | spectrum-imaging | pixels, adjustments, the develop pipeline |
+| `fonts` | spectrum-fonts, harfbuzz | font files, shaping, glyph outlines |
+| `image` | spectrum-image | codecs, the image document, its commands |
+| `canvas` | spectrum-canvas | the canvas document, commands, and renderer |
+| `media` | spectrum-media | footage and audio through FFmpeg's C API |
+| `video` | spectrum-video | the video document, commands, and timeline |
+| `revisions` | spectrum-revisions | the `.spectrum` revision store |
+| `document` | spectrum-document | a document with undo, sessions, and files |
+| `library` | spectrum-library | the library index |
+| `assets` | spectrum-assets | the service the app and CLI save through |
+| `cli` | apps/spectrum | the `spectrum` command |
+| `desktop` | apps/spectrum-desktop | the app |
+| `parity` | | compares this version's pixels with Rust's |
+
+## Style
+
+Files stay under 1,000 lines, split by responsibility. No semicolons. Comments
+say why, in plain words, and only where it isn't clear. Public items get one
+`///` line. Errors are `fails { sp.base.Fault }` with a message a person can
+act on. Mark helpers `priv`. Tests sit in `<name>/<name>_tests.blood`, named as
+sentences.
+
+## Commands
+
+```sh
+export PATH="/s/dev/tools/blood-llvm/bin:/s/dev/tools/blood-0.0.22/bin:$PATH"   # LLVM first
+cd blood
+blood check imaging --all-errors
+blood test imaging
+blood build sp.parity.main --release --lto thin -o out/parity.exe   # never --lto full
+```
+
+When several people work at once, each adds `--db .blood/<name>` so their
+builds do not wait on each other.
+
+The Rust reference CLI is `target/fast/spectrum.exe`
+(`cargo build --profile fast -p spectrum --bin spectrum`); FFmpeg's `bin` must
+be on `PATH`.
+
+## Language notes
+
+Learned porting to 0.0.22. The compiler's hints are good: read them.
+
+- Closures: `{ a, b => ... }`, `{ index, mut chunk => ... }`. No parentheses.
+- Optional: `Option<T>`, `x is .Some(v)`, `a.field = .Some(v)`.
+- `catch` arms name each error type; a catch-all arm that covers several cannot
+  read the error. `std.sys.Fs.read` fails with one type, `read_text` with two.
+- Only `main` and `test` may `provide` a layer; everything else declares
+  `needs { std.tasks.Tasks }`. Layer: `provide { std.tasks.Tasks = std.tasks.PoolTasks } { ... }`.
+  A service without a default layer cannot be in `main`'s own `needs`.
+- `s.clone()` for `str`, `.to_owned()` only for `view`. Functions return `str`.
+- `v.push_bytes(xs[a..b])` appends a slice of bytes; `append_copy` takes a `Vec`.
+- `Vec.pop` and `Vec.insert` can fail and must be handled; `truncate` cannot.
+- `std.num.max/min` for integers, `std.f32.max/min` for floats. Overflow traps.
+- `@derive(std.Json)` with field defaults behaves like serde's
+  `#[serde(default)]`; `@std.Json(tag: ..., rename_all: ...)` matches tagged enums.
+- 128-bit math: `std.u64.mul_wide`, `std.u64.div_rem_wide`.
+- Parallel loops: `std.tasks.par_for_chunks_mut(mut data, n) { index, mut chunk => ... }`.
+- `bsqlite` writers hold the file until closed: open, write, close.
+
+The language source, standard library, and packages are readable in a clone of
+the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the
+language and its traps.

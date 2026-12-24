@@ -1,0 +1,5 @@
+/// The canvas document, its commands, and its renderer.
+Package {
+    name: "sp.canvas"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.fonts" }, Dep { name: "sp.image" }]
+}
