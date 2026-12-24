@@ -105,8 +105,16 @@ priv fn move_in_history(mut a: App, id: sp.revisions.Id) needs { Outside } {
     a.ui.set_value(.HistoryName, name)
     request_large_preview(mut a)
     a.ui.stale = true
-    if a.history.moving.is_some() { a.history.next = .Some((asset, id)); return }
+    // One at a time, a move along with an agent included, so that the last one is where they stay.
+    if a.history.moving.is_some() || a.history.watch_busy { a.history.next = .Some((asset, id)); return }
     save_move(mut a, asset, id)
+}
+
+/// Saves the move the person asked for while another was being saved, if they did.
+priv fn move_on(mut a: App) -> bool {
+    let .Some((asset, to)) = std.mem.take(mut a.history.next) else { return false }
+    save_move(mut a, asset, to)
+    true
 }
 
 priv fn save_move(mut a: App, asset: sp.revisions.Id, to: sp.revisions.Id) {
@@ -118,14 +126,13 @@ priv fn save_move(mut a: App, asset: sp.revisions.Id, to: sp.revisions.Id) {
 /// The move was saved: the editor shows it, unless the person is already on the way elsewhere.
 pub fn person_moved(mut a: App, asset: sp.revisions.Id, to: sp.revisions.Id, wrong: str) needs { Outside } {
     a.history.moving = .None
-    if std.mem.take(mut a.history.next) is .Some((next, to)) {
-        save_move(mut a, next, to)
-        return
-    }
+    if move_on(mut a) { return }
     if wrong != "" { a.say_error(wrong) }
     // After a failure the person is still where they were.
     show_moved_asset(mut a, asset, if wrong == "" { .Some(to) } else { .None })
     load_history(mut a)
+    // An agent they chose to watch meanwhile.
+    check_watching(mut a)
 }
 
 /// The revision the photo editor shows of an asset, if that is a photo.

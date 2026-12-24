@@ -16,7 +16,12 @@ pub struct Following {
     /// The open asset's document file as of the last check, so unchanged files are not checked
     /// again.
     pub stamp: Option<(sp.revisions.Id, Option<(i64, u64)>)> = .None
+    /// That file, and the library it is in. The library's index is not asked for it at every check, as
+    /// it may be busy.
+    pub document: Option<DocumentFile> = .None
 }
+
+pub struct DocumentFile { pub asset: sp.revisions.Id, pub root: str, pub path: str }
 
 pub fn start_following(mut a: App) {
     a.following.checked = a.ui.now
@@ -44,7 +49,7 @@ priv fn check_following(mut a: App) needs { Outside } {
     let (id, shown, canvas) = if a.canvas_settled() is .Some((id, shown)) { (id, shown, true) } else if a.image_settled() is .Some((id, shown)) { (id, shown, false) } else { return }
     // Only a document whose file changed can hold an agent's new work; checking costs one look at
     // the file until then.
-    let stamp: Option<(i64, u64)> = if a.store is .Some(s) { s.service.document_stamp(id) } else { return }
+    let stamp = document_now(mut a, id)
     if stamp.is_some() && a.following.stamp == .Some((id, stamp)) { return }
     a.following.stamp = .Some((id, stamp))
     a.ui.stale = true
@@ -54,6 +59,16 @@ priv fn check_following(mut a: App) needs { Outside } {
     if a.mode == .History { load_history(mut a) }
     a.following.busy = true
     a.send(.Behind, .Follow { id, shown, canvas })
+}
+
+/// The stamp of an asset's document file as it is now.
+priv fn document_now(mut a: App, id: sp.revisions.Id) -> Option<(i64, u64)> needs { Outside } {
+    let .Some(s) = a.store else { return .None }
+    if a.following.document is .Some(d) && d.asset == id && d.root == s.service.root && sp.assets.file_stamp(d.path) is .Some(stamp) { return .Some(stamp) }
+    let .Ok(path) = try s.service.document_file(id) else { a.following.document = .None; return .None }
+    let stamp = sp.assets.file_stamp(path)
+    a.following.document = .Some(DocumentFile { asset: id, root: s.service.root.clone(), path })
+    stamp
 }
 
 pub fn follow_now(root: str, id: sp.revisions.Id) -> sp.revisions.Id needs { Away } fails { sp.base.Fault } {

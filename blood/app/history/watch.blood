@@ -34,24 +34,35 @@ pub fn check_watching(mut a: App) needs { Outside } {
     if a.store.is_none() { return }
     if a.history_asset() != .Some(asset) { a.history.watching = .None; a.following.stamp = .None; return }
     // What was just saved may be newer than what that check sees, so the next look is not skipped.
-    if a.history.watch_busy { a.following.stamp = .None; return }
+    // A move or an edit of the person's own comes first too, or it would look like their leaving.
+    if a.history.watch_busy || a.history.moving.is_some() || a.unsaved(asset) { a.following.stamp = .None; return }
     a.history.watch_busy = true
     let placed = a.history.watched.placed
     let over = a.photo_revision(asset)
     a.send(.Now, .History(.Watch { asset, session, placed, over }))
 }
 
+/// Whether an open photo or canvas is not on disk yet as it shows. The next check looks again.
+priv fn App.unsaved(a: App, asset: sp.revisions.Id) -> bool {
+    match a.open {
+        .Image(id) => id == asset && a.image_settled().is_none()
+        .Canvas(id) => id == asset && a.canvas_settled().is_none()
+        _ => false
+    }
+}
+
 pub fn follow_session(root: str, asset: sp.revisions.Id, session: sp.revisions.Id, placed: Option<sp.revisions.Id>, over: Option<sp.revisions.Id>) -> WatchStep needs { Away } fails { sp.base.Fault } {
     let service = sp.assets.Service.open(root)?
-    let mine = service.session_place(asset, service.person_session())?
+    let places = service.session_places(asset, [service.person_session(), session])?
+    let (mine, theirs) = (places[0], places[1])
     if placed is .Some(at) && at != mine { return .Left }
-    let theirs = service.session_place(asset, session)?
     if theirs != mine && !show_and_move(service, asset, mine, theirs, over)? { return .Left }
     .With { place: theirs, moved: theirs != mine }
 }
 
 pub fn watch_done(mut a: App, asset: sp.revisions.Id, found: WatchStep, wrong: str) needs { Outside } {
     a.history.watch_busy = false
+    if move_on(mut a) { return }
     // Not shown any more, so what was saved then is looked at again.
     if a.history.watching.is_none() { a.following.stamp = .None; return }
     match found {
