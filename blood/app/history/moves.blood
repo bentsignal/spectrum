@@ -132,6 +132,8 @@ pub fn show_moved_asset(mut a: App, asset: sp.revisions.Id) needs { Outside } {
     match a.open {
         .Canvas(id) => { if id == asset { show_saved_canvas(mut a) } }
         .Image(id) => { if id == asset { refresh_open_image(mut a, id) } }
+        // The next edit is made from the revision the editor knows, and refused from another.
+        .Video(id) => { if id == asset && a.video is .Some(v) && v.idle() { show_saved_video(mut a) } }
         _ => {}
     }
 }
