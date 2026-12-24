@@ -1,0 +1,27 @@
+namespace sp.app
+
+/// How long a zoom from the keys or the header takes to arrive.
+priv const ZOOM_TIME: i64 = 140 * MS
+
+/// A zoom from the keys or the header on its way: it moves smoothly about the point both views
+/// share, while the sharp picture is drawn for where it is going, so that it arrives sharp.
+@derive(Copy)
+pub struct ZoomAnim { pub from: sp.window.Rect, pub scale: f32, pub since: i64 }
+
+/// The place and scale now, on the way to `to` and `to_scale`.
+pub fn ZoomAnim.at(z: ZoomAnim, to: sp.window.Rect, to_scale: f32, now: i64) -> (sp.window.Rect, f32) {
+    let left = 1.0 - part_done(now, z.since, ZOOM_TIME)
+    let eased = 1.0 - left * left * left
+    let scale = z.scale * std.f32.pow(to_scale / z.scale, eased)
+    let (w, h) = (to.w * (scale / to_scale), to.h * (scale / to_scale))
+    if std.f32.abs(z.scale - to_scale) <= 0.0001 { return (rect(z.from.x + (to.x - z.from.x) * eased, z.from.y + (to.y - z.from.y) * eased, w, h), scale) }
+    (rect(z.beside(z.from.x, to.x, to_scale, scale), z.beside(z.from.y, to.y, to_scale, scale), w, h), scale)
+}
+
+/// Where an edge is at `scale` when the point that stays put does.
+priv fn ZoomAnim.beside(z: ZoomAnim, a: f32, b: f32, to_scale: f32, scale: f32) -> f32 {
+    let point = (b - a) / (z.scale - to_scale)
+    a + point * z.scale - point * scale
+}
+
+pub fn ZoomAnim.done(z: ZoomAnim, now: i64) -> bool { now - z.since >= ZOOM_TIME }

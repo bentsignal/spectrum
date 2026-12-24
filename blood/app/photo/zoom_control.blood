@@ -1,0 +1,18 @@
+/// The zoom in the header, for the open canvas or photo.
+namespace sp.app
+
+/// Out, the zoom (press to fit, and from fit to 100%), in.
+pub fn zoom_control(a: App) -> El {
+    let photo = a.image_zooms()
+    let (zoom, fitted) = if photo { (a.image.view.zoom ?? a.photo_fit() ?? 1.0, a.image.view.zoom.is_none()) } else { a.canvas_zoom() }
+    let hint = if fitted { "Show at 100% (⌘⌥0)" } else if photo { "Fit the image (⌘0)" } else { "Fit the canvas (⌘0)" }
+    div().flex().items_center()
+        .child(button("zoom-out").ghost().small().icon(.Minus).tooltip("Zoom out (⌘−)").on_click(.Image(.ZoomBy(-1))).el())
+        .child(button("zoom-level").ghost().small().label("${fixed(zoom * 100.0, 0)}%").tooltip(hint).on_click(.Image(.ZoomTo(if fitted { .Some(1.0) } else { .None }))).el().w(56.0))
+        .child(button("zoom-in").ghost().small().icon(.Plus).tooltip("Zoom in (⌘=)").on_click(.Image(.ZoomBy(1))).el())
+}
+
+pub fn zoom_by(mut a: App, steps: i32) needs { Outside } { if a.image_zooms() { photo_zoom_step(mut a, steps) } else { canvas_zoom_step(mut a, steps) } }
+
+/// Zooms what is open to `scale`, or to fit.
+pub fn zoom_any(mut a: App, scale: Option<f32>) needs { Outside } { if a.image_zooms() { photo_zoom_to(mut a, scale, .None, true) } else { canvas_zoom_to(mut a, scale) } }

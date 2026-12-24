@@ -1,0 +1,94 @@
+/// Guides: lines across the canvas that layers snap to. Dragging one moves it, and dragging it off the
+/// canvas removes it.
+namespace sp.app
+
+/// How near a guide the pointer must be, and an edge to snap, on screen.
+pub const GUIDE_REACH: f32 = 6.0
+priv const GUIDE_COLOR: u32 = 0x3fb8d0
+/// The lines a dragged layer lines up with.
+priv const SNAP_COLOR: u32 = 0xe0508a
+
+@derive(Copy, std.Eq)
+pub struct GuideDrag { pub id: u64, pub orientation: sp.canvas.GuideOrientation, pub position: f32 }
+
+/// Adds a guide across the middle of the canvas.
+priv fn add_guide(mut a: App, orientation: sp.canvas.GuideOrientation) needs { Outside } {
+    if !a.canvas.is_open() { return }
+    let long = if orientation == .Vertical { a.canvas.doc.width } else { a.canvas.doc.height }
+    a.canvas_ui.guides_visible = true
+    canvas_commands(mut a, [.AddGuide { orientation, position: long.to_f32() / 2.0 }])
+}
+
+/// The guide nearest a place in the window, if guides show and one is near.
+pub fn App.guide_at(a: App, x: f32, y: f32) -> Option<GuideDrag> {
+    if !a.canvas_ui.guides_visible { return .None }
+    let (r, scale) = a.canvas_rect()
+    let best: Option<GuideDrag> = .None
+    let nearest = GUIDE_REACH
+    for g in a.canvas.doc.guides {
+        let far = std.f32.abs(if g.orientation == .Vertical { x - r.x - g.position * scale } else { y - r.y - g.position * scale })
+        if far > nearest || far == nearest && best.is_some() { continue }
+        nearest = far
+        best = .Some(GuideDrag { id: g.id, orientation: g.orientation, position: g.position })
+    }
+    best
+}
+
+/// The dragged guide follows the pointer.
+priv fn move_guide(mut a: App, x: f32, y: f32) {
+    let .Some(g) = a.canvas.guide_drag else { return }
+    let (cx, cy) = a.to_canvas(x, y)
+    a.canvas.guide_drag = .Some(GuideDrag { position: std.f32.round(if g.orientation == .Vertical { cx } else { cy }), ..g })
+}
+
+/// Leaves the dragged guide where it is, or removes it when that is off the canvas.
+priv fn drop_guide(mut a: App) needs { Outside } {
+    let .Some(g) = a.canvas.guide_drag else { return }
+    a.canvas.guide_drag = .None
+    let long = (if g.orientation == .Vertical { a.canvas.doc.width } else { a.canvas.doc.height }).to_f32()
+    if g.position >= 0.0 && g.position <= long { canvas_commands(mut a, [.MoveGuide { id: g.id, position: g.position }]) } else { canvas_commands(mut a, [.RemoveGuide { id: g.id }]) }
+}
+
+/// Draws the guides, and the lines a dragged layer lines up with.
+priv fn paint_guides(a: App, b: Board, mut pen: Pen) {
+    if a.canvas_ui.guides_visible {
+        for g in a.canvas.doc.guides {
+            let position = g.position
+            if a.canvas.guide_drag is .Some(d) && d.id == g.id { position = d.position }
+            paint_guide(b, g.orientation, position, GUIDE_COLOR, mut pen)
+        }
+    }
+    if a.drag_snap() is .Some(s) {
+        if s.vertical is .Some(x) { paint_guide(b, .Vertical, x, SNAP_COLOR, mut pen) }
+        if s.horizontal is .Some(y) { paint_guide(b, .Horizontal, y, SNAP_COLOR, mut pen) }
+    }
+}
+
+priv fn paint_guide(b: Board, orientation: sp.canvas.GuideOrientation, position: f32, color: u32, mut pen: Pen) {
+    let at = position * b.scale
+    pen.fill(if orientation == .Vertical { rect(b.x + at, b.y, 1.0, b.h) } else { rect(b.x, b.y + at, b.w, 1.0) }, rgb(color))
+}
+
+/// Style > Arrange's and the canvas settings' Guides group.
+pub fn guides_section(a: App) -> El {
+    group("Guides", .None).gap(u(2.0))
+        .child(div().flex().gap(u(1.5))
+            .child(chip("add-vertical", "Add vertical", false).on_click(.Canvas(.AddGuide(.Vertical))))
+            .child(chip("add-horizontal", "Add horizontal", false).on_click(.Canvas(.AddGuide(.Horizontal)))))
+        .child(div().flex().gap(u(1.5))
+            .child(chip("show-guides", "Show guides", a.canvas_ui.guides_visible).on_click(.Canvas(.ToggleGuides)))
+            .child(chip("snapping", "Snapping", a.is_snapping()).on_click(.Canvas(.ToggleSnapping))))
+        .child(div().text_xs().text_color(rgb(FAINT)).say("Drag a guide to move it, or off the canvas to remove it."))
+}
+
+pub fn toggle_guides(mut a: App) needs { Outside } {
+    a.canvas_ui.guides_visible = !a.canvas_ui.guides_visible
+    a.ui.stale = true
+}
+
+pub fn toggle_snapping(mut a: App) needs { Outside } {
+    let on = !a.canvas.doc.snapping_enabled
+    canvas_commands(mut a, [.SetSnapping { enabled: on }])
+}
+
+pub fn App.is_snapping(a: App) -> bool { a.canvas.is_open() && a.canvas.doc.snapping_enabled }

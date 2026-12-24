@@ -1,0 +1,161 @@
+/// Pictures of a canvas's layers and of the whole canvas, drawn on other threads. All of a canvas's
+/// pictures are drawn at one scale and on one grid of pixels, so they line up exactly.
+namespace sp.app
+
+/// What a picture shows: a document, with what is not part of it yet.
+pub struct CanvasScene {
+    pub doc: sp.canvas.Document
+    /// Device pixels for each canvas unit.
+    pub density: f32
+    /// A text layer in a font that is only being looked at, by its file.
+    pub font: Option<(u64, str)> = .None
+    /// An erasing stroke under the pointer, on a layer that keeps what is erased in its mask.
+    pub stroke: Option<sp.canvas.Command> = .None
+}
+
+/// A layer drawn by itself, with the layers inside it.
+pub struct LayerPicture {
+    pub pixels: sp.imaging.Pixels
+    /// Its top left on the canvas's grid of pixels.
+    pub x: f32
+    pub y: f32
+    /// Its size in canvas units.
+    pub w: f32
+    pub h: f32
+    pub density: f32
+    /// Where the layer lies.
+    pub bounds: sp.canvas.Box
+    /// Where the layers inside it lie.
+    pub members: Vec<(u64, sp.canvas.Box)> = []
+    /// How opaque each pixel is, if that was asked for.
+    pub alpha: Vec<u8> = []
+    /// Images shown from stand-ins, whose full pictures are still to draw.
+    pub pending: Vec<sp.revisions.Id> = []
+    /// How long it took.
+    pub ms: f64 = 0.0
+}
+
+/// The canvas drawn whole.
+pub struct WholePicture {
+    pub pixels: sp.imaging.Pixels
+    pub density: f32
+    pub bounds: Vec<(u64, sp.canvas.Box)>
+    pub pending: Vec<sp.revisions.Id> = []
+    pub ms: f64 = 0.0
+}
+
+pub fn box_of(x0: f32, y0: f32, x1: f32, y1: f32) -> sp.canvas.Box {
+    sp.canvas.Box { min: sp.imaging.Point.new(x0, y0), max: sp.imaging.Point.new(x1, y1) }
+}
+
+pub fn box_width(b: sp.canvas.Box) -> f32 { b.max.x - b.min.x }
+pub fn box_height(b: sp.canvas.Box) -> f32 { b.max.y - b.min.y }
+
+pub fn grown(b: sp.canvas.Box, by: f32) -> sp.canvas.Box { box_of(b.min.x - by, b.min.y - by, b.max.x + by, b.max.y + by) }
+
+/// What two boxes share, if anything.
+pub fn shared_box(a: sp.canvas.Box, b: sp.canvas.Box) -> Option<sp.canvas.Box> {
+    let x0 = std.f32.max(a.min.x, b.min.x)
+    let y0 = std.f32.max(a.min.y, b.min.y)
+    let x1 = std.f32.min(a.max.x, b.max.x)
+    let y1 = std.f32.min(a.max.y, b.max.y)
+    if x1 > x0 && y1 > y0 { .Some(box_of(x0, y0, x1, y1)) } else { .None }
+}
+
+/// Puts in the document what is not part of it yet.
+priv fn settle_scene(mut s: CanvasScene) needs { Away } fails { sp.base.Fault } {
+    if s.font is .Some((id, path)) { show_in_font(mut s.doc, id, path)? }
+    if s.stroke is .Some(command) { let _ = sp.canvas.apply(mut s.doc, command)? }
+}
+
+/// Shows a text layer in the font of a file, which the document need not have yet.
+priv fn show_in_font(mut d: sp.canvas.Document, layer: u64, path: str) needs { Away } fails { sp.base.Fault } {
+    let font = sp.canvas.FontAsset.import(d.next_font_id, path)?
+    let id = d.next_font_id
+    for held in d.font_assets { if held.content_hash == font.content_hash { id = held.id } }
+    let l = d.layers[d.layer_index(layer)?]
+    let .Text { typography, .. } = l.kind else { fail sp.base.Fault.new("layer $layer is not text") }
+    let changed = typography.clone()
+    changed.font_id = .Some(id)
+    if id == d.next_font_id { let _ = sp.canvas.apply(mut d, .ImportFont { path: path.clone(), source_name: .None })? }
+    let _ = sp.canvas.apply(mut d, .SetTextTypography { id: layer, typography: changed })?
+}
+
+/// Draws the layers of `s`, which are one layer and those inside it, with room around them for
+/// shadows and glows. It starts on a whole pixel of the canvas's own grid. With `clip`, in canvas
+/// units, only the part inside it is drawn.
+pub fn draw_alone(root: str, move s: CanvasScene, clip: Option<sp.canvas.Box>) -> LayerPicture needs { Away } fails { sp.base.Fault } {
+    let from = std.sys.Clock.now()
+    settle_scene(mut s)?
+    let density = s.density
+    let doc = move s.doc
+    doc.background = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 }
+    let pending = sp.assets.Service.open(root)?.resolve_for_display(mut doc, density)?
+    if doc.layers.is_empty() { fail sp.base.Fault.new("the layer is gone") }
+    let bounds = sp.canvas.layer_geometry(doc, doc.layers[0])?.bounds
+    let members: Vec<(u64, sp.canvas.Box)> = []
+    for i in 1..doc.layers.len() {
+        if (try sp.canvas.layer_geometry(doc, doc.layers[i])).ok() is .Some(g) { members.push((doc.layers[i].id, g.bounds)) }
+    }
+    let area = grown(bounds, sp.canvas.style_reach(doc.layers[0].style))
+    if clip is .Some(c) {
+        let .Some(part) = shared_box(area, c) else { fail sp.base.Fault.new("the layer is not within the area to draw") }
+        area = part
+    }
+    let (x, y, w, h) = place_on_grid(area, density)
+    shift_layers(mut doc, -x / density, -y / density)
+    doc.width = w.to_u32()
+    doc.height = h.to_u32()
+    let pixels = sp.canvas.render_document_scaled(doc, density)?
+    LayerPicture { pixels, x, y, w, h, density, bounds, members, pending, ms: ms_since(from) }
+}
+
+/// Draws all of `s`.
+pub fn draw_whole(root: str, move s: CanvasScene) -> WholePicture needs { Away } fails { sp.base.Fault } {
+    let from = std.sys.Clock.now()
+    settle_scene(mut s)?
+    let density = s.density
+    let doc = move s.doc
+    let pending = sp.assets.Service.open(root)?.resolve_for_display(mut doc, density)?
+    let bounds: Vec<(u64, sp.canvas.Box)> = []
+    for l in doc.layers { if (try sp.canvas.layer_geometry(doc, l)).ok() is .Some(g) { bounds.push((l.id, g.bounds)) } }
+    let pixels = sp.canvas.render_document_scaled(doc, density)?
+    WholePicture { pixels, density, bounds, pending, ms: ms_since(from) }
+}
+
+/// Draws the part of `s` inside `area`, in canvas units.
+pub fn draw_area(root: str, move s: CanvasScene, area: sp.canvas.Box) -> LayerPicture needs { Away } fails { sp.base.Fault } {
+    let density = s.density
+    let (x, y, w, h) = place_on_grid(area, density)
+    let whole = box_of(0.0, 0.0, s.doc.width.to_f32(), s.doc.height.to_f32())
+    shift_layers(mut s.doc, -x / density, -y / density)
+    s.doc.width = w.to_u32()
+    s.doc.height = h.to_u32()
+    let drawn = draw_whole(root, move s)?
+    LayerPicture { pixels: drawn.pixels.clone(), x, y, w, h, density, bounds: whole, ms: drawn.ms }
+}
+
+/// The whole pixels around an area: the first one, and how many canvas units they take.
+priv fn place_on_grid(b: sp.canvas.Box, density: f32) -> (f32, f32, f32, f32) {
+    let x = std.f32.floor(b.min.x * density)
+    let y = std.f32.floor(b.min.y * density)
+    let right = std.f32.ceil(b.max.x * density)
+    let bottom = std.f32.ceil(b.max.y * density)
+    (x, y, std.f32.max(std.f32.ceil((right - x) / density), 1.0), std.f32.max(std.f32.ceil((bottom - y) / density), 1.0))
+}
+
+priv fn shift_layers(mut d: sp.canvas.Document, dx: f32, dy: f32) {
+    for l in mut d.layers {
+        l.transform.x += dx
+        l.transform.y += dy
+    }
+}
+
+priv fn ms_since(from: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - from).to_f64() / 1000000.0 }
+
+/// The canvas at one pixel for each unit, as it is exported.
+pub fn draw_flat(root: str, move d: sp.canvas.Document) -> sp.imaging.Pixels needs { Away } fails { sp.base.Fault } {
+    let doc = move d
+    sp.assets.Service.open(root)?.resolve_canvas(mut doc)?
+    sp.canvas.render_document_scaled(doc, 1.0)?
+}

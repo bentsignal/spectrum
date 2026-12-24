@@ -1,0 +1,101 @@
+/// What Color and Crop change: the open photo's edits, or on a canvas the selected layer's.
+namespace sp.app
+
+/// Loads a photo's saved edits into the controls.
+pub fn load_color(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let wrong = ""
+    let got: Option<sp.assets.ImageView> = .None
+    let began = std.sys.Clock.now().to_i64()
+    let .Some(s) = a.store else { return }
+    match try s.service.open_image(id) {
+        .Ok(v) => got = .Some(v)
+        .Err(e) => wrong = e.message.clone()
+    }
+    a.record_since("load_color_main_thread", began)
+    let .Some(v) = move got else { a.say_error(wrong); return }
+    let sp.assets.ImageView { image, revision, .. } = move v
+    a.image.adjust = image.adjustments.clone()
+    a.image.edits.revisions.insert(id, revision)
+    if a.open == .Image(id) {
+        a.image.edits.reset(image.adjustments)
+        a.image.photo = .Some(image)
+    }
+    settle_color_sliders(mut a)
+    a.ui.stale = true
+}
+
+/// Shows a photo again after its edits changed elsewhere.
+pub fn refresh_open_image(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    load_color(mut a, id)
+    forget_thumbnail(mut a, id)
+    render_preview(mut a)
+}
+
+/// Loads the selected layer's edits, or its image's when they change it everywhere.
+pub fn show_layer_color(mut a: App) needs { Outside } {
+    let .Some(l) = a.color_layer() else { return }
+    if l.everywhere && l.image is .Some(id) { load_color(mut a, id); return }
+    a.image.adjust = l.adjustments.clone()
+    settle_color_sliders(mut a)
+}
+
+/// Shows and saves the edits.
+pub fn color_edited(mut a: App) needs { Outside } {
+    a.ui.stale = true
+    if a.open is .Canvas(_) {
+        let .Some(l) = a.color_layer() else { return }
+        if l.everywhere && l.image is .Some(id) { edit_everywhere(mut a, id) } else { let edits = a.image.adjust.clone(); color_a_layer(mut a, l.id, edits) }
+        return
+    }
+    // The open photo is drawn from memory now and saved once edits pause.
+    render_preview(mut a)
+    schedule_save(mut a)
+}
+
+/// Edits the image behind a layer; every canvas that uses it shows the change. One save at a time:
+/// what changes meanwhile goes out together when it is done.
+priv fn edit_everywhere(mut a: App, image: sp.revisions.Id) needs { Outside } {
+    if a.image.shared_busy {
+        a.image.shared_waits = true
+        return
+    }
+    let edits = a.image.adjust.clone()
+    a.image.shared_busy = true
+    a.image.shared_waits = false
+    show_shared_edits(mut a, image, .Some(edits.clone()))
+    a.send(.Now, .Image(.Shared { image, edits }))
+}
+
+priv fn save_everywhere(root: str, image: sp.revisions.Id, edits: sp.imaging.Adjustments) -> str needs { Away } { problem(try save_shared(root, image, edits)) }
+
+priv fn save_shared(root: str, image: sp.revisions.Id, edits: sp.imaging.Adjustments) needs { Away } fails { sp.base.Fault } { sp.assets.Service.open(root)?.set_adjustments(image, edits)? }
+
+priv fn saved_everywhere(mut a: App, image: sp.revisions.Id, wrong: str) needs { Outside } {
+    a.image.shared_busy = false
+    if wrong != "" { a.say_error(wrong) }
+    forget_thumbnail(mut a, image)
+    if a.image.shared_waits { color_edited(mut a); return }
+    show_shared_edits(mut a, image, .None)
+}
+
+/// Looks up where the image edited is used, for Info and for editing it everywhere.
+priv fn look_up_uses(mut a: App) needs { Outside } {
+    let id: Option<sp.revisions.Id> = .None
+    if a.open is .Image(open) && a.mode == .Info { id = .Some(open) }
+    if a.open is .Canvas(_) && a.mode == .Color && a.color_layer() is .Some(l) && l.everywhere { id = l.image }
+    let .Some(image) = id else { return }
+    if a.image.uses_of == id && a.ui.now - a.image.uses_at < USES_LAST { return }
+    let projects: Vec<str> = []
+    let canvases: Vec<str> = []
+    if a.store is .Some(s) && (try s.service.usage(image)).ok() is .Some(found) {
+        for p in found.projects { projects.push(p.name.clone()) }
+        for d in found.dependents { canvases.push(d.name.clone()) }
+    }
+    a.image.projects = projects
+    a.image.canvases = canvases
+    a.image.uses_of = id
+    a.image.uses_at = a.ui.now
+}
+
+/// How long what was looked up holds.
+priv const USES_LAST: i64 = 500 * MS

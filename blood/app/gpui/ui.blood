@@ -88,6 +88,10 @@ pub struct Ev {
     /// How far the wheel turned, in pixels.
     pub dx: f32 = 0.0
     pub dy: f32 = 0.0
+    /// How many lines a mouse wheel turned, or nothing for a touchpad, which moves by pixels.
+    pub lines: Option<(f32, f32)> = .None
+    /// The fingers were just put on the touchpad.
+    pub started: bool = false
     /// Where the element is.
     pub at: sp.window.Rect = NOWHERE
     /// Whether the pointer came, for `.Hover`.

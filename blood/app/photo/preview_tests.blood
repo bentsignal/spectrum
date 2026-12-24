@@ -1,0 +1,91 @@
+namespace sp.app
+
+priv const NOBODY: sp.revisions.Id = sp.revisions.Id { uuid: std.Uuid.nil() }
+
+priv fn exposure(v: f32) -> sp.imaging.Adjustments { sp.imaging.Adjustments { exposure: v } }
+
+/// A photo of a few pixels, open and not drawn yet.
+priv fn tiny_preview() -> Preview {
+    let p = Preview { id: NOBODY, turn: 1 }
+    for level in 0..LEVELS.len() {
+        let copies: Vec<sp.imaging.StagedRender> = []
+        for _ in 0..if level == 0 { 2u32 } else { 1 } { copies.push(dot_source()) }
+        p.sources.push(copies)
+    }
+    p
+}
+
+priv fn dot_source() -> sp.imaging.StagedRender { sp.imaging.StagedRender.new(sp.imaging.Pixels { data: [9, 9, 9, 255], width: 1, height: 1 }, 0) }
+
+/// What `next` asks to draw; level 9 if nothing.
+priv fn Preview.asks(mut p: Preview, v: f32, ms: i64) -> PhotoToDraw {
+    match p.next(exposure(v), ms * MS) {
+        .Draw(d) => d
+        _ => PhotoToDraw { turn: 0, level: 9, source: dot_source(), edits: exposure(v), after: false, since: .None }
+    }
+}
+
+/// Takes a drawn picture in, its source with it. Says whether it shows.
+priv fn Preview.lands(mut p: Preview, d: PhotoToDraw, ms: i64) -> bool {
+    let shows = p.arrived(d, ms * MS)
+    p.sources[d.level].push(d.source.clone())
+    shows
+}
+
+test "a drag draws small pictures, and the full-size one once it pauses" {
+    let p = tiny_preview()
+    let first = p.asks(0.0, 0)
+    assert first.level == 0 && !first.after
+    // Full size took 40 ms, so by area half size takes 10.
+    assert p.lands(first, 40)
+    let one = p.asks(0.1, 1000)
+    // The first edit after a quiet time is drawn at full size.
+    assert one.level == 0
+    assert p.lands(one, 40)
+    let two = p.asks(0.2, 1010)
+    assert two.level == 1 && two.since == .Some(1010 * MS)
+    // Edits that come while a picture is drawn wait, and only the newest is drawn.
+    assert p.next(exposure(0.3), 1014 * MS) is .Nothing
+    assert p.next(exposure(0.4), 1018 * MS) is .Nothing
+    assert p.lands(two, 9)
+    let three = p.asks(0.4, 1020)
+    assert three.edits.exposure == 0.4f32 && three.level == 1 && three.since == .Some(1014 * MS)
+    assert p.lands(three, 9)
+    assert !p.sharp
+    // Nothing new: the full-size picture waits for a pause, with one timer.
+    assert p.next(exposure(0.4), 1030 * MS) is .Wait(_)
+    assert p.next(exposure(0.4), 1032 * MS) is .Nothing
+    p.waiting = false
+    let sharp = p.asks(0.4, 1090)
+    assert sharp.level == 0 && sharp.after
+    assert p.lands(sharp, 40)
+    assert p.sharp
+}
+
+test "a drag goes on while its last full-size picture is drawn, which then does not show" {
+    let p = tiny_preview()
+    let first = p.asks(0.0, 0)
+    assert p.lands(first, 40)
+    let a = p.asks(0.1, 1000)
+    assert p.lands(a, 40)
+    let b = p.asks(0.2, 1010)
+    assert p.lands(b, 9)
+    let sharp = p.asks(0.2, 1080)
+    assert sharp.after
+    // Drawn from another copy, so this one starts at once.
+    let c = p.asks(0.3, 1085)
+    assert p.lands(c, 9)
+    assert !p.lands(sharp, 60)
+    // The next one waits longer, so that a slow drag is not spent on pictures nobody sees.
+    assert p.sharp_after == 120 * MS
+}
+
+test "drag pictures are the largest that fit in a frame" {
+    assert drag_level([.None, .None, .None]) == 0
+    assert drag_level([.Some(12 * MS), .None, .None]) == 0
+    assert drag_level([.Some(40 * MS), .None, .None]) == 1
+    assert drag_level([.Some(100 * MS), .None, .None]) == 2
+    assert drag_level([.Some(40 * MS), .Some(20 * MS), .None]) == 2
+    // Too slow even so: the smallest there is.
+    assert drag_level([.Some(400 * MS), .Some(100 * MS), .Some(50 * MS)]) == 2
+}

@@ -1,0 +1,148 @@
+/// Every color slider: its range and what it changes. The mixer's and grading's sliders act on the
+/// chosen band and range.
+namespace sp.app
+
+/// Color's sections, one shown at a time.
+pub const COLOR_SECTIONS: u64 = 6
+pub const COLOR_NAMES: [str; 6] = ["Light", "Color", "Curves", "Mixer", "Grading", "Detail"]
+pub const CURVES_SECTION: u64 = 2
+pub const MIXER_SECTION: u64 = 3
+pub const GRADING_SECTION: u64 = 4
+
+pub const MIX_BANDS: [str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"]
+pub const MIX_COLORS: [u32; 8] = [0xe5484d, 0xf0883e, 0xe5c34b, 0x4cb571, 0x3fb8b0, 0x4a7fe0, 0x8e5ad6, 0xd15aa8]
+pub const GRADE_RANGES: [str; 3] = ["Shadows", "Midtones", "Highlights"]
+
+@derive(Copy, std.Eq)
+pub enum ColorKey {
+    Exposure, Contrast, Highlights, Shadows, Whites, Blacks
+    Temperature, Tint, Vibrance, Saturation
+    MixHue, MixSaturation, MixLuminance
+    GradeHue, GradeSaturation, GradeLuminance, Balance
+    Texture, Clarity, Dehaze, Sharpening, NoiseReduction, Vignette
+}
+
+pub struct ColorSlider {
+    pub key: ColorKey
+    pub label: str
+    pub section: u64
+    pub min: f32 = -100.0
+    pub max: f32 = 100.0
+    pub step: f32 = 1.0
+    pub decimals: u32 = 0
+}
+
+pub const COLOR_SLIDERS: [ColorSlider; 23] = [
+    ColorSlider { key: .Exposure, label: "Exposure", section: 0, min: -5.0, max: 5.0, step: 0.05, decimals: 2 }
+    ColorSlider { key: .Contrast, label: "Contrast", section: 0 }
+    ColorSlider { key: .Highlights, label: "Highlights", section: 0 }
+    ColorSlider { key: .Shadows, label: "Shadows", section: 0 }
+    ColorSlider { key: .Whites, label: "Whites", section: 0 }
+    ColorSlider { key: .Blacks, label: "Blacks", section: 0 }
+    ColorSlider { key: .Temperature, label: "Temperature", section: 1 }
+    ColorSlider { key: .Tint, label: "Tint", section: 1 }
+    ColorSlider { key: .Vibrance, label: "Vibrance", section: 1 }
+    ColorSlider { key: .Saturation, label: "Saturation", section: 1 }
+    ColorSlider { key: .MixHue, label: "Hue", section: 3 }
+    ColorSlider { key: .MixSaturation, label: "Saturation", section: 3 }
+    ColorSlider { key: .MixLuminance, label: "Luminance", section: 3 }
+    ColorSlider { key: .GradeHue, label: "Hue", section: 4, min: 0.0, max: 359.0 }
+    ColorSlider { key: .GradeSaturation, label: "Saturation", section: 4, min: 0.0 }
+    ColorSlider { key: .GradeLuminance, label: "Luminance", section: 4 }
+    ColorSlider { key: .Balance, label: "Balance", section: 4 }
+    ColorSlider { key: .Texture, label: "Texture", section: 5 }
+    ColorSlider { key: .Clarity, label: "Clarity", section: 5 }
+    ColorSlider { key: .Dehaze, label: "Dehaze", section: 5 }
+    ColorSlider { key: .Sharpening, label: "Sharpening", section: 5, min: 0.0 }
+    ColorSlider { key: .NoiseReduction, label: "Noise reduction", section: 5, min: 0.0 }
+    ColorSlider { key: .Vignette, label: "Vignette", section: 5 }
+]
+
+priv fn grade_in(g: sp.imaging.ColorGrading, range: u64) -> sp.imaging.ColorGrade { match range { 0 => g.shadows, 1 => g.midtones, _ => g.highlights } }
+
+priv fn set_grade(mut a: sp.imaging.Adjustments, range: u64, to: sp.imaging.ColorGrade) {
+    match range { 0 => a.color_grading.shadows = to, 1 => a.color_grading.midtones = to, _ => a.color_grading.highlights = to }
+}
+
+/// A slider's value. `band` and `range` pick the mixer's band and the grading's range.
+pub fn color_value(a: sp.imaging.Adjustments, key: ColorKey, band: u64, range: u64) -> f32 {
+    match key {
+        .Exposure => a.exposure
+        .Contrast => a.contrast
+        .Highlights => a.highlights
+        .Shadows => a.shadows
+        .Whites => a.whites
+        .Blacks => a.blacks
+        .Temperature => a.temperature
+        .Tint => a.tint
+        .Vibrance => a.vibrance
+        .Saturation => a.saturation
+        .Texture => a.texture
+        .Clarity => a.clarity
+        .Dehaze => a.dehaze
+        .Sharpening => a.sharpening
+        .NoiseReduction => a.noise_reduction
+        .Vignette => a.vignette
+        .Balance => a.color_grading.balance
+        .MixHue => a.hsl.bands()[band].hue
+        .MixSaturation => a.hsl.bands()[band].saturation
+        .MixLuminance => a.hsl.bands()[band].luminance
+        .GradeHue => grade_in(a.color_grading, range).hue
+        .GradeSaturation => grade_in(a.color_grading, range).saturation
+        .GradeLuminance => grade_in(a.color_grading, range).luminance
+    }
+}
+
+pub fn set_color_value(mut a: sp.imaging.Adjustments, key: ColorKey, band: u64, range: u64, v: f32) {
+    match key {
+        .Exposure => a.exposure = v
+        .Contrast => a.contrast = v
+        .Highlights => a.highlights = v
+        .Shadows => a.shadows = v
+        .Whites => a.whites = v
+        .Blacks => a.blacks = v
+        .Temperature => a.temperature = v
+        .Tint => a.tint = v
+        .Vibrance => a.vibrance = v
+        .Saturation => a.saturation = v
+        .Texture => a.texture = v
+        .Clarity => a.clarity = v
+        .Dehaze => a.dehaze = v
+        .Sharpening => a.sharpening = v
+        .NoiseReduction => a.noise_reduction = v
+        .Vignette => a.vignette = v
+        .Balance => a.color_grading.balance = v
+        .MixHue | .MixSaturation | .MixLuminance => {
+            let bands = a.hsl.bands()
+            match key { .MixHue => bands[band].hue = v, .MixSaturation => bands[band].saturation = v, _ => bands[band].luminance = v }
+            a.hsl = sp.imaging.HslAdjustments.from_bands(bands)
+        }
+        .GradeHue | .GradeSaturation | .GradeLuminance => {
+            let g = grade_in(a.color_grading, range)
+            match key { .GradeHue => g.hue = v, .GradeSaturation => g.saturation = v, _ => g.luminance = v }
+            set_grade(mut a, range, g)
+        }
+    }
+}
+
+/// Puts back one section's sliders, leaving the others alone. Mixer and grading put back only the
+/// chosen band or range.
+pub fn reset_color_section(mut a: sp.imaging.Adjustments, section: u64, band: u64, range: u64) {
+    match section {
+        2 => a.curves = sp.imaging.ToneCurves {}
+        3 => {
+            let bands = a.hsl.bands()
+            bands[band] = sp.imaging.HslBand {}
+            a.hsl = sp.imaging.HslAdjustments.from_bands(bands)
+        }
+        4 => set_grade(mut a, range, sp.imaging.ColorGrade {})
+        _ => { for s in COLOR_SLIDERS { if s.section == section { set_color_value(mut a, s.key, band, range, 0.0) } } }
+    }
+}
+
+/// A slider's readout with its sign, and zero without one.
+pub fn signed(v: f32, decimals: u32) -> str {
+    if std.f32.abs(v) < 0.005 { return "0" }
+    let n = fixed(std.f32.abs(v), decimals)
+    if v < 0.0 { "−$n" } else { "+$n" }
+}
