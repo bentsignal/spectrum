@@ -1,0 +1,44 @@
+/// All the app shows of a library at once, read in one go: each opening of the index takes a
+/// millisecond or more, and the app's window waits for it.
+namespace sp.library
+
+/// Which assets are shown.
+@derive(Copy, std.Eq)
+pub enum Shelf { All, Unassigned, Trash, Project(sp.revisions.Id) }
+
+pub struct Look {
+    /// The shelf read: all assets when the project asked for is gone.
+    pub shelf: Shelf
+    pub projects: Vec<Project> = []
+    /// Each project's most recently added asset, by project.
+    pub covers: Vec<(sp.revisions.Id, sp.revisions.Id)> = []
+    /// The shelf's assets. In the trash, `trashed` has them instead.
+    pub assets: Vec<Asset> = []
+    pub trashed: Vec<Trashed> = []
+    /// When assets were imported, in Unix seconds, and after that when each joined the project shown.
+    pub added: Vec<(sp.revisions.Id, i64)> = []
+}
+
+pub fn Library.look(l: Library, shelf: Shelf) -> Look needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try look_at(mut x, shelf) }?
+}
+
+priv fn look_at(mut x: Index, asked: Shelf) -> Look needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out = Look { shelf: asked, projects: all_projects(mut x)? }
+    if asked is .Project(id) && !out.projects.any({ p => p.id == id }) { out.shelf = .All }
+    for row in query(mut x, "SELECT m.project,a.id FROM project_assets m JOIN assets a ON a.id=m.asset WHERE $LIVE ORDER BY m.added DESC,a.name,a.id", [])?.rows {
+        let project = id_at(row, 0)?
+        if !out.covers.any({ c => c.0 == project }) { out.covers.push((project, id_at(row, 1)?)) }
+    }
+    for row in query(mut x, "SELECT i.asset,b.created FROM import_assets i JOIN imports b ON b.id=i.batch", [])?.rows { out.added.push((id_at(row, 0)?, int_at(row, 1)?)) }
+    match out.shelf {
+        .All => out.assets = live_assets(mut x)?
+        .Unassigned => out.assets = unassigned_assets(mut x)?
+        .Trash => out.trashed = all_trashed(mut x)?
+        .Project(id) => {
+            out.assets = assets_of(mut x, id)?
+            for a in added_to(mut x, id)? { out.added.push(a) }
+        }
+    }
+    out
+}

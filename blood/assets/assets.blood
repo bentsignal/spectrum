@@ -116,6 +116,9 @@ pub fn Service.projects(s: Service) -> Vec<sp.library.Project> needs { std.sys.F
 
 pub fn Service.project(s: Service, project: sp.revisions.Id) -> sp.library.Project needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.project(project)? }
 
+/// All the app shows of the library at once.
+pub fn Service.look(s: Service, shelf: sp.library.Shelf) -> sp.library.Look needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.look(shelf)? }
+
 /// A project's assets, most recently added first.
 pub fn Service.project_assets(s: Service, project: sp.revisions.Id) -> Vec<sp.library.Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.project_assets(project)? }
 
