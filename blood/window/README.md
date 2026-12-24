@@ -30,6 +30,12 @@ Each frame: `scene.clear(window.scale())`, draw into the scene, `window.present(
 A `TextLine` is a number for a line `Text` keeps, so shape every line again in each frame; that only
 looks it up. After a `Lost` event every image and mask has to be given again.
 
+Finding the graphics card is most of the time a window takes to open. A program that has work to do
+first calls `sp.window.warm()`, which starts finding it on a thread of its own.
+
+GPUI draws emoji with the opacity of what holds them and ignores the text color's alpha, so
+`Scene.emoji_opacity` sets it apart from the color. `Scene.clear` sets it back to 1.
+
 ## Ported code
 
 - GPUI 0.2.2, Copyright Zed Industries, Apache-2.0: the shaders, the order and batching of shapes,
