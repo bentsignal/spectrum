@@ -231,7 +231,11 @@ pub fn Service.copy_plan(s: Service, id: sp.revisions.Id) -> Option<sp.program.C
 
 /// Footage or audio as the player opens it.
 pub fn Service.clip_to_play(s: Service, id: sp.revisions.Id) -> sp.program.Clip needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
-    let view = s.open_media(id)?
+    s.clip_of(id, s.open_media(id)?)
+}
+
+/// The clip of footage or audio that has been read.
+pub fn Service.clip_of(s: Service, id: sp.revisions.Id, view: MediaView) -> sp.program.Clip needs { std.sys.Fs } {
     sp.program.Clip { asset: "$id", path: view.path.clone(), copy: copy_of(s, view.media), info: view.media.info.clone() }
 }
 

@@ -19,7 +19,8 @@ priv const WAVEFORM_LEVELS: u64 = 1024
 pub fn load_player(mut a: App, id: sp.revisions.Id) needs { Outside } {
     let (media, clip) = try {
         let .Some(s) = a.store else { return }
-        (s.service.open_media(id)?.media, s.service.clip_to_play(id)?)
+        let view = s.service.open_media(id)?
+        (view.media.clone(), s.service.clip_of(id, view))
     } catch { e => { a.say_error(e.message); return } }
     a.playback.open_clip(clip)
     if media.info.video.is_none() { a.playback.asks.push(.Waveform(sp.program.WaveformAsk { asset: clip.asset.clone(), levels: .Count(WAVEFORM_LEVELS) })) }

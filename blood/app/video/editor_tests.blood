@@ -158,5 +158,18 @@ test "closing a video saves what waits, even behind a save under way" {
         load_video(mut a, id)
         assert doc_of(a).name == "Two"
         assert doc_of(a).background.green == 5
+        // Closed and opened again before its save is done, it goes on from what was on screen.
+        video_commands(mut a, [.Rename { name: "Three" }])
+        a.later(400)
+        close_video(mut a)
+        load_video(mut a, id)
+        assert doc_of(a).name == "Three"
+        video_commands(mut a, [.SetBackground { color: sp.video.Color { green: 9 } }])
+        a.do_saves()
+        a.later(400)
+        a.do_saves()
+        assert a.videos_saved()
+        assert saved_video(a)?.name == "Three"
+        assert saved_video(a)?.background.green == 9
     }
 }

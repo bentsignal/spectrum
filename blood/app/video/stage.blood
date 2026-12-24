@@ -30,12 +30,24 @@ priv fn run_stage(mut a: App, mut e: sp.program.Engine) -> u32 needs { sp.window
     for _ in a.playback.from_render..used { a.record_value("preview_frame", 0.0) }
     a.playback.from_render = used
     for event in move std.mem.replace(mut e.player.events, []) { note_event(mut a, event) }
-    a.raise(.HoldCopies, if playing { 1 } else { 0 })
+    let making = e.player.busy() || a.still_rough()
+    a.raise(.HoldCopies, if playing || making { 1 } else { 0 })
     take_answers(mut a, mut e)
     settle_strip(mut a, e)
     if playing { a.ui.moving = true; return 0 }
     if e.player.busy() { return FRAME_DUE }
-    if a.playback.rendering.is_some() || a.playback.exporting.is_some() || a.playback.reading > 0 { PROGRESS_DUE } else { sp.window.FOREVER }
+    if making || a.playback.rendering.is_some() || a.playback.exporting.is_some() || a.playback.reading > 0 { PROGRESS_DUE } else { sp.window.FOREVER }
+}
+
+/// Whether the paused frame is yet to be drawn with care. A playback copy takes every core it can
+/// get, so making one waits for that too, but not for long: some frames never get there, such as
+/// those of a file that is gone.
+priv fn App.still_rough(mut a: App) -> bool {
+    let rough = if a.playback.picture is .Some(p) { !p.sharp } else { false }
+    if !rough { a.playback.rough_since = .None; return false }
+    let since = a.playback.rough_since ?? a.ui.now
+    a.playback.rough_since = .Some(since)
+    a.ui.now - since < 3000 * MS
 }
 
 /// Keeps what the benchmark measures, under the Rust app's names.
