@@ -24,10 +24,12 @@ priv fn run(a: Arguments) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         .Schema => return laid_out(general_schema(), false)?
         .Images { asset, command } => {
             if command is .Schema { return laid_out(image_schema(), false)? }
+            if command is .Benchmark { strict, profile } { return laid_out(image_benchmark(strict, profile)?, false)? }
             if is_editor_command(command) { let _ = target(asset)? }
         }
         .Canvas { asset, command } => {
             if command is .Schema { return laid_out(canvas_schema(), false)? }
+            if command is .Benchmark { strict, profile } { return laid_out(canvas_benchmark(strict, profile)?, false)? }
             if is_canvas_editor(command) { let _ = target(asset)? }
         }
         .Video(command) => { if command is .Schema { return laid_out(video_schema(), false)? } }

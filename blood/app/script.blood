@@ -4,7 +4,6 @@
 /// `size W H`, `project ID`, `open KIND ID`, `move X Y`, `drag X Y`, `down X Y`, `up X Y`,
 /// `click X Y`, `double X Y`, `wheel X Y ACROSS DOWN`, `hold ctrl` (or nothing, to let go),
 /// `key ctrl-shift-z`, `text WORDS`, `wait MS`, `shot PATH`.
-/// `measure` starts keeping how long the loop's turns take, and `measured` prints it.
 /// Pointer commands take `ctrl`, `shift`, `alt`, `right`, and `middle` after the numbers.
 namespace sp.app
 
@@ -19,15 +18,19 @@ pub struct Script {
     /// Where the last `down` was, which of quick presses in one place it was, and when.
     priv last_press: ScriptPress = ScriptPress {}
     priv started: bool = false
+    /// Where to write how long things took, from `SPECTRUM_PERF_LOG`.
+    priv timings: str = ""
+    /// When the last turn of the loop was.
+    priv turned: i64 = 0
 }
 
 priv struct ScriptPress { x: f32 = 0.0, y: f32 = 0.0, count: u32 = 0, at: i64 = 0 }
 
-pub fn Script.read(path: str) -> Script needs { std.sys.Fs } fails { sp.base.Fault } {
+pub fn Script.read(path: str) -> Script needs { std.sys.Fs, std.sys.Env } fails { sp.base.Fault } {
     let text = std.sys.Fs.read_text(path) catch { _ => fail sp.base.Fault.new("could not read $path") }
     let lines: Vec<str> = []
     for l in text.lines() { lines.push(l.trim().clone()) }
-    Script { lines }
+    Script { lines, timings: std.sys.Env.var("SPECTRUM_PERF_LOG") ?? "" }
 }
 
 /// The size `size W H` asks for.
@@ -51,7 +54,10 @@ priv fn button_in(w: Vec<str>) -> sp.window.Button { if w.contains("right") { .R
 /// Runs what is due. The answer is false once the script is over.
 pub fn Script.step(mut s: Script, mut a: App) -> bool needs { Outside, std.sys.Stdio } {
     let now = a.ui.now
-    if !s.started { s.started = true; s.due = now + 1500 * MS }
+    // A turn waits at most 5 ms for something to happen; the rest is the loop being late.
+    if s.started { a.record_value("main_thread_lag", std.num.max(now - s.turned - 5 * MS, 0).to_f64() / MS.to_f64()) }
+    s.turned = now
+    if !s.started { s.started = true; s.due = now + 1500 * MS; a.perf.on = s.timings != "" }
     while s.coming.len() > 0 && s.coming[0].0 <= now {
         let first = (try s.coming.remove(0)).ok()
         if move first is .Some(e) { handle(mut a, e.1) }
@@ -64,7 +70,10 @@ pub fn Script.step(mut s: Script, mut a: App) -> bool needs { Outside, std.sys.S
         s.due = now + 16 * MS
         return true
     }
-    if s.next >= s.lines.len() { return false }
+    if s.next >= s.lines.len() {
+        if s.timings != "" { write_perf(a, s.timings) }
+        return false
+    }
     let line = s.lines[s.next].clone()
     s.next += 1
     if line == "" || line.starts_with("#") || line.starts_with("size ") { return true }
@@ -122,15 +131,6 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
         }
         "wait" => x.to_u32()
         "shot" => { s.shot = w[1].clone(); a.ui.stale = true; 250 }
-        "measure" => { a.perf.on = true; let _ = a.drain(); 0 }
-        "measured" => {
-            for kind, kept in a.drain() {
-                if kept.is_empty() { continue }
-                let t = spread_of(kept)
-                say_line("$kind ${t.count} p50 ${tenths(t.p50)} p95 ${tenths(t.p95)} p99 ${tenths(t.p99)} max ${tenths(t.max)}")
-            }
-            0
-        }
         _ => { say_line("no command $line"); 0 }
     }
 }

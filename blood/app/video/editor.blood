@@ -17,7 +17,7 @@
 namespace sp.app
 
 /// How long a pause in editing is before it saves.
-priv const SAVE_AFTER: i64 = 300 * MS
+priv const SAVE_VIDEO_AFTER: i64 = 300 * MS
 
 pub struct VideoEditor {
     pub id: sp.revisions.Id
@@ -226,8 +226,8 @@ pub fn save_video(mut a: App) needs { Outside } {
     if !v.saving && !v.queue.is_empty() {
         let quiet = now - v.changed_at
         // Undo and redo do not wait: the screen shows nothing of them until they are saved.
-        if quiet < SAVE_AFTER && !is_step(v.queue[v.queue.len() - 1]) {
-            if v.pause.is_none() { v.pause = .Some(a.ui.after(((SAVE_AFTER - quiet) / MS).to_u32() + 1, .Video(.SaveNow))) }
+        if quiet < SAVE_VIDEO_AFTER && !is_step(v.queue[v.queue.len() - 1]) {
+            if v.pause.is_none() { v.pause = .Some(a.ui.after(((SAVE_VIDEO_AFTER - quiet) / MS).to_u32() + 1, .Video(.SaveNow))) }
         } else {
             v.saving = true
             let commands = std.mem.replace(mut v.queue, [])

@@ -1,0 +1,29 @@
+namespace sp.app
+
+priv fn same_spot(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+priv fn is_box(c: sp.imaging.CropRect, x: f32, y: f32, w: f32, h: f32) -> bool { same_spot(c.x, x) && same_spot(c.y, y) && same_spot(c.width, w) && same_spot(c.height, h) }
+
+priv const HELD: sp.imaging.CropRect = sp.imaging.CropRect { x: 0.2, y: 0.2, width: 0.5, height: 0.5 }
+
+test "the crop box moves inside the frame, and corners keep it open" {
+    let d = CropDrag { grip: .Move, x: 0.0, y: 0.0, box: HELD }
+    assert is_box(d.dragged(0.1, -0.1, 0.0, 1.0), 0.3, 0.1, 0.5, 0.5)
+    assert is_box(d.dragged(0.9, -0.9, 0.0, 1.0), 0.5, 0.0, 0.5, 0.5)
+    d.grip = .Corner { right: true, bottom: true }
+    assert is_box(d.dragged(0.1, 0.2, 0.0, 1.0), 0.2, 0.2, 0.6, 0.7)
+    assert is_box(d.dragged(-0.9, -0.9, 0.0, 1.0), 0.2, 0.2, 0.02, 0.02)
+    d.grip = .Corner { right: false, bottom: false }
+    assert is_box(d.dragged(-0.5, 0.1, 0.0, 1.0), 0.0, 0.3, 0.7, 0.4)
+}
+
+test "a shape holds while a corner is dragged" {
+    // A frame twice as wide as tall: a square is half as wide a share as it is tall.
+    let square = largest_box(1.0, 0.5)
+    assert is_box(square, 0.25, 0.0, 0.5, 1.0)
+    let d = CropDrag { grip: .Corner { right: false, bottom: false }, x: 0.0, y: 0.0, box: square }
+    let c = d.dragged(0.1, 0.0, 1.0, 0.5)
+    assert is_box(c, 0.35, 0.2, 0.4, 0.8)
+    assert is_box(largest_box(1.5, 0.5), 0.125, 0.0, 0.75, 1.0)
+    assert is_box(largest_box(1.5, 1.0), 0.0, 0.16667, 1.0, 0.66667)
+}

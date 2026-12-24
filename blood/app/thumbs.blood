@@ -96,6 +96,6 @@ pub fn forget_pictures(mut a: App) needs { sp.window.Native } {
         s.thumbs.clear()
         s.waiting.clear()
     }
-    show_played_again(mut a)
     forget_history_pictures(mut a)
+    show_played_again(mut a)
 }

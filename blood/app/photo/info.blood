@@ -1,0 +1,48 @@
+/// Info: how a photo was taken and where it is used.
+namespace sp.app
+
+pub fn info_row(label: str, value: str) -> El {
+    div().flex().justify_between().gap(u(4.0)).text_sm()
+        .child(div().text_color(rgb(MUTED)).say(label.clone()))
+        .child(div().truncate().say(value.clone()))
+}
+
+priv fn either(v: Option<str>) -> str { if v is .Some(s) { s.clone() } else { "—" } }
+
+/// The camera's name, without its maker twice.
+priv fn camera_name(m: sp.image.ImageMetadata) -> str {
+    if m.camera_make is .Some(make) && m.camera_model is .Some(model) { return if model.starts_with(make) { model.clone() } else { "$make $model" } }
+    if m.camera_make.is_some() { either(m.camera_make) } else { either(m.camera_model) }
+}
+
+priv fn shutter(s: f32) -> str { if s < 1.0 { "1/${fixed(1.0 / s, 0)} s" } else { "${fixed(s, 1)} s" } }
+
+priv fn names_or(names: Vec<str>, none: str) -> El {
+    let e = div().flex().flex_col().gap(u(1.0)).text_sm()
+    if names.is_empty() { return e.child(div().text_color(rgb(FAINT)).say(none.clone())) }
+    for n in names { e = e.say(n.clone()) }
+    e
+}
+
+pub fn info_sidebar(a: App) -> El {
+    let .Some(photo) = a.image.photo else { return div() }
+    let m = photo.metadata
+    let focal = if m.focal_length_mm is .Some(f) { "${fixed(f, 0)} mm" } else { "—" }
+    let aperture = if m.aperture is .Some(f) { "f/${fixed(f, 1)}" } else { "—" }
+    let speed = if m.shutter_seconds is .Some(s) { shutter(s) } else { "—" }
+    let iso = if m.iso is .Some(i) { "$i" } else { "—" }
+    div().flex().flex_col().gap(u(7.0))
+        .child(group("Image", .None).gap(u(2.0))
+            .child(info_row("Size", "${photo.width} × ${photo.height}"))
+            .child(info_row("Format", if photo.format == "" { "—" } else { photo.format.upper() })))
+        .child(group("Capture", .None).gap(u(2.0))
+            .child(info_row("Camera", camera_name(m)))
+            .child(info_row("Lens", either(m.lens)))
+            .child(info_row("Focal length", focal))
+            .child(info_row("Aperture", aperture))
+            .child(info_row("Shutter", speed))
+            .child(info_row("ISO", iso))
+            .child(info_row("Captured", either(m.captured_at))))
+        .child(group("Projects", .None).child(names_or(a.image.projects, "In no project")))
+        .child(group("Used in", .None).child(names_or(a.image.canvases, "No canvases use it")))
+}

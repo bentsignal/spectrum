@@ -1,0 +1,53 @@
+/// A small graph of how much of each brightness the picture on screen has, by color.
+namespace sp.app
+
+/// How high each of the 256 steps of red, green, and blue stands, 0 to 1.
+pub struct Histogram { priv heights: Vec<f32> }
+
+/// Pairs of pixels one task counts.
+priv const COUNTED: u64 = 65536
+
+/// Counts every other pixel, which is plenty for a graph this small, on every core.
+pub fn Histogram.of(p: sp.imaging.Pixels) -> Histogram needs { std.tasks.Tasks } {
+    let pairs = p.data.len() / 8
+    let parts = std.num.max((pairs + COUNTED - 1) / COUNTED, 1)
+    let counts: Vec<u32> = Vec.filled(parts * 768, 0u32)
+    std.tasks.par_for_chunks_mut(mut counts, 768) { index, mut bins =>
+        let end = std.num.min((index + 1) * COUNTED, pairs) * 8
+        let bytes = p.data[index * COUNTED * 8..end]
+        for i in 0..bytes.len() / 8 {
+            bins[bytes[i * 8].to_u64()] += 1
+            bins[256 + bytes[i * 8 + 1].to_u64()] += 1
+            bins[512 + bytes[i * 8 + 2].to_u64()] += 1
+        }
+    }
+    let heights: Vec<f32> = Vec.with_capacity(768)
+    for c in 0..3u64 {
+        let sums: Vec<u32> = Vec.filled(256, 0u32)
+        for part in 0..parts { for i in 0..256u64 { sums[i] += counts[part * 768 + c * 256 + i] } }
+        // The two ends stay out of the scale, so a blown sky does not flatten the rest.
+        let peak: u32 = 1
+        for i in 1..255u64 { peak = std.num.max(peak, sums[i]) }
+        for i in 0..256u64 { heights.push(std.f32.min(sums[i].to_f32() / peak.to_f32(), 1.0)) }
+    }
+    Histogram { heights }
+}
+
+priv const BAR_COLORS: [(f32, f32, f32); 3] = [(0.0, 0.75, 0.62), (0.36, 0.6, 0.55), (0.6, 0.75, 0.62)]
+
+pub fn histogram_view(w: f32, h: f32) -> El { div().w(w).h(h).rounded_md().overflow_hidden().bg(rgb(SURFACE)).child(canvas(.Image(.Histogram)).size_full()) }
+
+/// Three see-through shapes, one a color.
+priv fn paint_histogram(h: Histogram, at: sp.window.Rect, mut pen: Pen) {
+    for c in 0..3u64 {
+        let path = sp.window.PathBuilder.fill()
+        path.move_to(at.x, at.y + at.h)
+        for i in 0..256u64 {
+            path.line_to(at.x + i.to_f32() / 255.0 * at.w, at.y + at.h - h.heights[c * 256 + i] * (at.h - 4.0))
+        }
+        path.line_to(at.x + at.w, at.y + at.h)
+        path.close()
+        let (hue, saturation, light) = BAR_COLORS[c]
+        pen.path(path.build(), sp.window.Color.hsla(hue, saturation, light, 0.42))
+    }
+}

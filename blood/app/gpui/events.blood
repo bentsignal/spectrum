@@ -189,18 +189,17 @@ priv fn Ui.pulled(ui: Ui, path: u64, ev: Ev) -> bool {
     false
 }
 
-pub fn mouse_wheel(mut a: App, lines: bool, move ev: Ev) needs { Outside } {
+pub fn mouse_wheel(mut a: App, move ev: Ev) needs { Outside } {
     a.ui.point(ev)
     a.ui.hide_tip()
     let h = a.ui.lend()
     let order = listening(h.frame)
     let turned = (ev.dx, ev.dy)
-    if lines { ev.lines = .Some(turned) }
     for back in 0..order.len() {
         let i = order[order.len() - 1 - back]
         if !h.wheel.contains(i) { continue }
         let s = h.frame.spots[i.to_u64()]
-        let line = if lines { s.words.line_height().round() } else { 1.0 }
+        let line = if ev.lines.is_some() { s.words.line_height().round() } else { 1.0 }
         ev.dx = turned.0 * line
         ev.dy = turned.1 * line
         if s.node.scroll != 0 { a.ui.scroll_by(s, ev.dx, ev.dy) }

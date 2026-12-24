@@ -424,6 +424,13 @@ pub enum Canvas {
     },
     /// Print the machine-facing Command protocol and examples.
     Schema,
+    /// Run deterministic command and compositing performance workloads.
+    Benchmark {
+        strict: bool
+        /// Budget calibration: workstation interaction or GitHub's shared Linux runner.
+        @cli.Command(default: "interactive")
+        profile: Profile
+    },
 }
 
 /// A yes or no that is written out, as `visibility 1 false`.
