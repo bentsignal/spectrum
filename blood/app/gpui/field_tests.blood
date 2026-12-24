@@ -1,0 +1,310 @@
+namespace sp.app
+
+priv const SECOND: i64 = 1000 * MS
+
+priv fn typed(s: str) -> Input {
+    let i = Input {}
+    i.put(.None, s, 0)
+    i
+}
+
+/// Types a letter at a time, each this long after the last.
+priv fn type_in(mut i: Input, s: str, from: i64, step: i64) {
+    let now = from
+    let at = 0u64
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c: view str = s[at..at + d.len]
+        i.put(.None, c.to_owned(), now)
+        at += d.len
+        now += step
+    }
+}
+
+test "typing goes in at the caret and leaves it after what was typed" {
+    let i = typed("held")
+    i.move_to(3)
+    i.put(.None, "lo wor", 0)
+    assert i.value == "hello word"
+    assert i.caret() == 9
+    assert !i.has_selection()
+}
+
+test "typing replaces the selection" {
+    let i = typed("one two")
+    i.move_to(4)
+    i.select_to(7)
+    assert i.selected() == "two"
+    i.put(.None, "2", 0)
+    assert i.value == "one 2"
+    assert i.caret() == 5
+}
+
+test "the caret steps over whole characters" {
+    let i = typed("aé中🎉")
+    let stops: Vec<u64> = []
+    for _ in 0..5 { i.left(); stops.push(i.caret()) }
+    assert stops.view_of() == [6, 3, 1, 0, 0]
+    stops.clear()
+    for _ in 0..5 { i.right(); stops.push(i.caret()) }
+    assert stops.view_of() == [1, 3, 6, 10, 10]
+}
+
+test "an accent made of two characters takes two steps, as in Rust" {
+    let i = typed("e\u{301}x")
+    i.move_to(0)
+    i.right()
+    assert i.caret() == 1
+    i.right()
+    assert i.caret() == 3
+}
+
+test "with a selection the arrows go to its ends" {
+    let i = typed("abcdef")
+    i.move_to(2)
+    i.select_to(5)
+    i.left()
+    assert (i.from, i.to) == (2, 2)
+    i.select_to(5)
+    i.right()
+    assert (i.from, i.to) == (5, 5)
+}
+
+test "a selection turns round when it passes where it began" {
+    let i = typed("abcdef")
+    i.move_to(3)
+    i.select_to(5)
+    assert !i.reversed && i.caret() == 5
+    i.select_to(1)
+    assert (i.from, i.to) == (1, 3)
+    assert i.reversed && i.caret() == 1
+    i.select_to(6)
+    assert (i.from, i.to) == (3, 6)
+    assert !i.reversed && i.caret() == 6
+}
+
+test "dragging after a double click keeps the word" {
+    let i = typed("one two three")
+    i.select_word(5)
+    assert i.selected() == "two"
+    i.select_to(10)
+    assert (i.from, i.to) == (4, 10)
+    i.select_to(1)
+    assert (i.from, i.to) == (1, 7)
+}
+
+test "a double click takes a run of letters, a run of spaces, or one character" {
+    let s = "abcde 中文🎉 test"
+    assert run_at("test text:", 0) == .Some((0, 4))
+    assert run_at("test text:", 4) == .Some((4, 5))
+    assert run_at("test text:", 9) == .Some((9, 10))
+    assert run_at(s, 6) == .Some((6, 9))
+    assert run_at(s, 9) == .Some((9, 12))
+    assert run_at(s, 13) == .Some((12, 16))
+    assert run_at(s, 20) == .Some((17, 21))
+    assert run_at("test_connector ____", 5) == .Some((0, 14))
+    assert run_at("a   b", 2) == .Some((1, 4))
+    assert run_at("a\n\nb", 1) == .Some((1, 2))
+    assert run_at("abc", 3) == .None
+    assert run_at("", 0) == .None
+}
+
+test "words end where Unicode says" {
+    assert word_after("hello world", 0) == 5
+    assert word_after("hello world", 5) == 11
+    assert word_after("hello   ", 5) == 8
+    assert word_before("hello world", 11) == 6
+    assert word_before("hello world  ", 13) == 6
+    assert word_before("   ", 3) == 0
+    // An apostrophe or a point between letters or digits does not end a word; other marks do.
+    assert word_after("don't stop", 0) == 5
+    assert word_after("3.14 is", 0) == 4
+    assert word_after("a.b-c", 0) == 3
+    assert word_after("a.b-c", 3) == 4
+    assert word_after("end. Next", 0) == 3
+    assert word_before("end.", 4) == 3
+}
+
+test "accents, Chinese, kana, and pictures make words as in Rust" {
+    assert word_after("naïve café", 0) == 6
+    assert word_after("cafe\u{301} x", 0) == 6
+    // Each Chinese character is a word, and katakana runs together.
+    assert word_after("中文", 0) == 3
+    assert word_before("中文", 6) == 3
+    assert word_after("カメラ中", 0) == 9
+    // A family, a waving hand with its skin color, and a flag are one each.
+    assert word_after("👩‍👩‍👧 x", 0) == 18
+    assert word_after("👋🏽 x", 0) == 8
+    assert word_after("🇫🇷🇩🇪", 0) == 8
+    assert word_before("🇫🇷🇩🇪", 16) == 8
+}
+
+test "deleting takes a character, a word, or the selection" {
+    let i = typed("one two 中🎉")
+    i.backspace(0)
+    assert i.value == "one two 中"
+    i.backspace(0)
+    i.delete_word_before(0)
+    assert i.value == "one "
+    i.move_to(0)
+    i.delete(0)
+    assert i.value == "ne "
+    i.delete_word_after(0)
+    assert i.value == " "
+    i.set("abcdef", 0)
+    i.move_to(1)
+    i.select_to(4)
+    i.delete_word_before(0)
+    assert i.value == "aef"
+    assert i.caret() == 1
+}
+
+test "deleting at the end of the text changes nothing but still says so" {
+    let i = typed("a")
+    i.changes = 0
+    i.delete(0)
+    assert i.value == "a"
+    assert i.changes == 1
+}
+
+test "typing quickly is undone at once, and a pause of more than a second starts a new step" {
+    let i = Input {}
+    type_in(mut i, "abc", 2 * SECOND, SECOND / 10)
+    type_in(mut i, "de", 5 * SECOND, SECOND)
+    assert i.value == "abcde"
+    i.undo(9 * SECOND)
+    assert i.value == "abc"
+    i.undo(9 * SECOND)
+    assert i.value == ""
+    i.undo(9 * SECOND)
+    assert i.value == ""
+    i.redo(9 * SECOND)
+    assert i.value == "abc"
+    i.redo(9 * SECOND)
+    assert i.value == "abcde"
+    i.redo(9 * SECOND)
+    assert i.value == "abcde"
+}
+
+test "undo brings back what was replaced and tells of each change" {
+    let i = typed("one two")
+    i.move_to(0)
+    i.select_to(3)
+    i.put(.None, "1", 5 * SECOND)
+    i.put(.None, "!", 5 * SECOND)
+    assert i.value == "1! two"
+    i.changes = 0
+    i.undo(8 * SECOND)
+    assert i.value == "one two"
+    assert i.changes == 2
+    assert i.caret() == 3
+}
+
+test "only the last thousand changes can be undone" {
+    let i = Input {}
+    for n in 0..1005 { i.put(.None, "x", n.to_i64() * 2 * SECOND + 2 * SECOND) }
+    assert i.past.undos.len() == 1000
+    for _ in 0..1005 { i.undo(0) }
+    assert i.value == "xxxxx"
+}
+
+test "setting the text puts the caret after it and cannot be undone" {
+    let i = typed("old")
+    i.drawn.scroll = -40.0
+    i.marked = .Some((0, 2))
+    i.changes = 0
+    i.set("a new one", 5 * SECOND)
+    assert i.value == "a new one"
+    assert (i.from, i.to) == (9, 9)
+    assert i.marked.is_none()
+    assert i.drawn.scroll == 0.0
+    assert i.changes == 1
+    // The same text again is told of too.
+    i.set("a new one", 5 * SECOND)
+    assert i.changes == 2
+    // Undo goes back to before the typing, whose place is now in the new text.
+    i.set("old", 5 * SECOND)
+    i.undo(6 * SECOND)
+    assert i.value == ""
+}
+
+test "a disabled field takes no typing but can be set" {
+    let i = typed("a")
+    i.disabled = true
+    i.changes = 0
+    i.put(.None, "b", 0)
+    i.compose("か", .None, 0)
+    assert i.value == "a"
+    assert i.changes == 0
+    i.set("c", 0)
+    assert i.value == "c"
+    assert i.disabled
+}
+
+test "the clear button leaves an empty text that can be undone" {
+    let i = typed("find me")
+    i.clean(5 * SECOND)
+    assert i.value == ""
+    assert i.caret() == 0
+    i.undo(6 * SECOND)
+    assert i.value == "find me"
+}
+
+test "composed text shows without telling the app until it is settled" {
+    let i = Input {}
+    i.set("ab", 0)
+    i.move_to(1)
+    i.changes = 0
+    i.compose("k", .Some(1), 5 * SECOND)
+    i.compose("か", .Some(3), 7 * SECOND)
+    assert i.value == "aかb"
+    assert i.marked == .Some((1, 4))
+    assert i.caret() == 4
+    assert i.changes == 0
+    i.put(.None, "蚊", 9 * SECOND)
+    assert i.value == "a蚊b"
+    assert i.marked.is_none()
+    assert i.changes == 1
+    // All of it is one step.
+    i.undo(10 * SECOND)
+    assert i.value == "ab"
+}
+
+test "composing joins the step before it, however long ago, as in Rust" {
+    let i = typed("ab")
+    i.compose("か", .None, 60 * SECOND)
+    i.put(.None, "蚊", 61 * SECOND)
+    i.undo(70 * SECOND)
+    assert i.value == ""
+}
+
+test "giving up on composing takes the text away again" {
+    let i = typed("ab")
+    i.compose("ka", .None, 0)
+    assert i.value == "abka"
+    i.compose("", .None, 0)
+    assert i.value == "ab"
+    assert i.marked.is_none()
+    assert i.caret() == 2
+}
+
+test "the text moves only as far as it must to show the caret" {
+    // In a box 100 wide, 10 are kept free on the right.
+    assert followed(0.0, 50.0, 50.0, 50.0, false, 100.0) == 0.0
+    assert followed(0.0, 150.0, 150.0, 150.0, false, 100.0) == -60.0
+    assert followed(-60.0, 100.0, 100.0, 100.0, false, 100.0) == -60.0
+    assert followed(-60.0, 20.0, 20.0, 20.0, false, 100.0) == -20.0
+    assert followed(-60.0, 20.0, 20.0, 90.0, true, 100.0) == -20.0
+    assert brought_into_view(-60.0, .Some(20.0), 100.0) == -10.0
+    assert brought_into_view(-60.0, .Some(65.0), 100.0) == -55.0
+    assert brought_into_view(0.0, .Some(95.0), 100.0) == -5.0
+    assert brought_into_view(-30.0, .None, 100.0) == -30.0
+}
+
+test "text that fits is never moved" {
+    assert within(-30.0, 80.0, 100.0) == 0.0
+    // Within 10 of the box's width it already moves, for the caret's room.
+    assert within(-30.0, 95.0, 100.0) == -5.0
+    assert within(-500.0, 300.0, 100.0) == -210.0
+    assert within(20.0, 300.0, 100.0) == 0.0
+}

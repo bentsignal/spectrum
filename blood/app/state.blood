@@ -6,6 +6,8 @@ pub enum Msg {
     /// Keeps a press or a wheel turn from reaching what is behind.
     Stop
     Ui(UiMsg)
+    /// What text fields send themselves.
+    Field(FieldMsg)
 }
 
 pub enum Drag {
@@ -38,6 +40,7 @@ pub fn update(mut a: App, move msg: Msg, mut ev: Ev) needs { Outside } {
         .Nothing => {}
         .Stop => ev.stop = true
         .Ui(m) => ui_update(mut a, move m, mut ev)
+        .Field(m) => field_msg(mut a, m, mut ev)
     }
 }
 

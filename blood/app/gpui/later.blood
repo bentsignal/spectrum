@@ -1,15 +1,15 @@
 namespace sp.app
 @derive(std.Default)
 pub struct Lettering { pub n: u32 = 0 }
-pub struct Input { pub n: u32 = 0 }
 pub fn Lettering.lines(mut l: Lettering, s: str, t: Type) -> Vec<sp.window.TextLine> { [] }
 pub fn text_leaf(s: Spot, k: f32) -> sp.flex.TextLeaf { sp.flex.TextLeaf {} }
 pub fn paint_lines(ui: Ui, s: Spot, mut pen: Pen) {}
-pub fn paint_field(ui: Ui, key: FieldKey, s: Spot, mut pen: Pen) {}
 pub fn Pen.icon(mut p: Pen, at: sp.window.Rect, i: Icon, c: sp.window.Color) {}
-pub fn Ui.field_style(ui: Ui, key: FieldKey, s: sp.flex.Style, w: Type) -> sp.flex.Style { s }
-pub fn Ui.press_field(mut ui: Ui, key: FieldKey, s: Spot, ev: Ev) {}
-pub fn set_focus(mut a: App, f: Focus) needs { Outside } { a.ui.focus = f }
+/// Where the character at `byte` of a shaped line begins, and the byte nearest to `x`: `Text.x_at` and `Text.byte_at`.
+pub fn Lettering.x_at(l: Lettering, line: sp.window.TextLine, byte: u32) -> f32 { 0.0 }
+pub fn Lettering.byte_at(l: Lettering, line: sp.window.TextLine, x: f32) -> u32 { 0 }
+/// The app's answer to what a field tells it.
+pub fn on_field(mut a: App, key: FieldKey, what: FieldEvent) needs { Outside } {}
 @derive(Copy, Eq)
 pub enum DialogKind { Nothing }
 pub fn dialog_body(a: App, k: DialogKind) -> El { div() }

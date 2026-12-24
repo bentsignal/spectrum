@@ -42,6 +42,7 @@ pub struct Ui {
 
     pub focus: Focus = .Workspace
     pub fields: Map<FieldKey, Input> = Map.new()
+    pub caret: Caret = Caret {}
     pub scrolls: Map<u64, Scroll> = Map.new()
     pub marks: Map<u64, sp.window.Rect> = Map.new()
     pub slides: Map<u64, (f32, f32)> = Map.new()

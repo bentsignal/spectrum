@@ -1,0 +1,261 @@
+/// The text of a field and what editing does to it, apart from any window. It behaves as
+/// gpui-component's `InputState` with a single line.
+namespace sp.app
+
+/// One text field's text, selection, and undo history. Change it through `Ui`'s functions, which
+/// also keep the caret steady and tell the app.
+pub struct Input {
+    pub value: str = ""
+    pub placeholder: str = ""
+    pub disabled: bool = false
+    /// The bytes selected. The caret is at `to`, or at `from` when `reversed`.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    pub reversed: bool = false
+    /// The word a double click took: dragging on keeps it selected.
+    pub word: Option<(u64, u64)> = .None
+    /// The bytes an input method is still working on.
+    pub marked: Option<(u64, u64)> = .None
+    /// The mouse went down in it and has not come up.
+    pub selecting: bool = false
+    pub past: Past = Past {}
+    pub blink: Blink = Blink {}
+    pub drawn: Drawn = Drawn {}
+    /// Its number among the fields, for names of elements.
+    pub id: u64 = 0
+
+    /// What the last edit asks for, until `Ui.follow` does it: a place to bring into view, the
+    /// caret to stop blinking for a moment, and how often the app is to hear of a change.
+    pub show: Option<u64> = .None
+    pub stirred: bool = false
+    pub changes: u32 = 0
+}
+
+/// A change to the text that can be undone: at `at`, `old` became `new`.
+pub struct Edit { pub at: u64, pub old: str, pub new: str, pub group: u64 }
+
+/// The undo history. Changes less than a second apart are undone together.
+pub struct Past {
+    pub undos: Vec<Edit> = []
+    pub redos: Vec<Edit> = []
+    pub group: u64 = 0
+    pub last: i64 = 0
+    /// While an input method composes, all it does is one step.
+    pub held: bool = false
+    /// Nothing is remembered: the app set the text, or this is an undo.
+    pub off: bool = false
+}
+
+priv const TOGETHER: i64 = 1000 * MS
+priv const MOST_UNDOS: u64 = 1000
+
+/// Where the caret is.
+pub fn Input.caret(i: Input) -> u64 {
+    if i.marked is .Some(m) { return m.1 }
+    if i.reversed { i.from } else { i.to }
+}
+
+/// Whether anything is selected.
+pub fn Input.has_selection(i: Input) -> bool { i.from != i.to }
+
+/// The selected text.
+pub fn Input.selected(i: Input) -> str {
+    let part: view str = i.value[i.from..i.to]
+    part.to_owned()
+}
+
+/// The start of the character before `at`. A return belongs to the line feed after it.
+pub fn Input.before(i: Input, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let to = i.value.floor_char_boundary(at - 1)
+    if to > 0 && i.value.byte(to) == '\r' { to - 1 } else { to }
+}
+
+/// The end of the character after `at`.
+pub fn Input.after(i: Input, at: u64) -> u64 {
+    if at >= i.value.len() { return i.value.len() }
+    let to = at + std.text.decode_char(i.value, at).len
+    if to < i.value.len() && i.value.byte(to) == '\r' { to + 1 } else { to }
+}
+
+/// Puts the caret at `at` with nothing selected, and brings it into view.
+pub fn Input.move_to(mut i: Input, at: u64) {
+    let to = std.num.min(at, i.value.len())
+    i.from = to
+    i.to = to
+    i.show = .Some(to)
+    i.stirred = true
+}
+
+/// Moves the caret's end of the selection to `at`.
+pub fn Input.select_to(mut i: Input, at: u64) {
+    let to = std.num.min(at, i.value.len())
+    if i.reversed { i.from = to } else { i.to = to }
+    if i.to < i.from {
+        i.reversed = !i.reversed
+        let end = i.from
+        i.from = i.to
+        i.to = end
+    }
+    if i.word is .Some(w) {
+        i.from = std.num.min(i.from, w.0)
+        i.to = std.num.max(i.to, w.1)
+    }
+}
+
+/// Moves the caret back a character, or to the start of the selection.
+pub fn Input.left(mut i: Input) { i.move_to(if i.has_selection() { i.from } else { i.before(i.caret()) }) }
+
+/// Moves the caret on a character, or to the end of the selection.
+pub fn Input.right(mut i: Input) { i.move_to(if i.has_selection() { i.to } else { i.after(i.to) }) }
+
+/// Selects all of the text.
+pub fn Input.select_everything(mut i: Input) {
+    i.from = 0
+    i.to = i.value.len()
+}
+
+/// Selects the word at `at`, as a double click does.
+pub fn Input.select_word(mut i: Input, at: u64) {
+    if run_at(i.value, at) is .Some(w) {
+        i.from = w.0
+        i.to = w.1
+        i.word = .Some(w)
+    }
+}
+
+/// Puts `new` in place of `range`, or of what an input method marked, or of the selection. The
+/// caret goes after it. `now` is in nanoseconds.
+pub fn Input.put(mut i: Input, range: Option<(u64, u64)>, new: str, now: i64) {
+    if i.disabled { return }
+    i.stirred = true
+    let at = i.swap(range, new, now)
+    i.past.held = false
+    i.from = at + new.len()
+    i.to = i.from
+    i.marked = .None
+    i.changes += 1
+}
+
+/// Shows what an input method has so far, with its caret at `caret` in it. The app hears of the
+/// text once it is done.
+pub fn Input.compose(mut i: Input, new: str, caret: Option<u64>, now: i64) {
+    if i.disabled { return }
+    i.past.held = true
+    let at = i.swap(.None, new, now)
+    if new.is_empty() {
+        i.marked = .None
+        i.from = at
+    } else {
+        i.marked = .Some((at, at + new.len()))
+        i.from = at + new.floor_char_boundary(std.num.min(caret ?? new.len(), new.len()))
+    }
+    i.to = i.from
+}
+
+/// Replaces the text, remembers how, and gives back where it began.
+priv fn Input.swap(mut i: Input, range: Option<(u64, u64)>, new: str, now: i64) -> u64 {
+    let wanted = range ?? i.marked ?? (i.from, i.to)
+    let from = i.value.floor_char_boundary(std.num.min(wanted.0, i.value.len()))
+    let to = std.num.max(from, i.value.floor_char_boundary(std.num.min(wanted.1, i.value.len())))
+    let head: view str = i.value[0..from]
+    let old: view str = i.value[from..to]
+    let tail: view str = i.value[to..i.value.len()]
+    let all = head.to_owned()
+    all.push(new)
+    all.push(tail)
+    let was = old.to_owned()
+    i.value = all
+    i.past.remember(Edit { at: from, old: was, new: new.clone(), group: 0 }, now)
+    from
+}
+
+/// Deletes the selection, or without one what is between the caret and `to`.
+priv fn Input.erase(mut i: Input, to: u64, now: i64) {
+    let at = i.caret()
+    let range: Option<(u64, u64)> = if i.has_selection() { .None } else { .Some((std.num.min(at, to), std.num.max(at, to))) }
+    i.put(range, "", now)
+}
+
+/// Deletes the selection or the character before the caret.
+pub fn Input.backspace(mut i: Input, now: i64) { i.erase(i.before(i.caret()), now) }
+
+/// Deletes the selection or the character after the caret.
+pub fn Input.delete(mut i: Input, now: i64) { i.erase(i.after(i.caret()), now) }
+
+/// Deletes the selection or back to the start of the word.
+pub fn Input.delete_word_before(mut i: Input, now: i64) { i.erase(word_before(i.value, i.from), now) }
+
+/// Deletes the selection or on to the end of the word.
+pub fn Input.delete_word_after(mut i: Input, now: i64) { i.erase(word_after(i.value, i.caret()), now) }
+
+/// Sets the text as the app does: the caret goes to the end, and it cannot be undone. It counts as
+/// a change even when the text is the same.
+pub fn Input.set(mut i: Input, new: str, now: i64) {
+    let disabled = i.disabled
+    i.disabled = false
+    i.past.off = true
+    i.put(.Some((0, i.value.len())), new, now)
+    i.past.off = false
+    i.disabled = disabled
+    i.drawn.scroll = 0.0
+}
+
+/// Empties it, as its clear button does.
+pub fn Input.clean(mut i: Input, now: i64) {
+    i.put(.Some((0, i.value.len())), "", now)
+    i.from = 0
+    i.to = 0
+    i.show = .Some(0)
+}
+
+/// Takes back the last step.
+pub fn Input.undo(mut i: Input, now: i64) {
+    i.past.off = true
+    for e in i.past.back() { i.put(.Some((e.at, e.at + e.new.len())), e.old, now) }
+    i.past.off = false
+}
+
+/// Does again what was last taken back.
+pub fn Input.redo(mut i: Input, now: i64) {
+    i.past.off = true
+    for e in i.past.again() { i.put(.Some((e.at, e.at + e.old.len())), e.new, now) }
+    i.past.off = false
+}
+
+priv fn Past.remember(mut p: Past, move e: Edit, now: i64) {
+    if p.off { return }
+    if !p.held && now - p.last > TOGETHER { p.group += 1 }
+    p.last = now
+    if p.undos.len() >= MOST_UNDOS { p.undos.drop_front(1) }
+    e.group = p.group
+    p.undos.push(e)
+}
+
+/// Takes the last group of changes, the newest first, to be undone.
+priv fn Past.back(mut p: Past) -> Vec<Edit> {
+    let out = take_group(mut p.undos)
+    for e in out { p.redos.push(e.clone()) }
+    out
+}
+
+/// Takes the last group that was undone, to be done again.
+priv fn Past.again(mut p: Past) -> Vec<Edit> {
+    let out = take_group(mut p.redos)
+    for e in out { p.undos.push(e.clone()) }
+    out
+}
+
+priv fn take_group(mut from: Vec<Edit>) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    if from.is_empty() { return out }
+    let group = from[from.len() - 1].group
+    // Undoing and typing again can leave a group in two places. GPUI's fields then take all between.
+    let first = from.len() - 1
+    for k in 0..from.len() { if from[k].group == group { first = k; break } }
+    while from.len() > first {
+        let e = from.pop() catch { _ => break }
+        out.push(e)
+    }
+    out
+}

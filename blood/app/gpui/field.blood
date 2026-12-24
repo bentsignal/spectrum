@@ -1,0 +1,99 @@
+/// Text fields: gpui-component's `Input` with a single line. This is what the rest of the app uses.
+/// `field_edit` holds the text and its editing, `field_input` the keys and the mouse, and
+/// `field_paint` the drawing.
+namespace sp.app
+
+/// The sizes gpui-component's widgets come in.
+@derive(Copy, Eq)
+pub enum Size { XSmall, Small, Medium, Large }
+
+/// How a field looks.
+pub struct FieldLook {
+    pub size: Size = .Medium
+    /// A background, round corners, and an edge.
+    pub appearance: bool = true
+    pub bordered: bool = true
+    /// The edge is lighter while it has the keyboard.
+    pub focus_bordered: bool = true
+    /// Offers a button that empties it.
+    pub cleanable: bool = false
+    pub prefix: Option<El> = .None
+    pub suffix: Option<El> = .None
+    /// Room inside the edge instead of its own. The right side keeps its own beside a suffix or a clear button.
+    pub pad: Option<f32> = .None
+}
+
+priv const DISABLED: u32 = 0x1f1f1f
+
+/// A field on the screen. It fills the width it is given; set `w` on it for another.
+pub fn field(ui: Ui, key: FieldKey, move look: FieldLook) -> El {
+    let (id, disabled, empty) = if ui.fields.get_view(key) is .Some(i) { (i.id, i.disabled, i.value.is_empty()) } else { (0u64, false, true) }
+    let FieldLook { size, appearance, bordered, focus_bordered, cleanable, prefix, suffix, pad } = move look
+    let gap = match size { .Small => 4.0f32, .Large => 8.0, _ => 6.0 }
+    let side = match size { .Large => 16.0f32, .Medium => 12.0, .Small => 8.0, .XSmall => 4.0 }
+    let above = match size { .Large => 10.0f32, .Medium => 8.0, .Small => 2.0, .XSmall => 0.0 }
+    let tall = match size { .Large => u(11.0), .Medium => u(8.0), .Small => u(6.0), .XSmall => u(5.0) }
+    let letters = match size { .Large => REM, .XSmall => 0.75 * REM, _ => 0.875 * REM }
+    let part = match size { .Large => 1.0f32, .Small => 0.75, _ => 0.85 }
+    let fill = rgb(if disabled { DISABLED } else { KIT_BACKGROUND })
+    let e = div().id_of("input", id).flex().track_focus(.Field(key))
+        .on(.Down(.Left), .Field(.Down(key))).on(.Down(.Right), .Field(.RightDown(key)))
+        .on(.Up(.Left), .Field(.Up(key))).on(.Up(.Right), .Field(.Up(key)))
+        .on(.AnyMove, .Field(.Drag(key))).on(.Wheel, .Field(.Turn(key)))
+        .w_full().h(tall).px(pad ?? side).py(pad ?? above).gap(gap)
+        .line_height(1.25 * REM).text_size(letters).cursor(.Text).items_center()
+    if appearance {
+        e = e.bg(fill).rounded(KIT_RADIUS)
+        if bordered { e = e.border_1().border_color(rgb(if focus_bordered && ui.has_caret(key) { KIT_RING } else { KIT_INPUT })) }
+    }
+    e = e.maybe(move prefix)
+    e = e.child(div().id("input-state").flex_1().overflow_x_hidden().child(line_field(key, part)))
+    let clears = cleanable && !empty
+    if clears || suffix.is_some() {
+        let after = h_flex().id("suffix").gap(gap)
+        if appearance { after = after.bg(fill) }
+        if clears { after = after.child(clear_button(key)) }
+        e = e.pr(side).child(after.maybe(move suffix))
+    }
+    e
+}
+
+/// The text itself. Its height says how much of the line the caret takes: see `caret_part`.
+priv fn line_field(key: FieldKey, part: f32) -> El { El { n: [Node { what: .Field(key) }] }.h_part(part) }
+
+priv fn clear_button(key: FieldKey) -> El {
+    button("clean").ghost().xsmall().icon(.CircleX).on_click(.Field(.Clear(key))).el().text_color(rgb(KIT_MUTED))
+}
+
+/// Makes a field with nothing in it.
+pub fn Ui.add_field(mut ui: Ui, key: FieldKey, placeholder: str) { ui.add_field_with(key, placeholder, "") }
+
+/// Makes a field that starts with `value`, without telling the app of a change.
+pub fn Ui.add_field_with(mut ui: Ui, key: FieldKey, placeholder: str, value: str) {
+    ui.caret.made += 1
+    ui.fields.insert(key, Input { id: ui.caret.made, placeholder: placeholder.clone(), value: value.clone(), past: Past { last: ui.now } })
+}
+
+/// What is in a field: nothing when there is no such field.
+pub fn Ui.value(ui: Ui, key: FieldKey) -> str { if ui.fields.get_view(key) is .Some(i) { i.value.clone() } else { "" } }
+
+/// Puts `v` in a field, with the caret after it. The app hears `.Change`, even when it is the same.
+pub fn Ui.set_value(mut ui: Ui, key: FieldKey, v: str) {
+    let now = ui.now
+    ui.edit_field(key) { mut i => i.set(v, now) }
+}
+
+/// What a field shows while it is empty.
+pub fn Ui.set_placeholder(mut ui: Ui, key: FieldKey, s: str) { ui.edit_field(key) { mut i => i.placeholder = s.clone() } }
+
+/// Whether a field can only be read and copied from.
+pub fn Ui.set_disabled(mut ui: Ui, key: FieldKey, yes: bool) { ui.edit_field(key) { mut i => i.disabled = yes } }
+
+/// Selects all of a field's text.
+pub fn Ui.select_all(mut ui: Ui, key: FieldKey) { ui.edit_field(key) { mut i => i.select_everything() } }
+
+/// Whether a field has the keyboard.
+pub fn Ui.is_focused(ui: Ui, key: FieldKey) -> bool { ui.focus == .Field(key) }
+
+/// Whether a field shows as having the keyboard: also while its own right-click menu is open.
+pub fn Ui.has_caret(ui: Ui, key: FieldKey) -> bool { ui.is_focused(key) || ui.caret.menu == .Some(key) }

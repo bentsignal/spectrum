@@ -77,7 +77,6 @@ pub fn mouse_down(mut a: App, b: sp.window.Button, move ev: Ev) needs { Outside 
             if ev.stop { break }
             if s.node.focus != .Nothing && !ev.prevent {
                 set_focus(mut a, s.node.focus)
-                if s.node.focus is .Field(key) { a.ui.press_field(key, s, ev) }
                 ev.prevent = true
             }
         }
