@@ -117,3 +117,22 @@ Learned porting to 0.0.22. The compiler's hints are good: read them.
 The language source, standard library, and packages are readable in a clone of
 the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the
 language and its traps.
+
+## Left to port
+
+- Images: Camera RAW and TIFF decoding.
+- Canvas screen: masks, clipping, guides, the font browser, copy and paste, and
+  editing a gradient's stops. The engine has these; only their controls are
+  missing.
+- Timeline screen: an editor for speed curves, in and out points, moving
+  tracks, making playback copies, and exporting without stopping the window.
+- History drawn as a tree, edits by several people and agents at once in the
+  app, and dragging files into the window.
+- Music documents, zoom in the image editor, and updates.
+- Mac and Linux: file dialogs and sound output call Windows directly.
+
+## Done when
+
+- Everything above works, and the Rust CLI and this one give the same results
+  on the same library.
+- The interaction benchmark's cases run against this app within its budgets.
