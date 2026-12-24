@@ -279,10 +279,12 @@ priv fn footage(mut p: Program, clip: sp.video.Clip, asset: str, seconds: f64, f
     // Following motion takes too long to play.
     let follow = clip.interpolation is .Motion && quality is .Final
     if follow && p.motion is .Some(m) && m.index == index && m.fit == fit && m.asset == asset { return m.pair.at(between) }
-    let first = footage_frame(mut p, at, index, fit)?
-    let second = footage_frame(mut p, at, index + 1, fit)?
-    if !follow { return sp.imaging.blend(first, second, between) }
-    let pair = sp.imaging.MotionPair.new(move first, move second)
+    // Both stay among the recent frames: the next moments are often between the same two.
+    keep_frame(mut p, at, index, fit)?
+    keep_frame(mut p, at, index + 1, fit)?
+    let (Option.Some(first), Option.Some(second)) = (recent_at(p, asset, index, fit), recent_at(p, asset, index + 1, fit)) else { fail sp.base.Fault.new("the frame was not decoded") }
+    if !follow { return sp.imaging.blend(p.recent[first].picture, p.recent[second].picture, between) }
+    let pair = sp.imaging.MotionPair.new(p.recent[first].picture.clone(), p.recent[second].picture.clone())
     let picture = pair.at(between)
     p.motion = .Some(Motion { asset: asset.clone(), index, fit, pair: move pair })
     picture
@@ -304,12 +306,39 @@ priv fn reader_of(mut p: Program, asset: str) -> u64 needs { sp.media.Native } f
     p.readers.len() - 1
 }
 
+/// Which of the recent frames a frame is.
+priv fn recent_at(p: Program, asset: str, index: i64, fit: Size) -> Option<u64> {
+    for i in 0..p.recent.len() { if p.recent[i].index == index && p.recent[i].fit == fit && p.recent[i].asset == asset { return .Some(i) } }
+    .None
+}
+
 /// Frame `index` of an open reader, fitted inside `fit`, from the recent frames when it is one.
 priv fn footage_frame(mut p: Program, at: u64, index: i64, fit: Size) -> sp.imaging.Pixels needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    if recent_at(p, p.readers[at].asset, index, fit) is .Some(i) {
+        p.readers[at].last = .Some(index)
+        return p.recent[i].picture.clone()
+    }
+    decoded_frame(mut p, at, index, fit)?
+}
+
+/// Makes sure a frame is among the recent ones.
+priv fn keep_frame(mut p: Program, at: u64, index: i64, fit: Size) needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    if recent_at(p, p.readers[at].asset, index, fit) is .Some(_) {
+        p.readers[at].last = .Some(index)
+        return
+    }
+    // Going backward, the group just decoded stays too.
+    let most = if p.readers[at].last is .Some(last) && index < last { MOST_RECENT } else { p.recent_bytes }
+    let picture = decoded_frame(mut p, at, index, fit)?
+    let asset = p.readers[at].asset.clone()
+    keep(mut p, Recent { asset, index, fit, picture: move picture }, most)
+}
+
+/// Decodes a frame, and keeps those before it when playing backward.
+priv fn decoded_frame(mut p: Program, at: u64, index: i64, fit: Size) -> sp.imaging.Pixels needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let asset = p.readers[at].asset.clone()
     let previous = p.readers[at].last
     p.readers[at].last = .Some(index)
-    for r in p.recent { if r.index == index && r.fit == fit && r.asset == asset { return r.picture.clone() } }
     let size = fitted(upright(p.readers[at].reader), fit)
     let long: Option<u32> = .Some(std.num.max(size.width, size.height))
     let clamped = std.num.clamp(index, 0, std.num.max(p.readers[at].reader.frames(), 1).to_i64() - 1)
@@ -321,17 +350,15 @@ priv fn footage_frame(mut p: Program, at: u64, index: i64, fit: Size) -> sp.imag
         for f in move group {
             let sp.media.Frame { image, index: number, .. } = move f
             let picture = scaled(move image, size)
-            if number == clamped { found = .Some(picture.clone()) }
-            // Frames asked for past the end show the last.
-            keep(mut p, Recent { asset: asset.clone(), index: if number == clamped { index } else { number }, fit, picture: move picture }, MOST_RECENT)
+            if number == clamped { found = .Some(move picture) } else {
+                keep(mut p, Recent { asset: asset.clone(), index: number, fit, picture: move picture }, MOST_RECENT)
+            }
         }
-        if found is .Some(picture) { return picture.clone() }
+        if move found is .Some(picture) { return picture }
     }
     let rate = p.readers[at].reader.rate()
     let frame = p.readers[at].reader.frame_at(rate.time_of(clamped), long)?
-    let picture = scaled(move frame.image, size)
-    keep(mut p, Recent { asset, index, fit, picture: picture.clone() }, p.recent_bytes)
-    picture
+    scaled(move frame.image, size)
 }
 
 /// Keeps a decoded frame among the recent ones, forgetting the oldest past a few frames and the
