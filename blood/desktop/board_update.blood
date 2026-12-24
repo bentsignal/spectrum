@@ -5,7 +5,7 @@ namespace sp.desktop
 pub enum BoardMsg {
     Tool(Tool)
     /// A press, drag, and release on the canvas, in points of the main area.
-    Press { x: f32, y: f32 }
+    Press { x: f32, y: f32, add: bool = false, cut: bool = false }
     Drag { x: f32, y: f32 }
     Release
     Zoom { times: f32, x: f32, y: f32 }
@@ -35,6 +35,11 @@ pub enum BoardMsg {
     Background
     CanvasSize(u32, u32)
     Nudge { dx: f32, dy: f32 }
+    SelectNothing
+    /// Work on what is selected: hide it in the chosen layer, fill it, or crop the canvas to it.
+    EraseInside
+    FillInside
+    CropInside
 }
 
 /// How near a press must be to take a corner, in points.
@@ -45,7 +50,10 @@ priv const SNAP_REACH: f32 = 6.0
 pub fn on_board(mut b: Board, move msg: BoardMsg, mut jobs: Vec<Job>) {
     match move msg {
         .Tool(t) => { b.tool = t; b.hold = .None }
-        .Press { x, y } => press(mut b, x, y, mut jobs)
+        .Press { x, y, add, cut } => {
+            b.joining = if add { .Add } else if cut { .Subtract } else { .Replace }
+            press(mut b, x, y, mut jobs)
+        }
         .Drag { x, y } => drag(mut b, x, y, mut jobs)
         .Release => release(mut b, mut jobs)
         .Zoom { times, x, y } => { b.zoom_at(times, x, y); jobs.push(.Draw) }
@@ -107,6 +115,10 @@ pub fn on_board(mut b: Board, move msg: BoardMsg, mut jobs: Vec<Job>) {
         .AddPicture => { jobs.push(.AddPicture) }
         .Background => { b.commit(mut jobs, [.SetCanvas { width: b.doc.width, height: b.doc.height, background: b.ink.rgba() }]) }
         .CanvasSize(width, height) => { b.commit(mut jobs, [.SetCanvas { width, height, background: b.doc.background }]) }
+        .SelectNothing => { if b.doc.selection.is_some() { b.commit(mut jobs, [.SetSelection { selection: .None }]) } }
+        .EraseInside => { if b.doc.selection.is_some() && b.chosen() is .Some(i) && !b.doc.layers[i].locked { b.commit(mut jobs, [.HideSelection { id: b.doc.layers[i].id }]) } }
+        .FillInside => { if b.doc.selection.is_some() { b.commit(mut jobs, [.FillSelection { color: b.ink.rgba(), name: .None }]) } }
+        .CropInside => { if b.doc.selection.is_some() { b.commit(mut jobs, [.CropToSelection]) } }
         .Nudge { dx, dy } => {
             if b.chosen() is .Some(i) && !b.doc.layers[i].locked {
                 let transform = b.doc.layers[i].transform
@@ -177,13 +189,18 @@ priv fn press(mut b: Board, px: f32, py: f32, mut jobs: Vec<Job>) {
                 jobs.push(.Lift)
             }
         }
+        .Wand => {
+            if x < 0.0 || y < 0.0 || x >= b.doc.width.to_f32() || y >= b.doc.height.to_f32() { return }
+            b.commit(mut jobs, [.MagicWandSelection { x: x.to_u32(), y: y.to_u32(), tolerance: b.tolerance.to_u8(), contiguous: true, antialias: true, resolved_selection: .None }])
+        }
+        .Eyedropper => { if x >= 0.0 && y >= 0.0 && x < b.doc.width.to_f32() && y < b.doc.height.to_f32() { jobs.push(.TakeColor { x: x.to_u32(), y: y.to_u32() }) } }
         .Text => {
             b.tool = .Move
             let font_size = std.f32.round(std.f32.max(b.doc.height.to_f32() / 12.0, 12.0))
             b.commit(mut jobs, [.AddText { text: "Text", name: .None, font_size, color: b.ink.rgba(), x, y: y - font_size * 0.6, shaping: .None }])
         }
-        .Box | .Circle => { b.hold = .Some(.Draw { x, y, to_x: x, to_y: y }) }
-        .Brush | .Eraser => { b.hold = .Some(.Stroke([sample(x, y)])) }
+        .Box | .Circle | .Marquee => { b.hold = .Some(.Draw { x, y, to_x: x, to_y: y }) }
+        .Brush | .Eraser | .Lasso => { b.hold = .Some(.Stroke([sample(x, y)])) }
     }
 }
 
@@ -252,6 +269,7 @@ priv fn release(mut b: Board, mut jobs: Vec<Job>) {
             }
             .Resize { .. } => save_layer(mut b, mut jobs)
             .Draw { x, y, to_x, to_y } => {
+                if b.tool == .Marquee { select_box(mut b, x, y, to_x, to_y, mut jobs); return }
                 // A click makes a box of a useful size.
                 let small = std.f32.max(std.f32.abs(to_x - x), std.f32.abs(to_y - y)) * b.lens().scale < 4.0
                 let side = std.f32.round(std.num.min(b.doc.width, b.doc.height).to_f32() / 4.0)
@@ -266,11 +284,51 @@ priv fn release(mut b: Board, mut jobs: Vec<Job>) {
                     else { sp.canvas.Command.AddRectangle { name: .None, width, height, color: ink, corner_radius: 0.0, x: left, y: top } }])
             }
             .Stroke(points) => {
+                if b.tool == .Lasso { select_around(mut b, points, mut jobs); return }
                 let erase = b.tool == .Eraser
                 jobs.push(.Stroke { id: b.id.clone(), points: move points, erase })
             }
         }
     }
+}
+
+/// Selects a dragged box. A click with nothing dragged selects nothing.
+priv fn select_box(mut b: Board, x: f32, y: f32, to_x: f32, to_y: f32, mut jobs: Vec<Job>) {
+    let wide = b.doc.width.to_f32()
+    let tall = b.doc.height.to_f32()
+    let left = std.f32.round(std.f32.clamp(std.f32.min(x, to_x), 0.0, wide))
+    let top = std.f32.round(std.f32.clamp(std.f32.min(y, to_y), 0.0, tall))
+    let right = std.f32.round(std.f32.clamp(std.f32.max(x, to_x), 0.0, wide))
+    let bottom = std.f32.round(std.f32.clamp(std.f32.max(y, to_y), 0.0, tall))
+    if right <= left || bottom <= top {
+        if b.joining == .Replace { on_board(mut b, .SelectNothing, mut jobs) }
+        return
+    }
+    if b.joining == .Replace {
+        let area: sp.canvas.Selection = .Rectangle { x: left.to_u32(), y: top.to_u32(), width: (right - left).to_u32(), height: (bottom - top).to_u32() }
+        b.commit(mut jobs, [.SetSelection { selection: .Some(move area) }])
+        return
+    }
+    lasso(mut b, [sp.imaging.Point.new(left, top), sp.imaging.Point.new(right, top), sp.imaging.Point.new(right, bottom), sp.imaging.Point.new(left, bottom)], false, mut jobs)
+}
+
+priv fn select_around(mut b: Board, points: Vec<sp.canvas.BrushSample>, mut jobs: Vec<Job>) {
+    if points.len() < 3 {
+        if b.joining == .Replace { on_board(mut b, .SelectNothing, mut jobs) }
+        return
+    }
+    let path: Vec<sp.imaging.Point> = []
+    for p in points { path.push(sp.imaging.Point.new(p.x, p.y)) }
+    lasso(mut b, path, true, mut jobs)
+}
+
+priv fn lasso(mut b: Board, path: Vec<sp.imaging.Point>, antialias: bool, mut jobs: Vec<Job>) {
+    let mode = b.joining
+    try {
+        let points: Vec<sp.canvas.LassoPoint> = []
+        for p in path { points.push(sp.canvas.LassoPoint.from_canvas(p.x, p.y)?) }
+        b.commit(mut jobs, [.LassoSelection { points: sp.canvas.LassoPath.new(move points)?, mode, antialias }])
+    } catch { _ => {} }
 }
 
 /// Sliders of the canvas sidebar.
@@ -279,6 +337,7 @@ pub fn slide_board(mut b: Board, key: Key, value: f32, done: bool, mut jobs: Vec
     match key {
         .BrushSize => { b.brush = value; return }
         .BrushHardness => { b.hardness = value / 100.0; return }
+        .Tolerance => { b.tolerance = value; return }
         .Hue => { b.ink.h = value; paint_chosen(mut b) }
         .Vividness => { b.ink.s = value / 100.0; paint_chosen(mut b) }
         .Brightness => { b.ink.v = value / 100.0; paint_chosen(mut b) }

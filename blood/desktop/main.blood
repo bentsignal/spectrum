@@ -5,7 +5,7 @@ priv const HEIGHT: f32 = 900.0
 priv const EVENTS: u64 = 32
 
 /// `spectrum-desktop [--library DIR]`. For pictures of the app without a window:
-/// `--headless-daemon --screenshot OUT.png [--open ASSET] [--mode MODE] [--section SECTION]`.
+/// `--headless-daemon --screenshot OUT.png [--open ASSET] [--mode MODE] [--section SECTION] [--layer NAME]`.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env } {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
         try { start(std.os.args())?; 0 } catch { e => { std.sys.Stdio.eprintln(e.message); 1 } }
@@ -30,8 +30,10 @@ priv fn start(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
     // Only stands in while the system resizes the window; every frame here measures the real fonts.
     let text = ui.OutlineText { advance: 7.5 }
     if option(args, "--screenshot") is .Some(path) {
+        fit_window(mut app, mut desk, sh, w.vp())
         run_jobs(mut app, mut desk, mut player, mut sh)
         choose(mut app, option(args, "--mode") ?? "", option(args, "--section") ?? "")
+        if option(args, "--layer") is .Some(name) { choose_layer(mut app, name) }
         run_jobs(mut app, mut desk, mut player, mut sh)
         while draw_a_thumb(mut app, mut desk, mut sh) {}
         for _ in 0..3u32 {
@@ -83,4 +85,19 @@ priv fn fit_window(mut s: App, mut desk: Desk, sh: ui.Window, vp: ui.Size) needs
 priv fn choose(mut s: App, mode: str, section: str) {
     for m in s.modes() { if m.label().lower() == mode { let _ = on(mut s, .Show(m), ui.Cmds.new()) } }
     for c in SECTIONS { if c.label().lower() == section { let _ = on(mut s, .Section(c), ui.Cmds.new()) } }
+}
+
+/// Picks a canvas layer or a clip by name, for pictures of it.
+priv fn choose_layer(mut s: App, name: str) {
+    let board = std.mem.take(mut s.board)
+    if move board is .Some(b) {
+        for l in b.saved.layers { if l.name == name { on_board(mut b, .Select(l.id), mut s.jobs) } }
+        s.board = .Some(move b)
+    }
+    let cut = std.mem.take(mut s.cut)
+    if move cut is .Some(c) {
+        for t in c.saved.tracks { for clip in t.clips { if clip.name == name { c.picked = [clip.id]; c.at = clip.start } } }
+        s.cut = .Some(move c)
+        s.jobs.push(.Draw)
+    }
 }

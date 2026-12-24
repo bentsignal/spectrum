@@ -395,3 +395,20 @@ test "Color mode changes the selected canvas layer and saves it once" {
     for j in app.jobs { if j is .Commit { commands, .. } { sent += 1; assert commands.len() == 1 && commands[0] is .SetLayerAdjustments { adjustments, .. } && adjustments.exposure == 1.5 } }
     assert sent == 1
 }
+
+test "a marquee selects a box, and a click clears it" {
+    let app = board_app()
+    let b = bench(move app)
+    let _ = on(mut b.app, .Board(.Tool(.Marquee)), ui.Cmds.new())
+    b.drag(200.0, 100.0, 500.0, 300.0)
+    let sent: Vec<sp.canvas.Command> = []
+    for j in b.app.jobs { if j is .Commit { commands, .. } { for c in commands { sent.push(c.clone()) } } }
+    assert sent.len() == 1 && sent[0] is .SetSelection { selection } && selection is .Some(s) && s == (sp.canvas.Selection.Rectangle { x: 200, y: 100, width: 300, height: 200 })
+}
+
+test "the selection's edge is dashed and its inside is left alone" {
+    let image = sp.imaging.Pixels.filled(40, 40, [9, 9, 9, 255])
+    outline(mut image, .Rectangle { x: 10, y: 10, width: 10, height: 10 }, sp.imaging.PixelRegion { x: 0, y: 0, width: 40, height: 40 }, 1.0)
+    assert image.data[image.at(10, 14)] != 9 && image.data[image.at(20, 14)] != 9 && image.data[image.at(14, 10)] != 9
+    assert image.data[image.at(15, 15)] == 9 && image.data[image.at(30, 30)] == 9
+}

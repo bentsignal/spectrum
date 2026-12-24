@@ -118,6 +118,8 @@ pub enum Job {
     /// Text changed on screen; it is saved once typing stops.
     Typed
     Lift
+    /// Gives the pickers the canvas's color at a pixel.
+    TakeColor { x: u32, y: u32 }
     AddPicture
     NewProject
     Trash

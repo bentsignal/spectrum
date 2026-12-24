@@ -38,10 +38,12 @@ priv fn board_keys(b: Board, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     for t in TOOLS { v.key(ui.KeyIn.Char { ch: t.letter() }, none, .Board(.Tool(t))) }
     v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods { cmd: true }, .Board(.Fit))
+    v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true }, .Board(.SelectNothing))
     if b.selected.is_none() { return }
     v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .Board(.Duplicate))
-    v.key(ui.KeyIn.Delete, none, .Board(.Remove))
-    v.key(ui.KeyIn.Backspace, none, .Board(.Remove))
+    let away: BoardMsg = if b.doc.selection.is_some() { .EraseInside } else { .Remove }
+    v.key(ui.KeyIn.Delete, none, .Board(away.clone()))
+    v.key(ui.KeyIn.Backspace, none, .Board(move away))
     for (far, mods) in [(1.0f32, none), (10.0f32, ui.Mods { shift: true })] {
         v.key(ui.KeyIn.Left, mods, .Board(.Nudge { dx: -far, dy: 0.0 }))
         v.key(ui.KeyIn.Right, mods, .Board(.Nudge { dx: far, dy: 0.0 }))

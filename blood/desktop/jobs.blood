@@ -88,7 +88,7 @@ priv fn run(mut s: App, mut desk: Desk, mut p: Player, mut sh: ui.Window, job: J
         .Draw => true
         .Save => in_editor(mut s, mut desk, job)?
         .Undo | .Redo | .Jump(_) => if s.cut.is_some() { in_cut(mut s, mut desk, mut p, job)? } else if s.board.is_some() { in_board(mut s, mut desk, job)? } else { in_editor(mut s, mut desk, job)? }
-        .Lift | .Commit { .. } | .Stroke { .. } | .AddPicture => in_board(mut s, mut desk, job)?
+        .Lift | .TakeColor { .. } | .Commit { .. } | .Stroke { .. } | .AddPicture => in_board(mut s, mut desk, job)?
         .Cut { .. } | .AddToCut { .. } => in_cut(mut s, mut desk, mut p, job)?
         .Transport => { set_playing(s.cut, mut p); false }
         .NewVideo => {
@@ -126,7 +126,7 @@ priv fn run(mut s: App, mut desk: Desk, mut p: Player, mut sh: ui.Window, job: J
 }
 
 /// Runs a job on the open image, which stays open if the job fails.
-priv fn in_editor(mut s: App, mut desk: Desk, job: Job) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+priv fn in_editor(mut s: App, mut desk: Desk, job: Job) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let held = std.mem.take(mut s.editor)
     let redraw = !(job is .Save)
     if move held is .Some(e) {
@@ -167,6 +167,7 @@ priv fn in_board(mut s: App, mut desk: Desk, job: Job) -> bool needs { std.sys.F
         try {
             match job {
                 .Lift => lift(b, mut desk)?
+                .TakeColor { x, y } => take_color(mut b, x, y)?
                 .Commit { id, commands } => if id == b.id { commit(mut b, desk, commands)? }
                 .Stroke { id, points, erase } => if id == b.id { stroke(mut b, desk, points, erase)? }
                 .AddPicture => {

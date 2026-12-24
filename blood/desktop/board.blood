@@ -3,21 +3,23 @@ namespace sp.desktop
 
 /// What the pointer does on the canvas.
 @derive(Copy, std.Eq)
-pub enum Tool { Move, Text, Box, Circle, Brush, Eraser }
+pub enum Tool { Move, Marquee, Lasso, Wand, Text, Box, Circle, Brush, Eraser, Eyedropper }
 
-pub const TOOLS: [Tool; 6] = [.Move, .Text, .Box, .Circle, .Brush, .Eraser]
+pub const TOOLS: [Tool; 10] = [.Move, .Marquee, .Lasso, .Wand, .Text, .Box, .Circle, .Brush, .Eraser, .Eyedropper]
 
 pub fn Tool.label(t: Tool) -> str {
-    match t { .Move => "Move", .Text => "Text", .Box => "Box", .Circle => "Circle", .Brush => "Brush", .Eraser => "Eraser" }
+    match t { .Move => "Move", .Marquee => "Marquee", .Lasso => "Lasso", .Wand => "Magic wand", .Eyedropper => "Eyedropper", .Text => "Text", .Box => "Box", .Circle => "Circle", .Brush => "Brush", .Eraser => "Eraser" }
 }
 
+pub fn Tool.selects(t: Tool) -> bool { t == .Marquee || t == .Lasso || t == .Wand }
+
 pub fn Tool.icon(t: Tool) -> Icon {
-    match t { .Move => .Pointer, .Text => .Text, .Box => .Box, .Circle => .Circle, .Brush => .Brush, .Eraser => .Eraser }
+    match t { .Move => .Pointer, .Marquee => .Marquee, .Lasso => .Lasso, .Wand => .Wand, .Eyedropper => .Pipette, .Text => .Text, .Box => .Box, .Circle => .Circle, .Brush => .Brush, .Eraser => .Eraser }
 }
 
 /// The key that picks a tool, as in Photoshop.
 pub fn Tool.letter(t: Tool) -> u32 {
-    match t { .Move => 'v', .Text => 't', .Box => 'u', .Circle => 'o', .Brush => 'b', .Eraser => 'e' }
+    match t { .Move => 'v', .Marquee => 'm', .Lasso => 'l', .Wand => 'w', .Eyedropper => 'i', .Text => 't', .Box => 'u', .Circle => 'o', .Brush => 'b', .Eraser => 'e' }
 }
 
 /// A layer's content before it is scaled and turned, which only files and fonts know. Kept from the
@@ -59,6 +61,10 @@ pub struct Board {
     pub ink: Hsv = Hsv { h: 0.0, s: 0.0, v: 1.0 }
     pub brush: f32 = 48.0
     pub hardness: f32 = 0.8
+    /// How far a color can be from the one clicked and still be picked by the wand.
+    pub tolerance: f32 = 20.0
+    /// How the selection being drawn joins the one there is.
+    pub joining: sp.canvas.SelectionCombineMode = .Replace
     pub held: Option<Key> = .None
     /// The selected layer's color adjustments, in Color mode.
     pub look: Look = Look {}

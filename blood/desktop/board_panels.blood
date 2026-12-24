@@ -83,6 +83,27 @@ pub fn style_panel(s: App, b: Board, mut v: ui.View<Msg>) {
                 slider(mut v, 1, sized(.BrushHardness, "Hardness", 0.0, 100.0, 1.0, 80.0), b.hardness * 100.0, b.held)
             }
             if b.tool == .Brush { color_picker(b, mut v) }
+        } else if b.tool.selects() {
+            v.col("select", ui.Box { gap: 14.0 }) { mut v =>
+                heading(mut v, "heading", b.tool.label(), "", .Dismiss)
+                if b.tool == .Wand { slider(mut v, 0, sized(.Tolerance, "Tolerance", 0.0, 255.0, 1.0, 20.0), b.tolerance, b.held) }
+                if b.doc.selection.is_none() {
+                    v.text("hint", if b.tool == .Wand { "Click a color to select it." } else { "Drag on the canvas to select." }, v.style(small(FAINT)))
+                } else {
+                    v.text("hint", "Shift adds to the selection, Alt takes away.", v.style(small(FAINT)))
+                    v.row("first", ui.Box { gap: 8.0 }) { mut v =>
+                        framed(mut v, "fill", "Fill", false, .Board(.FillInside))
+                        framed(mut v, "crop", "Crop canvas", false, .Board(.CropInside))
+                    }
+                    v.row("second", ui.Box { gap: 8.0 }) { mut v =>
+                        if b.selected.is_some() { framed(mut v, "erase", "Erase inside", false, .Board(.EraseInside)) }
+                        framed(mut v, "none", "Deselect", false, .Board(.SelectNothing))
+                    }
+                }
+            }
+            color_picker(b, mut v)
+        } else if b.tool == .Eyedropper {
+            color_picker(b, mut v)
         } else if b.chosen() is .Some(i) {
             layer_style(s, b, b.doc.layers[i], mut v)
         } else {

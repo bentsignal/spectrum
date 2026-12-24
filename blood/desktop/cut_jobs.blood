@@ -99,7 +99,7 @@ pub fn step_cut(mut c: Cut, desk: Desk, back: bool) needs { std.sys.Fs, std.sys.
     take_video(mut c, desk, view.video)?
 }
 
-pub fn jump_cut(mut c: Cut, desk: Desk, revision: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+pub fn jump_cut(mut c: Cut, desk: Desk, revision: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let id = id_of(c.id)?
     desk.service.move_to(id, id_of(revision)?)?
     take_video(mut c, desk, desk.service.open_video(id)?.video)?

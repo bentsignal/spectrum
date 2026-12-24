@@ -150,7 +150,7 @@ pub fn step(mut e: Editor, desk: Desk, back: bool) needs { std.sys.Fs, std.sys.C
     take_view(mut e, desk, view)?
 }
 
-pub fn jump(mut e: Editor, desk: Desk, revision: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+pub fn jump(mut e: Editor, desk: Desk, revision: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let id = id_of(e.id)?
     desk.service.move_to(id, id_of(revision)?)?
     take_view(mut e, desk, desk.service.open_image(id)?)?

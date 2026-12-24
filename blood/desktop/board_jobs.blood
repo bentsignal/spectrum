@@ -16,7 +16,7 @@ pub struct Lifted {
     pub top: u32
 }
 
-pub fn open_board(mut s: App, mut desk: Desk, id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+pub fn open_board(mut s: App, mut desk: Desk, id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let asset = id_of(id)?
     let view = desk.service.open_canvas(asset)?
     let blank = sp.canvas.Box { min: sp.imaging.Point.new(0.0, 0.0), max: sp.imaging.Point.new(0.0, 0.0) }
@@ -56,7 +56,7 @@ pub fn step_board(mut b: Board, desk: Desk, back: bool) needs { std.sys.Fs, std.
     take_canvas(mut b, desk, view.canvas)?
 }
 
-pub fn jump_board(mut b: Board, desk: Desk, revision: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+pub fn jump_board(mut b: Board, desk: Desk, revision: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let id = id_of(b.id)?
     desk.service.move_to(id, id_of(revision)?)?
     take_canvas(mut b, desk, desk.service.open_canvas(id)?.canvas)?
@@ -71,11 +71,12 @@ pub fn stroke(mut b: Board, desk: Desk, points: Vec<sp.canvas.BrushSample>, eras
         commit(mut b, desk, [.EraseLayer { id, stroke: made }])?
         return
     }
+    let within: sp.canvas.PaintSelection = if b.doc.selection.is_some() { .Current } else { .None }
     if b.chosen() is .Some(i) && b.doc.layers[i].kind is .Paint { .. } && b.doc.layers[i].transform == (sp.canvas.Transform {}) {
-        commit(mut b, desk, [.AddBrushStroke { id: b.doc.layers[i].id, stroke: made, selection: .None }])?
+        commit(mut b, desk, [.AddBrushStroke { id: b.doc.layers[i].id, stroke: made, selection: within }])?
         return
     }
-    commit(mut b, desk, [.AddPaintLayerWithStroke { name: .None, width: b.doc.width, height: b.doc.height, stroke: made, selection: .None }])?
+    commit(mut b, desk, [.AddPaintLayerWithStroke { name: .None, width: b.doc.width, height: b.doc.height, stroke: made, selection: within }])?
 }
 
 /// Reads how large each layer's content is.
@@ -122,12 +123,46 @@ pub fn draw_board(mut b: Board, mut desk: Desk, mut sh: ui.Window, sharp: f32) n
     } else {
         pixels = sp.canvas.render_document_region(b.doc, scale, part)?
     }
+    if b.doc.selection is .Some(chosen) { outline(mut pixels, chosen, part, scale) }
     b.shown = Drawn { image: show(mut sh, b.shown.image, pixels), width: part.width, height: part.height }
     desk.shown = b.shown.image
     b.part = sp.canvas.Box {
         min: sp.imaging.Point.new(part.x.to_f32() / scale, part.y.to_f32() / scale)
         max: sp.imaging.Point.new((part.x + part.width).to_f32() / scale, (part.y + part.height).to_f32() / scale)
     }
+}
+
+/// Dashes along the edge of the selection, drawn into the picture on screen.
+pub fn outline(mut image: sp.imaging.Pixels, s: sp.canvas.Selection, part: sp.imaging.PixelRegion, scale: f32) {
+    let near = s.bounds()
+    let from_x = std.f32.clamp(near.x.to_f32() * scale - part.x.to_f32() - 2.0, 0.0, image.width.to_f32()).to_u32()
+    let from_y = std.f32.clamp(near.y.to_f32() * scale - part.y.to_f32() - 2.0, 0.0, image.height.to_f32()).to_u32()
+    let to_x = std.f32.clamp((near.x + near.width).to_f32() * scale - part.x.to_f32() + 2.0, 0.0, image.width.to_f32()).to_u32()
+    let to_y = std.f32.clamp((near.y + near.height).to_f32() * scale - part.y.to_f32() + 2.0, 0.0, image.height.to_f32()).to_u32()
+    let above: Vec<bool> = std.Vec.filled(image.width.to_u64() + 1, false)
+    for y in from_y..to_y {
+        let before = false
+        let row = ((part.y + y).to_f32() + 0.5) / scale
+        for x in from_x..to_x {
+            // Pixels at the picture's own edge count as outside, so the dashes close there.
+            let on = x + 1 < image.width && y + 1 < image.height && s.alpha_at((((part.x + x).to_f32() + 0.5) / scale).to_u32(), row.to_u32()) >= 128
+            if on != before || on != above[x.to_u64()] {
+                let ink: u8 = if (part.x + x + part.y + y) / 5 % 2 == 0 { 255 } else { 0 }
+                let i = image.at(x, y)
+                for c in 0..3u64 { image.data[i + c] = ink }
+                image.data[i + 3] = 255
+            }
+            before = on
+            above[x.to_u64()] = on
+        }
+    }
+}
+
+/// The canvas's color at a pixel, for the pickers.
+pub fn take_color(mut b: Board, x: u32, y: u32) needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let one = sp.canvas.render_document_region(b.doc, 1.0, sp.imaging.PixelRegion { x, y, width: 1, height: 1 })?
+    if one.data[3] == 0 { return }
+    b.ink = Hsv.of(sp.imaging.Rgba.new(one.data[0], one.data[1], one.data[2], 255))
 }
 
 /// How far a shadow or glow can reach past its layer, in canvas units.

@@ -18,7 +18,7 @@ pub fn board_view(s: App, b: Board, mut v: ui.View<Msg>) {
     }
     v.on_input { move e =>
         match e.kind {
-            .Down { button: .Left, .. } => .Send(.Board(.Press { x: e.x, y: e.y }))
+            .Down { button: .Left, .. } => .Send(.Board(.Press { x: e.x, y: e.y, add: e.mods.shift, cut: e.mods.opt }))
             .Move => if b.hold.is_some() { .Send(.Board(.Drag { x: e.x, y: e.y })) } else { .Pass }
             .Up { .. } | .Cancel => .Send(.Board(.Release))
             .Wheel { dx, dy, .. } => if e.mods.cmd { .Send(.Board(.Zoom { times: std.f32.exp(-dy * 0.002), x: e.x, y: e.y })) } else { .Send(.Board(.Pan { dx, dy })) }
@@ -71,8 +71,8 @@ priv fn marks(b: Board, lens: Lens, mut c: ui.canvas.Ctx) {
             }
             .Stroke(points) => {
                 // The frame holds a limited number of lines, so a long stroke is drawn from fewer.
-                let ink = if b.tool == .Eraser { faded(0xffffff, 0.35) } else { ink_color(b.ink.rgba()) }
-                let look = ui.canvas.StrokeStyle { width: std.f32.max(b.brush * lens.scale, 1.0), ink, caps: ui.CAP_ROUND }
+                let ink = if b.tool == .Lasso { color(SELECT_INK) } else if b.tool == .Eraser { faded(0xffffff, 0.35) } else { ink_color(b.ink.rgba()) }
+                let look = ui.canvas.StrokeStyle { width: if b.tool == .Lasso { 1.5 } else { std.f32.max(b.brush * lens.scale, 1.0) }, ink, caps: ui.CAP_ROUND }
                 let skip = points.len() / 200 + 1
                 let last = at(lens, points[0].x, points[0].y)
                 if points.len() == 1 { c.line(last, ui.canvas.Pt.new(last.x + 0.01, last.y), look) }

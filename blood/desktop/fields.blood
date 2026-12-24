@@ -24,7 +24,7 @@ pub enum Key {
     MixHue, MixSaturation, MixLuminance, GradeHue, GradeSaturation, GradeLuminance, Balance
     Texture, Clarity, Dehaze, Sharpening, NoiseReduction, Vignette, Straighten
     Opacity, Rotation, Size, LineHeight, Tracking, Corner, Outline
-    Hue, Vividness, Brightness, BrushSize, BrushHardness
+    Hue, Vividness, Brightness, BrushSize, BrushHardness, Tolerance
     Gain, Pace, FadeIn, FadeOut
     /// The open effect's.
     FxStrength, FxSize, FxDistance, FxAngle, FxSpread, FxDepth
