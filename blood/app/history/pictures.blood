@@ -1,0 +1,114 @@
+/// Previews of revisions: small ones in the tree once it is zoomed in, and a sharp one of the
+/// person's revision in the sidebar.
+namespace sp.app
+
+/// How long the longer edge of a preview is, in pixels: in the tree, and in the sidebar, where it is
+/// as wide as the sidebar on a sharp screen.
+pub const REVISION_PREVIEW: u32 = 192
+pub const REVISION_PREVIEW_LARGE: u32 = 720
+/// Previews kept at once.
+priv const REVISION_PREVIEWS_KEPT: u64 = 400
+
+@derive(Copy)
+pub struct RevisionPicture { pub revision: sp.revisions.Id, pub image: sp.window.ImageId, pub w: f32, pub h: f32 }
+
+pub struct RevisionPictures {
+    pub small: Map<sp.revisions.Id, RevisionPicture> = Map.new()
+    /// The oldest first.
+    priv order: Vec<sp.revisions.Id> = []
+    priv busy: bool = false
+    /// Kept until the next one is ready, so moving between revisions never flickers.
+    pub large: Option<RevisionPicture> = .None
+    priv large_busy: bool = false
+    /// Those that could not be drawn, so they are not tried over and over.
+    priv failed: Set<sp.revisions.Id> = Set.new()
+    priv large_failed: Option<sp.revisions.Id> = .None
+}
+
+/// Draws a revision, or reads the picture drawn before.
+pub fn revision_picture(root: str, asset: sp.revisions.Id, revision: sp.revisions.Id, size: u32) -> sp.imaging.Pixels needs { Away } fails { sp.base.Fault } {
+    let path = sp.assets.Service.open(root)?.revision_preview(asset, revision, size)?
+    sp.image.decode(read_file(path)?.view_of())?
+}
+
+/// Lets go of every picture, for another asset.
+pub fn drop_history_pictures(mut a: App) needs { sp.window.Native } {
+    let old = std.mem.take(mut a.history.previews.order)
+    for id in old { if a.history.previews.small.remove(id) is .Some(p) { a.ui.win.free_image(p.image) } }
+    if a.history.previews.large is .Some(p) { a.ui.win.free_image(p.image) }
+    a.history.previews.large = .None
+    a.history.previews.failed.clear()
+    a.history.previews.large_failed = .None
+}
+
+/// The graphics card holds no pictures any more: they are drawn again.
+pub fn forget_history_pictures(mut a: App) {
+    a.history.previews.small.clear()
+    a.history.previews.order.clear()
+    a.history.previews.large = .None
+    request_large_preview(mut a)
+    request_visible_previews(mut a)
+}
+
+/// Asks for the preview of the next revision on screen without one, one at a time: the person's
+/// first, then those the tree shows once it is zoomed in far enough.
+pub fn request_visible_previews(mut a: App) {
+    if a.mode != .History || a.store.is_none() || a.history.previews.busy { return }
+    let .Some(asset) = a.history_asset() else { return }
+    if a.next_preview() is .Some(revision) {
+        a.history.previews.busy = true
+        a.send(.Now, .History(.Preview { asset, revision }))
+    }
+}
+
+priv fn RevisionPictures.lacks(p: RevisionPictures, id: sp.revisions.Id) -> bool { !p.small.contains(id) && !p.failed.contains(id) }
+
+priv fn App.next_preview(a: App) -> Option<sp.revisions.Id> {
+    if a.history.selected is .Some(id) && a.history.previews.lacks(id) { return .Some(id) }
+    let .Some(s) = a.history.shown else { return .None }
+    if !a.history.shows_cards() { return .None }
+    let view = a.ui.at("history")
+    for n in s.layout.nodes {
+        let (x, y) = a.history.place_of(n)
+        if x >= -TREE_COLUMN && x < view.w + TREE_COLUMN && y >= -TREE_ROW && y < view.h + TREE_ROW && a.history.previews.lacks(n.id) { return .Some(n.id) }
+    }
+    .None
+}
+
+pub fn preview_done(mut a: App, revision: sp.revisions.Id, picture: Option<sp.imaging.Pixels>) needs { Outside } {
+    a.history.previews.busy = false
+    if picture is .Some(p) {
+        let image = a.ui.win.image(p.data.view_of(), p.width, p.height)
+        a.history.previews.small.insert(revision, RevisionPicture { revision, image, w: p.width.to_f32(), h: p.height.to_f32() })
+        a.history.previews.order.push(revision)
+        if a.history.previews.order.len() > REVISION_PREVIEWS_KEPT {
+            let old = (try a.history.previews.order.remove(0)).ok()
+            if old is .Some(id) && a.history.previews.small.remove(id) is .Some(gone) { a.ui.win.free_image(gone.image) }
+        }
+    } else { let _ = a.history.previews.failed.insert(revision) }
+    request_visible_previews(mut a)
+}
+
+/// Asks for the sidebar's preview of the person's revision, unless it is there or on its way.
+pub fn request_large_preview(mut a: App) {
+    let .Some(asset) = a.history_asset() else { return }
+    let .Some(revision) = a.history_place() else { return }
+    if a.store.is_none() || a.history.previews.large_busy || a.history.previews.large_failed == .Some(revision) { return }
+    if a.history.previews.large is .Some(l) && l.revision == revision { return }
+    a.history.previews.large_busy = true
+    a.send(.Now, .History(.Large { asset, revision }))
+}
+
+pub fn large_done(mut a: App, asset: sp.revisions.Id, revision: sp.revisions.Id, picture: Option<sp.imaging.Pixels>) needs { Outside } {
+    a.history.previews.large_busy = false
+    if picture is .Some(p) {
+        if a.history_asset() == .Some(asset) {
+            let image = a.ui.win.image(p.data.view_of(), p.width, p.height)
+            let old = a.history.previews.large
+            a.history.previews.large = .Some(RevisionPicture { revision, image, w: p.width.to_f32(), h: p.height.to_f32() })
+            if old is .Some(o) { a.ui.win.free_image(o.image) }
+        }
+    } else { a.history.previews.large_failed = .Some(revision) }
+    // The person may have moved on meanwhile.
+    request_large_preview(mut a)
+}

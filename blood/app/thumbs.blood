@@ -96,4 +96,5 @@ pub fn forget_pictures(mut a: App) {
         s.thumbs.clear()
         s.waiting.clear()
     }
+    forget_history_pictures(mut a)
 }

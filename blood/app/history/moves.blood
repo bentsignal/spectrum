@@ -1,0 +1,170 @@
+/// Reading the open asset's history, going through it, and naming its branches.
+namespace sp.app
+
+/// The open asset with a history.
+pub fn App.history_asset(a: App) -> Option<sp.revisions.Id> {
+    match a.open {
+        .Image(id) => .Some(id)
+        .Canvas(id) => .Some(id)
+        .Video(id) => .Some(id)
+        _ => .None
+    }
+}
+
+/// The person's revision in the history on screen.
+pub fn App.history_place(a: App) -> Option<sp.revisions.Id> { if a.history.shown is .Some(s) { .Some(s.current) } else { .None } }
+
+/// Forgets the history on screen, for another asset.
+priv fn forget_history(mut a: App) needs { Outside } {
+    drop_history_pictures(mut a)
+    a.history.back.clear()
+    a.history.forward.clear()
+    a.history.shown = .None
+    a.history.placed = false
+    a.history.selected = .None
+    a.history.zoom = 1.0
+    a.history.pan = ORIGIN
+}
+
+/// Reads the open asset's history on another thread and lays it out there.
+pub fn load_history(mut a: App) needs { Outside } {
+    let .Some(id) = a.history_asset() else { return }
+    if a.store.is_none() { return }
+    if a.history.shown is .Some(s) && s.asset != id { forget_history(mut a) }
+    if a.history.loading { a.history.again = true; return }
+    a.history.loading = true
+    a.send(.Now, .History(.Load(id)))
+}
+
+pub fn read_history(root: str, id: sp.revisions.Id) -> HistoryShown needs { Away } fails { sp.base.Fault } {
+    let h = sp.assets.Service.open(root)?.history(id)?
+    let layout = lay_out_history(h)
+    HistoryShown { asset: id, current: h.current, sessions: h.sessions.clone(), layout }
+}
+
+pub fn history_loaded(mut a: App, asset: sp.revisions.Id, move shown: Option<HistoryShown>, wrong: str) needs { Outside } {
+    a.history.loading = false
+    if wrong != "" { a.say_error(wrong) }
+    if a.history_asset() == .Some(asset) && shown is .Some(s) {
+        let current = s.current
+        a.history.shown = .Some(s)
+        if !a.history.placed {
+            a.history.placed = true
+            center_on_revision(mut a, current)
+        }
+        a.history.selected = .Some(current)
+        sync_history_name(mut a)
+        request_large_preview(mut a)
+    }
+    if std.mem.take(mut a.history.again) { load_history(mut a) }
+}
+
+/// Goes to a revision; the editor shows it, and the next edit branches from it. Back returns to where
+/// the person was. Ends any watching.
+pub fn go_to_revision(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let current = a.history_place()
+    if current == .Some(id) { return }
+    if current is .Some(c) { a.history.back.push(c) }
+    a.history.forward.clear()
+    move_in_history(mut a, id)
+}
+
+/// Back to the revision visited before this one.
+pub fn history_back(mut a: App) needs { Outside } {
+    let .Some(id) = (try a.history.back.pop()).ok() else { return }
+    if a.history_place() is .Some(current) { a.history.forward.push(current) }
+    center_on_revision(mut a, id)
+    move_in_history(mut a, id)
+}
+
+/// Forward again, after going back.
+pub fn history_forward(mut a: App) needs { Outside } {
+    let .Some(id) = (try a.history.forward.pop()).ok() else { return }
+    if a.history_place() is .Some(current) { a.history.back.push(current) }
+    center_on_revision(mut a, id)
+    move_in_history(mut a, id)
+}
+
+priv fn move_in_history(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let .Some(asset) = a.history_asset() else { return }
+    if a.store.is_none() { return }
+    a.history.watching = .None
+    // Shown at once; the move is saved on another thread.
+    a.history.selected = .Some(id)
+    let held = std.mem.take(mut a.history.shown)
+    if move held is .Some(s) {
+        s.current = id
+        a.history.shown = .Some(s)
+    }
+    request_large_preview(mut a)
+    a.ui.stale = true
+    a.send(.Now, .History(.Move { asset, to: id }))
+}
+
+pub fn move_person(root: str, asset: sp.revisions.Id, to: sp.revisions.Id) needs { Away } fails { sp.base.Fault } {
+    sp.assets.Service.open(root)?.move_to(asset, to)?
+}
+
+/// Shows the open asset again after the person moved in its history.
+pub fn show_moved_asset(mut a: App, asset: sp.revisions.Id) needs { Outside } {
+    match a.open {
+        .Canvas(id) => { if id == asset { show_saved_canvas(mut a) } }
+        .Image(id) => { if id == asset { refresh_open_image(mut a, id) } }
+        _ => {}
+    }
+}
+
+/// The name of the branch the person is on: nothing when it has none.
+priv fn App.branch_name(a: App) -> str {
+    let .Some(s) = a.history.shown else { return "" }
+    let .Some(at) = s.layout.branch_at(s.current) else { return "" }
+    s.layout.branches[at].name.clone() ?? ""
+}
+
+/// Fills the name field with the name of the person's branch, unless they are typing in it: the
+/// history loads again whenever the document changes, and must never replace what they type.
+priv fn sync_history_name(mut a: App) {
+    if a.ui.is_focused(.HistoryName) { return }
+    let name = a.branch_name()
+    a.ui.set_value(.HistoryName, name)
+}
+
+/// Names the person's branch from the name field. Blank clears the name.
+pub fn name_current_branch(mut a: App) needs { Outside } {
+    let .Some(revision) = a.history_place() else { return }
+    let name = a.ui.value(.HistoryName).trim().clone()
+    if name != a.branch_name() { rename_revision(mut a, revision, name) }
+}
+
+/// Names the branch a revision is on, or with "" clears its name.
+pub fn rename_revision(mut a: App, id: sp.revisions.Id, name: str) needs { Outside } {
+    let .Some(asset) = a.history_asset() else { return }
+    if a.store.is_none() { return }
+    a.send(.Now, .History(.Name { asset, revision: id, name: name.clone() }))
+}
+
+pub fn save_branch_name(root: str, asset: sp.revisions.Id, revision: sp.revisions.Id, name: str) needs { Away } fails { sp.base.Fault } {
+    let to: Option<str> = if name == "" { .None } else { .Some(name.clone()) }
+    let _ = sp.assets.Service.open(root)?.name_branch(asset, revision, to)?
+}
+
+/// The palette's list: the branches matching what was typed by name or by who made them, newest first.
+pub fn branch_choices(a: App, typed: str) -> Vec<Choice> {
+    let .Some(s) = a.history.shown else { return [] }
+    let l = s.layout
+    let query = typed.trim().lower()
+    let found: Vec<u64> = []
+    for i in 0..l.branches.len() {
+        if query == "" || finds(query, l.title(i)) || finds(query, l.nodes[l.branches[i].tip].actor) { found.push(i) }
+    }
+    found.sort_by({ x, y => l.nodes[l.branches[y].tip].at_ms.cmp(l.nodes[l.branches[x].tip].at_ms).then(x.cmp(y)) })
+    let here = l.branch_at(s.current)
+    let out: Vec<Choice> = []
+    for i in found {
+        let tip = l.nodes[l.branches[i].tip]
+        let detail = "${tip.actor} · ${ago(a.ui.wall, tip.at_ms)}"
+        if here == .Some(i) { detail.push(" · you are on it") }
+        out.push(Choice { glyph: icon_small(.GalleryVerticalEnd).text_color(rgb(MUTED)), label: l.title(i), detail, msg: .History(.Find(tip.id)) })
+    }
+    out
+}
