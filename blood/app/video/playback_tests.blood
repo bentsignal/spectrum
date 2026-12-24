@@ -141,6 +141,47 @@ test "files are described as people know them" {
     assert thousands(11025) == "11.025"
 }
 
+test "footage that will not open says why once, and a frame or clip that will not draw says nothing" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = footage_app()
+        a.opened_at = .Some(1)
+        picture_failed(mut a, "it is damaged")
+        assert a.ui.notices.len() == 1
+        for _ in 0..3u64 { picture_failed(mut a, "it is damaged") }
+        assert a.ui.notices.len() == 1
+        assert a.playback.told.len() == 1
+    }
+}
+
+test "waveforms are kept when what they belong to closes, and one that failed is read again" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = footage_app()
+        a.playback.asks.clear()
+        a.playback.want_levels("a", 1)
+        assert !a.playback.want_whole("a")
+        a.playback.close()
+        // Both are still to be read, and are not asked for twice.
+        assert a.playback.asks.len() == 4
+        assert !a.playback.want_whole("a")
+        assert a.playback.asks.len() == 4
+        waveform_came(mut a, sp.program.Waveform { asset: "a", track: 1, levels: [0.5, 1.0] })
+        waveform_came(mut a, sp.program.Waveform { asset: "a", track: 0, levels: Vec.filled(WAVEFORM_LEVELS, 0.5f32) })
+        a.playback.close()
+        assert (a.playback.levels_of("a", 1) ?? return).len() == 2
+        assert a.playback.levels_of("a", 0) is .None
+        assert a.playback.want_whole("a")
+        // The open sound's failure shows, and opening it again reads it again.
+        let id = "${(a.player ?? return).id}"
+        assert !a.playback.want_whole(id)
+        waveform_failed(mut a, "it is damaged")
+        assert a.ui.notices.len() == 1
+        assert !a.playback.whole.contains(id)
+        a.player = .None
+        waveform_failed(mut a, "it is damaged")
+        assert a.ui.notices.len() == 1
+    }
+}
+
 test "a waveform draws a bar for each level" {
     let picture = waveform_picture([0.0, 1.0])
     assert (picture.width, picture.height) == (4, 320)

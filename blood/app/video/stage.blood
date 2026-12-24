@@ -9,7 +9,7 @@ priv const PROGRESS_DUE: u32 = 100
 
 /// Runs the engine one pass. The answer is how long the loop may wait for something to happen
 /// before the next, in milliseconds.
-priv fn run_stage(mut a: App, mut e: sp.program.Engine) -> u32 needs { sp.window.Native, std.sys.Clock } {
+priv fn run_stage(mut a: App, mut e: sp.program.Engine) -> u32 needs { sp.window.Native, std.sys.Clock, std.sys.Stdio } {
     if !a.ui.win.minimized() && a.can_play() { e.player.set_size(a.player_size()) }
     for ask in move std.mem.replace(mut a.playback.asks, []) { do_ask(mut a, mut e, move ask) }
     e.player.measure = a.perf.on
@@ -20,15 +20,13 @@ priv fn run_stage(mut a: App, mut e: sp.program.Engine) -> u32 needs { sp.window
     a.playback.now = e.player.now()
     a.playback.speed = e.player.speed()
     a.playback.uses_copy = e.player.uses_copy()
+    a.playback.track = e.player.sound_track()
     a.playback.hardware = e.player.hardware()
     a.playback.size = e.player.size()
     a.playback.settled = e.player.settled()
     a.playback.rendering = e.previews.progress()
     a.playback.rendered = e.previews.count()
     a.playback.exporting = e.exports.progress()
-    let used = e.previews.used()
-    for _ in a.playback.from_render..used { a.record_value("preview_frame", 0.0) }
-    a.playback.from_render = used
     for event in move std.mem.replace(mut e.player.events, []) { note_event(mut a, event) }
     let making = e.player.busy() || a.still_rough()
     a.raise(.HoldCopies, if playing || making { 1 } else { 0 })
@@ -66,8 +64,9 @@ priv fn do_ask(mut a: App, mut e: sp.program.Engine, move ask: PlayAsk) needs { 
     match ask {
         .Close => {
             e.player.close_asset()
-            e.waveforms.forget()
-            a.playback.reading = 0
+            // Waveforms are read on for the next time; with none left, one that failed may be
+            // tried again.
+            if a.playback.reading == 0 { e.waveforms.forget() }
             // What was rendered was for the video that closed.
             e.previews.cancel()
             e.previews.clear()
@@ -115,27 +114,37 @@ priv fn show_frame(mut a: App, mut e: sp.program.Engine) needs { sp.window.Nativ
 }
 
 /// Takes what the engine finished beside playing, and says what went wrong.
-priv fn take_answers(mut a: App, mut e: sp.program.Engine) needs { sp.window.Native } {
-    if e.player.take_problem() is .Some(why) { a.say_error(why.message) }
-    if e.previews.problem() is .Some(why) { a.say_error(why.message) }
+priv fn take_answers(mut a: App, mut e: sp.program.Engine) needs { sp.window.Native, std.sys.Stdio } {
+    if e.player.take_problem() is .Some(why) { picture_failed(mut a, why.message) }
+    if e.previews.problem() is .Some(why) { std.sys.Stdio.eprintln("spectrum: preview render: ${why.message}") }
     if e.exports.take_result() is .Some(how) { export_ended(mut a, how) }
     if a.playback.reading == 0 { return }
     while e.waveforms.take() is .Some(w) {
         a.playback.reading -= 1
-        if a.player.is_some() { waveform_read(mut a, w) } else { a.playback.levels.insert(sound_key(w.asset, w.track), w.levels.clone()) }
+        waveform_came(mut a, w)
         a.ui.stale = true
     }
     for why in e.waveforms.take_problems() {
         a.playback.reading -= 1
-        a.say_error(why.message)
+        waveform_failed(mut a, why.message)
     }
+}
+
+/// Footage that never showed says why in the window. One frame of it, or one clip of a video, that
+/// cannot be drawn is written down only, and once, since every frame made says it again.
+priv fn picture_failed(mut a: App, why: str) needs { std.sys.Stdio } {
+    let opening = a.player.is_some() && std.mem.take(mut a.opened_at).is_some()
+    if opening { a.say_error(why); return }
+    if a.playback.told.contains(why) { return }
+    a.playback.told.push(why.clone())
+    std.sys.Stdio.eprintln("spectrum: $why")
 }
 
 /// Finds which stretches of the ruler are rendered.
 priv fn settle_strip(mut a: App, e: sp.program.Engine) {
     if a.playback.rendered == 0 && (if a.video is .Some(v) { v.strip.runs.is_empty() } else { true }) { return }
     let .Some(v) = std.mem.take(mut a.video) else { return }
-    let width = std.num.max(a.ui.at("timeline").w, 400.0f32)
+    let width = std.num.max(v.timeline.at.w, 400.0f32)
     let (size, rendered) = (a.playback.size, a.playback.rendered)
     let strip = std.mem.replace(mut v.strip, RenderedStrip {})
     strip.settle(v, width, size, rendered) { index => e.previews.has(v.doc, size, index) }
