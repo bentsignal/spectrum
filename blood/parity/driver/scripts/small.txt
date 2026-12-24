@@ -1,0 +1,15 @@
+size 900 600
+wait 1500
+shot home
+key ctrl-2
+wait 2500
+shot assets
+wheel 600 400 0 -3
+wait 500
+shot assets-down
+key ctrl-3
+wait 600
+shot settings
+key ctrl-k
+wait 500
+shot palette

@@ -1,0 +1,67 @@
+size 1280 820
+wait 1000
+move 500 150
+down 500 150 right
+up 500 150 right
+wait 400
+move 530 165
+wait 300
+shot project-menu
+down 530 165
+up 530 165
+wait 600
+shot project-rename
+key escape
+wait 200
+shot rename-escape
+click 690 224
+wait 400
+move 500 150
+down 500 150 right
+up 500 150 right
+wait 400
+click 540 190
+wait 600
+shot project-delete
+key escape
+wait 200
+shot delete-escape
+wait 400
+click 140 128
+wait 500
+shot new-project
+text Second
+wait 200
+shot new-project-typed
+key enter
+wait 1200
+shot project-made
+click 60 26
+move 700 150
+wait 500
+shot project-side
+click 170 128
+move 700 400
+wait 500
+shot project-new-menu
+click 160 158
+wait 600
+shot project-new-1
+key escape
+wait 300
+key escape
+wait 300
+key ctrl-k
+wait 400
+shot palette-project
+key escape
+wait 300
+key alt-1
+wait 600
+shot alt1
+key alt-3
+wait 600
+shot alt3
+click 40 70
+wait 800
+shot home-again
