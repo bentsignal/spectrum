@@ -1,0 +1,54 @@
+namespace sp.imaging
+
+@inline
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+@inline
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0u64 } }
+
+/// Paints each spot over with the average color of the ring around it.
+priv fn repair_spots(mut image: Pixels, spots: [SpotRemoval]) {
+    if spots.is_empty() || image.data.is_empty() { return }
+    // Every ring reads the picture as it was before any repair.
+    let source = image.data.clone()
+    let width = image.width.to_u64()
+    let height = image.height.to_u64()
+    let short = std.num.min(width, height).to_f32()
+    for spot in spots {
+        let cx = std.f32.round(spot.x * (width - 1).to_f32()).to_u64()
+        let cy = std.f32.round(spot.y * (height - 1).to_f32()).to_u64()
+        let radius = std.f32.max(std.f32.round(spot.radius * short), 1.0)
+        let outer = std.f32.ceil(radius * 1.9)
+        let inner_sq = (radius * 1.2) * (radius * 1.2)
+        let outer_sq = outer * outer
+        let reach = outer.to_u64()
+        let total: [u64; 3] = [0, 0, 0]
+        let count: u64 = 0
+        for y in less(cy, reach)..std.num.min(cy + reach, height - 1) + 1 {
+            for x in less(cx, reach)..std.num.min(cx + reach, width - 1) + 1 {
+                let dx = apart(x, cx)
+                let dy = apart(y, cy)
+                let d = (dx * dx + dy * dy).to_f32()
+                if d < inner_sq || d > outer_sq { continue }
+                for c in 0..3u64 { total[c] += source[(y * width + x) * 4 + c].to_u64() }
+                count += 1
+            }
+        }
+        if count == 0 { continue }
+        let r = radius.to_u64()
+        for y in less(cy, r)..std.num.min(cy + r, height - 1) + 1 {
+            for x in less(cx, r)..std.num.min(cx + r, width - 1) + 1 {
+                let dx = apart(x, cx)
+                let dy = apart(y, cy)
+                let d = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+                if d > radius { continue }
+                let feather = clamp((1.0 - d / radius) * 1.8, 0.0, 1.0) * spot.opacity
+                let i = (y * width + x) * 4
+                for c in 0..3u64 {
+                    let repair = total[c].to_f32() / count.to_f32()
+                    image.data[i + c] = (image.data[i + c].to_f32() * (1.0 - feather) + repair * feather + 0.5).to_u8()
+                }
+            }
+        }
+    }
+}

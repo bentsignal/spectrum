@@ -1,0 +1,126 @@
+namespace sp.imaging
+
+/// A rectangle in whole pixels.
+@derive(Copy, std.Eq, std.Json)
+pub struct PixelRegion { pub x: u32, pub y: u32, pub width: u32, pub height: u32 }
+
+pub fn PixelRegion.intersects(a: PixelRegion, b: PixelRegion) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+/// Which pixels of a `width` x `height` image a crop keeps: always at least one.
+pub fn CropRect.pixels(c: CropRect, width: u32, height: u32) -> PixelRegion {
+    let x = std.num.min(std.f32.round(c.x * width.to_f32()).to_u32(), width - 1)
+    let y = std.num.min(std.f32.round(c.y * height.to_f32()).to_u32(), height - 1)
+    let w = std.f32.max(std.f32.round(c.width * width.to_f32()), 1.0).to_u32()
+    let h = std.f32.max(std.f32.round(c.height * height.to_f32()), 1.0).to_u32()
+    PixelRegion { x, y, width: std.num.min(w, width - x), height: std.num.min(h, height - y) }
+}
+
+/// The size a `width` x `height` image has once turned and cropped.
+pub fn adjusted_size(width: u32, height: u32, a: Adjustments) -> (u32, u32) {
+    if width == 0 || height == 0 { return (0, 0) }
+    let a = a.sanitized()
+    let turned = a.rotation == 90 || a.rotation == 270
+    let w = if turned { height } else { width }
+    let h = if turned { width } else { height }
+    if a.crop is .Some(c) {
+        let r = c.pixels(w, h)
+        return (r.width, r.height)
+    }
+    (w, h)
+}
+
+/// The part of `image` inside `r`.
+pub fn Pixels.cropped(image: Pixels, r: PixelRegion) -> Pixels {
+    let out: Vec<u8> = Vec.with_capacity(r.width.to_u64() * r.height.to_u64() * 4)
+    for y in 0..r.height {
+        let start = image.at(r.x, r.y + y)
+        out.push_bytes(image.data[start..start + r.width.to_u64() * 4])
+    }
+    Pixels { width: r.width, height: r.height, data: move out }
+}
+
+/// `image` turned clockwise by `degrees` (a quarter-turn multiple), flipped, then cropped.
+priv fn rearranged(image: Pixels, degrees: i32, flip_x: bool, flip_y: bool, crop: Option<CropRect>) -> Pixels needs { std.tasks.Tasks } {
+    let w = image.width.to_u64()
+    let h = image.height.to_u64()
+    let turned = degrees == 90 || degrees == 270
+    let out_w = if turned { image.height } else { image.width }
+    let out_h = if turned { image.width } else { image.height }
+    let keep = PixelRegion { x: 0, y: 0, width: out_w, height: out_h }
+    if crop is .Some(c) { keep = c.pixels(out_w, out_h) }
+    let out = Pixels.new(keep.width, keep.height)
+    let stride = keep.width.to_u64() * 4
+    std.tasks.par_for_chunks_mut(mut out.data, stride * 8) { index, mut chunk =>
+        for r in 0..chunk.len() / stride {
+            let y = keep.y.to_u64() + index * 8 + r
+            if flip_y { y = out_h.to_u64() - 1 - y }
+            for column in 0..keep.width.to_u64() {
+                let x = keep.x.to_u64() + column
+                if flip_x { x = out_w.to_u64() - 1 - x }
+                let sx = if degrees == 90 { y } else if degrees == 180 { w - 1 - x } else if degrees == 270 { w - 1 - y } else { x }
+                let sy = if degrees == 90 { h - 1 - x } else if degrees == 180 { h - 1 - y } else if degrees == 270 { x } else { y }
+                let from = (sy * w + sx) * 4
+                let to = r * stride + column * 4
+                chunk[to] = image.data[from]
+                chunk[to + 1] = image.data[from + 1]
+                chunk[to + 2] = image.data[from + 2]
+                chunk[to + 3] = image.data[from + 3]
+            }
+        }
+    }
+    out
+}
+
+/// Rotates about the center, zoomed in just enough that no empty corner shows.
+priv fn rotate_filled(image: Pixels, degrees: f32) -> Pixels needs { std.tasks.Tasks } {
+    let (sin, cos) = std.f32.sin_cos(degrees * (std.f32.PI / 180.0))
+    let aspect = image.width.to_f32() / std.num.max(image.height, 1).to_f32()
+    let asin = std.f32.abs(sin)
+    let acos = std.f32.abs(cos)
+    let zoom = std.f32.max(std.f32.max(acos + aspect * asin, acos + asin / aspect), 1.0)
+    let right = image.width.to_f32() - 1.0
+    let bottom = image.height.to_f32() - 1.0
+    let cx = right * 0.5
+    let cy = bottom * 0.5
+    let stride = image.width.to_u64() * 4
+    let out = Pixels.new(image.width, image.height)
+    std.tasks.par_for_chunks_mut(mut out.data, stride * 8) { index, mut chunk =>
+        for r in 0..chunk.len() / stride {
+            let dy = ((index * 8 + r).to_f32() - cy) / zoom
+            for column in 0..stride / 4 {
+                let dx = (column.to_f32() - cx) / zoom
+                let sx = clamp(cos * dx + sin * dy + cx, 0.0, right)
+                let sy = clamp((0.0 - sin) * dx + cos * dy + cy, 0.0, bottom)
+                let x0 = sx.to_u32()
+                let y0 = sy.to_u32()
+                let x1 = std.num.min(x0 + 1, image.width - 1)
+                let y1 = std.num.min(y0 + 1, image.height - 1)
+                let tx = sx - x0.to_f32()
+                let ty = sy - y0.to_f32()
+                let p00 = image.at(x0, y0)
+                let p10 = image.at(x1, y0)
+                let p01 = image.at(x0, y1)
+                let p11 = image.at(x1, y1)
+                for c in 0..4u64 {
+                    let top = image.data[p00 + c].to_f32() * (1.0 - tx) + image.data[p10 + c].to_f32() * tx
+                    let low = image.data[p01 + c].to_f32() * (1.0 - tx) + image.data[p11 + c].to_f32() * tx
+                    chunk[r * stride + column * 4 + c] = (top * (1.0 - ty) + low * ty + 0.5).to_u8()
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Turns, flips, straightens, and crops, from sanitized adjustments.
+priv fn placed(image: Pixels, a: Adjustments) -> Pixels needs { std.tasks.Tasks } {
+    if std.f32.abs(a.straighten) > 0.01 {
+        // Straightening comes between the turn and the crop.
+        let level = rotate_filled(rearranged(image, a.rotation, a.flip_horizontal, a.flip_vertical, .None), a.straighten)
+        if a.crop is .Some(c) { return level.cropped(c.pixels(level.width, level.height)) }
+        return level
+    }
+    rearranged(image, a.rotation, a.flip_horizontal, a.flip_vertical, a.crop)
+}

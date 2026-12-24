@@ -1,0 +1,58 @@
+namespace sp.imaging
+
+/// A sparse edit: only the settings it names change.
+@derive(std.Eq, std.Json)
+pub struct AdjustmentPatch {
+    pub exposure: Option<f32> = .None
+    pub temperature: Option<f32> = .None
+    pub tint: Option<f32> = .None
+    pub contrast: Option<f32> = .None
+    pub highlights: Option<f32> = .None
+    pub shadows: Option<f32> = .None
+    pub whites: Option<f32> = .None
+    pub blacks: Option<f32> = .None
+    pub texture: Option<f32> = .None
+    pub clarity: Option<f32> = .None
+    pub dehaze: Option<f32> = .None
+    pub vibrance: Option<f32> = .None
+    pub saturation: Option<f32> = .None
+    pub vignette: Option<f32> = .None
+    pub sharpening: Option<f32> = .None
+    pub noise_reduction: Option<f32> = .None
+    pub rotation: Option<i32> = .None
+    pub flip_horizontal: Option<bool> = .None
+    pub flip_vertical: Option<bool> = .None
+    pub straighten: Option<f32> = .None
+    pub crop: Option<CropRect> = .None
+    pub color_grading: Option<ColorGrading> = .None
+    pub spots: Option<Vec<SpotRemoval>> = .None
+}
+
+/// `null` for a setting leaves it alone, which is how the Rust engine reads one too, `crop`
+/// included: serde folds a null `Option<Option<_>>` into the outer `None`.
+pub fn AdjustmentPatch.apply_to(move p: AdjustmentPatch, mut a: Adjustments) {
+    if p.exposure is .Some(next) { a.exposure = next }
+    if p.temperature is .Some(next) { a.temperature = next }
+    if p.tint is .Some(next) { a.tint = next }
+    if p.contrast is .Some(next) { a.contrast = next }
+    if p.highlights is .Some(next) { a.highlights = next }
+    if p.shadows is .Some(next) { a.shadows = next }
+    if p.whites is .Some(next) { a.whites = next }
+    if p.blacks is .Some(next) { a.blacks = next }
+    if p.texture is .Some(next) { a.texture = next }
+    if p.clarity is .Some(next) { a.clarity = next }
+    if p.dehaze is .Some(next) { a.dehaze = next }
+    if p.vibrance is .Some(next) { a.vibrance = next }
+    if p.saturation is .Some(next) { a.saturation = next }
+    if p.vignette is .Some(next) { a.vignette = next }
+    if p.sharpening is .Some(next) { a.sharpening = next }
+    if p.noise_reduction is .Some(next) { a.noise_reduction = next }
+    if p.rotation is .Some(next) { a.rotation = next }
+    if p.flip_horizontal is .Some(next) { a.flip_horizontal = next }
+    if p.flip_vertical is .Some(next) { a.flip_vertical = next }
+    if p.straighten is .Some(next) { a.straighten = next }
+    if p.crop is .Some(next) { a.crop = .Some(next) }
+    if p.color_grading is .Some(next) { a.color_grading = next }
+    if p.spots is .Some(next) { a.spots = next.clone() }
+    a.sanitize()
+}

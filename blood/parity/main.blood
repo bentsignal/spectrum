@@ -1,0 +1,79 @@
+namespace sp.parity
+
+priv fn load(path: str) -> sp.imaging.Pixels needs { std.sys.Fs } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    sp.image.decode(bytes)?
+}
+
+/// Writes a repeatable photo-like picture: gradients, edges, and noise.
+priv fn sample(path: str, width: u32, height: u32) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let p = sp.imaging.Pixels.new(width, height)
+    let noise: u64 = 1
+    for y in 0..height {
+        for x in 0..width {
+            noise = (noise * 48271) % 2147483647
+            let n = (noise % 24).to_u32()
+            let i = p.at(x, y)
+            p.data[i] = (x * 220 / width + n).to_u8()
+            p.data[i + 1] = (y * 220 / height + n).to_u8()
+            p.data[i + 2] = if (x / 64 + y / 64) % 2 == 0 { (40 + n).to_u8() } else { (200 + n).to_u8() }
+            p.data[i + 3] = 255
+        }
+    }
+    write(path, p)?
+}
+
+priv fn write(path: str, p: sp.imaging.Pixels) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let bytes = sp.image.encode(p, .Png, 100)?
+    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "could not write $path") }
+}
+
+/// Renders `source` with the adjustments in a JSON file, printing how long each pass took.
+priv fn render(source: str, edits: str, out: str, max_size: u32) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { sp.base.Fault } {
+    let image = load(source)?
+    let text = std.sys.Fs.read(edits) catch { e => fail sp.base.io(e, "could not read $edits") }
+    let a = std.json.decode_bytes<sp.imaging.Adjustments>(text) catch { e => fail sp.base.json(e, "could not read $edits") }
+    let last = sp.imaging.Pixels.new(0, 0)
+    for _ in 0..5u32 {
+        let start = std.sys.Clock.now()
+        last = sp.imaging.render(image, a, max_size)
+        std.sys.Stdio.eprintln("render ${(std.sys.Clock.now() - start) / 1000} us")
+    }
+    write(out, last)?
+}
+
+priv fn differ(a: str, b: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { sp.base.Fault } {
+    let x = load(a)?
+    let y = load(b)?
+    if x.width != y.width || x.height != y.height {
+        std.sys.Stdio.eprintln("sizes differ: ${x.width}x${x.height} and ${y.width}x${y.height}")
+        return true
+    }
+    let worst: u32 = 0
+    let count: u64 = 0
+    for i in 0..x.data.len() {
+        let l = x.data[i].to_u32()
+        let r = y.data[i].to_u32()
+        let d = if l > r { l - r } else { r - l }
+        if d > 0 { count += 1 }
+        worst = std.num.max(worst, d)
+    }
+    std.sys.Stdio.eprintln("$count of ${x.data.len()} values differ, by at most $worst")
+    count > 0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } { run(std.os.args()) }
+}
+
+priv fn run(a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        if a.len() == 3 && a[0] == "diff" { return if differ(a[1], a[2])? { 1 } else { 0 } }
+        if a.len() == 2 && a[0] == "sample" { sample(a[1], 6000, 4000)?; return 0 }
+        if a.len() == 5 && a[0] == "render" { render(a[1], a[2], a[3], std.num.parse_u32(a[4]) ?? 0)?; return 0 }
+        std.sys.Stdio.eprintln("usage: parity sample OUT | render SOURCE EDITS OUT MAX_SIZE | diff A B")
+        2
+    } catch {
+        e => { std.sys.Stdio.eprintln("$e"); 1 }
+    }
+}

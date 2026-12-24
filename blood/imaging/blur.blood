@@ -1,0 +1,110 @@
+namespace sp.imaging
+
+/// Half of a symmetric kernel in 1/32768ths, the center weight first.
+/// The rounding is part of the look: saved images must render the same pixels they always did.
+priv fn gaussian(sigma: f32) -> Vec<u32> {
+    let size = std.f32.max(((sigma - 0.8) / 0.3 + 1.0) * 2.0 + 1.0, 3.0).to_u64()
+    if size % 2 == 0 { size += 1 }
+    let half = size / 2
+    let scale = 1.0 / (std.f32.sqrt(2.0 * std.f32.PI) * sigma)
+    let weights: Vec<f32> = []
+    let total: f32 = 0.0
+    for i in 0..size {
+        let away = (i.to_f32() - half.to_f32()) / sigma
+        let w = std.f32.exp(-0.5 * (away * away)) * scale
+        weights.push(w)
+        total += w
+    }
+    let norm = 1.0 / total
+    let out: Vec<u32> = []
+    for k in 0..half + 1 {
+        out.push(clamp(weights[half + k] * norm * 32768.0, 0.0, 32767.0).to_u32())
+    }
+    while out.len() > 1 && out[out.len() - 1] == 0 { out.truncate(out.len() - 1) }
+    out
+}
+
+@inline
+priv fn settled(sum: u32) -> u8 { std.num.min((sum + 16384) >> 15, 255).to_u8() }
+
+priv fn blur_row(source: [u8], mut out: [u8], kernel: [u32]) {
+    let reach = (kernel.len() - 1) * 4
+    let n = source.len()
+    let last = n - 4
+    for i in 0..n {
+        let c = i % 4
+        let sum = source[i].to_u32() * kernel[0]
+        if i >= reach && i + reach < n {
+            for k in 1..kernel.len() { sum += (source[i - k * 4].to_u32() + source[i + k * 4].to_u32()) * kernel[k] }
+        } else {
+            for k in 1..kernel.len() {
+                let before = if i >= k * 4 { i - k * 4 } else { c }
+                let after = if i + k * 4 < n { i + k * 4 } else { last + c }
+                sum += (source[before].to_u32() + source[after].to_u32()) * kernel[k]
+            }
+        }
+        out[i] = settled(sum)
+    }
+}
+
+priv fn add_rows(mut sums: [u32], a: [u8], b: [u8], weight: u32) {
+    let n = sums.len()
+    let a = a[0..n]
+    let b = b[0..n]
+    for i in 0..n { sums[i] += (a[i].to_u32() + b[i].to_u32()) * weight }
+}
+
+/// A Gaussian blur, on every core.
+pub fn blur(image: Pixels, sigma: f32) -> Pixels needs { std.tasks.Tasks } {
+    if image.data.is_empty() { return image.clone() }
+    let kernel = gaussian(sigma)
+    let stride = image.width.to_u64() * 4
+    let height = image.height.to_u64()
+    let across = Pixels.new(image.width, image.height)
+    let rows: u64 = 8
+    std.tasks.par_for_chunks_mut(mut across.data, stride * rows) { index, mut chunk =>
+        for r in 0..chunk.len() / stride {
+            let y = index * rows + r
+            blur_row(image.data[y * stride..(y + 1) * stride], mut chunk[r * stride..(r + 1) * stride], kernel)
+        }
+    }
+    let out = Pixels.new(image.width, image.height)
+    std.tasks.par_for_chunks_mut(mut out.data, stride * rows) { index, mut chunk =>
+        let sums: Vec<u32> = Vec.filled(stride, 0u32)
+        for r in 0..chunk.len() / stride {
+            let y = index * rows + r
+            let middle = across.data[y * stride..(y + 1) * stride]
+            for i in 0..stride { sums[i] = middle[i].to_u32() * kernel[0] }
+            for k in 1..kernel.len() {
+                let above = if y >= k { y - k } else { 0u64 }
+                let below = std.num.min(y + k, height - 1)
+                add_rows(mut sums, across.data[above * stride..(above + 1) * stride], across.data[below * stride..(below + 1) * stride], kernel[k])
+            }
+            for i in 0..stride { chunk[r * stride + i] = settled(sums[i]) }
+        }
+    }
+    out
+}
+
+/// Moves `image` toward `blurred` by `amount`, alpha aside.
+priv fn blend_toward(mut image: Pixels, blurred: Pixels, amount: f32) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut image.data, 32768) { index, mut chunk =>
+        let other = blurred.data[index * 32768..index * 32768 + chunk.len()]
+        for i in 0..chunk.len() {
+            if i % 4 == 3 { continue }
+            chunk[i] = (chunk[i].to_f32() * (1.0 - amount) + other[i].to_f32() * amount + 0.5).to_u8()
+        }
+    }
+}
+
+/// Unsharp masking: pushes `image` away from `blurred` by `amount`.
+priv fn unsharp(mut image: Pixels, blurred: Pixels, amount: f32) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut image.data, 32768) { index, mut chunk =>
+        let other = blurred.data[index * 32768..index * 32768 + chunk.len()]
+        for i in 0..chunk.len() {
+            if i % 4 == 3 { continue }
+            let v = chunk[i].to_f32()
+            chunk[i] = clamp(v + (v - other[i].to_f32()) * amount, 0.0, 255.0).to_u8()
+        }
+    }
+}

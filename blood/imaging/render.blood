@@ -1,0 +1,73 @@
+namespace sp.imaging
+
+/// The formats an image can be exported to.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum ExportFormat { Jpeg, Png, Tiff, Webp }
+
+pub fn ExportFormat.extension(f: ExportFormat) -> str {
+    match f { .Jpeg => "jpg", .Png => "png", .Tiff => "tiff", .Webp => "webp" }
+}
+
+pub fn has_pixel_adjustments(a: Adjustments) -> bool {
+    a.noise_reduction > 0.0 || a.sharpening > 0.0 || !a.spots.is_empty() || has_color_adjustments(a)
+}
+
+/// `image` with `adjustments` applied, shrunk to fit `max_size` when that is not zero.
+pub fn render(image: Pixels, adjustments: Adjustments, max_size: u32) -> Pixels needs { std.tasks.Tasks } {
+    let a = adjustments.sanitized()
+    let out = prepared(image, a, max_size)
+    develop(mut out, a)
+    out
+}
+
+/// Everything before color: place, size, and noise.
+priv fn prepared(image: Pixels, a: Adjustments, max_size: u32) -> Pixels needs { std.tasks.Tasks } {
+    let out = placed(image, a)
+    if max_size > 0 && (out.width > max_size || out.height > max_size) { out = downscale(out, max_size) }
+    if a.noise_reduction > 0.0 {
+        let soft = blur(out, 1.6)
+        blend_toward(mut out, soft, a.noise_reduction / 100.0 * 0.75)
+    }
+    out
+}
+
+/// Color and tone, spot removal, then sharpening.
+priv fn develop(mut image: Pixels, a: Adjustments) needs { std.tasks.Tasks } {
+    apply_color(mut image, a, Placement { x: 0, y: 0, full_width: image.width, full_height: image.height })
+    repair_spots(mut image, a.spots)
+    if a.sharpening > 0.0 {
+        let soft = blur(image, 1.1)
+        unsharp(mut image, soft, a.sharpening / 100.0 * 1.8)
+    }
+}
+
+/// An image rendered again and again as its sliders move. Place, size, and noise rarely change
+/// during a drag, so their result is kept and only the rest runs for each frame.
+pub struct StagedRender {
+    pub source: Pixels
+    max_size: u32
+    kept: Option<Pixels> = .None
+    kept_for: Adjustments = Adjustments {}
+    /// How often the kept stage was worked out.
+    pub preparations: u64 = 0
+}
+
+pub fn StagedRender.new(move source: Pixels, max_size: u32) -> StagedRender { StagedRender { source: move source, max_size } }
+
+pub fn StagedRender.render(mut s: StagedRender, adjustments: Adjustments) -> Pixels needs { std.tasks.Tasks } {
+    let a = adjustments.sanitized()
+    let stage = Adjustments {
+        rotation: a.rotation, flip_horizontal: a.flip_horizontal, flip_vertical: a.flip_vertical
+        straighten: a.straighten, crop: a.crop, noise_reduction: a.noise_reduction
+    }
+    if s.kept.is_none() || s.kept_for != stage {
+        s.kept = .Some(prepared(s.source, a, s.max_size))
+        s.kept_for = move stage
+        s.preparations += 1
+    }
+    let out = Pixels.new(0, 0)
+    if s.kept is .Some(p) { out = p.clone() }
+    develop(mut out, a)
+    out
+}

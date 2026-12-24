@@ -1,0 +1,6 @@
+/// Compares what this rewrite draws with what the Rust version exports.
+Package {
+    name: "sp.parity"
+    entry: "sp.parity.main"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.image" }]
+}

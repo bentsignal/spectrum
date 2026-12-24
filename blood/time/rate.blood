@@ -1,0 +1,79 @@
+namespace sp.time
+
+/// Frames a second as an exact fraction, such as 30000/1001 for 29.97.
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub struct FrameRate { pub numerator: u32, pub denominator: u32 }
+
+pub fn FrameRate.new(numerator: u32, denominator: u32) -> FrameRate { FrameRate { numerator, denominator } }
+
+priv fn at_least_one(x: u32) -> u32 { if x == 0 { 1 } else { x } }
+
+pub fn FrameRate.fps(r: FrameRate) -> f64 { r.numerator.to_f64() / at_least_one(r.denominator).to_f64() }
+
+/// Whole frames counted per second in timecode: 30 for 29.97.
+pub fn FrameRate.nominal(r: FrameRate) -> u32 { at_least_one(std.f64.round(r.fps()).to_u32()) }
+
+/// When frame `index` starts.
+pub fn FrameRate.time_of(r: FrameRate, index: i64) -> Time {
+    Time.from_ratio(index.saturating_mul(r.denominator.to_i64()), at_least_one(r.numerator).to_i64())
+}
+
+/// The frame showing at `time`: the last one starting at or before it.
+pub fn FrameRate.frame_at(r: FrameRate, time: Time) -> i64 {
+    let per = FLICKS_PER_SECOND.to_u64() * at_least_one(r.denominator).to_u64()
+    // A frame's start rounded to within half a flick still shows that frame.
+    mul_div_floor(2 * time.flicks + 1, at_least_one(r.numerator).to_u64(), 2 * per)
+}
+
+pub fn FrameRate.frame_duration(r: FrameRate) -> Time { r.time_of(1) }
+
+/// A typed rate: frames a second ("29.97", snapped to the exact rate) or a fraction ("30000/1001").
+pub fn FrameRate.from_text(typed: str) -> FrameRate fails { sp.base.Fault } {
+    let text = typed.trim()
+    while text.ends_with("fps") { text = text[..text.len() - 3].clone() }
+    text = text.trim()
+    let parts = text.split("/")
+    let rate = if parts.len() == 2 {
+        FrameRate.new(whole(parts[0].trim())?, whole(parts[1].trim())?)
+    } else {
+        let fps = std.num.parse_f64(text) catch { _ => fail sp.base.Fault.new("not a frame rate") }
+        if !(fps >= 0.0 && fps < 4000000.0) { fail sp.base.Fault.new("$typed is not a frame rate") }
+        FrameRate.new(std.f64.round(fps * 1000.0).to_u32(), 1000).standardized()
+    }
+    if rate.numerator == 0 || rate.denominator == 0 { fail sp.base.Fault.new("$typed is not a frame rate") }
+    rate
+}
+
+priv fn whole(text: str) -> u32 fails { sp.base.Fault } {
+    let value = std.num.parse_u64(text) catch { _ => fail sp.base.Fault.new("$text is not a whole number") }
+    if value > std.u32.MAX.to_u64() { fail sp.base.Fault.new("$text is too large") }
+    value.to_u32()
+}
+
+priv const COMMON: [(u32, u32); 12] = [
+    (24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (48, 1),
+    (50, 1), (60000, 1001), (60, 1), (100, 1), (120000, 1001), (120, 1),
+]
+
+/// A rate within 0.1% of a common one snaps to it, so a file that reports 29.97003 runs at exactly
+/// 30000/1001. The nearest one wins: 24 and 23.976 are themselves 0.1% apart.
+pub fn FrameRate.standardized(r: FrameRate) -> FrameRate {
+    let fps = r.fps()
+    let best = r
+    let least: f64 = 0.001
+    for (n, d) in COMMON {
+        let rate = FrameRate.new(n, d)
+        let gap = std.f64.abs(rate.fps() - fps) / rate.fps()
+        if gap < least { best = rate; least = gap }
+    }
+    best
+}
+
+impl std.Show for FrameRate {
+    fn show(r: FrameRate, mut out: str) {
+        let fps = r.fps()
+        let whole = std.f64.abs(fps - std.f64.round(fps)) < 0.000000001
+        out.push(std.text.fmt_f64_fixed(fps, if whole { 0 } else { 3 }))
+        out.push(" fps")
+    }
+}

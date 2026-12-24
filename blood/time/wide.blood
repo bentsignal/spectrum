@@ -1,0 +1,38 @@
+namespace sp.time
+
+/// A 128-bit product divided by `d`: how many whole times it goes, and what is left.
+@derive(Copy)
+priv struct Division { q: u64, r: u64 }
+
+priv fn magnitude(x: i64) -> u64 {
+    if x < 0 { (0 - (x + 1)).to_u64() + 1 } else { x.to_u64() }
+}
+
+priv fn divide_product(a: u64, b: u64, d: u64) -> Division {
+    let (q, r) = std.u64.div_rem_wide(std.u64.mul_wide(a, b), d) catch {
+        std.DivByZero {} => (0u64, 0u64)
+        // Past any time Spectrum can hold: the Rust engine wraps here, which is no better.
+        std.Overflow {} => (std.i64.MAX.to_u64() - 1, 0u64)
+    }
+    Division { q, r }
+}
+
+/// `a * b / d` rounded down, toward negative infinity.
+priv fn mul_div_floor(a: i64, b: u64, d: u64) -> i64 {
+    let part = divide_product(magnitude(a), b, d)
+    if a >= 0 { return part.q.to_i64() }
+    let up: u64 = if part.r > 0 { 1 } else { 0 }
+    0 - (part.q + up).to_i64()
+}
+
+/// `a * b / d` rounded to the nearest, halves toward positive infinity.
+priv fn mul_div_round(a: i64, b: u64, d: u64) -> i64 {
+    let part = divide_product(magnitude(a), b, d)
+    let rest = d - part.r
+    if a >= 0 {
+        let up: u64 = if part.r >= rest { 1 } else { 0 }
+        return (part.q + up).to_i64()
+    }
+    let up: u64 = if part.r > rest { 1 } else { 0 }
+    0 - (part.q + up).to_i64()
+}
