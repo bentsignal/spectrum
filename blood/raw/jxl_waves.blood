@@ -1,0 +1,511 @@
+namespace sp.raw
+
+// Cosine transforms of JPEG XL's blocks. They work on 8 columns or rows at a time, and do their
+// sums in the same order as rawler's decoder, so that results are the same to the last bit.
+
+const ROOT2: f32 = 1.4142135
+const TURN_A: f32 = 0.5411961
+const TURN_B: f32 = 1.306563
+
+/// 1 / (2 cos((2k + 1) pi / 2n)) for k below n / 2.
+const TURNS_8: [f32; 4] = [0.5097955791041592, 0.6013448869350453, 0.8999762231364156, 2.5629154477415055]
+const TURNS_16: [f32; 8] = [
+    0.5024192861881557, 0.5224986149396889, 0.5669440348163577, 0.6468217833599901, 0.7881546234512502, 1.060677685990347, 1.7224470982383342, 5.101148618689155
+]
+const TURNS_32: [f32; 16] = [
+    0.5006029982351963, 0.5054709598975436, 0.5154473099226246, 0.5310425910897841, 0.5531038960344445, 0.5829349682061339, 0.6225041230356648, 0.6748083414550057
+    0.7445362710022984, 0.8393496454155268, 0.9725682378619608, 1.1694399334328847, 1.4841646163141662, 2.057781009953411, 3.407608418468719, 10.190008123548033
+]
+
+// How block averages relate to the lowest frequencies.
+const LOW_SCALES: [f32; 32] = [
+    1.0000000000000000, 0.9996047255830407, 0.9984194528776054, 0.9964458326264695, 0.9936866130906366, 0.9901456355893141, 0.9858278282666936, 0.9807391980963174,
+    0.9748868211368796, 0.9682788310563117, 0.9609244059440204, 0.9528337534340876, 0.9440180941651672, 0.9344896436056892, 0.9242615922757944, 0.9133480844001980,
+    0.9017641950288744, 0.8895259056651056, 0.8766500784429904, 0.8631544288990163, 0.8490574973847023, 0.8343786191696513, 0.8191378932865928, 0.8033561501721485,
+    0.7870549181591013, 0.7702563888779096, 0.7529833816270532, 0.7352593067735488, 0.7171081282466044, 0.6985543251889097, 0.6796228528314652, 0.6603391026591464,
+]
+
+/// The shapes that make up the corner of a block that a diagonal edge cuts.
+const CORNER_SHAPES: [f32; 256] = [
+    0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25,
+    0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25,
+    0.87690294, 0.2206518, -0.1014005, -0.1014005, 0.2206518, -0.1014005, -0.1014005, -0.1014005,
+    -0.1014005, -0.1014005, -0.1014005, -0.1014005, -0.1014005, -0.1014005, -0.1014005, -0.1014005,
+    0.0, 0.0, 0.40670076, 0.44444817, 0.0, 0.0, 0.195744, 0.29291,
+    -0.40670076, -0.195744, 0.0, 0.11379074, -0.44444817, -0.29291, -0.11379074, 0.0,
+    0.0, 0.0, -0.21255748, 0.3085497, 0.0, 0.47067022, -0.16212052, 0.0,
+    -0.21255748, -0.16212052, -0.47067022, -0.14642918, 0.3085497, 0.0, -0.14642918, 0.42511496,
+    0.0, -0.70710677, 0.0, 0.0, 0.70710677, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    -0.41053775, 0.6235485, -0.06435072, -0.06435072, 0.6235485, -0.06435072, -0.06435072, -0.06435072,
+    -0.06435072, -0.06435072, -0.06435072, -0.06435072, -0.06435072, -0.06435072, -0.06435072, -0.06435072,
+    0.0, 0.0, -0.45175567, 0.15854503, 0.0, -0.040385153, 0.0074182265, 0.39351034,
+    -0.45175567, 0.0074182265, 0.11074166, 0.08298163, 0.15854503, 0.39351034, 0.08298163, -0.45175567,
+    0.0, 0.0, -0.30468476, 0.51126164, 0.0, 0.0, -0.29048014, -0.06578702,
+    0.30468476, 0.29048014, 0.0, -0.23889774, -0.51126164, 0.06578702, 0.23889774, 0.0,
+    0.0, 0.0, 0.30179295, 0.25792363, 0.0, 0.1627234, 0.095200226, 0.0,
+    0.30179295, 0.095200226, -0.1627234, -0.35312384, 0.25792363, 0.0, -0.35312384, -0.6035859,
+    0.0, 0.0, 0.4082483, 0.0, 0.0, 0.0, 0.0, -0.4082483,
+    -0.4082483, 0.0, 0.0, -0.4082483, 0.0, 0.4082483, 0.4082483, 0.0,
+    0.0, 0.0, 0.1747867, 0.08126112, 0.0, 0.0, -0.3675398, -0.30788222,
+    -0.1747867, 0.3675398, 0.0, 0.4826689, -0.08126112, 0.30788222, -0.4826689, 0.0,
+    0.0, 0.0, -0.21105601, 0.1856718, 0.0, 0.0, 0.4921586, -0.38525015,
+    0.21105601, -0.4921586, 0.0, 0.17419413, -0.1856718, 0.38525015, -0.17419413, 0.0,
+    0.0, 0.0, -0.14266084, -0.34164467, 0.0, 0.73674977, 0.24627107, -0.08574019,
+    -0.14266084, 0.24627107, 0.14883399, -0.047686804, -0.34164467, -0.08574019, -0.047686804, -0.14266084,
+    0.0, 0.0, -0.1381354, 0.33022827, 0.0, 0.08755115, -0.079467066, -0.46133748,
+    -0.1381354, -0.079467066, 0.49724647, 0.12538059, 0.33022827, -0.46133748, 0.12538059, -0.1381354,
+    0.0, 0.0, -0.17437603, 0.07027907, 0.0, -0.29210266, 0.36238173, 0.0,
+    -0.17437603, 0.36238173, 0.29210266, -0.4326608, 0.07027907, 0.0, -0.4326608, 0.34875205,
+    0.0, 0.0, 0.11354987, -0.074175045, 0.0, 0.19402893, -0.4351905, 0.21918684,
+    0.11354987, -0.4351905, 0.55504435, -0.25468278, -0.074175045, 0.21918684, -0.25468278, 0.11354987,
+]
+
+/// What a transform needs beside the data; made once and used for many.
+pub struct JxlWaves {
+    turns_64: Vec<f32>
+    turns_128: Vec<f32>
+    turns_256: Vec<f32>
+}
+
+pub fn JxlWaves.new() -> JxlWaves { JxlWaves { turns_64: make_turns(64), turns_128: make_turns(128), turns_256: make_turns(256) } }
+
+priv fn make_turns(n: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for k in 0..n / 2 {
+        let angle = (2 * k + 1).to_f32() / (2 * n).to_f32() * 3.1415927
+        out.push(1.0 / std.f64.cos(angle.to_f64()).to_f32() / 2.0)
+    }
+    out
+}
+
+priv fn JxlWaves.turns(w: JxlWaves, n: u64) -> [f32] from { w } {
+    match n { 64 => w.turns_64, 128 => w.turns_128, _ => w.turns_256 }
+}
+
+@inline(always)
+priv fn turn_of(w: JxlWaves, n: u64, k: u64) -> f32 {
+    if n == 16 { TURNS_16[k] } else if n == 32 { TURNS_32[k] } else { w.turns(n)[k] }
+}
+
+@inline(always)
+priv fn back4(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let (x, y) = (b * all8(ROOT2), b + d)
+    let (p, q) = ((x + y) * all8(TURN_A), (x - y) * all8(TURN_B))
+    let (sum, gap) = (a + c, a - c)
+    (sum + p, gap + q, gap - q, sum - p)
+}
+
+@inline(always)
+priv fn back8(mut v: [simd<f32, 8>]) {
+    let (a, b, c, d) = back4(v[0], v[2], v[4], v[6])
+    let (p, q, r, s) = back4(v[1] * all8(ROOT2), v[3] + v[1], v[5] + v[3], v[7] + v[5])
+    let (p, q, r, s) = (p * all8(TURNS_8[0]), q * all8(TURNS_8[1]), r * all8(TURNS_8[2]), s * all8(TURNS_8[3]))
+    v[0] = a + p
+    v[7] = a - p
+    v[1] = b + q
+    v[6] = b - q
+    v[2] = c + r
+    v[5] = c - r
+    v[3] = d + s
+    v[4] = d - s
+}
+
+/// `back4` with its factors multiplied out beforehand, which rounds differently.
+@inline(always)
+priv fn back4_folded(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let sum = a + c
+    let gap = a - c
+    let p = b * all8((ROOT2 + 1.0) * TURN_A) + d * all8(TURN_A)
+    let q = b * all8((ROOT2 - 1.0) * TURN_B) - d * all8(TURN_B)
+    (sum + p, gap + q, gap - q, sum - p)
+}
+
+@inline(always)
+priv fn back8_folded(mut v: [simd<f32, 8>]) {
+    let (a, b, c, d) = back4_folded(v[0], v[2], v[4], v[6])
+    let (p, q, r, s) = back4_folded(v[1] * all8(ROOT2), v[3] + v[1], v[5] + v[3], v[7] + v[5])
+    let (p, q, r, s) = (p * all8(TURNS_8[0]), q * all8(TURNS_8[1]), r * all8(TURNS_8[2]), s * all8(TURNS_8[3]))
+    v[0] = a + p
+    v[7] = a - p
+    v[1] = b + q
+    v[6] = b - q
+    v[2] = c + r
+    v[5] = c - r
+    v[3] = d + s
+    v[4] = d - s
+}
+
+/// From frequencies to samples. `spare` is as long as `v`.
+priv fn wave_back(w: JxlWaves, mut v: [simd<f32, 8>], mut spare: [simd<f32, 8>]) {
+    let n = v.len()
+    if n == 8 { return back8(mut v) }
+    if n == 4 {
+        let (a, b, c, d) = back4(v[0], v[1], v[2], v[3])
+        v[0] = a
+        v[1] = b
+        v[2] = c
+        v[3] = d
+        return
+    }
+    if n < 2 { return }
+    if n == 2 { let (a, b) = (v[0] + v[1], v[0] - v[1]); v[0] = a; v[1] = b; return }
+    let h = n / 2
+    spare[0] = v[0]
+    spare[h] = v[1] * all8(ROOT2)
+    for i in 1..h { spare[i] = v[i * 2]; spare[h + i] = v[i * 2 + 1] + v[i * 2 - 1] }
+    wave_back(w, mut spare[0..h], mut v[0..h])
+    wave_back(w, mut spare[h..n], mut v[h..n])
+    for i in 0..h {
+        let r = spare[h + i] * all8(turn_of(w, n, i))
+        v[i] = spare[i] + r
+        v[n - 1 - i] = spare[i] - r
+    }
+}
+
+@inline(always)
+priv fn there4(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let (far, near) = (a + d, b + c)
+    let x = (a - d) * all8(TURN_A / 4.0)
+    let y = (b - c) * all8(TURN_B / 4.0)
+    let (p, q) = (x + y, x - y)
+    ((far + near) * all8(0.25), p * all8(ROOT2) + q, (far - near) * all8(0.25), q)
+}
+
+/// From samples to frequencies.
+priv fn wave_there(w: JxlWaves, mut v: [simd<f32, 8>], mut spare: [simd<f32, 8>]) {
+    let n = v.len()
+    if n < 2 { return }
+    if n == 2 { let (a, b) = ((v[0] + v[1]) * all8(0.5), (v[0] - v[1]) * all8(0.5)); v[0] = a; v[1] = b; return }
+    if n == 4 {
+        let (a, b, c, d) = there4(v[0], v[1], v[2], v[3])
+        v[0] = a
+        v[1] = b
+        v[2] = c
+        v[3] = d
+        return
+    }
+    let h = n / 2
+    for i in 0..h {
+        let turn = if n == 8 { TURNS_8[i] } else { turn_of(w, n, i) }
+        spare[i] = (v[i] + v[n - 1 - i]) * all8(0.5)
+        spare[h + i] = (v[i] - v[n - 1 - i]) * all8(turn / 2.0)
+    }
+    wave_there(w, mut spare[0..h], mut v[0..h])
+    wave_there(w, mut spare[h..n], mut v[h..n])
+    for i in 0..h { v[i * 2] = spare[i] }
+    spare[h] = spare[h] * all8(ROOT2)
+    for i in 0..h - 1 { v[i * 2 + 1] = spare[h + i] + spare[h + i + 1] }
+    v[n - 1] = spare[n - 1]
+}
+
+/// `there4` with its factors multiplied out beforehand.
+priv fn there4_folded(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let half = 0.70710677f32 / 2.0
+    let (s, t, u, v) = (a + d, b + c, b - c, a - d)
+    (
+        s * all8(0.25) + t * all8(0.25),
+        v * all8((half + 0.25) * TURN_A) + u * all8((half - 0.25) * TURN_B),
+        s * all8(0.25) - t * all8(0.25),
+        v * all8(0.25 * TURN_A) - u * all8(0.25 * TURN_B)
+    )
+}
+
+priv fn there8_folded(mut v: [simd<f32, 8>]) {
+    let half = all8(0.5)
+    let (a, b, c, d) = there4_folded((v[0] + v[7]) * half, (v[1] + v[6]) * half, (v[2] + v[5]) * half, (v[3] + v[4]) * half)
+    let (p, q, r, s) = there4_folded(
+        (v[0] - v[7]) * all8(0.2548977895520796), (v[1] - v[6]) * all8(0.30067244346752264),
+        (v[2] - v[5]) * all8(0.4499881115682078), (v[3] - v[4]) * all8(1.2814577238707527)
+    )
+    v[0] = a
+    v[1] = p * all8(ROOT2) + q
+    v[2] = b
+    v[3] = q + r
+    v[4] = c
+    v[5] = r + s
+    v[6] = d
+    v[7] = s
+}
+
+/// simd<f32, 8> samples of a row, or fewer at the right end of a narrow block.
+@inline(always)
+priv fn some8(d: [f32], at: u64, count: u64) -> simd<f32, 8> {
+    if count >= 8 { return std.simd.f32x8.load_slice(d, at) }
+    let a: [f32; 8] = [0.0; 8]
+    for i in 0..count { a[i] = d[at + i] }
+    std.simd.f32x8.from_array(a)
+}
+
+@inline(always)
+priv fn keep8(v: simd<f32, 8>, mut d: [f32], at: u64, count: u64) {
+    if count >= 8 { return std.simd.f32x8.store_slice(v, mut d, at) }
+    let a = std.simd.f32x8.to_array(v)
+    for i in 0..count { d[at + i] = a[i] }
+}
+
+/// Transforms every column of a block, then every row.
+priv fn waves_2d(w: JxlWaves, mut d: [f32], start: u64, line: u64, wide: u64, high: u64, back: bool, mut v: [simd<f32, 8>], mut spare: [simd<f32, 8>]) {
+    let square = wide == 8 && high == 8
+    let x: u64 = 0
+    while x < wide {
+        for y in 0..high { v[y] = some8(d, start + y * line + x, wide - x) }
+        if back { wave_back(w, mut v[0..high], mut spare[0..high]) } else { wave_there(w, mut v[0..high], mut spare[0..high]) }
+        for y in 0..high { keep8(v[y], mut d, start + y * line + x, wide - x) }
+        x += 8
+    }
+    let y: u64 = 0
+    while y < high {
+        let rows = std.num.min(high - y, 8)
+        turn_in(d, start + y * line, line, wide, rows, mut v)
+        if square { if back { back8_folded(mut v[0..8]) } else { there8_folded(mut v[0..8]) } }
+        else if back { wave_back(w, mut v[0..wide], mut spare[0..wide]) } else { wave_there(w, mut v[0..wide], mut spare[0..wide]) }
+        turn_out(v, mut d, start + y * line, line, wide, rows)
+        y += 8
+    }
+}
+
+/// Reads up to 8 rows so that `v[x]` holds column x of them.
+priv fn turn_in(d: [f32], start: u64, line: u64, wide: u64, rows: u64, mut v: [simd<f32, 8>]) {
+    let a: [f32; 8] = [0.0; 8]
+    for x in 0..wide {
+        for y in 0..rows { a[y] = d[start + y * line + x] }
+        v[x] = std.simd.f32x8.from_array(a)
+    }
+}
+
+priv fn turn_out(v: [simd<f32, 8>], mut d: [f32], start: u64, line: u64, wide: u64, rows: u64) {
+    for x in 0..wide {
+        let a = std.simd.f32x8.to_array(v[x])
+        for y in 0..rows { d[start + y * line + x] = a[y] }
+    }
+}
+
+/// Room for transforms, reused from block to block.
+pub struct JxlRoom { v: Vec<simd<f32, 8>>, spare: Vec<simd<f32, 8>>, small: Vec<f32> }
+
+pub fn JxlRoom.new() -> JxlRoom { JxlRoom { v: Vec.filled(256u64, all8(0.0)), spare: Vec.filled(256u64, all8(0.0)), small: Vec.filled(64u64, 0.0f32) } }
+
+/// Turns a block's frequencies into samples. Its averages, `means`, replace the lowest ones.
+pub fn JxlWaves.show(w: JxlWaves, mut r: JxlRoom, mut d: [f32], start: u64, line: u64, kind: u64, means: [f32], mean_at: u64, mean_line: u64) {
+    let (bw, bh) = (JXL_KINDS[kind].0.to_u64(), JXL_KINDS[kind].1.to_u64())
+    if bw * bh == 1 { d[start] = means[mean_at] }
+    else {
+        for y in 0..bh { for x in 0..bw { d[start + y * line + x] = means[mean_at + y * mean_line + x] } }
+        if bw % 4 == 0 && bh % 4 == 0 { waves_2d(w, mut d, start, line, bw, bh, false, mut r.v, mut r.spare) } else { few_there(mut d, start, line, bw, bh) }
+        for y in 0..bh { for x in 0..bw { d[start + y * line + x] = d[start + y * line + x] / (LOW_SCALES[y * (32 / bh)] * LOW_SCALES[x * (32 / bw)]) } }
+    }
+    match kind {
+        1 => lone_dots(mut d, start, line)
+        2 => { pairs(mut d, start, line, 2); pairs(mut d, start, line, 4); pairs(mut d, start, line, 8) }
+        3 => four_small(mut d, start, line)
+        12 => two_long(mut d, start, line, false)
+        13 => two_long(mut d, start, line, true)
+        k if k >= 14 && k <= 17 => cut_corner(mut d, start, line, (kind - 14) % 2, (kind - 14) / 2)
+        _ => waves_2d(w, mut d, start, line, bw * 8, bh * 8, true, mut r.v, mut r.spare)
+    }
+}
+
+/// `wave_there` for blocks of averages only 1 or 2 wide or high.
+priv fn few_there(mut d: [f32], start: u64, line: u64, bw: u64, bh: u64) {
+    let v: [f32; 8] = [0.0; 8]
+    for y in 0..bh { for x in 0..bw { v[y * bw + x] = d[start + y * line + x] } }
+    if bw * bh == 2 { v = [(v[0] + v[1]) * 0.5, (v[0] - v[1]) * 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+    else if bw == 2 && bh == 2 {
+        let (a, b, c, e) = (v[0], v[1], v[2], v[3])
+        v[0] = (a + b + c + e) * 0.5 * 0.5
+        v[1] = (a - b + c - e) * 0.5 * 0.5
+        v[2] = (a + b - c - e) * 0.5 * 0.5
+        v[3] = (a - b - c + e) * 0.5 * 0.5
+    } else if bw * bh == 4 {
+        let (a, b, c, e) = few_there4(v[0], v[1], v[2], v[3])
+        v = [a, b, c, e, 0.0, 0.0, 0.0, 0.0]
+    } else {
+        // Two rows or two columns of four: first their sum and difference.
+        let at = if bh == 2 { [0u64, 1, 2, 3, 4, 5, 6, 7] } else { [0u64, 2, 4, 6, 1, 3, 5, 7] }
+        for i in 0..4u64 {
+            let (a, b) = (v[at[i]], v[at[i + 4]])
+            v[at[i]] = (a + b) * 0.5
+            v[at[i + 4]] = (a - b) * 0.5
+        }
+        for k in [0u64, 4] {
+            let (a, b, c, e) = few_there4(v[at[k]], v[at[k + 1]], v[at[k + 2]], v[at[k + 3]])
+            v[at[k]] = a
+            v[at[k + 1]] = b
+            v[at[k + 2]] = c
+            v[at[k + 3]] = e
+        }
+    }
+    for y in 0..bh { for x in 0..bw { d[start + y * line + x] = v[y * bw + x] } }
+}
+
+priv fn few_there4(a: f32, b: f32, c: f32, d: f32) -> (f32, f32, f32, f32) {
+    let (far, near) = (a + d, b + c)
+    let x = (a - d) * TURN_A
+    let y = (b - c) * TURN_B
+    let p = (x + y) / 4.0
+    let q = (x - y) / 4.0
+    ((far + near) / 4.0, p * ROOT2 + q, (far - near) / 4.0, q)
+}
+
+/// Splits each value of the top left corner into a square of four, `size` wide in all.
+priv fn pairs(mut d: [f32], start: u64, line: u64, size: u64) {
+    let out: [f32; 64] = [0.0; 64]
+    let h = size / 2
+    for y in 0..h { for x in 0..h {
+        let at = start + y * line + x
+        let (a, b, c, e) = (d[at], d[at + h], d[at + h * line], d[at + h * line + h])
+        out[(2 * y) * 8 + 2 * x] = a + b + c + e
+        out[(2 * y) * 8 + 2 * x + 1] = a + b - c - e
+        out[(2 * y + 1) * 8 + 2 * x] = a - b + c - e
+        out[(2 * y + 1) * 8 + 2 * x + 1] = a - b - c + e
+    } }
+    for y in 0..size { for x in 0..size { d[start + y * line + x] = out[y * 8 + x] } }
+}
+
+priv fn few_back4(a: f32, b: f32, c: f32, d: f32) -> (f32, f32, f32, f32) {
+    let (x, y) = (b * ROOT2, b + d)
+    let (p, q) = ((x + y) * TURN_A, (x - y) * TURN_B)
+    let (sum, gap) = (a + c, a - c)
+    (sum + p, gap + q, gap - q, sum - p)
+}
+
+priv fn few_back4_folded(a: f32, b: f32, c: f32, d: f32) -> (f32, f32, f32, f32) {
+    let (sum, gap) = (a + c, a - c)
+    let p = b * ((ROOT2 + 1.0) * TURN_A) + d * TURN_A
+    let q = b * ((ROOT2 - 1.0) * TURN_B) - d * TURN_B
+    (sum + p, gap + q, gap - q, sum - p)
+}
+
+priv fn few_back8(mut v: [f32], folded: bool) {
+    let odd = (v[1] * ROOT2, v[3] + v[1], v[5] + v[3], v[7] + v[5])
+    let (a, b, c, d) = if folded { few_back4_folded(v[0], v[2], v[4], v[6]) } else { few_back4(v[0], v[2], v[4], v[6]) }
+    let (p, q, r, s) = if folded { few_back4_folded(odd.0, odd.1, odd.2, odd.3) } else { few_back4(odd.0, odd.1, odd.2, odd.3) }
+    let (p, q, r, s) = (p * TURNS_8[0], q * TURNS_8[1], r * TURNS_8[2], s * TURNS_8[3])
+    v[0] = a + p
+    v[7] = a - p
+    v[1] = b + q
+    v[6] = b - q
+    v[2] = c + r
+    v[5] = c - r
+    v[3] = d + s
+    v[4] = d - s
+}
+
+/// Four blocks of 4 by 4.
+priv fn four_small(mut d: [f32], start: u64, line: u64) {
+    pairs(mut d, start, line, 2)
+    let out: [f32; 64] = [0.0; 64]
+    for y in 0..2u64 { for x in 0..2u64 {
+        let t: [f32; 16] = [0.0; 16]
+        for i in 0..4u64 {
+            let at = start + (y + i * 2) * line + x
+            let (a, b, c, e) = few_back4(d[at], d[at + 2], d[at + 4], d[at + 6])
+            t[i] = a
+            t[4 + i] = b
+            t[8 + i] = c
+            t[12 + i] = e
+        }
+        for i in 0..4u64 {
+            let (a, b, c, e) = few_back4_folded(t[i * 4], t[i * 4 + 1], t[i * 4 + 2], t[i * 4 + 3])
+            let at = (y * 4 + i) * 8 + x * 4
+            out[at] = a
+            out[at + 1] = b
+            out[at + 2] = c
+            out[at + 3] = e
+        }
+    } }
+    for y in 0..8u64 { for x in 0..8u64 { d[start + y * line + x] = out[y * 8 + x] } }
+}
+
+/// Two blocks of 8 by 4, or, turned, of 4 by 8.
+priv fn two_long(mut d: [f32], start: u64, line: u64, turned: bool) {
+    let (a, b) = (d[start], d[start + line])
+    d[start] = a + b
+    d[start + line] = a - b
+    let out: [f32; 64] = [0.0; 64]
+    for k in 0..2u64 {
+        let t: [f32; 32] = [0.0; 32]
+        for y in 0..4u64 {
+            for x in 0..8u64 { t[y * 8 + x] = d[start + (y * 2 + k) * line + x] }
+            few_back8(mut t[y * 8..y * 8 + 8], true)
+        }
+        for x in 0..8u64 {
+            let (a, b, c, e) = few_back4(t[x], t[8 + x], t[16 + x], t[24 + x])
+            out[(k * 4) * 8 + x] = a
+            out[(k * 4 + 1) * 8 + x] = b
+            out[(k * 4 + 2) * 8 + x] = c
+            out[(k * 4 + 3) * 8 + x] = e
+        }
+    }
+    for y in 0..8u64 { for x in 0..8u64 { d[start + y * line + x] = if turned { out[x * 8 + y] } else { out[y * 8 + x] } } }
+}
+
+/// Four squares whose samples are written almost as they are.
+priv fn lone_dots(mut d: [f32], start: u64, line: u64) {
+    pairs(mut d, start, line, 2)
+    let out: [f32; 64] = [0.0; 64]
+    for y in 0..2u64 { for x in 0..2u64 {
+        let t: [f32; 16] = [0.0; 16]
+        for i in 0..16u64 { t[i] = d[start + (y + i / 4 * 2) * line + x + i % 4 * 2] }
+        let sum: f32 = 0.0
+        for i in 1..16u64 { sum += t[i] }
+        let mean = t[0] - sum / 16.0
+        t[0] = t[5]
+        t[5] = 0.0
+        for i in 0..16u64 { out[(y * 4 + i / 4) * 8 + x * 4 + i % 4] = t[i] + mean }
+    } }
+    for y in 0..8u64 { for x in 0..8u64 { d[start + y * line + x] = out[y * 8 + x] } }
+}
+
+/// A block with one corner cut off by an edge; `right` and `low` say which.
+priv fn cut_corner(mut d: [f32], start: u64, line: u64, right: u64, low: u64) {
+    let (a, b, c) = (d[start], d[start + 1], d[start + line])
+    let corner: [f32; 16] = [0.0; 16]
+    for i in 0..16u64 {
+        let v = if i == 0 { (a + b + c) * 4.0 } else { d[start + i / 4 * 2 * line + i % 4 * 2] }
+        for k in 0..16u64 { corner[k] = one_rounding(v, CORNER_SHAPES[i * 16 + k], corner[k]) }
+    }
+    let small: [f32; 16] = [0.0; 16]
+    let long: [f32; 32] = [0.0; 32]
+    for y in 0..4u64 {
+        for x in 0..4u64 { small[x * 4 + y] = d[start + 2 * y * line + 2 * x + 1] }
+        for x in 0..8u64 { long[y * 8 + x] = d[start + (2 * y + 1) * line + x] }
+    }
+    small[0] = a - b + c
+    long[0] = a - c
+    for y in 0..4u64 {
+        let (a, b, c, e) = few_back4(small[y * 4], small[y * 4 + 1], small[y * 4 + 2], small[y * 4 + 3])
+        small[y * 4] = a
+        small[y * 4 + 1] = b
+        small[y * 4 + 2] = c
+        small[y * 4 + 3] = e
+        few_back8(mut long[y * 8..y * 8 + 8], false)
+    }
+    for x in 0..4u64 {
+        let (a, b, c, e) = few_back4(small[x], small[4 + x], small[8 + x], small[12 + x])
+        small[x] = a
+        small[4 + x] = b
+        small[8 + x] = c
+        small[12 + x] = e
+    }
+    for x in 0..8u64 {
+        let (a, b, c, e) = few_back4(long[x], long[8 + x], long[16 + x], long[24 + x])
+        long[x] = a
+        long[8 + x] = b
+        long[16 + x] = c
+        long[24 + x] = e
+    }
+    for y in 0..4u64 {
+        let from = if low == 0 { y } else { 3 - y }
+        for x in 0..4u64 {
+            d[start + (low * 4 + y) * line + right * 4 + x] = corner[from * 4 + (if right == 0 { x } else { 3 - x })]
+            d[start + (low * 4 + y) * line + (1 - right) * 4 + x] = small[y * 4 + x]
+        }
+        for x in 0..8u64 { d[start + ((1 - low) * 4 + y) * line + x] = long[y * 8 + x] }
+    }
+}
+
+/// `a * b + c`, rounded once.
+@inline(always)
+pub fn one_rounding(a: f32, b: f32, c: f32) -> f32 { std.simd.f32x8.lane(std.simd.f32x8.fma(all8(a), all8(b), all8(c)), 0) }
