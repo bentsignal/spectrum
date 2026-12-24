@@ -13,4 +13,6 @@ Package {
         Dep { name: "sp.assets", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
         Dep { name: "svg", source: .Blood }
     ]
+    // Its layers wake the window, though it calls nothing in C itself.
+    ffi: Ffi { symbols: [] }
 }

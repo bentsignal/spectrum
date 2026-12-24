@@ -17,17 +17,15 @@ priv fn run_stage(mut a: App, mut e: sp.program.Engine) -> u32 needs { sp.window
     if e.step() || e.player.speed() != was { a.ui.stale = true }
     show_frame(mut a, mut e)
     let playing = e.player.playing()
-    let p = a.playback
-    p.now = e.player.now()
-    p.speed = e.player.speed()
-    p.uses_copy = e.player.uses_copy()
-    p.hardware = e.player.hardware()
-    p.size = e.player.size()
-    p.rendering = e.previews.progress()
-    p.rendered = e.previews.count()
-    p.exporting = e.exports.progress()
-    p.settled = e.player.settled()
-    a.playback = p
+    a.playback.now = e.player.now()
+    a.playback.speed = e.player.speed()
+    a.playback.uses_copy = e.player.uses_copy()
+    a.playback.hardware = e.player.hardware()
+    a.playback.size = e.player.size()
+    a.playback.settled = e.player.settled()
+    a.playback.rendering = e.previews.progress()
+    a.playback.rendered = e.previews.count()
+    a.playback.exporting = e.exports.progress()
     for event in move std.mem.replace(mut e.player.events, []) { note_event(mut a, event) }
     a.raise(.HoldCopies, if playing { 1 } else { 0 })
     take_answers(mut a, mut e)
@@ -123,7 +121,7 @@ priv fn settle_strip(mut a: App, e: sp.program.Engine) {
     let .Some(v) = std.mem.take(mut a.video) else { return }
     let width = std.num.max(a.ui.at("timeline").w, 400.0f32)
     let (size, rendered) = (a.playback.size, a.playback.rendered)
-    let strip = std.mem.take(mut v.strip)
+    let strip = std.mem.replace(mut v.strip, RenderedStrip {})
     strip.settle(v, width, size, rendered) { index => e.previews.has(v.doc, size, index) }
     v.strip = strip
     a.video = .Some(v)

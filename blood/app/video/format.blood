@@ -4,8 +4,13 @@ namespace sp.app
 
 /// A size's shape, as people say it: 16:9, 4:5, or 1.90:1.
 pub fn shape_of(width: u32, height: u32) -> str {
-    let (d, rest) = (width, height)
-    while rest != 0 { (d, rest) = (rest, d % rest) }
+    let d = width
+    let rest = height
+    while rest != 0 {
+        let next = d % rest
+        d = rest
+        rest = next
+    }
     d = std.num.max(d, 1)
     if width / d <= 32 && height / d <= 32 { "${width / d}:${height / d}" } else { "${fixed(width.to_f32() / std.num.max(height, 1).to_f32(), 2)}:1" }
 }

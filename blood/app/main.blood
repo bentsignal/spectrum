@@ -8,14 +8,24 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Ra
         say_line("${sp.library.app_name()} ${current_version() ?? VERSION}")
         return 0
     }
-    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
-        try { start(args)?; 0 } catch {
-            e => {
-                std.sys.Stdio.eprintln(e.message)
-                1
-            }
-        }
+    let script: Option<Script> = .None
+    let root = ""
+    try {
+        if option(args, "--script") is .Some(path) { script = .Some(Script.read(path)?) }
+        root = if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
+    } catch { e => return refuse(e) }
+    // Scripts play without sound.
+    let output: sp.program.Output = if script.is_some() { .Silent } else { .Speakers }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.program.Wave } {
+        let done: std.sync.Channel<Done> = std.sync.Channel.unbounded<Done>()
+        defer done.release()
+        try { begin(root, move script, output, done, Flags {})?; 0 } catch { e => refuse(e) }
     }
+}
+
+priv fn refuse(e: sp.base.Fault) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(e.message)
+    1
 }
 
 pub const VERSION: str = "0.1.0"
@@ -25,9 +35,14 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
-priv fn start(args: Vec<str>) needs { Outside, std.sys.Process } fails { sp.base.Fault } {
-    let root = if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
-    let script: Option<Script> = if option(args, "--script") is .Some(path) { .Some(Script.read(path)?) } else { .None }
+/// What the app's own loop needs beside `Outside`: the playback engine's files and sound.
+priv bundle Program = { Outside, std.sys.Process, sp.program.Wave, sp.program.Files, Desk }
+
+priv fn begin(root: str, move script: Option<Script>, output: sp.program.Output, done: std.sync.Channel<Done>, flags: Flags) needs { Outside, std.sys.Process, sp.program.Wave } fails { sp.base.Fault } {
+    provide { Office(done, flags), sp.assets.LibraryFiles(root) } { start(root, move script, output, done, flags)? }
+}
+
+priv fn start(root: str, move script: Option<Script>, output: sp.program.Output, done: std.sync.Channel<Done>, flags: Flags) needs { Program } fails { sp.base.Fault } {
     let (w, h) = if script is .Some(s) { s.size() } else { (1280.0f32, 820.0f32) }
     let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: script.is_some() })?
     let ui = Ui { win: move win, text: Lettering { text: sp.window.Text.open() }, tree: sp.flex.Tree.new(), scene: .Some(sp.window.Scene.new()), now: std.sys.Clock.now().to_i64(), wall: std.sys.Clock.wall().ns / 1000000000 }
@@ -38,7 +53,9 @@ priv fn start(args: Vec<str>) needs { Outside, std.sys.Process } fails { sp.base
     open_library(mut a, false)
     start_following(mut a)
     watch_for_updates(mut a)
-    run(mut a, script)
+    // Beside the playback engine, whose threads end with it.
+    let held = move script
+    sp.program.run(sp.program.Options { output }) { mut engine => run(mut a, mut engine, std.mem.take(mut held), done, flags) }
     a.ui.win.close()
 }
 
@@ -46,9 +63,6 @@ priv fn start(args: Vec<str>) needs { Outside, std.sys.Process } fails { sp.base
 priv const WORKERS: [(Lane, u64); 5] = [(.Now, 4), (.Behind, 4), (.Thumbs, 1), (.Copies, 1), (.Export, 1)]
 
 priv fn Lane.at(l: Lane) -> u64 { match l { .Now => 0, .Behind => 1, .Thumbs => 2, .Copies => 3, .Export => 4 } }
-
-/// `Away` with the window, to wake it.
-priv bundle Crew = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, sp.fonts.Native, sp.media.Native, sp.window.Native }
 
 /// `App.flags` as every thread can read them.
 priv struct Flags {
@@ -76,35 +90,21 @@ priv layer Office(done: std.sync.Channel<Done>, flags: Flags): Desk needs { sp.w
     }
 }
 
-priv fn worker(root: str, jobs: std.sync.Channel<Work>, done: std.sync.Channel<Done>, flags: Flags) needs { Crew } {
-    provide { Office(done, flags) } {
-        while (try jobs.recv()).ok() is .Some(w) { Desk.tell(run_work(root, w)) }
-    }
+priv fn worker(root: str, jobs: std.sync.Channel<Work>) needs { Away } {
+    while (try jobs.recv()).ok() is .Some(w) { Desk.tell(run_work(root, w)) }
 }
 
-/// Runs the app beside the playback engine. Scripts play without sound.
-priv fn run(mut a: App, move script: Option<Script>) needs { Outside, std.sys.Process } {
-    let root = a.root.clone()
-    let output: sp.program.Output = if script.is_some() { .Silent } else { .Speakers }
-    let held = move script
-    provide { sp.program.Wave, sp.assets.LibraryFiles(root) } {
-        sp.program.run(sp.program.Options { output }) { mut engine => run_loop(mut a, mut engine, std.mem.take(mut held)) }
-    }
-}
-
-priv fn run_loop(mut a: App, mut engine: sp.program.Engine, move script: Option<Script>) needs { Outside, std.sys.Process } {
-    let done: std.sync.Channel<Done> = std.sync.Channel.unbounded<Done>()
+priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Script>, done: std.sync.Channel<Done>, flags: Flags) needs { Outside, std.sys.Process, Desk } {
     let lanes: Vec<std.sync.Channel<Work>> = Vec.new_linear<std.sync.Channel<Work>>()
     for _ in WORKERS { lanes.push_linear(std.sync.Channel.unbounded<Work>()) }
-    let flags = Flags {}
     let root = a.root.clone()
     scope {
         let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for i in 0..WORKERS.len() {
-            for _ in 0..WORKERS[i].1 { crew.push_linear(fork { worker(root, lanes[i], done, flags) }) }
+            for _ in 0..WORKERS[i].1 { crew.push_linear(fork { worker(root, lanes[i]) }) }
         }
         let wait = 0u32
-        while !a.ui.closing { turn(mut a, mut engine, mut script, lanes, done, flags, mut wait) }
+        while !a.ui.closing { one_turn(mut a, mut engine, mut script, lanes, done, flags, mut wait) }
         finish_saving(mut a, lanes, done, flags)
         for i in 0..lanes.len_linear() { lanes[i].close() }
         // Work still under way, such as an export, ends here, as it does when any app is closed.
@@ -112,13 +112,12 @@ priv fn run_loop(mut a: App, mut engine: sp.program.Engine, move script: Option<
         Vec.drain_with(move crew) { move t => t.join_ok() }
     }
     Vec.drain_with(move lanes) { move c => c.release() }
-    done.release()
 }
 
 /// One turn of the loop: what happened in the window and in other threads, what is due, a pass of
 /// the engine, and a frame if anything changed. `wait` is how long the next turn may wait for
 /// something to happen, in milliseconds.
-priv fn turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, lanes: Vec<std.sync.Channel<Work>>, done: std.sync.Channel<Done>, flags: Flags, mut wait: u32) needs { Outside } {
+priv fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, lanes: Vec<std.sync.Channel<Work>>, done: std.sync.Channel<Done>, flags: Flags, mut wait: u32) needs { Outside } {
     let events = a.ui.win.poll(if a.ui.stale || a.ui.moving { 0 } else { wait })
     a.ui.now = std.sys.Clock.now().to_i64()
     a.ui.wall = std.sys.Clock.wall().ns / 1000000000

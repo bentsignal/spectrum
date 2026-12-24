@@ -91,7 +91,7 @@ pub fn load_video(mut a: App, id: sp.revisions.Id) needs { Outside } {
         s.service.open_video(id)?
     } catch { e => { a.say_error(e.message); return } }
     let seconds = std.f64.max(view.video.duration().seconds(), 10.0)
-    let kept = if a.pref("timeline_height") is .Some(v) { number_in(v) } else { Option<f64>.None }
+    let kept = if a.pref("timeline_height") is .Some(v) { v.as_f64() } else { Option<f64>.None }
     let returns = if a.pref("return_to_start") is .Some(v) && v is .Bool(on) { on } else { true }
     a.playback.open_video("$id", view.video)
     a.video = .Some(VideoEditor {
@@ -106,8 +106,6 @@ pub fn load_video(mut a: App, id: sp.revisions.Id) needs { Outside } {
     a.shown_time = ""
     a.opened_at = .Some(a.ui.now)
 }
-
-priv fn number_in(v: std.json.Value) -> Option<f64> { (try v.as_f64()).ok() }
 
 /// Closes the editor, saving what waits.
 pub fn close_video(mut a: App) needs { Outside } {
