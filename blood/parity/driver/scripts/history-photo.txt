@@ -1,0 +1,65 @@
+# The photo's tree: DEMO=out/branched, made by history_library.py.
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image 9b10e54f-242f-4056-a216-0564843d9f66
+wait 1500
+key ctrl-4
+wait 2500
+shot tree
+# A branch's label, then the sidebar's buttons.
+move 880 476
+wait 200
+shot hover-label
+move 100 190
+wait 200
+shot hover-find
+move 100 230
+wait 200
+shot hover-back
+# Zoomed about the pointer: out, in, and far in.
+wheel 780 430 0 -2
+wait 300
+shot zoom-out
+wheel 780 430 0 -4
+wait 300
+shot zoom-out-far
+wheel 780 430 0 4
+wait 300
+wheel 780 430 0 2
+wait 300
+wheel 780 430 0 1
+wait 300
+shot zoom-in
+wheel 780 430 0 3
+wait 4000
+shot cards
+wheel 780 430 0 4
+wait 3000
+shot cards-near
+wheel 780 430 0 -7
+wait 300
+hold
+# Panned: by the wheel sideways, with ctrl held, and by dragging, never out of sight.
+wheel 780 430 2 0
+wait 300
+shot pan-across
+wheel 780 430 0 2 ctrl
+wait 300
+hold
+shot pan-down
+move 700 400
+down 700 400
+drag 701 401
+wait 100
+drag 900 500
+wait 100
+shot dragging
+up 900 500
+wait 300
+down 400 200
+drag 400 210
+drag 3000 2000
+wait 100
+up 1200 800
+wait 300
+shot clamped

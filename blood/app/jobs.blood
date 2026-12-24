@@ -43,7 +43,7 @@ pub enum Done {
     Pasted { to: Vec<sp.revisions.Id>, wrong: str }
     CopyStep { id: sp.revisions.Id, share: f32 }
     Copied { id: sp.revisions.Id, made: bool, wrong: str }
-    Followed { id: sp.revisions.Id, shown: Option<sp.revisions.Id>, canvas: bool, now: Option<sp.revisions.Id> }
+    Followed { id: sp.revisions.Id, shown: Option<sp.revisions.Id>, canvas: bool, now: Option<sp.revisions.Id>, took: f64 }
     Settings(SettingsDone)
     Image(ImageDone)
     Canvas(CanvasDone)
@@ -108,7 +108,11 @@ pub fn run_work(root: str, move work: Work) -> Done needs { Away } {
                 .Err(e) => .Copied { id, made: false, wrong: e.message.clone() }
             }
         }
-        .Follow { id, shown, canvas } => .Followed { id, shown, canvas, now: (try follow_now(root, id)).ok() }
+        .Follow { id, shown, canvas } => {
+            let started = std.sys.Clock.now().to_i64()
+            let now = (try follow_now(root, id)).ok()
+            .Followed { id, shown, canvas, now, took: ms_since(started) }
+        }
         .Settings(w) => .Settings(settings_work(root, w))
         .Image(w) => .Image(image_work(root, w))
         .Canvas(w) => .Canvas(canvas_work(root, w))
@@ -128,7 +132,10 @@ pub fn on_done(mut a: App, move d: Done) needs { Outside } {
         .Pasted { to, wrong } => pasted(mut a, to, wrong)
         .CopyStep { id, share } => copy_step(mut a, id, share)
         .Copied { id, made, wrong } => copied(mut a, id, made, wrong)
-        .Followed { id, shown, canvas, now } => follow_done(mut a, id, shown, canvas, now)
+        .Followed { id, shown, canvas, now, took } => {
+            a.record_value("follow_check", took)
+            follow_done(mut a, id, shown, canvas, now)
+        }
         .Settings(d) => settings_done(mut a, d)
         .Image(d) => image_done(mut a, d)
         .Canvas(d) => canvas_done(mut a, d)

@@ -195,6 +195,7 @@ pub fn mouse_wheel(mut a: App, lines: bool, move ev: Ev) needs { Outside } {
     let h = a.ui.lend()
     let order = listening(h.frame)
     let turned = (ev.dx, ev.dy)
+    if lines { ev.lines = .Some(turned) }
     for back in 0..order.len() {
         let i = order[order.len() - 1 - back]
         if !h.wheel.contains(i) { continue }

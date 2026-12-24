@@ -1,0 +1,116 @@
+/// Drawing the tree: a line from each revision to the next, a dot for each revision (a preview once
+/// zoomed in far enough), the person's revision marked, and labels for each branch and for where
+/// each session is. Only what is on screen is drawn, so a history of thousands stays quick.
+namespace sp.app
+
+/// Agents' revisions and places have this color; the person's have the text color.
+pub const AGENT_COLOR: u32 = 0x8ab4f8
+/// The ring around the selected revision.
+priv const TREE_PICKED: u32 = 0xf2c94c
+/// Labels show once rows are at least this tall.
+priv const TREE_LABELS_FROM: f32 = 14.0
+
+/// A session that only reads, which is nobody to show.
+pub fn is_reader(s: sp.revisions.Session) -> bool { s.actor.id == "spectrum:reader" }
+
+/// The main area.
+pub fn history_main(a: App) -> El {
+    let base = div().id("history-view").mark("history").relative().size_full().overflow_hidden().bg(rgb(BACKGROUND))
+    let .Some(s) = a.history.shown else {
+        return base.child(div().absolute().size_full().flex().items_center().justify_center().text_sm().text_color(rgb(FAINT)).say("Reading history…"))
+    }
+    let area = a.ui.at("history")
+    let e = base.child(canvas(.History(.Tree)).absolute().size_full())
+    if a.history.shows_cards() { e = e.children(revision_cards(a.history, s, area)) }
+    if TREE_ROW * a.history.zoom >= TREE_LABELS_FROM { e = e.children(branch_labels(a.history, s, area)).children(session_labels(a.history, s, area)) }
+    e.on_wheel(.History(.Turn)).on_mouse_down(.Left, .History(.Press)).on_mouse_move(.History(.Drag)).on_mouse_up(.Left, .History(.Release))
+}
+
+/// Whether a place is within `margin` of the view.
+priv fn near_tree(area: sp.window.Rect, x: f32, y: f32, margin: f32) -> bool {
+    x >= -margin && x < area.w + margin && y >= -margin && y < area.h + margin
+}
+
+priv fn revision_cards(h: HistoryView, s: HistoryShown, area: sp.window.Rect) -> Vec<El> {
+    let (w, tall) = revision_card_size(h.zoom)
+    let out: Vec<El> = []
+    for n in s.layout.nodes {
+        let (x, y) = h.place_of(n)
+        if !near_tree(area, x, y, w) { continue }
+        let edge = if h.selected == .Some(n.id) { TREE_PICKED } else if n.id == s.current { 0xffffffu32 } else if n.agent { AGENT_COLOR } else { BORDER }
+        let card = div().absolute().left(x - w / 2.0).top(y - tall / 2.0).w(w).h(tall).rounded(4.0).border_2().border_color(rgb(edge)).bg(rgb(SURFACE)).overflow_hidden()
+        if h.previews.small.get_cloned(n.id) is .Some(p) { card = card.child(img(p.image, p.w, p.h).size_full().object_fit(.Contain)) }
+        out.push(card)
+    }
+    out
+}
+
+/// Clicking a branch's name goes to its newest revision.
+priv fn branch_labels(h: HistoryView, s: HistoryShown, area: sp.window.Rect) -> Vec<El> {
+    let beside = 8.0 + if h.shows_cards() { revision_card_size(h.zoom).0 / 2.0 } else { revision_radius(h.zoom) }
+    let out: Vec<El> = []
+    for i in 0..s.layout.branches.len() {
+        let tip = s.layout.nodes[s.layout.branches[i].tip]
+        let (x, y) = h.place_of(tip)
+        if !near_tree(area, x, y, 240.0) { continue }
+        out.push(div().id_for("branch-label", "${tip.id}").absolute().left(x + beside - 4.0).top(y - 10.0).h(20.0).px(u(1.0)).flex().items_center().rounded(4.0)
+            .cursor_pointer().hover(lit(HOVER)).text_xs().nowrap().text_color(rgb(if s.layout.branches[i].name.is_some() { TEXT } else { MUTED }))
+            .say(s.layout.title(i)).on_click(.History(.Go(tip.id))))
+    }
+    out
+}
+
+/// Where each session is: the person's, and each agent's.
+priv fn session_labels(h: HistoryView, s: HistoryShown, area: sp.window.Rect) -> Vec<El> {
+    let above = if h.shows_cards() { revision_card_size(h.zoom).1 / 2.0 + 22.0 } else { revision_radius(h.zoom) + 24.0 }
+    let out: Vec<El> = []
+    for one in s.sessions {
+        if is_reader(one) { continue }
+        let .Some(at) = s.layout.find(one.cursor) else { continue }
+        let (x, y) = h.place_of(s.layout.nodes[at])
+        if !near_tree(area, x, y, 120.0) { continue }
+        out.push(div().absolute().left(x - 40.0).top(y - above).w(80.0).flex().justify_center()
+            .child(div().px(u(2.0)).h(18.0).flex().items_center().rounded_full().text_xs()
+                .bg(rgb(if one.actor.kind == .Human { TEXT } else { AGENT_COLOR })).text_color(rgb(BACKGROUND)).say(one.actor.display_name.clone())))
+    }
+    out
+}
+
+/// The lines, and the dots unless there are cards.
+pub fn paint_tree(a: App, at: sp.window.Rect, mut pen: Pen) {
+    let .Some(s) = a.history.shown else { return }
+    paint_tree_lines(a.history, s.layout.nodes, at, mut pen)
+    if a.history.shows_cards() { return }
+    let radius = revision_radius(a.history.zoom)
+    for n in s.layout.nodes {
+        let (x, y) = a.history.place_of(n)
+        if !near_tree(at, x, y, radius) { continue }
+        let color = if n.agent { AGENT_COLOR } else if n.name.is_some() { TEXT } else { MUTED }
+        pen.quad(tree_dot(at.x + x, at.y + y, radius), round(radius), .Solid(rgb(color)), NO_SIDES, CLEAR)
+        if n.id == s.current { tree_ring(at.x + x, at.y + y, radius + 3.0, 0xffffff, mut pen) }
+        if a.history.selected == .Some(n.id) { tree_ring(at.x + x, at.y + y, radius + 6.0, TREE_PICKED, mut pen) }
+    }
+}
+
+/// Every line in one path, under the dots: down from the earlier revision, then across.
+priv fn paint_tree_lines(h: HistoryView, nodes: Vec<HistoryNode>, at: sp.window.Rect, mut pen: Pen) {
+    let lines = sp.window.PathBuilder.stroke(std.f32.min(std.f32.max(1.5 * std.f32.sqrt(h.zoom), 1.0), 2.5))
+    let any = false
+    for n in nodes {
+        let .Some(p) = n.parent else { continue }
+        let (left, top) = h.place_of(nodes[p])
+        let (right, bottom) = h.place_of(n)
+        if right < -TREE_COLUMN || left > at.w + TREE_COLUMN || bottom < -TREE_ROW || top > at.h + TREE_ROW { continue }
+        lines.move_to(at.x + left, at.y + top)
+        if top != bottom { lines.line_to(at.x + left, at.y + bottom) }
+        lines.line_to(at.x + right, at.y + bottom)
+        any = true
+    }
+    if any { pen.path(lines.build(), rgb(0x3a3a3a)) }
+}
+
+priv fn tree_dot(x: f32, y: f32, radius: f32) -> sp.window.Rect { rect(x - radius, y - radius, radius * 2.0, radius * 2.0) }
+
+priv fn tree_ring(x: f32, y: f32, radius: f32, color: u32, mut pen: Pen) {
+    pen.quad(tree_dot(x, y, radius), round(radius), .Clear, sp.window.Sides { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 }, rgb(color))
+}
