@@ -1,0 +1,112 @@
+namespace sp.app
+
+/// Hangs a menu from `trigger`: a press opens it, by `open`, whose handler calls `open_menu` with
+/// `.Under(named(name))`; another press closes it. Give the trigger its open look with
+/// `ui.menu_open(name)`.
+pub fn dropdown(ui: Ui, name: str, corner: Corner, move trigger: El, move open: Msg) -> El {
+    let is = ui.menu_open(name)
+    let e = div().id(name).mark(name).child(move trigger).on(.Down(.Left), if is { .Ui(.MenuAway) } else { open })
+    if !is { return e }
+    if ui.menu is .Some(m) && m.what is .List(list) {
+        return e.child(ui.hung(m.id, corner, hanging().child(menu_panel(list, m.picked, m.turn))))
+    }
+    e
+}
+
+/// Hangs a panel of the app's own from `trigger`. `content` is drawn while it is open. Pressing
+/// outside closes it unless `keep`; `shut` runs whenever it closes.
+pub fn popover(ui: Ui, name: str, move trigger: El, move content: Option<El>, keep: bool, move shut: Msg) -> El {
+    let id = named(name)
+    let is = ui.floats(id)
+    let press = if is { UiMsg.MenuAway } else { UiMsg.PanelOpen { id, shut: Box.new(shut) } }
+    let e = div().id(name).mark(name).child(move trigger).on(.Down(.Left), .Ui(press))
+    if !is { return e }
+    let panel = raised(hanging()).p(u(3.0)).maybe(move content)
+    if !keep { panel = panel.on(.DownOut, .Ui(.MenuAway)) }
+    e.child(ui.hung(id, .TopLeft, panel))
+}
+
+/// The box a menu or a panel hangs in, a little below what it hangs from.
+priv fn hanging() -> El {
+    let e = v_flex().id("content").track_focus(.On(FLOATING)).size_full().occlude().top(u(1.0))
+    e.n[0].mark = FLOATING
+    e
+}
+
+/// Places `e` below the element marked `id`, by the corner told, over everything.
+priv fn Ui.hung(ui: Ui, id: u64, corner: Corner, move e: El) -> El {
+    let at = ui.marks.get_cloned(id) ?? NOWHERE
+    let x = if corner == .TopRight || corner == .BottomRight { at.x + at.w } else { at.x }
+    deferred(anchored().snap_to_window(8.0).anchor(corner).position(x, at.y + at.h).child(move e)).priority(1)
+}
+
+/// gpui-component's look for what floats.
+priv fn raised(move e: El) -> El {
+    e.bg(rgb(KIT_POPOVER)).text_color(rgb(KIT_TEXT)).border_1().border_color(rgb(KIT_BORDER)).shadow_lg().rounded(KIT_RADIUS)
+}
+
+/// The menu at the pointer. Behind it the whole window is covered, so a press outside only
+/// closes it; the menus of buttons are drawn by `dropdown`.
+pub fn menu_layer(a: App) -> Option<El> {
+    let .Some(m) = a.ui.menu else { return .None }
+    if m.id != 0 { return .None }
+    let .List(list) = m.what else { return .None }
+    let panel = menu_panel(list, m.picked, m.turn)
+    panel.n[0].mark = FLOATING
+    if m.field.is_some() {
+        // Nothing is covered: a press outside also does what it is on.
+        let within = div().line_height(1.25 * REM).cursor(.Arrow).child(panel)
+        return .Some(deferred(anchored().position(m.x, m.y).snap_to_window(8.0).child(within)))
+    }
+    let cover = div().w(a.ui.width).h(a.ui.height).occlude().on(.Down(.Right), .Ui(.PressBehind))
+        .child(anchored().position(m.x, m.y).snap_to_window(8.0).child(panel))
+    .Some(deferred(anchored().position(0.0, 0.0).child(cover)).priority(1))
+}
+
+/// `turn` names this opening, so that nothing of the last one counts as still pointed at.
+pub fn menu_panel(m: Menu, picked: Option<u64>, turn: u64) -> El {
+    let marks = m.items.any({ i => i is .Item { checked, .. } && checked })
+    let rows = v_flex().id("items").p(u(1.0)).gap_y(u(0.5)).min_w(m.min_w).max_w(500.0)
+    for i in 0..m.items.len() {
+        if m.items[i] is .Separator && i + 1 == m.items.len() { continue }
+        rows = rows.child(menu_row(m.items[i], i, marks, picked == .Some(i), m.small))
+    }
+    raised(v_flex().id_of("popup-menu", turn)).relative().on(.DownOut, .Ui(.MenuAway)).track_focus(.On(FLOATING)).child(rows)
+}
+
+priv fn menu_row(item: MenuItem, i: u64, marks: bool, picked: bool, small: bool) -> El {
+    let row = h_flex().id_of("item", i).relative().gap_x(u(1.0)).py(0.0).px(8.0).text_sm().text_color(rgb(KIT_TEXT))
+        .justify_between().rounded(if small { KIT_RADIUS / 2.0 } else { KIT_RADIUS }).on_hover(.Ui(.MenuPoint(i)))
+    match item {
+        .Separator => row.h(1.0).p(0.0).my(u(0.5)).mx(-u(1.0)).bg(rgb(KIT_BORDER))
+        .Item { label, checked, off, keys, .. } => {
+            row = if off { row.text_color(rgb(KIT_MUTED)) } else { picking(move row, i, picked) }
+            row.h(if small { 20.0 } else { 26.0 }).maybe(mark_column(marks, checked))
+                .child(h_flex().w_full().gap(u(3.0)).justify_between().say(label.clone())
+                    .when(keys.len() > 0, { move e => e.child(key_hint(keys)) }))
+        }
+        .Described { label, detail, color, .. } => {
+            let words = div().py(u(0.5)).flex().flex_col().gap(u(0.5))
+                .child(div().text_sm().text_color(rgb(color)).say(label.clone()))
+                .child(div().text_xs().text_color(rgb(if color == KIT_DANGER { 0xb07a7c } else { KIT_MUTED })).wrap_text().say(detail.clone()))
+            picking(move row, i, picked)
+                .child(h_flex().flex_1().min_h(26.0).gap_x(u(1.0)).maybe(mark_column(marks, false)).child(words))
+        }
+    }
+}
+
+priv fn picking(move row: El, i: u64, picked: bool) -> El {
+    let lit = Change { fill: .Some(.Solid(rgb(KIT_ACCENT))) }
+    row.hover(lit).when(picked, { move e => e.bg(rgb(KIT_ACCENT)) }).on(.Down(.Left), .Stop).on_click(.Ui(.MenuPick(i)))
+}
+
+/// The mark before an item, or its room when another item has one.
+priv fn mark_column(any: bool, checked: bool) -> Option<El> {
+    if !any { return .None }
+    .Some(if checked { icon_of(.Check, .XSmall) } else { div().flex_shrink_0().size(u(3.0)) })
+}
+
+/// A shortcut at the end of an item, as gpui-component's Kbd without its box.
+priv fn key_hint(keys: str) -> El {
+    div().text_color(rgb(KIT_MUTED)).min_w(u(5.0)).text_center().line_height_times(1.0).text_xs().wrap_text().flex_shrink_0().say(keys.clone())
+}

@@ -5,17 +5,26 @@ pub enum Msg {
     Nothing
     /// Keeps a press or a wheel turn from reaching what is behind.
     Stop
+    Ui(UiMsg)
 }
 
-pub enum Drag { Nothing }
+pub enum Drag {
+    Nothing
+    /// The thumb of a slider.
+    Slide(u64)
+}
 
 @derive(Copy, Eq)
-pub enum DragKind { Nothing, Files }
+pub enum DragKind { Nothing, Files, Slide(u64) }
 
-pub fn Drag.kind(d: Drag) -> DragKind { .Nothing }
+pub fn Drag.kind(d: Drag) -> DragKind { if d is .Slide(id) { .Slide(id) } else { .Nothing } }
 
 @derive(Copy, Eq, Hash)
-pub enum FieldKey { Search }
+pub enum FieldKey {
+    Search
+    /// The search over the choices of a `select`.
+    Find(u64)
+}
 
 @derive(Copy)
 pub enum Paint { Nothing }
@@ -28,6 +37,7 @@ pub fn update(mut a: App, move msg: Msg, mut ev: Ev) needs { Outside } {
     match msg {
         .Nothing => {}
         .Stop => ev.stop = true
+        .Ui(m) => ui_update(mut a, move m, mut ev)
     }
 }
 

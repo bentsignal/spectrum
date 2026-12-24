@@ -19,6 +19,8 @@ pub struct Ui {
     pub turn: u64 = 0
     /// The next frame differs from the one on screen.
     pub stale: bool = true
+    /// Something is moving: the frame after the next differs again.
+    pub moving: bool = false
 
     pub mouse: (f32, f32) = ORIGIN
     pub inside: bool = false
@@ -49,6 +51,7 @@ pub struct Ui {
     pub now: i64 = 0
 
     pub menu: Option<OpenMenu> = .None
+    pub selects: Map<u64, Choices> = Map.new()
     pub dialogs: Vec<Dialog> = []
     pub notices: Vec<Notice> = []
 }

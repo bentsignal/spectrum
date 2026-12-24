@@ -1,0 +1,224 @@
+namespace sp.app
+
+/// gpui-component's PopupMenu, for menus at the pointer and those hung from a button.
+pub struct Menu {
+    pub items: Vec<MenuItem> = []
+    pub min_w: f32 = 112.0
+    /// Lower rows, as in the menu of a text field.
+    pub small: bool = false
+}
+
+pub enum MenuItem {
+    /// `checked` puts a mark before it, and then every item leaves room for one. `keys` shows at
+    /// its end: the shortcut that does the same.
+    Item { label: str, checked: bool, off: bool, keys: str, msg: Msg }
+    /// With a line of explanation under the label.
+    Described { label: str, detail: str, color: u32, msg: Msg }
+    Separator
+}
+
+pub fn menu() -> Menu { Menu {} }
+
+pub fn Menu.min_w(move m: Menu, n: f32) -> Menu { m.min_w = n; m }
+
+pub fn Menu.item(move m: Menu, move label: str, move msg: Msg) -> Menu { m.checked(move label, false, move msg) }
+
+pub fn Menu.checked(move m: Menu, move label: str, checked: bool, move msg: Msg) -> Menu {
+    m.items.push(.Item { label, checked, off: false, keys: "", msg })
+    m
+}
+
+/// An item with its shortcut, gray and dead unless `can`.
+pub fn Menu.keyed(move m: Menu, move label: str, move keys: str, can: bool, move msg: Msg) -> Menu {
+    m.items.push(.Item { label, checked: false, off: !can, keys, msg })
+    m
+}
+
+pub fn Menu.described(move m: Menu, move label: str, move detail: str, color: u32, move msg: Msg) -> Menu {
+    m.items.push(.Described { label, detail, color, msg })
+    m
+}
+
+/// A line between items. One at the top, or right after another, is left out.
+pub fn Menu.separator(move m: Menu) -> Menu {
+    if m.items.len() > 0 && !(m.items[m.items.len() - 1] is .Separator) { m.items.push(.Separator) }
+    m
+}
+
+/// What floats over the screen: one thing at a time.
+pub struct OpenMenu {
+    /// The mark of what it hangs from, or 0 for a menu at the pointer.
+    pub id: u64
+    pub what: Floating
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub picked: Option<u64> = .None
+    /// The frame on screen when it opened.
+    pub turn: u64 = 0
+    /// The text field it is the menu of. That field keeps the keyboard, and has it again after.
+    pub field: Option<FieldKey> = .None
+}
+
+pub enum Floating {
+    List(Menu)
+    /// A popover, whose content the app draws. `shut` runs when it closes.
+    Panel { shut: Msg }
+    /// The list of a `select`.
+    Choices
+}
+
+@derive(Copy)
+pub enum MenuAt {
+    /// At the pointer.
+    Pointer
+    /// Below the `dropdown` of this name: `.Under(named("add"))`.
+    Under(u64)
+}
+
+/// What has the keyboard while a menu or a popover is open, and the mark of what floats.
+pub const FLOATING: u64 = 1
+
+/// Opens a menu. It takes the keyboard, so a field being typed in is left.
+pub fn open_menu(mut a: App, move m: Menu, at: MenuAt) needs { Outside } {
+    close_menu(mut a)
+    if m.items.is_empty() { return }
+    let id = if at is .Under(n) { n } else { 0 }
+    a.ui.menu = .Some(OpenMenu { id, what: .List(m), x: a.ui.mouse.0, y: a.ui.mouse.1, turn: a.ui.turn })
+    set_focus(mut a, .On(FLOATING))
+    a.ui.stale = true
+}
+
+/// The menu of a text field, where the pointer pressed.
+pub fn open_field_menu(mut a: App, key: FieldKey, x: f32, y: f32) needs { Outside } {
+    close_menu(mut a)
+    let .Some(i) = a.ui.fields.get_view(key) else { return }
+    let (can, some) = (!i.disabled, i.has_selection())
+    let paste = can && a.ui.win.clipboard().is_some()
+    let list = Menu { small: true }
+        .keyed("Cut", shortcut("X"), can && some, .Field(.Cut(key)))
+        .keyed("Copy", shortcut("C"), some, .Field(.Copy(key)))
+        .keyed("Paste", shortcut("V"), paste, .Field(.Paste(key)))
+        .separator()
+        .keyed("Select All", shortcut("A"), true, .Field(.SelectAll(key)))
+    a.ui.menu = .Some(OpenMenu { id: 0, what: .List(list), x, y, turn: a.ui.turn, field: .Some(key) })
+    a.ui.caret.menu = .Some(key)
+    a.ui.stale = true
+}
+
+/// How gpui-component writes the main modifier with a letter.
+priv fn shortcut(letter: str) -> str { if std.os.target() is .MacOs { "⌘$letter" } else { "Ctrl+$letter" } }
+
+pub fn open_panel(mut a: App, id: u64, move shut: Msg) needs { Outside } {
+    close_menu(mut a)
+    a.ui.menu = .Some(OpenMenu { id, what: .Panel { shut }, turn: a.ui.turn })
+    set_focus(mut a, .On(FLOATING))
+    a.ui.stale = true
+}
+
+/// Closes whatever floats. The keyboard goes to the workspace, as it does in GPUI once what had it
+/// is gone.
+pub fn close_menu(mut a: App) needs { Outside } {
+    let .Some(open) = std.mem.take(mut a.ui.menu) else { return }
+    a.ui.stale = true
+    match open.what {
+        .List(_) => {}
+        .Panel { shut } => {
+            let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
+            update(mut a, move shut, mut ev)
+        }
+        .Choices => a.ui.forget_choice(open.id)
+    }
+    if open.field is .Some(key) { back_to_field(mut a, key) } else { leave_floating(mut a, open.id) }
+}
+
+priv fn back_to_field(mut a: App, key: FieldKey) needs { Outside } {
+    a.ui.caret.menu = .None
+    set_focus(mut a, .Field(key))
+}
+
+/// The keyboard goes back to the workspace if it was in what floated.
+pub fn leave_floating(mut a: App, id: u64) needs { Outside } {
+    if a.ui.focus == .On(FLOATING) || a.ui.focus == .Field(.Find(id)) { set_focus(mut a, .Workspace) }
+}
+
+/// Whether the menu or popover hung from `name` is open, for the look of what it hangs from.
+pub fn Ui.menu_open(ui: Ui, name: str) -> bool { ui.floats(named(name)) }
+
+pub fn Ui.floats(ui: Ui, id: u64) -> bool { if ui.menu is .Some(m) { m.id == id } else { false } }
+
+/// Whether an item can be picked with the keyboard.
+priv fn Menu.takes(m: Menu, i: u64) -> bool {
+    match m.items[i] {
+        .Item { off, .. } => !off
+        .Described { .. } => true
+        .Separator => false
+    }
+}
+
+/// The item the arrow keys go to from `picked`. Past an end it goes round.
+pub fn Menu.next(m: Menu, picked: Option<u64>, down: bool) -> u64 {
+    let count = m.items.len()
+    if down {
+        let .Some(from) = picked else { return 0 }
+        for i in from + 1..count { if m.takes(i) { return i } }
+        return 0
+    }
+    let from = std.num.min(picked ?? 0, count)
+    for k in 0..from { if m.takes(from - 1 - k) { return from - 1 - k } }
+    for k in 0..count { if m.takes(count - 1 - k) { return count - 1 - k } }
+    0
+}
+
+pub fn move_in_menu(mut a: App, down: bool) {
+    let .Some(open) = std.mem.take(mut a.ui.menu) else { return }
+    if open.what is .List(m) { open.picked = .Some(m.next(open.picked, down)) }
+    a.ui.menu = .Some(open)
+    a.ui.stale = true
+}
+
+/// Follows the pointer over the items.
+pub fn point_in_menu(mut a: App, i: u64, over: bool) {
+    let .Some(open) = std.mem.take(mut a.ui.menu) else { return }
+    if over { open.picked = .Some(i) } else if open.picked == .Some(i) { open.picked = .None }
+    a.ui.menu = .Some(open)
+    a.ui.stale = true
+}
+
+/// Runs an item, then closes the menu.
+pub fn pick_from_menu(mut a: App, i: u64) needs { Outside } {
+    let msg: Option<Msg> = .None
+    if a.ui.menu is .Some(open) && open.what is .List(m) && i < m.items.len() {
+        match m.items[i] {
+            .Item { msg: does, .. } => msg = .Some(does.clone())
+            .Described { msg: does, .. } => msg = .Some(does.clone())
+            .Separator => {}
+        }
+    }
+    let .Some(does) = msg else { return }
+    let field: Option<FieldKey> = if a.ui.menu is .Some(open) { open.field } else { .None }
+    a.ui.menu = .None
+    a.ui.stale = true
+    let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
+    update(mut a, move does, mut ev)
+    // What the item opened may have the keyboard by now.
+    if field is .Some(key) { back_to_field(mut a, key) } else { leave_floating(mut a, 0) }
+}
+
+/// Runs the right-button listeners under a place, whatever covers it. A right press while a menu
+/// is open closes it and opens the menu of what is behind.
+pub fn press_behind(mut a: App, x: f32, y: f32) needs { Outside } {
+    let found: Vec<(sp.window.Rect, Msg)> = []
+    for back in 0..a.ui.frame.hits.len() {
+        let h = a.ui.frame.hits[a.ui.frame.hits.len() - 1 - back]
+        if !contains(overlap(h.at, h.clip), x, y) { continue }
+        for on in a.ui.frame.spots[h.spot.to_u64()].node.on {
+            if on.when == .Down(.Right) && !(on.msg is .Ui(_)) { found.push((h.at, on.msg.clone())) }
+        }
+    }
+    let ev = Ev { x, y, mods: a.ui.mods }
+    for f in found {
+        if ev.stop { return }
+        ev.at = f.0
+        update(mut a, f.1.clone(), mut ev)
+    }
+}

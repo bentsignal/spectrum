@@ -2,9 +2,6 @@ namespace sp.app
 @derive(std.Default)
 pub struct Lettering { pub n: u32 = 0 }
 pub struct Input { pub n: u32 = 0 }
-pub struct OpenMenu { pub n: u32 = 0 }
-pub struct Dialog { pub n: u32 = 0 }
-pub struct Notice { pub n: u32 = 0 }
 pub fn Lettering.lines(mut l: Lettering, s: str, t: Type) -> Vec<sp.window.TextLine> { [] }
 pub fn text_leaf(s: Spot, k: f32) -> sp.flex.TextLeaf { sp.flex.TextLeaf {} }
 pub fn paint_lines(ui: Ui, s: Spot, mut pen: Pen) {}
@@ -13,3 +10,6 @@ pub fn Pen.icon(mut p: Pen, at: sp.window.Rect, i: Icon, c: sp.window.Color) {}
 pub fn Ui.field_style(ui: Ui, key: FieldKey, s: sp.flex.Style, w: Type) -> sp.flex.Style { s }
 pub fn Ui.press_field(mut ui: Ui, key: FieldKey, s: Spot, ev: Ev) {}
 pub fn set_focus(mut a: App, f: Focus) needs { Outside } { a.ui.focus = f }
+@derive(Copy, Eq)
+pub enum DialogKind { Nothing }
+pub fn dialog_body(a: App, k: DialogKind) -> El { div() }

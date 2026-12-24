@@ -1,0 +1,214 @@
+namespace sp.app
+
+/// What a `select` keeps between frames, as gpui-component's SelectState: its choices, the
+/// search typed over them, and which one is lit.
+pub struct Choices {
+    pub items: Vec<str>
+    /// The search of the last frame. It stays when the list closes, and so do the matches.
+    pub query: str = ""
+    /// The one lit, among those that match, and the one to go back to if the list just closes.
+    pub at: Option<u64> = .None
+    pub settled: Option<u64> = .None
+    pub value: Option<str> = .None
+    pub on: Msg
+    /// Bring the one lit into view in the next frame.
+    pub reveal: bool = true
+    pub bar: Bar = Bar {}
+}
+
+/// Makes the select called `name`, with the choice `at` made. `on` runs when another is made;
+/// read it with `ui.choice(name)`.
+pub fn Ui.new_select(mut ui: Ui, name: str, move items: Vec<str>, at: Option<u64>, move on: Msg) {
+    let value: Option<str> = if at is .Some(i) && i < items.len() { .Some(items[i].clone()) } else { .None }
+    ui.selects.insert(named(name), Choices { items, at, settled: at, value, on })
+    ui.add_field(.Find(named(name)), "Search...")
+}
+
+pub fn Ui.choice(ui: Ui, name: str) -> Option<str> {
+    if ui.selects.get_view(named(name)) is .Some(c) { c.value.clone() } else { .None }
+}
+
+/// Makes a choice without telling the app. One that is not there clears it.
+pub fn Ui.set_choice(mut ui: Ui, name: str, value: str) {
+    let id = named(name)
+    let .Some(c) = ui.selects.remove(id) else { return }
+    let shown = c.matches()
+    let at: Option<u64> = .None
+    for i in 0..shown.len() { if at.is_none() && shown[i] == value { at = .Some(i) } }
+    c.at = at
+    c.settled = at
+    c.value = if at.is_some() { .Some(value.clone()) } else { .None }
+    c.reveal = true
+    ui.selects.insert(id, c)
+    ui.stale = true
+}
+
+/// The choices whose name has the search in it, whatever the case.
+pub fn Choices.matches(c: Choices) -> Vec<str> {
+    if c.query.len() == 0 { return c.items.clone() }
+    let find = std.text.lower(c.query)
+    c.items.filter({ s => std.text.lower(s).contains(find) })
+}
+
+/// Lights the next or the previous choice, going round at the ends.
+pub fn Choices.step(mut c: Choices, down: bool) {
+    let count = c.matches().len()
+    let last = if count == 0 { 0 } else { count - 1 }
+    c.at = .Some(match c.at {
+        .None => if down { 0 } else { last }
+        .Some(i) => if down { if i + 1 == count { 0 } else if i + 1 < count { i + 1 } else { i } } else if i == 0 { last } else { i - 1 }
+    })
+    c.reveal = true
+}
+
+/// Takes a new search: the first match lights up.
+pub fn Choices.search(mut c: Choices, typed: str) {
+    let find = typed.trim()
+    if find == c.query { return }
+    c.query = find
+    c.at = .Some(0)
+    c.reveal = true
+}
+
+/// Goes back to the choice made, when the list closes without another.
+pub fn Ui.forget_choice(mut ui: Ui, id: u64) {
+    let .Some(c) = ui.selects.remove(id) else { return }
+    c.at = c.settled
+    ui.selects.insert(id, c)
+}
+
+pub fn open_choices(mut a: App, id: u64) needs { Outside } {
+    close_menu(mut a)
+    if a.ui.selects.remove(id) is .Some(c) {
+        c.bar = Bar {}
+        a.ui.selects.insert(id, c)
+    }
+    a.ui.menu = .Some(OpenMenu { id, what: .Choices, turn: a.ui.turn })
+    a.ui.stale = true
+    set_focus(mut a, .Field(.Find(id)))
+}
+
+/// Closes the list as Escape does: the choice stays, and the select keeps the keyboard.
+pub fn cancel_choices(mut a: App, id: u64) needs { Outside } {
+    a.ui.menu = .None
+    a.ui.stale = true
+    a.ui.forget_choice(id)
+    set_focus(mut a, .On(id))
+}
+
+pub fn step_choices(mut a: App, id: u64, down: bool) {
+    let .Some(c) = a.ui.selects.remove(id) else { return }
+    c.step(down)
+    a.ui.selects.insert(id, c)
+    a.ui.stale = true
+}
+
+/// Makes the choice at `at`, or the one lit, and closes the list.
+pub fn choose(mut a: App, id: u64, at: Option<u64>) needs { Outside } {
+    let .Some(c) = a.ui.selects.remove(id) else { return }
+    if at.is_some() { c.at = at }
+    let .Some(i) = c.at else { a.ui.selects.insert(id, c); return }
+    let shown = c.matches()
+    c.settled = c.at
+    c.value = if i < shown.len() { .Some(shown[i].clone()) } else { .None }
+    let made = c.value.is_some()
+    let does = c.on.clone()
+    a.ui.selects.insert(id, c)
+    a.ui.menu = .None
+    a.ui.stale = true
+    set_focus(mut a, .On(id))
+    if !made { return }
+    let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
+    update(mut a, move does, mut ev)
+}
+
+/// gpui-component's Select, filling its parent: a box with the choice made, and under it, while
+/// it is open, the others with a search over them.
+pub fn select(ui: Ui, name: str) -> El {
+    let id = named(name)
+    let e = div().id(name).size_full().track_focus(.On(id))
+    let .Some(c) = ui.selects.get_view(id) else { return e }
+    let open = ui.floats(id)
+    let shown = c.matches()
+    let title = if c.at is .Some(i) && i < shown.len() { shown[i].clone() } else { "Please select" }
+    let box = div().id("input").mark(name).relative().flex().items_center().justify_between()
+        .border_1().border_color(rgb(if open || ui.focus == .On(id) { KIT_RING } else { KIT_INPUT }))
+        .bg(rgb(KIT_BACKGROUND)).rounded(KIT_RADIUS).overflow_hidden().px(12.0).py(8.0).h(u(8.0)).text_sm()
+        .child(h_flex().id("inner").w_full().justify_between().gap(u(1.0))
+            .child(div().id("title").w_full().truncate().child(div().say(title)))
+            .child(icon_of(.ChevronDown, .XSmall).text_color(rgb(KIT_MUTED))))
+    if !open { box = box.on_click(.Ui(.SelectOpen(id))) }
+    let inside = div().size_full().relative().child(box)
+    if open {
+        let at = ui.marks.get_cloned(id) ?? NOWHERE
+        let list = v_flex().occlude().mt(u(1.5)).bg(rgb(KIT_BACKGROUND)).border_1().border_color(rgb(KIT_BORDER))
+            .rounded(KIT_RADIUS).shadow_md().child(choice_list(ui, id, c, shown))
+        let under = div().occlude().w(at.w).on(.DownOut, .Ui(.MenuAway)).child(list)
+        under.n[0].mark = FLOATING
+        inside = inside.child(deferred(anchored().snap_to_window(8.0).child(under)).priority(1))
+    }
+    e.child(inside)
+}
+
+/// The longest a list gets before it scrolls.
+pub const LIST_MOST: f32 = 20.0 * REM
+/// Around the choices in the list.
+pub const LIST_PAD: f32 = 4.0
+
+/// How high one choice is: a line of small text and its padding.
+pub fn choice_height() -> f32 { Type { size: 0.875 * REM }.line_height() + u(2.0) }
+
+priv fn choice_list(ui: Ui, id: u64, c: Choices, shown: Vec<str>) -> El {
+    let search = div().px(u(2.0)).border_b(1.0).border_color(rgb(KIT_BORDER)).child(search_field(ui, id))
+    let rows = v_flex().flex_grow().relative().size_full().max_h(LIST_MOST).overflow_hidden()
+    if shown.is_empty() {
+        rows = rows.child(h_flex().justify_center().py(u(6.0)).text_color(faded(rgb(KIT_MUTED), 0.6)).child(icon(.Inbox).size(28.0)))
+    } else {
+        let all = LIST_PAD * 2.0 + choice_height() * shown.len().to_f32()
+        let list = div().id("choices").w_full().h(std.f32.min(all, LIST_MOST)).p(LIST_PAD).overflow_y_scroll()
+        list.n[0].scroll = mixed(id, 1)
+        for i in 0..shown.len() { list = list.child(choice_row(id, i, shown[i], c.at == .Some(i))) }
+        rows = rows.child(list).maybe(scroll_bar(ui, id, c.bar, all, LIST_MOST))
+    }
+    div().id("list").size_full()
+        .child(v_flex().id("list-state").track_focus(.On(FLOATING)).size_full().relative().overflow_hidden().child(search).child(rows))
+}
+
+priv fn choice_row(id: u64, i: u64, name: str, lit: bool) -> El {
+    let row = h_flex().id("select-item").relative().gap_x(u(1.0)).py(u(1.0)).px(u(3.0)).rounded(KIT_RADIUS)
+        .text_color(rgb(KIT_TEXT)).justify_between().text_sm()
+    row = if lit { row.bg(rgb(KIT_ACCENT)) } else { row.hover(Change { fill: .Some(.Solid(rgba(KIT_ACCENT, 0.7))) }) }
+    div().id_of("choice", i).w_full().relative().overflow_hidden().on_click(.Ui(.SelectPick { id, at: i }))
+        .child(row.child(h_flex().w_full().justify_between().gap_x(u(1.0)).child(div().w_full().child(div().nowrap().say(name.clone())))))
+}
+
+priv fn search_field(ui: Ui, id: u64) -> El {
+    field(ui, .Find(id), FieldLook { appearance: false, prefix: .Some(icon_of(.Search, .Medium).text_color(rgb(KIT_MUTED))), cleanable: true }).p(0.0)
+}
+
+/// Takes in what was typed in the search since the last frame, scrolls the one lit into view,
+/// and keeps the scroll bar.
+pub fn Ui.settle_choices(mut ui: Ui, id: u64) {
+    let .Some(c) = ui.selects.remove(id) else { return }
+    c.search(ui.value(.Find(id)))
+    let key = mixed(id, 1)
+    let count = c.matches().len()
+    let all = LIST_PAD * 2.0 + choice_height() * count.to_f32()
+    let s = ui.scrolls.remove(key) ?? Scroll {}
+    let deepest = std.f32.max(all - LIST_MOST, 0.0)
+    s.y = std.f32.max(std.f32.min(s.y, 0.0), -deepest)
+    if c.reveal && c.at is .Some(i) { s.y = revealed(s.y, i, std.f32.min(all, LIST_MOST)) }
+    c.reveal = false
+    c.bar.follow(mut ui, id, s.y)
+    ui.scrolls.insert(key, s)
+    ui.selects.insert(id, c)
+}
+
+/// Where the list scrolls to for choice `i` to be whole inside its padding, moving no more than
+/// it takes.
+priv fn revealed(y: f32, i: u64, room: f32) -> f32 {
+    let top = LIST_PAD + choice_height() * i.to_f32()
+    if top + y < LIST_PAD { return LIST_PAD - top }
+    let end = top + choice_height()
+    if end + y > room - LIST_PAD { room - LIST_PAD - end } else { y }
+}

@@ -1,0 +1,203 @@
+namespace sp.app
+
+/// What the widgets tell themselves.
+pub enum UiMsg {
+    /// Keeps the keyboard where it is while a button is pressed.
+    Hold
+    /// A slider was pressed or dragged: tell `on`.
+    Slid { range: SlideRange, on: Box<Msg> }
+    /// The pointer came to an item of the menu, or left it.
+    MenuPoint(u64)
+    MenuPick(u64)
+    /// Closes whatever floats.
+    MenuAway
+    PanelOpen { id: u64, shut: Box<Msg> }
+    /// A right press beside an open menu, for what is behind it; then the same, once the event
+    /// that brought it is over.
+    PressBehind
+    PressBehindNow { x: f32, y: f32 }
+    SelectOpen(u64)
+    SelectPick { id: u64, at: u64 }
+    BarDown { id: u64, all: f32 }
+    BarMove { id: u64, all: f32 }
+    BarUp(u64)
+    BarIdle(u64)
+    DialogOk
+    DialogCancel
+    NoticeUsed(u64)
+    NoticeAction(u64)
+    NoticeLeave(u64)
+    NoticeGone(u64)
+}
+
+pub fn ui_update(mut a: App, move m: UiMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Hold => ev.prevent = true
+        .Slid { range, on } => slide_to_pointer(mut a, range, on.get(), mut ev)
+        .MenuPoint(i) => point_in_menu(mut a, i, ev.over)
+        .MenuPick(i) => { pick_from_menu(mut a, i); ev.stop = true }
+        .MenuAway => close_menu(mut a)
+        .PanelOpen { id, shut } => open_panel(mut a, id, shut.get())
+        .PressBehind => { let _ = a.ui.after(0, .Ui(.PressBehindNow { x: ev.x, y: ev.y })) }
+        .PressBehindNow { x, y } => press_behind(mut a, x, y)
+        .SelectOpen(id) => { open_choices(mut a, id); ev.stop = true }
+        .SelectPick { id, at } => choose(mut a, id, .Some(at))
+        .BarDown { id, all } => press_bar(mut a.ui, id, all, mut ev)
+        .BarMove { id, all } => move_bar(mut a.ui, id, all, mut ev)
+        .BarUp(id) => release_bar(mut a.ui, id)
+        .BarIdle(id) => wake_bar(mut a.ui, id)
+        .DialogOk => accept_dialog(mut a)
+        .DialogCancel => close_dialog(mut a)
+        .NoticeUsed(id) => use_notice(mut a, id, false)
+        .NoticeAction(id) => use_notice(mut a, id, true)
+        .NoticeLeave(id) => a.ui.dismiss_notice(id)
+        .NoticeGone(id) => { a.ui.notices.retain({ n => n.id != id }); a.ui.stale = true }
+    }
+}
+
+/// Settles the widgets before the elements of a frame are made: drops a menu whose button is no
+/// longer drawn, takes in searches, and says whether something moves.
+pub fn settle_widgets(mut a: App) needs { Outside } {
+    if a.ui.menu is .Some(m) {
+        let id = m.id
+        let list = m.what is .List(_) && m.field.is_none()
+        if a.ui.turn > m.turn && !a.ui.frame.spots.any({ s => s.node.mark == FLOATING }) {
+            if m.what is .Choices { a.ui.forget_choice(id) }
+            a.ui.menu = .None
+            a.ui.caret.menu = .None
+            leave_floating(mut a, id)
+        } else if list && a.ui.focus != .On(FLOATING) {
+            // The press that opened it may have gone on to something that takes the keyboard.
+            set_focus(mut a, .On(FLOATING))
+        } else if m.what is .Choices {
+            a.ui.settle_choices(id)
+        }
+    }
+    let now = a.ui.now
+    if a.ui.dialogs.any({ d => d.moves(now) }) || a.ui.notices.any({ n => n.moves(now) }) { a.ui.moving = true }
+}
+
+/// Offers a key press to what is open over the screen, then to Tab. Says whether it is used up.
+/// A field with the keyboard gets the letters and its own keys first; Enter, Escape, Tab, and the
+/// arrows it has no use for come here after it, as they do in GPUI.
+pub fn overlay_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
+    let plain = !k.mods.ctrl && !k.mods.shift && !k.mods.alt && !k.mods.meta
+    if a.ui.menu is .Some(m) {
+        let id = m.id
+        // The menu of a text field leaves the keys to the field.
+        if m.what is .List(_) && (m.field.is_none() || a.ui.focus == .On(FLOATING)) { return plain && menu_key(mut a, k.key) }
+        if m.what is .Choices { return choices_key(mut a, id, k.key, plain) }
+        if plain && k.key == "escape" && a.ui.focus_inside(FLOATING) { close_menu(mut a); return true }
+    }
+    if plain && a.ui.dialogs.len() > 0 {
+        let top = dialog_id(a.ui.dialogs.len() - 1)
+        let has = a.ui.focus == .On(top) || a.ui.focus_inside(top)
+        if has && k.key == "escape" { close_dialog(mut a); return true }
+        if has && k.key == "enter" { accept_dialog(mut a); return true }
+    }
+    if plain && a.ui.focus is .On(id) && a.ui.selects.contains(id) {
+        // Opens the list, and as in Rust the key goes on to the app's shortcuts.
+        if k.key == "up" || k.key == "down" || k.key == "enter" { open_choices(mut a, id); return false }
+    }
+    if k.key == "tab" && !k.mods.ctrl && !k.mods.alt && !k.mods.meta { focus_next(mut a, k.mods.shift); return true }
+    false
+}
+
+/// Left and right are for submenus, which the app has none of, so they go on to the app.
+priv fn menu_key(mut a: App, key: str) -> bool needs { Outside } {
+    match key {
+        "up" => move_in_menu(mut a, false)
+        "down" => move_in_menu(mut a, true)
+        "enter" => if a.ui.menu is .Some(m) && m.picked is .Some(i) { pick_from_menu(mut a, i) }
+        "escape" => close_menu(mut a)
+        "tab" => {}
+        _ => { return false }
+    }
+    true
+}
+
+priv fn choices_key(mut a: App, id: u64, key: str, plain: bool) -> bool needs { Outside } {
+    if key == "tab" {
+        cancel_choices(mut a, id)
+        return false
+    }
+    if !plain { return false }
+    match key {
+        "up" => step_choices(mut a, id, false)
+        "down" => step_choices(mut a, id, true)
+        "enter" => choose(mut a, id, .None)
+        "escape" => cancel_choices(mut a, id)
+        _ => { return false }
+    }
+    true
+}
+
+/// Whether what has the keyboard is in the element marked `mark`.
+pub fn Ui.focus_inside(ui: Ui, mark: u64) -> bool {
+    let end = 0u64
+    for i in 0..ui.frame.spots.len() {
+        let s = ui.frame.spots[i]
+        if s.node.mark == mark { end = std.num.max(end, s.end.to_u64()) }
+        if i < end && s.node.focus == ui.focus { return true }
+    }
+    false
+}
+
+/// Moves the keyboard to the next thing Tab stops at, or the one before, going round at the ends:
+/// fields, buttons, and whatever else holds a `.On` focus. What is in a dialog or a popover comes
+/// after all that is not, as GPUI orders its tab groups.
+pub fn focus_next(mut a: App, back: bool) needs { Outside } {
+    let stops = a.ui.tab_stops()
+    let count = stops.len()
+    if count == 0 { return }
+    let at: Option<u64> = .None
+    for i in 0..count { if at.is_none() && stops[i] == a.ui.focus { at = .Some(i) } }
+    let to = match at {
+        .None => if back { count - 1 } else { 0 }
+        .Some(i) => if back { (i + count - 1) % count } else { (i + 1) % count }
+    }
+    set_focus(mut a, stops[to])
+    a.ui.stale = true
+}
+
+pub fn Ui.tab_stops(ui: Ui) -> Vec<Focus> {
+    let outside: Vec<Focus> = []
+    let grouped: Vec<Focus> = []
+    let end = 0u64
+    for i in 0..ui.frame.spots.len() {
+        let s = ui.frame.spots[i]
+        let group = s.node.mark == FLOATING || ui.is_dialog(s.node.mark)
+        if group { end = std.num.max(end, s.end.to_u64()) }
+        if s.node.skin.hidden { continue }
+        let stop = match s.node.focus {
+            .Field(_) => true
+            .On(id) => id != FLOATING && !ui.is_dialog(id)
+            _ => false
+        }
+        if !stop { continue }
+        if i < end { grouped.push(s.node.focus) } else { outside.push(s.node.focus) }
+    }
+    outside.append_move(move grouped)
+    outside
+}
+
+priv fn Ui.is_dialog(ui: Ui, id: u64) -> bool {
+    for i in 0..ui.dialogs.len() { if dialog_id(i) == id { return true } }
+    false
+}
+
+/// Enter or Space let go clicks what Tab brought the keyboard to. Says whether something did.
+pub fn click_by_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
+    if k.key != "enter" && k.key != "space" || k.mods.ctrl || k.mods.shift || k.mods.alt || k.mods.meta { return false }
+    let .On(_) = a.ui.focus else { return false }
+    let found: Vec<(sp.window.Rect, Msg)> = []
+    for s in a.ui.frame.spots {
+        if s.node.focus != a.ui.focus || s.node.skin.hidden { continue }
+        for on in s.node.on { if on.when == .Click { found.push((s.at, on.msg.clone())) } }
+    }
+    for f in found {
+        let ev = Ev { x: f.0.x, y: f.0.y, at: f.0 }
+        update(mut a, f.1.clone(), mut ev)
+    }
+    found.len() > 0
+}

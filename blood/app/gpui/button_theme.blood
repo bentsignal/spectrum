@@ -1,0 +1,101 @@
+namespace sp.app
+
+/// The colors gpui-component's widgets take from the theme `theme.rs` applies.
+pub const KIT_BACKGROUND: u32 = 0x0f0f0f
+pub const KIT_TEXT: u32 = 0xececec
+pub const KIT_MUTED: u32 = 0x8c8c8c
+pub const KIT_BORDER: u32 = 0x262626
+pub const KIT_INPUT: u32 = 0x2e2e2e
+pub const KIT_RING: u32 = 0x6a6a6a
+pub const KIT_ACCENT: u32 = 0x2b2b2b
+pub const KIT_POPOVER: u32 = 0x1c1c1c
+pub const KIT_DANGER: u32 = 0xf2555a
+/// The corners of buttons, menus, and fields; dialogs and notices have rounder ones.
+pub const KIT_RADIUS: f32 = 8.0
+pub const KIT_RADIUS_LARGE: f32 = 12.0
+
+pub const UNSEEN: sp.window.Color = sp.window.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+/// The color with its strength multiplied.
+pub fn faded(c: sp.window.Color, by: f32) -> sp.window.Color { c.alpha(std.f32.min(c.a * by, 1.0)) }
+
+/// How a button looks in one state.
+@derive(Copy)
+pub struct ButtonLook { pub fill: sp.window.Color, pub border: sp.window.Color, pub words: sp.window.Color }
+
+@derive(Copy, Eq)
+pub enum ButtonKind { Primary, Secondary, Danger, Ghost }
+
+@derive(Copy, Eq)
+pub enum ButtonState { Normal, Hovered, Pressed, Selected, Disabled }
+
+/// gpui-component's colors for each kind of button, outlined or filled.
+pub fn button_look(kind: ButtonKind, outline: bool, state: ButtonState) -> ButtonLook {
+    let words = kind.words(outline && state != .Selected)
+    if state == .Disabled {
+        let off = faded(rgb(KIT_MUTED), 0.5)
+        if outline { return ButtonLook { fill: UNSEEN, border: faded(rgb(KIT_BORDER), 0.5), words: off } }
+        let fill = kind.disabled_fill()
+        return ButtonLook { fill, border: fill, words: off }
+    }
+    let fill = match state {
+        .Hovered => kind.hovered_fill(outline)
+        .Pressed => kind.pressed_fill(outline)
+        .Selected => kind.pressed_fill(false).when_ghost(kind)
+        _ => if outline { rgb(KIT_BACKGROUND) } else { kind.fill() }
+    }
+    ButtonLook { fill, border: kind.border(fill, outline), words }
+}
+
+priv fn ButtonKind.fill(k: ButtonKind) -> sp.window.Color {
+    match k { .Primary => rgb(0xe6e6e6), .Secondary => rgb(0x1f1f1f), .Danger => rgb(KIT_DANGER), .Ghost => UNSEEN }
+}
+
+priv fn ButtonKind.words(k: ButtonKind, outline: bool) -> sp.window.Color {
+    match k {
+        .Primary => rgb(if outline { 0xe6e6e6 } else { 0x141414 })
+        .Danger => rgb(if outline { KIT_DANGER } else { 0xffffff })
+        .Secondary | .Ghost => rgb(KIT_TEXT)
+    }
+}
+
+priv fn ButtonKind.border(k: ButtonKind, fill: sp.window.Color, outline: bool) -> sp.window.Color {
+    match k {
+        .Ghost => UNSEEN
+        .Secondary => if outline { rgb(KIT_BORDER) } else { fill }
+        _ => if outline { k.fill() } else { fill }
+    }
+}
+
+priv fn ButtonKind.hovered_fill(k: ButtonKind, outline: bool) -> sp.window.Color {
+    match k {
+        .Primary => rgb(if outline { 0x242424 } else { 0xffffff })
+        .Danger => rgb(if outline { 0x242424 } else { 0xff6b70 })
+        .Secondary => rgb(0x242424)
+        .Ghost => lighter(1.1)
+    }
+}
+
+priv fn ButtonKind.pressed_fill(k: ButtonKind, outline: bool) -> sp.window.Color {
+    match k {
+        .Primary => faded(rgb(0xc4c4c4), if outline { 0.1 } else { 1.0 })
+        .Danger => faded(rgb(0xd94449), if outline { 0.1 } else { 1.0 })
+        .Secondary => rgb(KIT_ACCENT)
+        .Ghost => lighter(1.2)
+    }
+}
+
+/// A selected ghost button is filled as a pressed secondary one.
+priv fn sp.window.Color.when_ghost(c: sp.window.Color, k: ButtonKind) -> sp.window.Color {
+    if k == .Ghost { rgb(KIT_ACCENT) } else { c }
+}
+
+priv fn ButtonKind.disabled_fill(k: ButtonKind) -> sp.window.Color {
+    match k { .Secondary => rgb(0x1f1f1f), .Ghost => UNSEEN, _ => faded(k.fill(), 0.15) }
+}
+
+/// The secondary gray made lighter, not rounded to a whole shade, as the theme computes it.
+priv fn lighter(by: f32) -> sp.window.Color {
+    let shade = 31.0 * by / 255.0
+    sp.window.Color { r: shade, g: shade, b: shade, a: 0.8 }
+}
