@@ -1,0 +1,372 @@
+/// Editing a video: every change is a command kept as a durable revision, from the desktop's
+/// timeline and from `spectrum video` alike.
+namespace sp.video
+
+/// Where a new clip goes and what it does to what is there.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Placement {
+    /// Replaces what is under it.
+    Overwrite
+    /// Pushes later clips on every unlocked track along to make room.
+    Insert
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(tag: "command", rename_all: "snake_case")
+pub enum Command {
+    Rename { name: str }
+    /// Frame size and rate. Clip edges move to the new rate's frames.
+    SetFormat { width: u32, height: u32, rate: sp.time.FrameRate }
+    /// What shows where no clip covers the frame.
+    SetBackground { color: Color }
+    AddTrack { kind: TrackKind }
+    /// Removes a track and its clips.
+    RemoveTrack { track: u64 }
+    /// Moves a track to place `to`, counting from the bottom track. Video tracks later in the
+    /// order are in front.
+    MoveTrack { track: u64, to: u64 }
+    SetTrack { track: u64, name: Option<str> = .None, muted: Option<bool> = .None, locked: Option<bool> = .None }
+    /// Adds a clip of `source` at `at` on `track` (the lowest unlocked track of its kind when
+    /// omitted). Footage brings its first sound track, linked, onto `sound_track` unless `sound`
+    /// is false.
+    AddClip {
+        source: Source
+        track: Option<u64> = .None
+        at: sp.time.Time
+        source_in: sp.time.Time = sp.time.Time { flicks: 0 }
+        duration: sp.time.Time
+        source_duration: Option<sp.time.Time> = .None
+        name: str = ""
+        placement: Placement = .Overwrite
+        sound: bool = true
+        sound_track: Option<u64> = .None
+    }
+    /// Moves clips (with their linked clips) in time and between tracks. With `crossfade`, landing
+    /// across a neighbor's end or start makes the overlap a crossfade instead of overwriting it.
+    Move { clips: Vec<u64>, by: sp.time.Time, tracks: i32 = 0, crossfade: bool = false }
+    /// With `crossfade` (and no ripple), an edge dragged across its neighbor makes the overlap a
+    /// crossfade instead of stopping.
+    Trim { clip: u64, edge: Edge, by: sp.time.Time, ripple: bool = false, crossfade: bool = false }
+    /// How long a clip (and those linked to it) fades in and out.
+    SetFades { clip: u64, fade_in: Option<sp.time.Time> = .None, fade_out: Option<sp.time.Time> = .None }
+    /// Moves the cut after `clip`.
+    Roll { clip: u64, by: sp.time.Time }
+    Slip { clip: u64, by: sp.time.Time }
+    Slide { clip: u64, by: sp.time.Time }
+    /// Cuts `clips` (every clip there when empty) at `at`.
+    Split { at: sp.time.Time, clips: Vec<u64> = [] }
+    Delete { clips: Vec<u64>, ripple: bool = false }
+    Link { clips: Vec<u64> }
+    Unlink { clips: Vec<u64> }
+    SetClip {
+        clip: u64
+        name: Option<str> = .None
+        enabled: Option<bool> = .None
+        opacity: Option<f32> = .None
+        gain_db: Option<f32> = .None
+        interpolation: Option<Interpolation> = .None
+        sound_follows_speed: Option<bool> = .None
+    }
+    SetSpeed { clip: u64, speed: Speed }
+    /// Holds the frame showing at `at` (on the timeline) for `length`, or to the clip's end, then
+    /// plays on; the clip keeps its length.
+    Freeze { clip: u64, at: sp.time.Time, length: Option<sp.time.Time> = .None }
+    /// Plays the clip's frames backward, ramps and all.
+    Reverse { clip: u64 }
+    /// Keeps the clip's timing as velocity or time remap keyframes; every frame stays where it was
+    /// (within a quarter frame).
+    ConvertSpeed { clip: u64, to: SpeedForm }
+    Undo
+    Redo
+}
+
+@derive(std.Eq, std.Json)
+pub struct CommandOutput {
+    pub ok: bool
+    pub action: str
+    pub message: str
+    /// Clips the command made.
+    @std.Json(omit_empty: true) pub clip_ids: Vec<u64> = []
+    /// How far an edit moved, after its edges stopped at neighbors.
+    @std.Json(omit_empty: true) pub moved: Option<sp.time.Time> = .None
+}
+
+pub const APPLICATION: str = "spectrum.video"
+pub const NOUN: str = "video"
+
+priv fn output(action: str, message: str) -> CommandOutput {
+    CommandOutput { ok: true, action: action.clone(), message: message.clone() }
+}
+
+priv fn moved_by(action: str, message: str, by: sp.time.Time) -> CommandOutput {
+    CommandOutput { ok: true, action: action.clone(), message: message.clone(), moved: .Some(by) }
+}
+
+priv fn made_clips(action: str, message: str, move clip_ids: Vec<u64>) -> CommandOutput {
+    CommandOutput { ok: true, action: action.clone(), message: message.clone(), clip_ids }
+}
+
+/// What stepping through history reports: undo and redo are the document's to do, not a command's.
+pub fn stepped(undo: bool) -> CommandOutput {
+    if undo { output("undo", "Went back one edit") } else { output("redo", "Went forward one edit") }
+}
+
+/// Applies one command, all or nothing: a command that fails partway (on a locked track, say)
+/// leaves the video as it was.
+pub fn apply(mut video: Video, command: Command) -> CommandOutput fails { sp.base.Fault } {
+    let draft = video.clone()
+    let out = apply_to(mut draft, command)?
+    video = draft
+    out
+}
+
+priv fn apply_to(mut v: Video, command: Command) -> CommandOutput fails { sp.base.Fault } {
+    match command {
+        .Rename(name) => {
+            let trimmed = name.trim()
+            if trimmed.is_empty() { fail sp.base.Fault.new("a video needs a name") }
+            v.name = trimmed
+            output("rename", "Renamed the video")
+        }
+        .SetFormat { width, height, rate } => set_format(mut v, width, height, rate)?
+        .SetBackground(color) => {
+            v.background = color
+            output("set_background", "Changed the background")
+        }
+        .AddTrack(kind) => {
+            let id = v.add_track(kind)
+            made_clips("add_track", "Added a track", [id])
+        }
+        .RemoveTrack(track) => {
+            let index = track_index(v, track)?
+            let kind = v.tracks[index].kind
+            if v.tracks.count({ t => t.kind == kind }) == 1 {
+                fail sp.base.Fault.new("a video keeps at least one track of each kind")
+            }
+            v.tracks.retain { t => t.id != track }
+            output("remove_track", "Removed a track")
+        }
+        .MoveTrack { track, to } => {
+            let from = track_index(v, track)?
+            let moving = v.tracks.remove(from) catch { std.NotFound {} => none("track")? }
+            let at = std.num.min(to, v.tracks.len())
+            put_at(mut v.tracks, at, move moving)
+            output("move_track", "Moved a track")
+        }
+        .SetTrack { track, name, muted, locked } => {
+            let at = track_index(v, track)?
+            if name is .Some(name) && !name.trim().is_empty() { v.tracks[at].name = name.trim() }
+            if muted is .Some(muted) { v.tracks[at].muted = muted }
+            if locked is .Some(locked) { v.tracks[at].locked = locked }
+            output("set_track", "Changed a track")
+        }
+        .AddClip { .. } => add_clip(mut v, command)?
+        .Move { clips, by, tracks, crossfade } => {
+            v.move_clips(clips, by, tracks, crossfade)?
+            output("move", "Moved clips")
+        }
+        .SetFades { clip, fade_in, fade_out } => {
+            for id in v.with_links([clip]) {
+                let p = found(v, id)?
+                let length = v.clip(p).duration
+                if fade_in is .Some(fade) {
+                    let held = within_clip(fade, length)
+                    v.tracks[p.track].clips[p.clip].fade_in = held
+                    if held == ZERO { v.tracks[p.track].clips[p.clip].crossfade = false }
+                }
+                if fade_out is .Some(fade) { v.tracks[p.track].clips[p.clip].fade_out = within_clip(fade, length) }
+            }
+            output("set_fades", "Changed a clip's fades")
+        }
+        .Trim { clip, edge, by, ripple, crossfade } => {
+            let moved = v.trim(clip, edge, by, ripple, crossfade)?
+            moved_by("trim", if ripple { "Ripple trimmed" } else { "Trimmed" }, moved)
+        }
+        .Roll { clip, by } => moved_by("roll", "Rolled a cut", v.roll(clip, by)?)
+        .Slip { clip, by } => moved_by("slip", "Slipped a clip", v.slip(clip, by)?)
+        .Slide { clip, by } => moved_by("slide", "Slid a clip", v.slide(clip, by)?)
+        .Split { at, clips } => {
+            let made = v.split(at, clips)?
+            if made.is_empty() { fail sp.base.Fault.new("no clip to cut there") }
+            made_clips("split", "Cut clips", move made)
+        }
+        .Delete { clips, ripple } => {
+            v.delete(clips, ripple)?
+            output("delete", if ripple { "Ripple deleted" } else { "Deleted clips" })
+        }
+        .Link(clips) => {
+            v.link(clips, true)?
+            output("link", "Linked clips")
+        }
+        .Unlink(clips) => {
+            v.link(clips, false)?
+            output("unlink", "Unlinked clips")
+        }
+        .SetClip { clip, name, enabled, opacity, gain_db, interpolation, sound_follows_speed } => {
+            let p = found(v, clip)?
+            if interpolation is .Some(how) { v.tracks[p.track].clips[p.clip].interpolation = how }
+            if sound_follows_speed is .Some(follows) { v.tracks[p.track].clips[p.clip].sound_follows_speed = follows }
+            if name is .Some(name) { v.tracks[p.track].clips[p.clip].name = name.clone() }
+            if enabled is .Some(on) { v.tracks[p.track].clips[p.clip].enabled = on }
+            if opacity is .Some(x) { v.tracks[p.track].clips[p.clip].opacity = sp.imaging.clamp(x, 0.0, 1.0) }
+            if gain_db is .Some(x) { v.tracks[p.track].clips[p.clip].gain_db = sp.imaging.clamp(x, -60.0, 24.0) }
+            output("set_clip", "Changed a clip")
+        }
+        .SetSpeed { clip, speed } => {
+            speed.check()?
+            set_speed(mut v, clip, speed)?
+            output("set_speed", "Changed a clip's speed")
+        }
+        .Freeze { clip, at, length } => {
+            let p = found(v, clip)?
+            if !v.clip(p).covers(at) { fail sp.base.Fault.new("the clip is not at ${at.timecode(v.rate)}") }
+            if length is .Some(l) && l <= ZERO { fail sp.base.Fault.new("a freeze lasts longer than nothing") }
+            let speed = v.clip(p).speed.frozen(at.minus(v.clip(p).start), length)
+            set_speed(mut v, clip, speed)?
+            output("freeze", "Froze a frame")
+        }
+        .Reverse(clip) => {
+            let frame = v.rate.frame_duration()
+            for id in v.with_links([clip]) {
+                let p = found(v, id)?
+                let c = v.clip(p).clone()
+                let turned = c.speed.reversed(c.duration, frame)
+                // Sound kept at normal speed plays on from the same place.
+                if c.sound_follows_speed || c.source.kind() == .Video {
+                    let at = c.wrap(c.source_in.seconds() + turned.moved)
+                    v.tracks[p.track].clips[p.clip].source_in = sp.time.Time.from_seconds(at)
+                }
+                v.tracks[p.track].clips[p.clip].speed = turned.speed
+            }
+            output("reverse", "Reversed a clip")
+        }
+        .ConvertSpeed { clip, to } => convert_speed(mut v, clip, to)?
+        .Undo | .Redo => fail sp.base.Fault.new("history is stepped by the workspace")
+    }
+}
+
+priv fn within_clip(fade: sp.time.Time, length: sp.time.Time) -> sp.time.Time { earlier(at_least_zero(fade), length) }
+
+priv fn set_speed(mut v: Video, clip: u64, speed: Speed) fails { sp.base.Fault } {
+    for id in v.with_links([clip]) {
+        let p = found(v, id)?
+        v.tracks[p.track].clips[p.clip].speed = speed.clone()
+    }
+}
+
+priv fn set_format(mut v: Video, width: u32, height: u32, rate: sp.time.FrameRate) -> CommandOutput fails { sp.base.Fault } {
+    if width < 2 || height < 2 || width > 16384 || height > 16384 {
+        fail sp.base.Fault.new("a video is 2 to 16384 pixels on each side")
+    }
+    if rate.numerator == 0 || rate.denominator == 0 || rate.fps() > 240.0 {
+        fail sp.base.Fault.new("$rate is not a frame rate Spectrum edits at")
+    }
+    v.width = width
+    v.height = height
+    v.rate = rate
+    for t in 0..v.tracks.len() {
+        for c in 0..v.tracks[t].clips.len() {
+            let start = snap_to(rate, v.tracks[t].clips[c].start)
+            let end = snap_to(rate, v.tracks[t].clips[c].end())
+            v.tracks[t].clips[c].start = start
+            v.tracks[t].clips[c].duration = later(end.minus(start), rate.frame_duration())
+        }
+    }
+    output("set_format", "$width × $height at $rate")
+}
+
+priv fn convert_speed(mut v: Video, clip: u64, to: SpeedForm) -> CommandOutput fails { sp.base.Fault } {
+    // A quarter frame: every frame shows the same moment.
+    let tolerance = v.rate.frame_duration().seconds() / 4.0
+    let exact = true
+    for id in v.with_links([clip]) {
+        let p = found(v, id)?
+        let converted = v.clip(p).converted(to, tolerance)
+        converted.speed.check()?
+        exact = exact && converted.exact
+        v.tracks[p.track].clips[p.clip].source_in = converted.source_in
+        v.tracks[p.track].clips[p.clip].speed = converted.speed
+    }
+    output("convert_speed", if exact {
+        "Kept the clip's timing as other keyframes"
+    } else {
+        "Kept the clip's timing; a jump or a speed past 1000% became the nearest velocity"
+    })
+}
+
+priv fn kind_name(kind: TrackKind) -> str {
+    match kind { .Video => "Video", .Audio => "Audio" }
+}
+
+/// The index of the track a new clip goes on: the one asked for, or the lowest unlocked track of
+/// `kind` that is free over `[from, to)`, made if none is.
+priv fn target(mut v: Video, kind: TrackKind, wanted: Option<u64>, from: sp.time.Time, to: sp.time.Time) -> u64 fails { sp.base.Fault } {
+    if wanted is .Some(id) {
+        let index = track_index(v, id)?
+        if v.tracks[index].kind != kind { fail sp.base.Fault.new("${v.tracks[index].name} is not a ${kind_name(kind)} track") }
+        return index
+    }
+    // The free track nearest the middle of the timeline: V1 upward for pictures, A1 downward for
+    // sound.
+    for i in 0..v.tracks.len() {
+        let at = if kind == .Video { i } else { v.tracks.len() - 1 - i }
+        if v.tracks[at].kind != kind || v.tracks[at].locked { continue }
+        if v.tracks[at].clips.all({ c => c.end() <= from || c.start >= to }) { return at }
+    }
+    track_index(v, v.add_track(kind))?
+}
+
+/// The library's id for an asset as it is kept everywhere: lower case, with dashes.
+priv fn asset_id(typed: str) -> str fails { sp.base.Fault } {
+    let id = std.Uuid.parse(typed) catch { std.Malformed { .. } => fail sp.base.Fault.new("$typed is not an asset id") }
+    id.text()
+}
+
+priv fn add_clip(mut v: Video, command: Command) -> CommandOutput fails { sp.base.Fault } {
+    let .AddClip { source, track, at, source_in, duration, source_duration, name, placement, sound, sound_track } = command else {
+        return none("clip")?
+    }
+    let asset = asset_id(source.asset())?
+    let frame = v.rate.frame_duration()
+    let start = v.snap(at_least_zero(at))
+    let length = later(v.snap(duration), frame)
+    if source_duration is .Some(whole) {
+        let left = at_least_zero(whole.minus(source_in))
+        length = earlier(length, later(v.snap(left), frame))
+    }
+    let link: Option<u64> = if sound && source is .Footage(_) { .Some(v.take_id()) } else { .None }
+    let end = start.plus(length)
+    let picture_track = target(mut v, source.kind(), track, start, end)?
+    let clip = Clip {
+        id: v.take_id()
+        name: name.clone()
+        source: with_asset(source, asset)
+        start
+        duration: length
+        source_in: at_least_zero(source_in)
+        source_duration
+        link
+    }
+    let made: Vec<u64> = [clip.id]
+    let insert = placement == .Insert
+    put(mut v, picture_track, clip.clone(), insert)?
+    if link.is_some() {
+        let track_at = target(mut v, .Audio, sound_track, start, end)?
+        clip.id = v.take_id()
+        clip.source = .Sound { asset, track: 0 }
+        made.push(clip.id)
+        // Inserting already made room on every track.
+        if insert { place_clip(mut v.tracks[track_at], move clip) } else { put(mut v, track_at, move clip, false)? }
+    }
+    made_clips("add_clip", "Added $name", move made)
+}
+
+priv fn with_asset(s: Source, asset: str) -> Source {
+    match s {
+        .Footage(_) => .Footage(asset.clone())
+        .Sound { track, .. } => .Sound { asset: asset.clone(), track }
+        .Image(_) => .Image(asset.clone())
+        .Canvas(_) => .Canvas(asset.clone())
+    }
+}

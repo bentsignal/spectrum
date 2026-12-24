@@ -1,0 +1,10 @@
+/// A video's frames and sound, drawn from real files: what playback shows and exports write.
+Package {
+    name: "sp.program"
+    caps: [.Clock, .Fs]
+    test_caps: [.Env, .Process, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.image" }
+        Dep { name: "sp.media", allow_ffi: true, caps: [.Clock, .Fs] }, Dep { name: "sp.time" }, Dep { name: "sp.video" }
+    ]
+}

@@ -1,0 +1,249 @@
+namespace sp.media
+
+/// A media file's streams, as Spectrum uses them.
+@derive(std.Eq, std.Json)
+pub struct MediaInfo {
+    /// The container, such as "mov,mp4,m4a,3gp,3g2,mj2" or "matroska,webm".
+    pub container: str
+    pub duration: sp.time.Time
+    /// The picture, for footage; audio files have none.
+    pub video: Option<VideoInfo>
+    /// Every sound track, in file order. Screen recordings often keep a mix and separate sources
+    /// on several tracks.
+    pub audio: Vec<AudioInfo>
+}
+
+@derive(std.Eq, std.Json)
+pub struct VideoInfo {
+    pub codec: str
+    /// Upright size, after any rotation the file asks for.
+    pub width: u32
+    pub height: u32
+    pub rate: sp.time.FrameRate
+    /// Frames in the duration at `rate`.
+    pub frames: u64
+    /// The decoded layout, such as "yuv422p10le".
+    pub pixel_format: str
+    pub bit_depth: u8
+    /// Clockwise degrees (0, 90, 180, 270) that turn decoded frames upright.
+    pub rotation: u16
+    /// The transfer curve, such as "bt709", "arib-std-b67" (HLG), or "smpte2084" (PQ).
+    pub transfer: str
+}
+
+@derive(std.Eq, std.Json)
+pub struct AudioInfo {
+    /// The track's place among the file's sound tracks, from 0.
+    pub track: u64
+    pub codec: str
+    pub sample_rate: u32
+    pub channels: u16
+    pub title: Option<str>
+    pub language: Option<str>
+}
+
+pub fn MediaInfo.is_footage(info: MediaInfo) -> bool { info.video is .Some(_) }
+
+/// An open file being read.
+priv linear struct Input { context: u64 }
+
+priv fn open_input(path: str) -> Input needs { Native } fails { sp.base.Fault } {
+    ready()?
+    let context = 0u64
+    let code = Native.open_input(mut context, zero_ended(path), 0, 0)
+    if code == 0 {
+        code = Native.find_streams(context, 0)
+        if code < 0 { Native.close_input(mut context) }
+    }
+    if code < 0 { fail sp.base.Fault.new("$path is not a video or audio file Spectrum can read: ${error_text(code)}") }
+    Input { context }
+}
+
+priv fn close_input(move input: Input) needs { Native } {
+    let Input { context } = move input
+    Native.close_input(mut context)
+}
+
+priv fn stream_count(input: Input) -> u64 needs { Native } {
+    peek_i32(input.context + FORMAT_STREAM_COUNT).to_u64()
+}
+
+/// The address of stream `index`.
+priv fn stream_at(input: Input, index: u64) -> u64 needs { Native } {
+    peek_address(peek_address(input.context + FORMAT_STREAMS) + index * 8)
+}
+
+/// The index of the file's picture: its first video stream that is not cover art.
+priv fn picture_stream(input: Input) -> Option<u64> needs { Native } {
+    for index in 0..stream_count(input) {
+        let stream = stream_at(input, index)
+        if stream_kind(stream) == KIND_VIDEO && peek_i32(stream + STREAM_DISPOSITION) & ATTACHED_PICTURE == 0 {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+priv fn stream_kind(stream: u64) -> i32 needs { Native } {
+    peek_i32(peek_address(stream + STREAM_PARAMETERS) + PARAMETERS_KIND)
+}
+
+/// A stream's first timestamp, which is the media's time zero.
+priv fn stream_start(stream: u64) -> i64 needs { Native } {
+    let start = peek_i64(stream + STREAM_START)
+    if start == NO_TIME { 0 } else { start }
+}
+
+/// A count of `base` units as a time.
+priv fn time_of(count: i64, base: Ratio) -> sp.time.Time {
+    sp.time.Time.from_ratio(count.saturating_mul(base.num.to_i64()), base.den.to_i64())
+}
+
+/// `time` as a timestamp in `base` units, rounded down, after a stream's `start`. Times before
+/// zero count as zero.
+priv fn timestamp(time: sp.time.Time, base: Ratio, start: i64) -> i64 {
+    let flicks = std.num.max(time.flicks, 0).to_u64()
+    let per_unit = sp.time.FLICKS_PER_SECOND.to_u64() * std.num.max(base.num, 1).to_u64()
+    let (units, _) = std.u64.div_rem_wide(std.u64.mul_wide(flicks, base.den.to_u64()), per_unit) catch {
+        std.DivByZero {} => (0u64, 0u64)
+        std.Overflow {} => (std.i64.MAX.to_u64() / 2, 0u64)
+    }
+    start.saturating_add(units.to_i64())
+}
+
+/// Reads a media file's streams without decoding it.
+pub fn probe(path: str) -> MediaInfo needs { Native } fails { sp.base.Fault } {
+    let input = open_input(path)?
+    let info = read_info(input, path) catch {
+        e => {
+            close_input(move input)
+            fail e
+        }
+    }
+    close_input(move input)
+    info
+}
+
+priv fn read_info(input: Input, path: str) -> MediaInfo needs { Native } fails { sp.base.Fault } {
+    let container = text_at(peek_address(peek_address(input.context + FORMAT_INPUT) + INPUT_NAME)) ?? ""
+    let whole = peek_i64(input.context + FORMAT_DURATION)
+    let container_duration: Option<sp.time.Time> = if whole > 0 { .Some(sp.time.Time.from_ratio(whole, 1000000)) } else { .None }
+    let audio: Vec<AudioInfo> = []
+    for index in 0..stream_count(input) {
+        let stream = stream_at(input, index)
+        if stream_kind(stream) != KIND_AUDIO { continue }
+        if audio_info(stream, audio.len()) is .Some(track) { audio.push(track) }
+    }
+    let video: Option<VideoInfo> = .None
+    let duration: Option<sp.time.Time> = .None
+    if picture_stream(input) is .Some(index) {
+        let stream = stream_at(input, index)
+        let found = video_info(stream)?
+        let length = peek_i64(stream + STREAM_DURATION)
+        duration = if length > 0 {
+            .Some(time_of(length, peek_ratio(stream + STREAM_TIME_BASE)))
+        } else {
+            picture_end(input, index, container_duration)
+        }
+        if duration is .None { duration = container_duration }
+        // Counted frames when the file says; otherwise the duration in frames, rounded, since
+        // containers round durations.
+        let counted = peek_i64(stream + STREAM_FRAMES)
+        found.frames = if counted > 0 {
+            counted.to_u64()
+        } else if duration is .Some(d) {
+            std.f64.max(std.f64.round(d.seconds() * found.rate.fps()), 1.0).to_u64()
+        } else {
+            0
+        }
+        video = .Some(found)
+    } else {
+        duration = container_duration
+    }
+    if video is .None && audio.len() == 0 { fail sp.base.Fault.new("$path has no picture or sound Spectrum can read") }
+    let .Some(length) = duration else { fail sp.base.Fault.new("the file does not say how long it runs") }
+    MediaInfo { container, duration: length, video, audio }
+}
+
+priv fn audio_info(stream: u64, track: u64) -> Option<AudioInfo> needs { Native } {
+    let parameters = peek_address(stream + STREAM_PARAMETERS)
+    let rate = peek_i32(parameters + PARAMETERS_SAMPLE_RATE)
+    let channels = peek_layout(parameters + PARAMETERS_CHANNELS).channels
+    if rate <= 0 || channels <= 0 { return .None }
+    let language = tag(stream, "language")
+    if language is .Some(l) && l == "und" { language = .None }
+    .Some(AudioInfo {
+        track, codec: codec_name(parameters), sample_rate: rate.to_u32(), channels: channels.to_u16()
+        title: tag(stream, "title"), language
+    })
+}
+
+/// The value a stream's metadata gives `key`.
+priv fn tag(stream: u64, key: str) -> Option<str> needs { Native } {
+    let entry = Native.dict_get(peek_address(stream + STREAM_METADATA), zero_ended(key), 0, 0)
+    if entry == 0 { return .None }
+    text_at(peek_address(entry + DICT_VALUE))
+}
+
+priv fn codec_name(parameters: u64) -> str needs { Native } {
+    text_at(Native.codec_name(peek_i32(parameters + PARAMETERS_CODEC))) ?? "unknown"
+}
+
+/// When the picture ends, from its last packets, for containers (such as Matroska) that give only
+/// the whole file's duration, which a sound track can run past.
+priv fn picture_end(input: Input, stream: u64, container: Option<sp.time.Time>) -> Option<sp.time.Time> needs { Native } {
+    let near_end = 0i64
+    if container is .Some(d) { near_end = (std.f64.max(d.seconds() - 3.0, 0.0) * 1000000.0).to_i64() }
+    if Native.seek_file(input.context, -1, std.i64.MIN, near_end, near_end, 0) < 0 { return .None }
+    let packet = Native.packet_alloc()
+    let end: Option<i64> = .None
+    while Native.read_packet(input.context, packet) == 0 {
+        let pts = peek_i64(packet + PACKET_PTS)
+        if peek_i32(packet + PACKET_STREAM).to_u64() == stream && pts != NO_TIME {
+            let finish = pts + std.num.max(peek_i64(packet + PACKET_DURATION), 0)
+            end = .Some(std.num.max(end ?? finish, finish))
+        }
+        Native.packet_unref(packet)
+    }
+    Native.packet_free(mut packet)
+    let .Some(last) = end else { return .None }
+    let at = stream_at(input, stream)
+    .Some(time_of(last - stream_start(at), peek_ratio(at + STREAM_TIME_BASE)))
+}
+
+priv fn video_info(stream: u64) -> VideoInfo needs { Native } fails { sp.base.Fault } {
+    let parameters = peek_address(stream + STREAM_PARAMETERS)
+    let rate = peek_ratio(stream + STREAM_AVERAGE_RATE)
+    if rate.num <= 0 || rate.den <= 0 { rate = peek_ratio(stream + STREAM_RATE) }
+    if rate.num <= 0 || rate.den <= 0 { fail sp.base.Fault.new("the picture has no frame rate") }
+    let width = std.num.max(peek_i32(parameters + PARAMETERS_WIDTH), 0).to_u32()
+    let height = std.num.max(peek_i32(parameters + PARAMETERS_HEIGHT), 0).to_u32()
+    if width == 0 || height == 0 { fail sp.base.Fault.new("the picture has no size") }
+    let turned = rotation(parameters)
+    let sideways = turned % 180 == 90
+    let format = peek_i32(parameters + PARAMETERS_FORMAT)
+    let details = Native.pixel_format_details(format)
+    VideoInfo {
+        codec: codec_name(parameters)
+        width: if sideways { height } else { width }
+        height: if sideways { width } else { height }
+        rate: sp.time.FrameRate.new(rate.num.to_u32(), rate.den.to_u32()).standardized()
+        frames: 0
+        pixel_format: text_at(Native.pixel_format_name(format)) ?? "unknown"
+        bit_depth: if details == 0 { 8 } else { peek_i32(details + PIXEL_DEPTH).to_u8() }
+        rotation: turned
+        transfer: text_at(Native.transfer_name(peek_i32(parameters + PARAMETERS_TRANSFER))) ?? "unknown"
+    }
+}
+
+/// Clockwise degrees that turn a stream's decoded frames upright, from its display matrix.
+priv fn rotation(parameters: u64) -> u16 needs { Native } {
+    let list = peek_address(parameters + PARAMETERS_SIDE_DATA)
+    let side = Native.side_data(list, peek_i32(parameters + PARAMETERS_SIDE_DATA_COUNT), DISPLAY_MATRIX)
+    if side == 0 || peek_i64(side + SIDE_DATA_SIZE) < 36 { return 0 }
+    // The matrix gives counterclockwise degrees.
+    let degrees = Native.matrix_rotation(peek_address(side + SIDE_DATA_BYTES))
+    if !std.f64.is_finite(degrees) { return 0 }
+    let clockwise = if degrees > 0.0 { 360.0 - degrees } else { 0.0 - degrees }
+    (std.f64.round(clockwise / 90.0).to_u16() % 4) * 90
+}

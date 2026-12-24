@@ -1,5 +1,15 @@
-/// Footage and audio, read through FFmpeg's C libraries.
+/// Footage and audio, read and written through FFmpeg's C libraries.
+///
+/// To link on Windows, name FFmpeg's `lib` folder in the linker's own variable, which every build,
+/// test, and program that uses this package needs:
+/// `export LINK="/LIBPATH:$FFMPEG_DIR\\lib"`. To run, put FFmpeg's `bin` folder on `PATH`.
 Package {
     name: "sp.media"
+    caps: [.Clock, .Fs]
+    test_caps: [.Env, .Process, .Scheduler, .Stdio]
     deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.time" }]
+    ffi: Ffi {
+        symbols: ["avutil_*", "avcodec_*", "avformat_*", "avio_*", "av_*", "sws_*", "swscale_*", "swr_*", "swresample_*", "memcpy", "strlen"]
+        common: Link { libs: ["avformat", "avcodec", "swscale", "swresample", "avutil"] }
+    }
 }

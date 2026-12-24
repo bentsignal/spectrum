@@ -1,0 +1,160 @@
+namespace sp.media
+
+/// What a converter is set up for.
+@derive(Copy, std.Eq)
+priv struct ScalerKey {
+    format: i32
+    width: i32
+    height: i32
+    out_width: i32
+    out_height: i32
+    space: i32
+    range: i32
+    /// RGBA, BGRA (as GPU uploads want), or YUV for encoding.
+    output: i32
+}
+
+/// Converts decoded pictures to RGBA (for the screen) or YUV (for encoding) at a chosen size, on
+/// several threads, with the colors other players show. Whoever holds one frees it.
+@derive(Copy)
+priv struct Scaler { key: ScalerKey, context: u64 }
+
+priv const SCALE_BILINEAR: i64 = 2
+priv const SCALE_FULL_CHROMA: i64 = 8192
+priv const SCALE_ACCURATE: i64 = 262144
+priv const MATRIX_BT709: i32 = 1
+priv const MATRIX_BT601: i32 = 5
+
+priv fn new_scaler(key: ScalerKey) -> Scaler needs { Native } fails { sp.base.Fault } {
+    let context = Native.scaler_alloc()
+    if context == 0 { fail sp.base.Fault.new("could not convert the picture's colors") }
+    set_up(context, key) catch {
+        e => {
+            Native.scaler_free(context)
+            fail e
+        }
+    }
+    Scaler { key, context }
+}
+
+priv fn set_up(context: u64, key: ScalerKey) needs { Native } fails { sp.base.Fault } {
+    let threads = std.num.clamp(Native.processors(), 1, 16)
+    let options: Vec<(str, i64)> = [
+        ("srcw", key.width.to_i64()), ("srch", key.height.to_i64()), ("src_format", key.format.to_i64())
+        ("dstw", key.out_width.to_i64()), ("dsth", key.out_height.to_i64()), ("dst_format", key.output.to_i64())
+        ("sws_flags", SCALE_BILINEAR | SCALE_ACCURATE | SCALE_FULL_CHROMA), ("threads", threads.to_i64())
+    ]
+    for (name, value) in options {
+        check(Native.set_int(context, zero_ended(name), value, 0), "could not set up color conversion ($name)")?
+    }
+    if Native.scaler_init(context, 0, 0) < 0 {
+        fail sp.base.Fault.new("Spectrum cannot convert ${text_at(Native.pixel_format_name(key.format)) ?? "these"} pictures")
+    }
+    set_colors(context, key)
+}
+
+/// Tells the converter the picture's YUV matrix and range. Unlabeled HD and larger pictures use
+/// BT.709.
+priv fn set_colors(context: u64, key: ScalerKey) needs { Native } {
+    let matrix = match key.space {
+        1 => MATRIX_BT709
+        5 | 6 => MATRIX_BT601
+        7 => 7
+        4 => 4
+        9 | 10 => 9
+        _ => if key.height >= 720 { MATRIX_BT709 } else { MATRIX_BT601 }
+    }
+    let rgb_in = is_rgb(key.format)
+    let full = rgb_in || key.range == RANGE_FULL
+    // Screens get full-range RGB; encoders get video-range YUV, in the source's matrix for copies
+    // and BT.709 for exports from RGB.
+    let rgb_out = is_rgb(key.output)
+    let out_matrix = if rgb_out { MATRIX_BT601 } else if rgb_in { MATRIX_BT709 } else { matrix }
+    let _ = Native.scaler_colors(
+        context, Native.color_matrix(matrix), if full { 1 } else { 0 },
+        Native.color_matrix(out_matrix), if rgb_out { 1 } else { 0 }, 0, 65536, 65536,
+    )
+}
+
+priv fn is_rgb(format: i32) -> bool needs { Native } {
+    let details = Native.pixel_format_details(format)
+    details != 0 && peek_i64(details + PIXEL_FLAGS) & PIXEL_IS_RGB != 0
+}
+
+/// Converts one decoded picture to a new frame, which the caller frees.
+priv fn scale(scaler: Scaler, decoded: u64) -> u64 needs { Native } fails { sp.base.Fault } {
+    let converted = picture_frame(scaler.key.output, scaler.key.out_width, scaler.key.out_height)?
+    let code = Native.scale_frame(scaler.context, converted, decoded)
+    if code < 0 {
+        Native.frame_free(mut converted)
+        fail sp.base.Fault.new("could not convert the picture's colors: ${error_text(code)}")
+    }
+    converted
+}
+
+/// Converts one decoded picture to packed RGBA or BGRA pixels.
+priv fn scaled_image(scaler: Scaler, decoded: u64) -> sp.imaging.Pixels needs { Native } fails { sp.base.Fault } {
+    let converted = scale(scaler, decoded)?
+    let (width, height) = (scaler.key.out_width, scaler.key.out_height)
+    let image = sp.imaging.Pixels.new(width.to_u32(), height.to_u32())
+    let size = image.data.len().to_i32()
+    let code = Native.image_to_buffer(
+        mut image.data, size, converted + FRAME_DATA, converted + FRAME_STRIDES,
+        scaler.key.output, width, height, 1,
+    )
+    Native.frame_free(mut converted)
+    check(code, "could not read the converted picture")?
+    image
+}
+
+/// An empty picture with room for its pixels. The caller frees it.
+priv fn picture_frame(format: i32, width: i32, height: i32) -> u64 needs { Native } fails { sp.base.Fault } {
+    let frame = Native.frame_alloc()
+    if frame == 0 { fail sp.base.Fault.new("out of memory for a picture") }
+    poke_i32(frame + FRAME_FORMAT, format)
+    poke_i32(frame + FRAME_WIDTH, width)
+    poke_i32(frame + FRAME_HEIGHT, height)
+    let code = Native.frame_buffer(frame, 32)
+    if code < 0 {
+        Native.frame_free(mut frame)
+        fail sp.base.Fault.new("out of memory for a picture: ${error_text(code)}")
+    }
+    frame
+}
+
+/// A size no larger than `max` on its long edge, never larger than the source, and at least one
+/// pixel.
+priv fn fit(width: i32, height: i32, max: Option<u32>) -> (i32, i32) {
+    let long = std.num.max(width, height)
+    let .Some(limit) = max else { return (width, height) }
+    if limit.to_i64() >= long.to_i64() { return (width, height) }
+    let scale = limit.to_f64() / long.to_f64()
+    (
+        std.num.max(std.f64.round(width.to_f64() * scale).to_i32(), 1),
+        std.num.max(std.f64.round(height.to_f64() * scale).to_i32(), 1),
+    )
+}
+
+/// `image` turned clockwise by a quarter-turn multiple.
+priv fn turned(move image: sp.imaging.Pixels, degrees: u16) -> sp.imaging.Pixels {
+    if degrees == 0 { return image }
+    let (width, height) = (image.width.to_u64(), image.height.to_u64())
+    let out = if degrees == 180 {
+        sp.imaging.Pixels.new(image.width, image.height)
+    } else {
+        sp.imaging.Pixels.new(image.height, image.width)
+    }
+    let across = out.width.to_u64()
+    for y in 0..height {
+        for x in 0..width {
+            let to = match degrees {
+                90 => x * across + (height - 1 - y)
+                180 => (height - 1 - y) * across + (width - 1 - x)
+                _ => (width - 1 - x) * across + y
+            }
+            let from = (y * width + x) * 4
+            for c in 0..4u64 { out.data[to * 4 + c] = image.data[from + c] }
+        }
+    }
+    out
+}

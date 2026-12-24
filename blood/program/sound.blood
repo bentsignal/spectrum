@@ -1,0 +1,123 @@
+namespace sp.program
+
+priv const RATE: u32 = sp.video.SAMPLE_RATE
+
+/// The video's sound from `time`: interleaved stereo at 48 kHz, filling `out`. Fast when called for
+/// one window after another. A clip whose file is missing or unreadable is silent, and `problem`
+/// says why.
+pub fn Program.sound(mut p: Program, v: sp.video.Video, time: sp.time.Time, mut out: [f32]) needs { sp.media.Native } fails { sp.base.Fault } {
+    p.problem = .None
+    sp.video.sound(v, time, mut out) { clip, from, gain, mut window =>
+        try { mix(mut p, clip, from, gain, mut window)? } catch { e => note(mut p, e) }
+    }
+}
+
+/// Adds a clip's sound from a timeline time on into `out`.
+priv fn mix(mut p: Program, clip: sp.video.Clip, from: sp.time.Time, gain: f32, mut out: [f32]) needs { sp.media.Native } fails { sp.base.Fault } {
+    let .Sound { asset, track } = clip.source else { return }
+    let of = Track { clip: clip.id, asset: asset.clone(), track }
+    if clip.speed.is_normal() || !clip.sound_follows_speed {
+        // Normal speed: straight from the source, from the in point.
+        let at = clip.source_in.plus(from.minus(clip.start))
+        read_into(mut p, of, sp.time.Time.from_seconds(clip.wrap(at.seconds())), gain, mut out)?
+        return
+    }
+    // At speed, in short steps: each reads the stretch of source it covers and stretches or
+    // squeezes it to fit (so the pitch follows the speed), backward when the speed is, and silent
+    // when frozen.
+    let frames = out.len() / 2
+    let done = 0u64
+    while done < frames {
+        let count = std.num.min(256, frames - done)
+        let a = clip.unwrapped_seconds(from.plus(sp.time.Time.from_samples(done.to_i64(), RATE)))
+        let b = clip.unwrapped_seconds(from.plus(sp.time.Time.from_samples((done + count).to_i64(), RATE)))
+        let span = std.f64.round(std.f64.abs(b - a) * 48000.0).to_u64()
+        if span >= 1 {
+            let piece: Vec<f32> = Vec.filled((span + 1) * 2, 0.0f32)
+            read_window(mut p, of, clip.wrap(std.f64.min(a, b)), b < a, mut piece)?
+            for i in 0..count {
+                let position = i.to_f64() * span.to_f64() / count.to_f64()
+                let k = std.num.min(std.f64.floor(position).to_u64(), span)
+                let part = (position - k.to_f64()).to_f32()
+                let next = std.num.min(k + 1, span)
+                // Backward, the piece is read from its end.
+                let here = if b < a { span - k } else { k }
+                let there = if b < a { span - next } else { next }
+                for c in 0..2u64 {
+                    let value = piece[here * 2 + c] * (1.0 - part) + piece[there * 2 + c] * part
+                    out[(done + i) * 2 + c] += value * gain
+                }
+            }
+        }
+        done += count
+    }
+}
+
+/// Adds a clip's source from `at` into `out`, reading straight on when it continues where the last
+/// read ended.
+priv fn read_into(mut p: Program, of: Track, at: sp.time.Time, gain: f32, mut out: [f32]) needs { sp.media.Native } fails { sp.base.Fault } {
+    let i = sound_reader(mut p, of, at)?
+    let piece: Vec<f32> = Vec.filled(out.len(), 0.0f32)
+    let read = p.sounds[i].reader.read(mut piece)?
+    p.sounds[i].next = at.plus(sp.time.Time.from_samples(read.to_i64(), RATE))
+    for k in 0..read * 2 { out[k] += piece[k] * gain }
+}
+
+/// The index of a clip's sound reader, about to read from `at`.
+priv fn sound_reader(mut p: Program, of: Track, at: sp.time.Time) -> u64 needs { sp.media.Native } fails { sp.base.Fault } {
+    let i = 0u64
+    while i < p.sounds.len() {
+        if p.sounds[i].of == of {
+            let ahead = at.minus(p.sounds[i].next).flicks.abs()
+            if ahead >= sp.time.Time.from_samples(2, RATE).flicks {
+                p.sounds[i].reader.seek(at)?
+            }
+            return i
+        }
+        i += 1
+    }
+    let file = file_of(p, of.asset, true)?
+    let reader = sp.media.AudioReader.open(file.path, of.track) catch {
+        e => {
+            give_up(mut p, of.asset, true)
+            fail e
+        }
+    }
+    reader.seek(at) catch {
+        e => {
+            reader.close()
+            fail e
+        }
+    }
+    // Clips come and go as a video is edited; the readers opened longest ago are closed.
+    while p.sounds.len() >= 16 { if p.sounds.try_remove(0) is .Some(old) { close_sound(move old) } }
+    p.sounds.push(SoundReader { of: Track { clip: of.clip, asset: of.asset.clone(), track: of.track }, reader: move reader, next: at })
+    p.sounds.len() - 1
+}
+
+/// Fills `out` with a clip's source from `start` seconds, from a decoded second around it: ahead of
+/// it going forward, behind it going backward, so playing backward seeks about once a second.
+priv fn read_window(mut p: Program, of: Track, start: f64, backward: bool, mut out: [f32]) needs { sp.media.Native } fails { sp.base.Fault } {
+    let first = std.f64.round(start * 48000.0).to_i64()
+    let frames = (out.len() / 2).to_i64()
+    let at: Option<u64> = .None
+    for i in 0..p.windows.len() { if p.windows[i].of == of { at = .Some(i) } }
+    if at is .Some(i) {
+        let w = p.windows[i].first
+        if first < w || first + frames > w + (p.windows[i].samples.len() / 2).to_i64() {
+            let _ = p.windows.try_remove(i)
+            at = .None
+        }
+    }
+    if at is .None {
+        let from = if backward { std.num.max(first + frames - 48000, 0) } else { first }
+        let samples: Vec<f32> = Vec.filled(std.num.max(48000, frames).to_u64() * 2, 0.0f32)
+        read_into(mut p, of, sp.time.Time.from_samples(from, RATE), 1.0, mut samples)?
+        while p.windows.len() >= 16 { let _ = p.windows.try_remove(0) }
+        p.windows.push(Window { of: Track { clip: of.clip, asset: of.asset.clone(), track: of.track }, first: from, samples: move samples })
+        at = .Some(p.windows.len() - 1)
+    }
+    let .Some(i) = at else { return }
+    let offset = (std.num.max(first - p.windows[i].first, 0) * 2).to_u64()
+    for k in offset..std.num.min(offset + out.len(), p.windows[i].samples.len()) { out[k - offset] = p.windows[i].samples[k] }
+}

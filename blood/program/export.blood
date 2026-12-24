@@ -1,0 +1,65 @@
+namespace sp.program
+
+/// Writes the whole video. `progress` hears the share done, from 0 to 1, and returns false to stop,
+/// which removes the partial file. Unlike playback, an export fails when a file it needs is missing
+/// or cannot be read, rather than leaving the clip out.
+pub fn export(mut p: Program, v: sp.video.Video, destination: str, settings: sp.media.ExportSettings, progress: f32 -> bool) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let _ = export_range(mut p, v, destination, settings, sp.time.Time.zero(), v.duration(), progress)?
+}
+
+/// Writes the video between two times, returning the encoder that wrote it, such as "libx264".
+pub fn export_range(mut p: Program, v: sp.video.Video, destination: str, settings: sp.media.ExportSettings, from: sp.time.Time, to: sp.time.Time, progress: f32 -> bool) -> str needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let duration = v.duration()
+    if duration.flicks == 0 { fail sp.base.Fault.new("the video is empty") }
+    let end = std.num.min(to.flicks, duration.flicks)
+    if end <= from.flicks { fail sp.base.Fault.new("the range to export is empty") }
+    let first = settings.rate.frame_at(from)
+    let frames = std.num.max(settings.rate.frame_at(sp.time.Time.of(end - 1)) + 1 - first, 1)
+    // Written beside the destination and moved there when whole, so a failed or stopped export never
+    // costs the file that was there.
+    let (process, attempt) = std.sys.Fs.temp_seed(destination)
+    let partial = "$destination.$process-$attempt.partial"
+    let encoder = write_partial(mut p, v, partial, settings, first, frames, progress) catch {
+        e => {
+            std.sys.Fs.remove(partial) catch { _ => {} }
+            fail e
+        }
+    }
+    std.sys.Fs.rename(partial, destination) catch {
+        e => {
+            std.sys.Fs.remove(partial) catch { _ => {} }
+            fail sp.base.io(e, "could not save $destination")
+        }
+    }
+    let _ = progress(1.0)
+    encoder
+}
+
+priv fn write_partial(mut p: Program, v: sp.video.Video, path: str, settings: sp.media.ExportSettings, first: i64, frames: i64, progress: f32 -> bool) -> str needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let writer = sp.media.Writer.create(path, settings)?
+    write_all(mut p, v, mut writer, settings, first, frames, progress) catch {
+        e => {
+            writer.abandon()
+            fail e
+        }
+    }
+    let encoder = writer.encoder()
+    writer.finish()?
+    encoder
+}
+
+priv fn write_all(mut p: Program, v: sp.video.Video, mut writer: sp.media.Writer, settings: sp.media.ExportSettings, first: i64, frames: i64, progress: f32 -> bool) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    for index in 0..frames {
+        let time = settings.rate.time_of(first + index)
+        writer.push_frame(p.frame(v, time, settings.width, settings.height, .Final)?)?
+        if p.problem is .Some(e) { fail e.clone() }
+        if settings.sound {
+            let count = settings.rate.time_of(first + index + 1).samples(RATE) - time.samples(RATE)
+            let window: Vec<f32> = Vec.filled(count.to_u64() * 2, 0.0f32)
+            p.sound(v, time, mut window)?
+            if p.problem is .Some(e) { fail e.clone() }
+            writer.push_sound(window)?
+        }
+        if index % 15 == 0 && !progress(index.to_f32() / frames.to_f32()) { fail sp.base.Fault.new("the export was stopped") }
+    }
+}

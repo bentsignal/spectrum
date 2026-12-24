@@ -1,0 +1,253 @@
+namespace sp.video
+
+priv const RATE: sp.time.FrameRate = sp.time.FrameRate { numerator: 30, denominator: 1 }
+priv const ASSET: str = "0199f0d0-0000-7000-8000-000000000001"
+
+priv fn frames(n: i64) -> sp.time.Time { RATE.time_of(n) }
+priv fn seconds(s: f64) -> sp.time.Time { sp.time.Time.from_seconds(s) }
+priv fn edit() -> Video { Video.new("Edit", 1920, 1080, RATE) }
+
+/// The id of the track with `name`.
+priv fn track_id(v: Video, name: str) -> u64 { v.tracks[v.track_named(name) ?? 99].id }
+
+priv fn new_clip(move source: Source, track: Option<u64>, at: i64, length: i64) -> Command {
+    .AddClip { source, track, at: frames(at), duration: frames(length), name: "Clip" }
+}
+
+priv struct Pair { picture: u64, sound: u64 }
+
+/// Footage with sound onto V1 and A1, overwriting what is there.
+priv fn footage(mut v: Video, at: i64, length: i64, source_frames: i64) -> Pair fails { sp.base.Fault } {
+    let out = apply(mut v, .AddClip {
+        source: .Footage(ASSET)
+        track: .Some(track_id(v, "V1"))
+        at: frames(at)
+        duration: frames(length)
+        source_duration: .Some(frames(source_frames))
+        name: "Clip"
+        sound_track: .Some(track_id(v, "A1"))
+    })?
+    Pair { picture: out.clip_ids[0], sound: out.clip_ids[1] }
+}
+
+/// A clip's start, length, and in point, in frames.
+priv fn span(v: Video, id: u64) -> (i64, i64, i64) fails { sp.base.Fault } {
+    let c = v.clip(found(v, id)?)
+    (RATE.frame_at(c.start), RATE.frame_at(c.duration), RATE.frame_at(c.source_in))
+}
+
+priv fn starts(v: Video, name: str) -> Vec<i64> {
+    [RATE.frame_at(c.start) for c in v.tracks[v.track_named(name) ?? 99].clips]
+}
+
+test "footage brings its sound linked" {
+    let v = edit()
+    // From the bottom up; the timeline shows them reversed: V2, V1, A1, A2.
+    assert [t.name.clone() for t in v.tracks] == ["A2", "A1", "V1", "V2"]
+    assert v.tracks[1].kind == .Audio
+    // Asking for more than the footage has gives all of it.
+    let f = footage(mut v, 10, 500, 90)?
+    assert span(v, f.picture)? == (10, 90, 0)
+    assert span(v, f.sound)? == (10, 90, 0)
+    assert v.linked(f.picture).len() == 2
+    assert starts(v, "V1").len() == 1 && starts(v, "A1").len() == 1
+    assert v.duration() == frames(100)
+    // A clip off the frame grid lands on a frame.
+    assert v.snap(sp.time.Time.of(frames(5).flicks + 7)) == frames(5)
+    assert (try apply(mut v, new_clip(.Image("not an id"), .None, 0, 5))).is_err()
+}
+
+test "overwriting cuts into clips and inserting pushes them along" {
+    let v = edit()
+    let a = footage(mut v, 0, 100, 1000)?.picture
+    // Overwriting the middle splits A around the new clip.
+    let _ = footage(mut v, 40, 20, 1000)?
+    assert starts(v, "V1") == [0, 40, 60]
+    assert span(v, a)? == (0, 40, 0)
+    assert RATE.frame_at(v.tracks[2].clips[2].source_in) == 60
+    // Inserting pushes everything after the point, on every track.
+    let track = track_id(v, "V1")
+    let _ = apply(mut v, .AddClip {
+        source: .Image(ASSET), track: .Some(track), at: frames(40), duration: frames(30), name: "Still", placement: .Insert
+    })?
+    assert starts(v, "V1") == [0, 40, 70, 90]
+    assert starts(v, "A1") == [0, 70, 90]
+}
+
+test "moving takes linked sound and overwrites where it lands" {
+    let v = edit()
+    let a = footage(mut v, 0, 30, 300)?
+    let b = footage(mut v, 100, 30, 300)?
+    v.move_clips([a.picture], frames(90), 1, false)?
+    // The picture moved up to V2; its sound stayed on A1, moved in time, and overwrote B's sound
+    // where they now overlap.
+    assert v.tracks[found(v, a.picture)?.track].name == "V2"
+    assert starts(v, "A1") == [90, 120]
+    assert span(v, a.sound)?.0 == 90
+    assert span(v, b.picture)?.0 == 100
+    // Nothing moves before the start.
+    v.move_clips([a.picture], frames(-500), 0, false)?
+    assert span(v, a.picture)?.0 == 0
+}
+
+test "trims stop at the source and neighbors unless rippling" {
+    let v = edit()
+    let a = footage(mut v, 0, 30, 40)?
+    let b = footage(mut v, 30, 30, 300)?.picture
+    // A cannot grow past its source's end or into B.
+    assert v.trim(a.picture, .End, frames(20), false, false)? == ZERO
+    let _ = v.trim(a.picture, .End, frames(-10), false, false)?
+    assert span(v, a.picture)? == (0, 20, 0)
+    assert span(v, a.sound)? == (0, 20, 0)
+    // Rippling the end back out pushes B along.
+    assert v.trim(a.picture, .End, frames(30), true, false)? == frames(20)
+    assert span(v, b)?.0 == 50
+    // Trimming the start shows later source in the same place.
+    let _ = v.trim(b, .Start, frames(5), false, false)?
+    assert span(v, b)? == (55, 25, 5)
+    // A ripple start trim keeps the clip in place and pulls what follows.
+    let c = footage(mut v, 90, 10, 300)?.picture
+    let _ = v.trim(b, .Start, frames(5), true, false)?
+    assert span(v, b)? == (55, 20, 10)
+    assert span(v, c)?.0 == 85
+    // Never shorter than a frame.
+    let _ = v.trim(c, .End, frames(-100), false, false)?
+    assert span(v, c)?.1 == 1
+}
+
+test "roll, slip, and slide move cuts and content" {
+    let v = edit()
+    let a = footage(mut v, 0, 30, 300)?.picture
+    let b = footage(mut v, 30, 30, 300)?.picture
+    let c = footage(mut v, 60, 30, 300)?.picture
+    let _ = v.roll(a, frames(10))?
+    assert span(v, a)? == (0, 40, 0)
+    assert span(v, b)? == (40, 20, 10)
+    let _ = v.slip(b, frames(15))?
+    assert span(v, b)? == (40, 20, 25)
+    let _ = v.slip(b, frames(-100))?
+    assert span(v, b)?.2 == 0
+    let _ = v.slide(b, frames(5))?
+    assert span(v, a)?.1 == 45
+    assert span(v, b)? == (45, 20, 0)
+    assert span(v, c)? == (65, 25, 5)
+    // The roll stops where the clip after runs out of frames before it.
+    assert v.roll(b, frames(-100))? == frames(-5)
+    assert (try v.roll(c, frames(1))).is_err()
+}
+
+test "the razor and ripple delete" {
+    let v = edit()
+    let a = footage(mut v, 0, 60, 300)?
+    let b = footage(mut v, 60, 30, 300)?.picture
+    let made = v.split(frames(20), [])?
+    assert made.len() == 2
+    assert span(v, a.picture)?.1 == 20
+    assert span(v, a.sound)?.1 == 20
+    // The right halves stay linked to each other, not to the left halves.
+    assert v.linked(made[0]).len() == 2
+    assert !v.linked(made[0]).contains(a.picture)
+    let right = if v.tracks[found(v, made[0])?.track].kind == .Video { made[0] } else { made[1] }
+    assert span(v, right)? == (20, 40, 20)
+    v.delete([made[0]], true)?
+    assert span(v, b)?.0 == 20
+    assert starts(v, "A1").len() == 2
+    v.delete([a.picture], false)?
+    assert span(v, b)?.0 == 20
+    assert v.split(frames(1000), [])?.is_empty()
+}
+
+test "new clips go on a free track" {
+    let v = edit()
+    let first = apply(mut v, new_clip(.Footage(ASSET), .None, 0, 30))?.clip_ids
+    let second = apply(mut v, new_clip(.Footage(ASSET), .None, 10, 30))?.clip_ids
+    let third = apply(mut v, new_clip(.Footage(ASSET), .None, 20, 30))?.clip_ids
+    let on: Vec<str> = []
+    for id in [first[0], second[0], third[0], third[1]] { on.push(v.tracks[found(v, id)?.track].name.clone()) }
+    // V1, then V2, then a new V3; their sound likewise.
+    assert on == ["V1", "V2", "V3", "A3"]
+    assert v.tracks.len() == 6
+}
+
+test "locked tracks do not change" {
+    let v = edit()
+    let a = footage(mut v, 0, 30, 300)?.picture
+    let track = track_id(v, "A1")
+    let _ = apply(mut v, .SetTrack { track, locked: .Some(true) })?
+    let before = v.clone()
+    assert (try apply(mut v, .Move { clips: [a], by: frames(5) })).is_err()
+    assert (try apply(mut v, .Delete { clips: [a] })).is_err()
+    assert v == before
+}
+
+test "tracks move anywhere and sound moves between sound tracks" {
+    let v = edit()
+    let a = footage(mut v, 0, 30, 90)?
+    // V1 to the very top: in front of V2, above the sound.
+    let v1 = track_id(v, "V1")
+    let _ = apply(mut v, .MoveTrack { track: v1, to: 99 })?
+    // Audio between the video tracks.
+    let a2 = track_id(v, "A2")
+    let _ = apply(mut v, .MoveTrack { track: a2, to: 2 })?
+    assert [t.name.clone() for t in v.tracks] == ["A1", "V2", "A2", "V1"]
+    // Sound on its own moves up to the next sound track.
+    let _ = apply(mut v, .Unlink([a.picture]))?
+    let _ = apply(mut v, .Move { clips: [a.sound], by: ZERO, tracks: 1 })?
+    assert v.tracks[found(v, a.sound)?.track].id == a2
+    assert (try apply(mut v, .MoveTrack { track: 999, to: 0 })).is_err()
+}
+
+/// Footage fills the frame in red; stills are a small blue square.
+priv fn solid(c: Clip, width: u32, height: u32) -> Option<sp.imaging.Pixels> {
+    if c.source is .Footage(_) {
+        .Some(sp.imaging.Pixels.filled(width, height, [200, 0, 0, 255]))
+    } else {
+        .Some(sp.imaging.Pixels.filled(width / 2, height / 2, [0, 0, 200, 255]))
+    }
+}
+
+priv fn drawn(v: Video, at: i64) -> sp.imaging.Pixels { frame(v, frames(at), 40, 20) { c, _ => solid(c, 40, 20) } }
+
+test "frames stack tracks and sound mixes clips" {
+    let v = Video.new("Edit", 40, 20, RATE)
+    let _ = footage(mut v, 0, 30, 300)?
+    let track = track_id(v, "V2")
+    let _ = apply(mut v, new_clip(.Image(ASSET), .Some(track), 10, 10))?
+    assert drawn(v, 5).pixel(0, 0) == [200, 0, 0, 255]
+    let stacked = drawn(v, 12)
+    assert stacked.pixel(20, 10) == [0, 0, 200, 255]
+    assert stacked.pixel(1, 1) == [200, 0, 0, 255]
+    assert drawn(v, 40).pixel(1, 1) == [0, 0, 0, 255]
+    // The sound plays where its clip is and stops after.
+    let out = Vec.filled<f32>(96000, 0.0)
+    sound(v, frames(15), mut out.slice_mut(0, 96000)) { _, _, gain, mut window =>
+        for i in 0..window.len() { window[i] += 0.25 * gain }
+    }
+    assert out[0] == 0.25
+    assert out[95999] == 0.0
+}
+
+test "the background shows where no clip covers" {
+    let v = Video.new("Edit", 40, 20, RATE)
+    let _ = apply(mut v, .SetBackground(Color { red: 10, green: 200, blue: 30 }))?
+    assert drawn(v, 0).pixel(3, 3) == [10, 200, 30, 255]
+    // A still covers a quarter; the background shows around it.
+    let track = track_id(v, "V1")
+    let _ = apply(mut v, new_clip(.Image(ASSET), .Some(track), 0, 10))?
+    assert drawn(v, 0).pixel(0, 0) == [10, 200, 30, 255]
+    assert drawn(v, 0).pixel(20, 10) == [0, 0, 200, 255]
+}
+
+test "JSON is what the Rust version writes" {
+    let split = std.json.encode(Command.Split { at: frames(3), clips: [] })
+    assert split == r#"{"command":"split","at":70560000,"clips":[]}"#
+    let v = Video.new("A", 40, 20, RATE)
+    v.tracks.truncate(1)
+    let _ = apply(mut v, new_clip(.Sound { asset: ASSET, track: 1 }, .None, 0, 1))?
+    let text = std.json.encode(v)
+    assert text == r#"{"name":"A","width":40,"height":20,"rate":{"numerator":30,"denominator":1},"background":[0,0,0],"tracks":[{"id":4,"kind":"audio","name":"A2","muted":false,"locked":false,"clips":[{"id":5,"name":"Clip","source":{"kind":"sound","asset":"0199f0d0-0000-7000-8000-000000000001","track":1},"start":0,"duration":23520000,"source_in":0,"source_duration":null,"link":null,"enabled":true,"opacity":1.0,"gain_db":0.0,"speed":{"kind":"normal"},"interpolation":"motion","sound_follows_speed":true,"fade_in":0,"fade_out":0,"crossfade":false}]}],"next_id":6}"#
+    assert std.json.decode<Video>(text)? == v
+    let speed = std.json.decode<Command>(r#"{"command":"set_speed","clip":3,"speed":{"kind":"velocity","keys":[{"at":0,"percent":100}]}}"#)?
+    let keys: Vec<VelocityKey> = [VelocityKey { at: ZERO, percent: 100.0 }]
+    assert speed == .SetSpeed { clip: 3, speed: .Velocity { keys } }
+}

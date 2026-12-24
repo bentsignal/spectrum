@@ -1,0 +1,348 @@
+/// Decoding pictures at exact times. A `FrameReader` answers "which frame shows at this time?" by
+/// seeking to the keyframe before it and decoding forward, and decodes straight on when asked for
+/// later times, as playback and forward scrubbing do.
+namespace sp.media
+
+/// How far ahead a request may be before seeking beats decoding forward: two seconds.
+priv const DECODE_AHEAD: i64 = 1411200000
+
+/// A decoded picture, upright, as straight RGBA (or BGRA after `use_bgra`).
+pub struct Frame {
+    pub image: sp.imaging.Pixels
+    /// When the frame starts, from the start of the media.
+    pub time: sp.time.Time
+    /// The frame's number at the media's frame rate.
+    pub index: i64
+}
+
+/// FFmpeg's frame, with its place in the media.
+@derive(Copy)
+priv struct Decoded { frame: u64, time: sp.time.Time, index: i64 }
+
+/// Decodes one file's picture, in software. Close it when done.
+pub linear struct FrameReader {
+    priv input: Input
+    priv stream: u64
+    priv decoder: u64
+    priv packet: u64
+    priv time_base: Ratio
+    /// The stream's first timestamp, which is the media's time zero.
+    priv start: i64
+    priv info: MediaInfo
+    priv rate: sp.time.FrameRate
+    priv frames: u64
+    priv rotation: u16
+    priv scaler: Option<Scaler>
+    priv bgra: bool
+    priv current: Option<Decoded>
+    /// A frame decoded past the last answer, kept for the next request.
+    priv ahead: Option<Decoded>
+    priv sent_end: bool
+}
+
+pub fn FrameReader.open(path: str) -> FrameReader needs { Native } fails { sp.base.Fault } {
+    let input = open_input(path)?
+    let (info, video, index, decoder) = open_picture(input, path) catch {
+        e => {
+            close_input(move input)
+            fail e
+        }
+    }
+    let stream = stream_at(input, index)
+    let time_base = peek_ratio(stream + STREAM_TIME_BASE)
+    let start = stream_start(stream)
+    FrameReader {
+        input, stream: index, decoder, packet: Native.packet_alloc(), time_base, start
+        info, rate: video.rate, frames: video.frames, rotation: video.rotation
+        scaler: .None, bgra: false, current: .None, ahead: .None, sent_end: false
+    }
+}
+
+priv fn open_picture(input: Input, path: str) -> (MediaInfo, VideoInfo, u64, u64) needs { Native } fails { sp.base.Fault } {
+    let info = read_info(input, path)?
+    let .Some(video) = info.video.clone() else { fail sp.base.Fault.new("the file has no picture") }
+    let .Some(index) = picture_stream(input) else { fail sp.base.Fault.new("the file has no picture") }
+    let decoder = open_decoder(stream_at(input, index)) catch {
+        e => fail e.because("Spectrum cannot decode ${video.codec} pictures")
+    }
+    (info, video, index, decoder)
+}
+
+/// Opens a decoder for a stream, using every processor for pictures.
+priv fn open_decoder(stream: u64) -> u64 needs { Native } fails { sp.base.Fault } {
+    let parameters = peek_address(stream + STREAM_PARAMETERS)
+    let codec = Native.find_decoder(peek_i32(parameters + PARAMETERS_CODEC))
+    if codec == 0 { fail sp.base.Fault.new("FFmpeg has no decoder for it") }
+    let context = Native.codec_alloc(codec)
+    if context == 0 { fail sp.base.Fault.new("out of memory for a decoder") }
+    let options = 0u64
+    let code = Native.parameters_to_codec(context, parameters)
+    if code >= 0 { code = Native.set_ratio(context, zero_ended("pkt_timebase"), peek_ratio(stream + STREAM_TIME_BASE), 0) }
+    if code >= 0 && peek_i32(parameters + PARAMETERS_KIND) == KIND_VIDEO {
+        code = Native.set_int(context, zero_ended("threads"), 0, 0)
+    }
+    if code >= 0 { code = Native.codec_open(context, codec, mut options) }
+    if code < 0 {
+        Native.codec_free(mut context)
+        fail sp.base.Fault.new(error_text(code))
+    }
+    context
+}
+
+pub fn FrameReader.close(move r: FrameReader) needs { Native } {
+    r.forget()
+    let FrameReader { input, decoder, packet, scaler, .. } = move r
+    if scaler is .Some(s) { Native.scaler_free(s.context) }
+    Native.packet_free(mut packet)
+    Native.codec_free(mut decoder)
+    close_input(move input)
+}
+
+/// What the file holds.
+pub fn FrameReader.info(r: FrameReader) -> MediaInfo { r.info.clone() }
+pub fn FrameReader.rate(r: FrameReader) -> sp.time.FrameRate { r.rate }
+/// How many frames the picture has.
+pub fn FrameReader.frames(r: FrameReader) -> u64 { r.frames }
+pub fn FrameReader.duration(r: FrameReader) -> sp.time.Time { r.info.duration }
+/// Clockwise degrees that turn this file's frames upright.
+pub fn FrameReader.rotation(r: FrameReader) -> u16 { r.rotation }
+
+/// Turns frames by `degrees` instead of the file's own rotation, as a playback copy of turned
+/// footage needs.
+pub fn FrameReader.set_rotation(mut r: FrameReader, degrees: u16) { r.rotation = degrees }
+
+/// Frames in blue, green, red, alpha byte order from now on, as GPU uploads want them.
+pub fn FrameReader.use_bgra(mut r: FrameReader) { r.bgra = true }
+
+/// The frame showing at `time`, no larger than `max_size` on its long edge (the full picture when
+/// `None`).
+pub fn FrameReader.frame_at(mut r: FrameReader, time: sp.time.Time, max_size: Option<u32>) -> Frame needs { Native } fails { sp.base.Fault } {
+    let wanted = r.rate.frame_at(sp.time.Time.of(std.num.max(time.flicks, 0)))
+    let shown = r.picture(wanted)?
+    Frame { image: r.convert(shown, max_size)?, time: shown.time, index: shown.index }
+}
+
+/// The keyframe at or before `time`: a frame near it that decodes on its own, quickly, as posters
+/// need.
+pub fn FrameReader.keyframe_near(mut r: FrameReader, time: sp.time.Time, max_size: Option<u32>) -> Frame needs { Native } fails { sp.base.Fault } {
+    r.seek(time)?
+    let decoded = r.decode_next()?
+    if decoded is .None {
+        // Nothing past the keyframe decodes, as at the end of some recordings.
+        r.seek_before(r.rate.frame_at(time))?
+        decoded = r.next_frame()?
+    }
+    let .Some(first) = decoded else { fail sp.base.Fault.new("the file has no frames") }
+    r.set_current(first)
+    Frame { image: r.convert(first, max_size)?, time: first.time, index: first.index }
+}
+
+/// Frames up to and including frame `last`, oldest first: those from the keyframe before it, at
+/// most `max` of them. Playing backward steps through these, so each seek pays for a whole group
+/// of frames.
+pub fn FrameReader.frames_before(mut r: FrameReader, last: i64, max: u64, max_size: Option<u32>) -> Vec<Frame> needs { Native } fails { sp.base.Fault } {
+    let last = std.num.clamp(last, 0, r.last_frame())
+    let first = last - std.num.max(max, 1).to_i64() + 1
+    r.seek_before(last)?
+    let frames: Vec<Frame> = []
+    while r.next_frame()? is .Some(next) {
+        if next.index > last {
+            r.ahead = .Some(next)
+            break
+        }
+        r.set_current(next)
+        if next.index >= first {
+            frames.push(Frame { image: r.convert(next, max_size)?, time: r.rate.time_of(next.index), index: next.index })
+        }
+    }
+    frames
+}
+
+priv fn FrameReader.last_frame(r: FrameReader) -> i64 { std.num.max(r.frames, 1).to_i64() - 1 }
+
+/// The decoded picture showing at frame `index`. The reader keeps it until it decodes another.
+priv fn FrameReader.picture(mut r: FrameReader, index: i64) -> Decoded needs { Native } fails { sp.base.Fault } {
+    r.decode_to(std.num.clamp(index, 0, r.last_frame()))?
+    r.current ?? fail sp.base.Fault.new("the file has no frames")
+}
+
+/// FFmpeg's own frame showing at frame `index`, for re-encoding. The reader keeps it until it
+/// decodes another.
+priv fn picture_for_encoding(mut r: FrameReader, index: i64) -> u64 needs { Native } fails { sp.base.Fault } { r.picture(index)?.frame }
+
+/// Decodes until the current frame is the last one at or before frame `wanted`.
+priv fn FrameReader.decode_to(mut r: FrameReader, wanted: i64) needs { Native } fails { sp.base.Fault } {
+    let near = false
+    if r.current is .Some(current) && current.index <= wanted {
+        let settled = if r.ahead is .Some(next) { next.index > wanted } else { r.sent_end }
+        if settled { return }
+        near = r.rate.time_of(wanted).minus(current.time).flicks <= DECODE_AHEAD
+    }
+    if !near { r.seek_before(wanted)? }
+    loop {
+        let .Some(found) = r.next_frame()? else { return }
+        if found.index > wanted && r.current is .Some(_) {
+            r.ahead = .Some(found)
+            return
+        }
+        r.set_current(found)
+    }
+}
+
+priv fn FrameReader.set_current(mut r: FrameReader, next: Decoded) needs { Native } {
+    free_decoded(r.current)
+    r.current = .Some(next)
+}
+
+priv fn free_decoded(decoded: Option<Decoded>) needs { Native } {
+    if decoded is .Some(d) {
+        let frame = d.frame
+        Native.frame_free(mut frame)
+    }
+}
+
+/// Lets go of the decoded frames.
+priv fn FrameReader.forget(mut r: FrameReader) needs { Native } {
+    free_decoded(r.current)
+    free_decoded(r.ahead)
+    r.current = .None
+    r.ahead = .None
+}
+
+/// Moves so that the next frame is at or before frame `wanted`, if the file has one.
+///
+/// Files find keyframes by when they are decoded, which can be before frames that show earlier, so
+/// a seek may land past the frame it was for (the Rust version shows the wrong frame there). Then
+/// it tries further back, and last from the first byte.
+priv fn FrameReader.seek_before(mut r: FrameReader, wanted: i64) needs { Native } fails { sp.base.Fault } {
+    let time = r.rate.time_of(wanted)
+    let back = 0i64
+    loop {
+        r.seek(sp.time.Time.of(std.num.max(time.flicks - back, 0)))?
+        let first = r.decode_next()?
+        r.ahead = first
+        if first is .Some(found) && found.index <= wanted { return }
+        if back >= time.flicks { break }
+        back = std.num.max(back * 4, sp.time.FLICKS_PER_SECOND)
+    }
+    // Not every kind of file seeks by byte; those that do not are already at their first frame.
+    if Native.seek_file(r.input.context, -1, 0, 0, 0, 2) < 0 { return }
+    r.restart()
+    r.ahead = r.decode_next()?
+}
+
+/// The frame decoded past the last answer, or the next one.
+priv fn FrameReader.next_frame(mut r: FrameReader) -> Option<Decoded> needs { Native } fails { sp.base.Fault } {
+    let kept = r.ahead
+    r.ahead = .None
+    if kept is .Some(_) { return kept }
+    r.decode_next()?
+}
+
+/// Moves to the keyframe at or before `time`, or near it.
+priv fn FrameReader.seek(mut r: FrameReader, time: sp.time.Time) needs { Native } fails { sp.base.Fault } {
+    let target = timestamp(time, r.time_base, r.start)
+    let stream = r.stream.to_i32()
+    if Native.seek_file(r.input.context, stream, NO_TIME, target, target, 0) < 0 {
+        // Some files only seek by byte or not at all: start over, from any frame.
+        check(Native.seek_file(r.input.context, stream, NO_TIME, NO_TIME, NO_TIME, 5), "could not seek in the file")?
+    }
+    r.restart()
+}
+
+/// Readies the decoder for packets from somewhere else in the file.
+priv fn FrameReader.restart(mut r: FrameReader) needs { Native } {
+    Native.codec_flush(r.decoder)
+    r.forget()
+    r.sent_end = false
+}
+
+/// The next frame in display order, or `None` at the end.
+priv fn FrameReader.decode_next(mut r: FrameReader) -> Option<Decoded> needs { Native } fails { sp.base.Fault } {
+    let frame = Native.frame_alloc()
+    loop {
+        let more = decode_step(r.input, r.stream, r.decoder, r.packet, frame, mut r.sent_end) catch {
+            e => {
+                Native.frame_free(mut frame)
+                fail e.because("could not decode the picture")
+            }
+        }
+        if !more {
+            Native.frame_free(mut frame)
+            return .None
+        }
+        let stamp = frame_time(frame)
+        if stamp == NO_TIME { continue }
+        let time = time_of(stamp - r.start, r.time_base)
+        // Containers round timestamps (Matroska to milliseconds), so a frame belongs to its
+        // nearest frame slot.
+        let index = r.rate.frame_at(time.plus(sp.time.Time.of(r.rate.frame_duration().flicks / 2)))
+        return .Some(Decoded { frame, time, index })
+    }
+}
+
+/// When a decoded frame shows, in its stream's units.
+priv fn frame_time(frame: u64) -> i64 needs { Native } {
+    let best = peek_i64(frame + FRAME_BEST_TIME)
+    if best == NO_TIME { peek_i64(frame + FRAME_PTS) } else { best }
+}
+
+/// Decodes one frame into `frame`, reading as much of the file as that takes. False at the end.
+priv fn decode_step(input: Input, stream: u64, decoder: u64, packet: u64, frame: u64, mut sent_end: bool) -> bool needs { Native } fails { sp.base.Fault } {
+    loop {
+        let code = Native.receive_frame(decoder, frame)
+        if code >= 0 { return true }
+        if code == ERROR_END || (code == ERROR_AGAIN && sent_end) { return false }
+        if code != ERROR_AGAIN { fail sp.base.Fault.new(error_text(code)) }
+        feed(input, stream, decoder, packet, mut sent_end)?
+    }
+}
+
+/// Sends the decoder the stream's next packet, or the end of the stream.
+priv fn feed(input: Input, stream: u64, decoder: u64, packet: u64, mut sent_end: bool) needs { Native } fails { sp.base.Fault } {
+    loop {
+        let read = Native.read_packet(input.context, packet)
+        if read == ERROR_END {
+            check(Native.send_packet(decoder, 0), "could not finish decoding")?
+            sent_end = true
+            return
+        }
+        check(read, "could not read the file")?
+        if peek_i32(packet + PACKET_STREAM).to_u64() != stream {
+            Native.packet_unref(packet)
+            continue
+        }
+        let sent = Native.send_packet(decoder, packet)
+        Native.packet_unref(packet)
+        // Damaged data: skip it as players do.
+        if sent == ERROR_DATA { return }
+        check(sent, "damaged data")?
+        return
+    }
+}
+
+/// A decoded frame as upright RGBA or BGRA.
+priv fn FrameReader.convert(mut r: FrameReader, decoded: Decoded, max_size: Option<u32>) -> sp.imaging.Pixels needs { Native } fails { sp.base.Fault } {
+    let frame = decoded.frame
+    let (width, height) = (peek_i32(frame + FRAME_WIDTH), peek_i32(frame + FRAME_HEIGHT))
+    let (out_width, out_height) = fit(width, height, max_size)
+    let key = ScalerKey {
+        format: peek_i32(frame + FRAME_FORMAT), width, height, out_width, out_height
+        space: peek_i32(frame + FRAME_SPACE), range: peek_i32(frame + FRAME_RANGE)
+        output: if r.bgra { FORMAT_BGRA } else { FORMAT_RGBA }
+    }
+    let scaler = scaler_for(mut r.scaler, key)?
+    turned(scaled_image(scaler, frame)?, r.rotation)
+}
+
+/// The converter for `key`: the one in `kept` when it fits, or a new one in its place.
+priv fn scaler_for(mut kept: Option<Scaler>, key: ScalerKey) -> Scaler needs { Native } fails { sp.base.Fault } {
+    if kept is .Some(old) {
+        if old.key == key { return old }
+        kept = .None
+        Native.scaler_free(old.context)
+    }
+    let made = new_scaler(key)?
+    kept = .Some(made)
+    made
+}

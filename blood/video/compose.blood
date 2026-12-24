@@ -1,0 +1,125 @@
+/// Drawing a video's frame and mixing its sound at any time. Sources come from the caller, so
+/// exports, the command line, and the desktop's playback (which reads playback copies) draw the
+/// same way: each video track's clip is fitted into the frame and laid over the ones below at its
+/// opacity.
+namespace sp.video
+
+/// How carefully frames between a source's frames are made.
+@derive(Copy, std.Eq)
+pub enum Quality {
+    /// Fast enough to play: motion interpolation blends instead.
+    Playback
+    /// Paused frames and exports: everything as the clip asks.
+    Final
+}
+
+pub const SAMPLE_RATE: u32 = 48000
+
+priv struct Drawn { opacity: f32, picture: Option<sp.imaging.Pixels> }
+
+/// The frame showing at `time`, `width` by `height`, over the background. `picture` draws a clip at
+/// an exact source time in seconds (it may fall between frames), fitted inside the frame's size or
+/// smaller, or `.None` where there is nothing to show.
+pub fn frame(video: Video, time: sp.time.Time, width: u32, height: u32, picture: (Clip, f64) -> Option<sp.imaging.Pixels> fails E) -> sp.imaging.Pixels fails E {
+    // Each clip at how much of it shows. From the top down, until a picture fills the frame
+    // opaquely: nothing under it shows, so nothing under it is decoded.
+    let shown = video.layers(time)
+    let drawn: Vec<Drawn> = []
+    for back in 0..shown.len() {
+        let layer = shown[shown.len() - 1 - back]
+        let pixels = picture(video.clip(layer.place), video.clip(layer.place).source_seconds(time))?
+        let fills = if pixels is .Some(p) { layer.opacity >= 1.0 && fills_frame(p, width, height) } else { false }
+        drawn.push(Drawn { opacity: layer.opacity, picture: move pixels })
+        if fills { break }
+    }
+    // One whole picture is the frame. As in Rust, that holds for a picture with clear parts too.
+    if drawn.len() == 1 && drawn[0].opacity >= 1.0 && drawn[0].picture is .Some(p) && p.width == width && p.height == height {
+        return p.clone()
+    }
+    let under = video.background
+    let out = sp.imaging.Pixels.filled(width, height, [under.red, under.green, under.blue, 255])
+    for back in 0..drawn.len() {
+        let at = drawn.len() - 1 - back
+        if drawn[at].picture is .Some(p) { lay(mut out, p, drawn[at].opacity) }
+    }
+    out
+}
+
+/// Whether a picture fills the whole frame without transparency.
+pub fn fills_frame(picture: sp.imaging.Pixels, width: u32, height: u32) -> bool {
+    if picture.width + 1 < width || picture.height + 1 < height { return false }
+    let at: u64 = 3
+    while at < picture.data.len() {
+        if picture.data[at] != 255 { return false }
+        at += 997 * 4
+    }
+    true
+}
+
+/// Lays `picture`, centered, over `out` at `opacity`.
+pub fn lay(mut out: sp.imaging.Pixels, picture: sp.imaging.Pixels, opacity: f32) {
+    let x0 = (out.width.saturating_sub(picture.width) / 2).to_u64()
+    let y0 = (out.height.saturating_sub(picture.height) / 2).to_u64()
+    let wide = std.num.min(picture.width, out.width).to_u64()
+    let share = (sp.imaging.clamp(opacity, 0.0, 1.0) * 255.0).to_u32()
+    for y in 0..std.num.min(picture.height, out.height).to_u64() {
+        let from = y * picture.width.to_u64() * 4
+        let to = ((y0 + y) * out.width.to_u64() + x0) * 4
+        lay_row(mut out.data.slice_mut(to, to + wide * 4), picture.data[from..from + wide * 4], share)
+    }
+}
+
+priv fn lay_row(mut out: [u8], picture: [u8], share: u32) {
+    for x in 0..out.len() / 4 {
+        let i = x * 4
+        let alpha = picture[i + 3].to_u32() * share / 255
+        for c in i..i + 3 {
+            out[c] = ((picture[c].to_u32() * alpha + out[c].to_u32() * (255 - alpha)) / 255).to_u8()
+        }
+    }
+}
+
+priv fn gain_of(c: Clip) -> f32 { std.f32.pow(10.0, c.gain_db / 20.0) }
+
+/// Fills `out` with the video's sound from `time`: interleaved stereo at 48 kHz, mixed from every
+/// audio track. `mix` adds a clip's sound from a timeline time on into a window, at a gain.
+pub fn sound(video: Video, time: sp.time.Time, mut out: [f32], mix: (Clip, sp.time.Time, f32, mut [f32]) -> () fails E) fails E {
+    for i in 0..out.len() { out[i] = 0.0 }
+    let frames = (out.len() / 2).to_i64()
+    let end = time.plus(sp.time.Time.from_samples(frames, SAMPLE_RATE))
+    for track in video.tracks {
+        if track.kind != .Audio || track.muted { continue }
+        for at in 0..track.clips.len() {
+            if !track.clips[at].enabled || track.clips[at].start >= end || track.clips[at].end() <= time { continue }
+            // The part of the window this clip plays in.
+            let from = later(track.clips[at].start, time)
+            let to = earlier(track.clips[at].end(), end)
+            let first = std.num.clamp(from.minus(time).samples(SAMPLE_RATE), 0, frames).to_u64()
+            let last = std.num.clamp(to.minus(time).samples(SAMPLE_RATE), 0, frames).to_u64()
+            if last <= first { continue }
+            let gain = gain_of(track.clips[at])
+            if !track.clips[at].has_fades() {
+                mix(track.clips[at], from, gain, mut out[first * 2..last * 2])?
+                continue
+            }
+            // Through its fades: mixed alone, then shaped sample by sample.
+            let count = (last - first) * 2
+            let piece = Vec.filled<f32>(count, 0.0)
+            mix(track.clips[at], from, gain, mut piece.slice_mut(0, count))?
+            let under = Vec.filled<f32>(count, 0.0)
+            let crossing = false
+            if track.clips[at].crossfade && track.before(at) is .Some(b) {
+                crossing = true
+                mix(track.clips[b], from, gain_of(track.clips[b]), mut under.slice_mut(0, count))?
+            }
+            for f in 0..count / 2 {
+                let now = from.plus(sp.time.Time.from_samples(f.to_i64(), SAMPLE_RATE))
+                let fade = track.clips[at].fade_at(now)
+                // The clip before fades out as this one fades in.
+                let rest = if crossing && track.clips[at].crossfading(now) { 1.0 - fade } else { 0.0 }
+                for i in f * 2..f * 2 + 2 { out[first * 2 + i] += piece[i] * fade + under[i] * rest }
+            }
+        }
+    }
+    for i in 0..out.len() { out[i] = sp.imaging.clamp(out[i], -1.0, 1.0) }
+}

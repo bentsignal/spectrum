@@ -1,0 +1,221 @@
+/// FFmpeg's C interface, as much of it as Spectrum uses.
+///
+/// Everything here is `priv`: the rest of the program reaches FFmpeg only through the readers and
+/// writers in this package, which own what they open and close it once. FFmpeg's objects are held
+/// as addresses. Settings go through FFmpeg's named options where it has them; the few struct
+/// fields with no accessor are read by `memcpy` at the offsets in `layout.blood`, which `ready`
+/// refuses to use with any other major version of FFmpeg than the one they describe.
+namespace sp.media
+
+/// Two integers as FFmpeg passes them by value.
+@derive(Copy, std.Eq)
+@repr(C)
+priv struct Ratio { num: i32, den: i32 }
+
+/// Which speakers a sound is for. Its size and layout are part of FFmpeg's stable interface.
+@derive(Copy, std.Eq)
+@repr(C)
+priv struct ChannelLayout { order: i32, channels: i32, mask: u64, opaque: u64 }
+
+/// Calls into FFmpeg. A program provides it once, at its root.
+pub shareable extern service Native {
+    // Memory FFmpeg owns.
+    priv fn copy_bytes(@ptr mut to: [u8], from: u64, count: u64) = "memcpy"
+    priv fn copy_samples(@ptr mut to: [f32], from: u64, count: u64) = "memcpy"
+    priv fn store_bytes(to: u64, @ptr from: [u8], count: u64) = "memcpy"
+    priv fn store_samples(to: u64, @ptr from: [f32], count: u64) = "memcpy"
+    priv fn load_i32(mut to: i32, from: u64, count: u64) = "memcpy"
+    priv fn load_i64(mut to: i64, from: u64, count: u64) = "memcpy"
+    priv fn load_u64(mut to: u64, from: u64, count: u64) = "memcpy"
+    priv fn load_ratio(mut to: Ratio, from: u64, count: u64) = "memcpy"
+    priv fn load_layout(mut to: ChannelLayout, from: u64, count: u64) = "memcpy"
+    priv fn store_i32(to: u64, mut from: i32, count: u64) = "memcpy"
+    priv fn store_i64(to: u64, mut from: i64, count: u64) = "memcpy"
+    priv fn store_ratio(to: u64, mut from: Ratio, count: u64) = "memcpy"
+    priv fn store_layout(to: u64, mut from: ChannelLayout, count: u64) = "memcpy"
+    priv fn text_length(text: u64) -> u64 = "strlen"
+
+    // libavutil
+    priv fn avutil_version() -> u32 = "avutil_version"
+    priv fn log_level(level: i32) = "av_log_set_level"
+    priv fn error_text(code: i32, @ptr mut out: [u8], size: u64) -> i32 = "av_strerror"
+    priv fn processors() -> i32 = "av_cpu_count"
+    priv fn malloc(size: u64) -> u64 = "av_malloc"
+    priv fn free(memory: u64) = "av_free"
+    priv fn set_text(object: u64, @ptr name: [u8], @ptr value: [u8], flags: i32) -> i32 = "av_opt_set"
+    priv fn set_int(object: u64, @ptr name: [u8], value: i64, flags: i32) -> i32 = "av_opt_set_int"
+    priv fn set_ratio(object: u64, @ptr name: [u8], move value: Ratio, flags: i32) -> i32 = "av_opt_set_q"
+    priv fn get_int(object: u64, @ptr name: [u8], flags: i32, mut out: i64) -> i32 = "av_opt_get_int"
+    priv fn dict_set(mut dict: u64, @ptr key: [u8], @ptr value: [u8], flags: i32) -> i32 = "av_dict_set"
+    priv fn dict_get(dict: u64, @ptr key: [u8], previous: u64, flags: i32) -> u64 = "av_dict_get"
+    priv fn dict_free(mut dict: u64) = "av_dict_free"
+    priv fn pixel_format_name(format: i32) -> u64 = "av_get_pix_fmt_name"
+    priv fn pixel_format_details(format: i32) -> u64 = "av_pix_fmt_desc_get"
+    priv fn transfer_name(transfer: i32) -> u64 = "av_color_transfer_name"
+    priv fn matrix_rotation(matrix: u64) -> f64 = "av_display_rotation_get"
+    priv fn frame_alloc() -> u64 = "av_frame_alloc"
+    priv fn frame_free(mut frame: u64) = "av_frame_free"
+    priv fn frame_buffer(frame: u64, align: i32) -> i32 = "av_frame_get_buffer"
+    priv fn image_to_buffer(@ptr mut out: [u8], size: i32, planes: u64, strides: u64, format: i32, width: i32, height: i32, align: i32) -> i32 = "av_image_copy_to_buffer"
+    priv fn image_from_rows(to: u64, to_stride: i32, @ptr from: [u8], from_stride: i32, row: i32, height: i32) = "av_image_copy_plane"
+    priv fn default_layout(mut layout: ChannelLayout, channels: i32) = "av_channel_layout_default"
+
+    // libavcodec
+    priv fn avcodec_version() -> u32 = "avcodec_version"
+    priv fn codec_name(id: i32) -> u64 = "avcodec_get_name"
+    priv fn find_decoder(id: i32) -> u64 = "avcodec_find_decoder"
+    priv fn find_encoder(id: i32) -> u64 = "avcodec_find_encoder"
+    priv fn find_encoder_named(@ptr name: [u8]) -> u64 = "avcodec_find_encoder_by_name"
+    priv fn codec_alloc(codec: u64) -> u64 = "avcodec_alloc_context3"
+    priv fn codec_free(mut context: u64) = "avcodec_free_context"
+    priv fn parameters_alloc() -> u64 = "avcodec_parameters_alloc"
+    priv fn parameters_free(mut parameters: u64) = "avcodec_parameters_free"
+    priv fn parameters_to_codec(context: u64, parameters: u64) -> i32 = "avcodec_parameters_to_context"
+    priv fn parameters_from_codec(parameters: u64, context: u64) -> i32 = "avcodec_parameters_from_context"
+    priv fn codec_open(context: u64, codec: u64, mut options: u64) -> i32 = "avcodec_open2"
+    priv fn codec_flush(context: u64) = "avcodec_flush_buffers"
+    priv fn send_packet(context: u64, packet: u64) -> i32 = "avcodec_send_packet"
+    priv fn receive_frame(context: u64, frame: u64) -> i32 = "avcodec_receive_frame"
+    priv fn send_frame(context: u64, frame: u64) -> i32 = "avcodec_send_frame"
+    priv fn receive_packet(context: u64, packet: u64) -> i32 = "avcodec_receive_packet"
+    priv fn packet_alloc() -> u64 = "av_packet_alloc"
+    priv fn packet_free(mut packet: u64) = "av_packet_free"
+    priv fn packet_unref(packet: u64) = "av_packet_unref"
+    priv fn packet_rescale(packet: u64, move from: Ratio, move to: Ratio) = "av_packet_rescale_ts"
+    priv fn side_data(list: u64, count: i32, kind: i32) -> u64 = "av_packet_side_data_get"
+
+    // libavformat
+    priv fn avformat_version() -> u32 = "avformat_version"
+    priv fn open_input(mut context: u64, @ptr url: [u8], format: u64, options: u64) -> i32 = "avformat_open_input"
+    priv fn find_streams(context: u64, options: u64) -> i32 = "avformat_find_stream_info"
+    priv fn close_input(mut context: u64) = "avformat_close_input"
+    priv fn read_packet(context: u64, packet: u64) -> i32 = "av_read_frame"
+    priv fn seek_file(context: u64, stream: i32, lowest: i64, wanted: i64, highest: i64, flags: i32) -> i32 = "avformat_seek_file"
+    priv fn alloc_output(mut context: u64, format: u64, @ptr name: [u8], @ptr url: [u8]) -> i32 = "avformat_alloc_output_context2"
+    priv fn io_open(at: u64, @ptr url: [u8], flags: i32) -> i32 = "avio_open"
+    priv fn io_close(at: u64) -> i32 = "avio_closep"
+    priv fn new_stream(context: u64, codec: u64) -> u64 = "avformat_new_stream"
+    priv fn write_header(context: u64, mut options: u64) -> i32 = "avformat_write_header"
+    priv fn write_packet(context: u64, packet: u64) -> i32 = "av_interleaved_write_frame"
+    priv fn write_trailer(context: u64) -> i32 = "av_write_trailer"
+    priv fn free_output(context: u64) = "avformat_free_context"
+
+    // libswscale
+    priv fn swscale_version() -> u32 = "swscale_version"
+    priv fn scaler_alloc() -> u64 = "sws_alloc_context"
+    priv fn scaler_init(context: u64, from: u64, to: u64) -> i32 = "sws_init_context"
+    priv fn scaler_free(context: u64) = "sws_freeContext"
+    priv fn scale_frame(context: u64, to: u64, from: u64) -> i32 = "sws_scale_frame"
+    priv fn color_matrix(kind: i32) -> u64 = "sws_getCoefficients"
+    priv fn scaler_colors(context: u64, matrix: u64, full: i32, out_matrix: u64, out_full: i32, brightness: i32, contrast: i32, saturation: i32) -> i32 = "sws_setColorspaceDetails"
+
+    // libswresample
+    priv fn swresample_version() -> u32 = "swresample_version"
+    priv fn resampler_alloc(mut context: u64, mut out_layout: ChannelLayout, out_format: i32, out_rate: i32, mut in_layout: ChannelLayout, in_format: i32, in_rate: i32, log_offset: i32, log: u64) -> i32 = "swr_alloc_set_opts2"
+    priv fn resampler_matrix(context: u64, @ptr matrix: [f64], stride: i32) -> i32 = "swr_set_matrix"
+    priv fn resampler_init(context: u64) -> i32 = "swr_init"
+    priv fn resampler_free(mut context: u64) = "swr_free"
+    priv fn resampler_room(context: u64, samples: i32) -> i32 = "swr_get_out_samples"
+    priv fn resample(context: u64, mut out: u64, room: i32, from: u64, count: i32) -> i32 = "swr_convert"
+}
+
+priv fn peek_i32(address: u64) -> i32 needs { Native } {
+    let value = 0i32
+    Native.load_i32(mut value, address, 4)
+    value
+}
+
+priv fn peek_i64(address: u64) -> i64 needs { Native } {
+    let value = 0i64
+    Native.load_i64(mut value, address, 8)
+    value
+}
+
+/// The pointer stored at `address`.
+priv fn peek_address(address: u64) -> u64 needs { Native } {
+    let value = 0u64
+    Native.load_u64(mut value, address, 8)
+    value
+}
+
+priv fn peek_ratio(address: u64) -> Ratio needs { Native } {
+    let value = Ratio { num: 0, den: 1 }
+    Native.load_ratio(mut value, address, 8)
+    value
+}
+
+priv fn peek_layout(address: u64) -> ChannelLayout needs { Native } {
+    let value = ChannelLayout { order: 0, channels: 0, mask: 0, opaque: 0 }
+    Native.load_layout(mut value, address, 24)
+    value
+}
+
+priv fn poke_i32(address: u64, value: i32) needs { Native } {
+    let stored = value
+    Native.store_i32(address, mut stored, 4)
+}
+
+priv fn poke_i64(address: u64, value: i64) needs { Native } {
+    let stored = value
+    Native.store_i64(address, mut stored, 8)
+}
+
+priv fn poke_ratio(address: u64, value: Ratio) needs { Native } {
+    let stored = value
+    Native.store_ratio(address, mut stored, 8)
+}
+
+priv fn poke_layout(address: u64, value: ChannelLayout) needs { Native } {
+    let stored = value
+    Native.store_layout(address, mut stored, 24)
+}
+
+/// `text` with the zero C ends strings with.
+priv fn zero_ended(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(text.len + 1)
+    let raw: [u8] = text
+    bytes.push_bytes(raw)
+    bytes.push(0)
+    bytes
+}
+
+/// The C string at `address`, or nothing for a null pointer.
+priv fn text_at(address: u64) -> Option<str> needs { Native } {
+    if address == 0 { return .None }
+    let length = Native.text_length(address)
+    if length == 0 { return .Some("".clone()) }
+    let bytes: Vec<u8> = Vec.filled(length, 0u8)
+    Native.copy_bytes(mut bytes, address, length)
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// What FFmpeg says went wrong.
+priv fn error_text(code: i32) -> str needs { Native } {
+    let bytes: Vec<u8> = Vec.filled(128u64, 0u8)
+    let _ = Native.error_text(code, mut bytes, 128)
+    let end = 0u64
+    while end < 127 && bytes[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(bytes[0..end])
+}
+
+/// Fails with what was being done and FFmpeg's reason when `code` is an error.
+priv fn check(code: i32, attempt: str) needs { Native } fails { sp.base.Fault } {
+    if code < 0 { fail sp.base.Fault.new("$attempt: ${error_text(code)}") }
+}
+
+/// Readies FFmpeg: checks it is the version this package knows, and keeps its console messages to
+/// errors.
+priv fn ready() needs { Native } fails { sp.base.Fault } {
+    let versions = [
+        ("libavutil", Native.avutil_version(), 61u32), ("libavcodec", Native.avcodec_version(), 63u32),
+        ("libavformat", Native.avformat_version(), 63u32), ("libswscale", Native.swscale_version(), 10u32),
+        ("libswresample", Native.swresample_version(), 7u32),
+    ]
+    for (name, version, wanted) in versions {
+        let major = version >> 16
+        if major != wanted {
+            fail sp.base.Fault.new("Spectrum needs FFmpeg 9 ($name $wanted), but found $name $major")
+        }
+    }
+    Native.log_level(16)
+}

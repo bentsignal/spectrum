@@ -1,0 +1,175 @@
+namespace sp.video
+
+priv fn velocity(keys: Vec<(f64, f64, Curve)>) -> Speed {
+    .Velocity { keys: [VelocityKey { at: seconds(at), percent, curve } for (at, percent, curve) in keys] }
+}
+
+priv fn remapped(keys: Vec<(f64, f64, Curve)>) -> Speed {
+    .Remap { keys: [RemapKey { at: seconds(at), source: seconds(source), curve } for (at, source, curve) in keys] }
+}
+
+priv fn near(a: f64, b: f64, within: f64) -> bool { std.f64.abs(a - b) < within }
+
+/// The same place in footage that repeats every `length` seconds.
+priv fn near_wrapped(a: f64, b: f64, length: f64, within: f64) -> bool {
+    let apart = std.f64.rem_euclid(a - b, length)
+    std.f64.min(apart, length - apart) < within
+}
+
+/// The source seconds a clip shows on each of its frames, wrapped into the footage.
+priv fn shown(v: Video, id: u64) -> Vec<f64> fails { sp.base.Fault } {
+    let c = v.clip(found(v, id)?)
+    let first = RATE.frame_at(c.start)
+    [c.source_seconds(frames(f)) for f in first..first + RATE.frame_at(c.duration)]
+}
+
+test "velocity integrates exactly for every curve" {
+    for curve in [Curve.Linear, .Fast, .Slow, .Smooth, .Sharp, .Hold] {
+        let speed = velocity([(0.0, 50.0, curve), (1.0, 400.0, curve), (2.5, -100.0, curve)])
+        // A fine numeric sum of the velocity curve.
+        let sum: f64 = 0.0
+        for i in 0..30000u32 { sum += speed.rate(seconds((i.to_f64() + 0.5) * 0.0001)) * 0.0001 }
+        assert near(sum, speed.source_seconds(seconds(3.0)), 0.002)
+    }
+    // Constant speeds, reverse, and freeze.
+    assert near(velocity([(0.0, 50.0, .Linear)]).source_seconds(seconds(2.0)), 1.0, 0.000000001)
+    assert near(velocity([(0.0, -100.0, .Linear)]).source_seconds(seconds(2.0)), -2.0, 0.000000001)
+    assert velocity([(0.0, 0.0, .Linear)]).source_seconds(seconds(2.0)) == 0.0
+    assert (try velocity([]).check()).is_err()
+    assert (try velocity([(0.0, 2000.0, .Linear)]).check()).is_err()
+}
+
+test "sped clips repeat and keep their frames through edits" {
+    let v = edit()
+    let a = footage(mut v, 0, 60, 60)?.picture
+    // Twice as fast: the source runs out halfway and repeats, and the clip can be lengthened past
+    // its source's end.
+    let _ = apply(mut v, .SetSpeed { clip: a, speed: velocity([(0.0, 200.0, .Linear)]) })?
+    let _ = v.trim(a, .End, frames(60), false, false)?
+    let fast = v.clip(found(v, a)?).clone()
+    assert fast.duration == frames(120)
+    assert near(fast.source_seconds(frames(15)), 1.0, 0.000001)
+    assert near(fast.source_seconds(frames(45)), 1.0, 0.000001)
+    // Backward from the start wraps to the end.
+    let _ = apply(mut v, .SetSpeed { clip: a, speed: velocity([(0.0, -100.0, .Linear)]) })?
+    assert near(v.clip(found(v, a)?).source_seconds(frames(15)), 1.5, 0.000001)
+    // A ramp, then cut and trimmed: every frame stays where it was.
+    let ramp = velocity([(0.0, 100.0, .Smooth), (1.0, 25.0, .Smooth), (3.0, 300.0, .Linear)])
+    let _ = apply(mut v, .SetSpeed { clip: a, speed: ramp })?
+    let before = shown(v, a)?
+    let right = v.split(frames(50), [a])?[0]
+    let _ = v.trim(right, .Start, frames(10), false, false)?
+    let after = shown(v, right)?
+    assert after.len() == 60
+    for i in 0..after.len() { assert near(after[i], before[60 + i], 0.0001) }
+    // Time remap: a freeze, then backward.
+    let remap = remapped([(0.0, 1.0, .Hold), (1.0, 1.0, .Linear), (2.0, 0.0, .Linear)])
+    assert near(remap.source_seconds(seconds(0.5)), 1.0, 0.000000001)
+    assert near(remap.source_seconds(seconds(1.5)), 0.5, 0.000000001)
+    assert remap.rate(seconds(1.5)) < -0.9
+}
+
+test "reversing plays the same frames backward, ramps and all" {
+    let speeds: Vec<Speed> = [
+        .Normal
+        velocity([(0.0, 100.0, .Fast), (1.0, 25.0, .Hold), (2.0, 300.0, .Slow), (4.0, -50.0, .Sharp)])
+        remapped([(0.0, 1.0, .Hold), (1.0, 1.0, .Fast), (2.0, 3.0, .Smooth), (3.0, 0.5, .Linear)])
+    ]
+    for speed in speeds {
+        let v = edit()
+        let a = footage(mut v, 0, 120, 300)?
+        let _ = apply(mut v, .SetSpeed { clip: a.picture, speed: speed.clone() })?
+        // Trimmed, so keyframes lie before the clip's start.
+        let _ = v.trim(a.picture, .Start, frames(12), false, false)?
+        let before = shown(v, a.picture)?
+        let _ = apply(mut v, .Reverse(a.picture))?
+        let after = shown(v, a.picture)?
+        assert shown(v, a.sound)? == after
+        for i in 0..after.len() { assert near_wrapped(after[i], before[before.len() - 1 - i], 10.0, 0.0001) }
+        // Twice is the clip as it was.
+        let _ = apply(mut v, .Reverse(a.picture))?
+        let again = shown(v, a.picture)?
+        for i in 0..again.len() { assert near_wrapped(again[i], before[i], 10.0, 0.0001) }
+    }
+}
+
+test "freezing holds a frame then plays on" {
+    let speeds: Vec<Speed> = [
+        .Normal
+        velocity([(0.0, 100.0, .Linear), (2.0, 50.0, .Linear)])
+        remapped([(0.0, 2.0, .Linear), (4.0, 0.0, .Linear)])
+    ]
+    for speed in speeds {
+        let v = edit()
+        let a = footage(mut v, 0, 120, 300)?.picture
+        let _ = apply(mut v, .SetSpeed { clip: a, speed: speed.clone() })?
+        let before = shown(v, a)?
+        let _ = apply(mut v, .Freeze { clip: a, at: frames(30), length: .Some(frames(20)) })?
+        let held = shown(v, a)?
+        assert held.len() == 120
+        for f in 0..120u64 {
+            let was = if f < 30 { before[f] } else if f < 50 { before[30] } else { before[f - 20] }
+            assert near(held[f], was, 0.0001)
+        }
+        // Held to the end.
+        let _ = apply(mut v, .SetSpeed { clip: a, speed: speed.clone() })?
+        let _ = apply(mut v, .Freeze { clip: a, at: frames(30) })?
+        let stopped = shown(v, a)?
+        for f in 30..120u64 { assert near(stopped[f], before[30], 0.0001) }
+        assert (try apply(mut v, .Freeze { clip: a, at: frames(500) })).is_err()
+    }
+}
+
+/// A four-second footage clip of a ten-second file, trimmed so its speed's origin is past zero.
+priv fn sped(mut v: Video, speed: Speed) -> u64 fails { sp.base.Fault } {
+    let track = track_id(v, "V1")
+    let id = apply(mut v, .AddClip {
+        source: .Footage(ASSET), track: .Some(track), at: ZERO, source_in: seconds(1.0), duration: frames(120)
+        source_duration: .Some(seconds(10.0)), name: "Clip"
+    })?.clip_ids[0]
+    let _ = apply(mut v, .SetSpeed { clip: id, speed: speed.clone() })?
+    let _ = apply(mut v, .Trim { clip: id, edge: .Start, by: frames(9) })?
+    id
+}
+
+test "every speed keeps its frames in the other view and back" {
+    let speeds: Vec<Speed> = [.Normal]
+    for c in [Curve.Linear, .Fast, .Slow, .Smooth, .Sharp, .Hold] {
+        speeds.push(velocity([(0.0, 100.0, c), (1.0, 300.0, c), (1.6, -80.0, c), (3.0, 0.0, c)]))
+        if c != .Hold { speeds.push(remapped([(0.0, 1.0, c), (1.0, 4.0, c), (2.0, 2.5, c), (3.0, 2.5, c)])) }
+    }
+    for speed in speeds {
+        let v = edit()
+        let id = sped(mut v, speed)?
+        let before = shown(v, id)?
+        for form in [SpeedForm.Remap, .Velocity, .Remap] {
+            assert apply(mut v, .ConvertSpeed { clip: id, to: form })?.ok
+            let now = v.clip(found(v, id)?).speed.clone()
+            assert now.is_absolute() == (form == .Remap)
+            assert keys_of(now).len() <= 64
+            let after = shown(v, id)?
+            assert after.len() == before.len()
+            for i in 0..after.len() { assert near_wrapped(after[i], before[i], 10.0, 1.0 / 60.0 + 0.000001) }
+        }
+        // The linked sound converted with it.
+        let pair = v.linked(id)
+        assert pair.len() == 2
+        assert v.clip(found(v, pair[0])?).speed == v.clip(found(v, pair[1])?).speed
+    }
+}
+
+test "conversion keeps the keyframes where they were" {
+    let v = edit()
+    let id = sped(mut v, velocity([(0.0, 100.0, .Linear), (1.0, 300.0, .Linear), (2.0, 300.0, .Linear)]))?
+    let _ = apply(mut v, .ConvertSpeed { clip: id, to: .Remap })?
+    let keys = keys_of(v.clip(found(v, id)?).speed)
+    // The keyframe at 2 s lies on the straight line after 1 s, so it goes.
+    for at in [0.0f64, 1.0] { assert keys.any({ k => near(k.at.seconds(), at, 0.000001) }) }
+    assert keys.len() <= 16
+}
+
+test "a remap jump is reported inexact in velocity" {
+    let v = edit()
+    let id = sped(mut v, remapped([(0.0, 1.0, .Hold), (1.0, 5.0, .Linear)]))?
+    assert apply(mut v, .ConvertSpeed { clip: id, to: .Velocity })?.message.contains("nearest")
+}

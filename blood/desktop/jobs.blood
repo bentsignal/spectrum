@@ -21,6 +21,7 @@ pub struct Desk {
 }
 
 priv const IMAGES: str = "Images|*.jpg;*.jpeg;*.png;*.webp|"
+priv const ASSETS: str = "Images, footage, and audio|*.jpg;*.jpeg;*.png;*.webp;*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.mts;*.m2ts;*.mxf;*.mpg;*.mpeg;*.ts;*.flv;*.wmv;*.3gp;*.mp3;*.wav;*.flac;*.aac;*.m4a;*.ogg;*.oga;*.opus;*.aif;*.aiff;*.wma;*.alac|"
 priv const EXPORTS: str = "JPEG|*.jpg|PNG|*.png|WebP|*.webp|TIFF|*.tif|"
 
 /// Does the work updates asked for. Draws in a row are one draw, since only the last is seen.
@@ -105,7 +106,7 @@ priv fn run(mut s: App, mut desk: Desk, mut p: Player, mut sh: ui.Window, job: J
             true
         }
         .Import => {
-            let paths = pick_files("Import", IMAGES)
+            let paths = pick_files("Import", ASSETS)
             if paths.is_empty() { return false }
             import(s, desk, paths)?
             load(mut s, desk)?

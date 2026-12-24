@@ -1,0 +1,424 @@
+/// The edits every video tool makes: placing clips by overwriting or inserting, moving them,
+/// trimming, rolling, slipping, and sliding their edges, cutting them, and deleting them with or
+/// without closing the gap. Linked clips (a picture and its sound) change together.
+namespace sp.video
+
+/// Which end of a clip a trim moves.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Edge { Start, End }
+
+priv fn none<T>(what: str) -> T fails { sp.base.Fault } { fail sp.base.Fault.new("no such $what") }
+
+priv fn found(v: Video, id: u64) -> Place fails { sp.base.Fault } {
+    let .Some(place) = v.find(id) else { return none("clip")? }
+    place
+}
+
+priv fn track_index(v: Video, id: u64) -> u64 fails { sp.base.Fault } {
+    let .Some(index) = v.track_index(id) else { return none("track")? }
+    index
+}
+
+priv fn unlocked(t: Track) fails { sp.base.Fault } {
+    if t.locked { fail sp.base.Fault.new("${t.name} is locked") }
+}
+
+/// Shortens the clip from the front by `by` (negative lengthens it): it starts later and further
+/// into its source, showing the same frames at the same times.
+priv fn trim_front(mut c: Clip, by: sp.time.Time) {
+    c.start = c.start.plus(by)
+    c.duration = c.duration.minus(by)
+    // A clip with a speed keeps its keyframes where they were on the timeline.
+    let further = shift_speed(mut c.speed, by)
+    c.source_in = c.source_in.plus(further)
+}
+
+/// Cuts the clip at `time`, keeping the left part and returning the right one under `id`.
+priv fn cut(mut c: Clip, time: sp.time.Time, id: u64) -> Clip {
+    let right = c.clone()
+    right.id = id
+    trim_front(mut right, time.minus(c.start))
+    // The left part keeps the fade in, the right the fade out.
+    right.fade_in = ZERO
+    right.crossfade = false
+    c.fade_out = ZERO
+    c.duration = time.minus(c.start)
+    right
+}
+
+priv fn place_clip(mut t: Track, move clip: Clip) {
+    let at: u64 = 0
+    while at < t.clips.len() && t.clips[at].start < clip.start { at += 1 }
+    put_at(mut t.clips, at, move clip)
+}
+
+/// Makes room for `[from, to)`: clips there are removed, shortened, or cut in two, except those in
+/// `keep`. New clips take ids from `next`.
+priv fn clear_span(mut t: Track, from: sp.time.Time, to: sp.time.Time, keep: Vec<u64>, mut next: u64) {
+    let clips = std.mem.take(mut t.clips)
+    let kept: Vec<Clip> = []
+    for clip in move clips {
+        let c = move clip
+        if keep.contains(c.id) || c.end() <= from || c.start >= to {
+            kept.push(move c)
+        } else if c.start < from && c.end() > to {
+            let right = cut(mut c, to, next)
+            next += 1
+            right.link = .None
+            c.duration = from.minus(c.start)
+            kept.push(move c)
+            kept.push(move right)
+        } else if c.start < from {
+            c.duration = from.minus(c.start)
+            kept.push(move c)
+        } else if c.end() > to {
+            let by = to.minus(c.start)
+            trim_front(mut c, by)
+            kept.push(move c)
+        }
+    }
+    kept.sort_by { a, b => a.start.cmp(b.start) }
+    t.clips = kept
+}
+
+/// Moves every clip starting at or after `from` by `by`.
+priv fn shift_clips(mut t: Track, from: sp.time.Time, by: sp.time.Time) {
+    for i in 0..t.clips.len() {
+        if t.clips[i].start >= from { t.clips[i].start = t.clips[i].start.plus(by) }
+    }
+}
+
+/// The clip starting exactly where clip `at` ends.
+priv fn after(t: Track, at: u64) -> Option<u64> {
+    let end = t.clips[at].end()
+    for i in 0..t.clips.len() { if i != at && t.clips[i].start == end { return .Some(i) } }
+    .None
+}
+
+/// The clip ending exactly where clip `at` starts, on or off.
+priv fn ahead_of(t: Track, at: u64) -> Option<u64> {
+    let start = t.clips[at].start
+    for i in 0..t.clips.len() { if i != at && t.clips[i].end() == start { return .Some(i) } }
+    .None
+}
+
+priv fn gap_before(t: Track, at: u64) -> sp.time.Time {
+    let start = t.clips[at].start
+    let previous = ZERO
+    for i in 0..t.clips.len() {
+        let end = t.clips[i].end()
+        if i != at && end <= start { previous = later(previous, end) }
+    }
+    start.minus(previous)
+}
+
+priv fn gap_after(t: Track, at: u64) -> Option<sp.time.Time> {
+    let end = t.clips[at].end()
+    let gap: Option<sp.time.Time> = .None
+    for i in 0..t.clips.len() {
+        if i == at || t.clips[i].start < end { continue }
+        let here = t.clips[i].start.minus(end)
+        gap = .Some(if gap is .Some(least) { earlier(least, here) } else { here })
+    }
+    gap
+}
+
+/// The clips with all their linked clips, each once.
+pub fn Video.with_links(v: Video, clips: Vec<u64>) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for clip in clips { for id in v.linked(clip) { if !all.contains(id) { all.push(id) } } }
+    all
+}
+
+/// Places `clip` on the track with index `track` at its start, overwriting what is there or
+/// (inserting) pushing every unlocked track's later clips along.
+priv fn put(mut v: Video, track: u64, move clip: Clip, insert: bool) fails { sp.base.Fault } {
+    unlocked(v.tracks[track])?
+    let from = clip.start
+    let to = clip.end()
+    if insert {
+        for t in 0..v.tracks.len() {
+            if v.tracks[t].locked { continue }
+            // A clip across the insert point is cut there first.
+            for i in 0..v.tracks[t].clips.len() {
+                if v.tracks[t].clips[i].start < from && v.tracks[t].clips[i].end() > from {
+                    let right = cut(mut v.tracks[t].clips[i], from, v.next_id)
+                    v.next_id += 1
+                    right.link = .None
+                    place_clip(mut v.tracks[t], move right)
+                    break
+                }
+            }
+            shift_clips(mut v.tracks[t], from, to.minus(from))
+        }
+    } else {
+        clear_span(mut v.tracks[track], from, to, [], mut v.next_id)
+    }
+    place_clip(mut v.tracks[track], move clip)
+}
+
+priv struct Moving { track: u64, clip: Clip }
+
+/// Moves clips (and their linked clips) by `by` in time and `tracks` tracks up (positive) or down,
+/// overwriting what they land on. With `crossfade`, overlapping a neighbor's end or start makes a
+/// crossfade instead of overwriting it.
+pub fn Video.move_clips(mut v: Video, clips: Vec<u64>, by: sp.time.Time, tracks: i32, crossfade: bool) fails { sp.base.Fault } {
+    let ids = v.with_links(clips)
+    if ids.is_empty() { none<()>("clip")? }
+    let earliest = v.clip(found(v, ids[0])?).start
+    let pictures_moving = false
+    for id in ids {
+        let p = found(v, id)?
+        earliest = earlier(earliest, v.clip(p).start)
+        if v.tracks[p.track].kind == .Video { pictures_moving = true }
+    }
+    let shift_by = later(v.snap(by), earliest.negated())
+    let moving: Vec<Moving> = []
+    for id in ids {
+        let from = found(v, id)?
+        unlocked(v.tracks[from.track])?
+        let kind = v.tracks[from.track].kind
+        // Pictures move between tracks and their sound follows; sound moved on its own moves
+        // between sound tracks.
+        let up = if kind == .Video || !pictures_moving { tracks.to_i64() } else { 0 }
+        let same: Vec<u64> = []
+        let index: i64 = 0
+        for t in 0..v.tracks.len() {
+            if v.tracks[t].kind != kind { continue }
+            if t == from.track { index = same.len().to_i64() }
+            same.push(t)
+        }
+        let to = same[std.num.clamp(index + up, 0, same.len().to_i64() - 1).to_u64()]
+        unlocked(v.tracks[to])?
+        let clip = v.tracks[from.track].clips.remove(from.clip) catch { std.NotFound {} => none("clip")? }
+        clip.start = clip.start.plus(shift_by)
+        moving.push(Moving { track: to, clip })
+    }
+    if crossfade {
+        for i in 0..moving.len() { meet(mut v.tracks[moving[i].track], mut moving[i].clip, ids) }
+    }
+    for m in moving { clear_span(mut v.tracks[m.track], m.clip.start, m.clip.end(), ids, mut v.next_id) }
+    for m in moving { place_clip(mut v.tracks[m.track], m.clip.clone()) }
+}
+
+/// Moves one edge of a clip (and its linked clips) by `by`, returning how far it went. With
+/// `ripple`, later clips on the same tracks move to follow, so no gap opens or closes; otherwise
+/// the edge stops at its neighbors, or with `crossfade` may cross one, the overlap becoming a
+/// crossfade.
+pub fn Video.trim(mut v: Video, clip: u64, edge: Edge, by: sp.time.Time, ripple: bool, crossfade: bool) -> sp.time.Time fails { sp.base.Fault } {
+    let ids = v.with_links([clip])
+    let frame = v.rate.frame_duration()
+    let moved = v.snap(by)
+    for id in ids {
+        let p = found(v, id)?
+        unlocked(v.tracks[p.track])?
+        let c = v.clip(p).clone()
+        if edge == .End {
+            moved = later(moved, frame.minus(c.duration))
+            if c.source_left() is .Some(left) { moved = earlier(moved, left) }
+            if ripple { continue }
+            if gap_after(v.tracks[p.track], p.clip) is .Some(gap) {
+                // Across the neighbor, short of its end.
+                let next = after(v.tracks[p.track], p.clip)
+                moved = earlier(moved, gap.plus(across(v.tracks[p.track], next, gap, crossfade, frame)))
+            }
+        } else {
+            moved = earlier(moved, c.duration.minus(frame))
+            if !c.source.is_still() && c.speed.is_normal() { moved = later(moved, c.source_in.negated()) }
+            if ripple { continue }
+            let gap = gap_before(v.tracks[p.track], p.clip)
+            let previous = ahead_of(v.tracks[p.track], p.clip)
+            moved = later(moved, gap.plus(across(v.tracks[p.track], previous, gap, crossfade, frame)).negated())
+        }
+    }
+    for id in ids {
+        let p = found(v, id)?
+        let end = v.clip(p).end()
+        if edge == .End {
+            v.tracks[p.track].clips[p.clip].duration = v.clip(p).duration.plus(moved)
+        } else if !ripple {
+            trim_front(mut v.tracks[p.track].clips[p.clip], moved)
+        } else {
+            // The clip keeps its place; what follows moves instead.
+            let start = v.clip(p).start
+            trim_front(mut v.tracks[p.track].clips[p.clip], moved)
+            v.tracks[p.track].clips[p.clip].start = start
+        }
+        if ripple {
+            let shift = if edge == .End { moved } else { moved.negated() }
+            for i in 0..v.tracks[p.track].clips.len() {
+                if i != p.clip && v.tracks[p.track].clips[i].start >= end {
+                    v.tracks[p.track].clips[i].start = v.tracks[p.track].clips[i].start.plus(shift)
+                }
+            }
+        } else if crossfade {
+            crossfade_overlap(mut v.tracks[p.track], p.clip)
+        }
+    }
+    moved
+}
+
+/// How far past a touching neighbor an edge may go: all of it but a frame.
+priv fn across(t: Track, neighbor: Option<u64>, gap: sp.time.Time, crossfade: bool, frame: sp.time.Time) -> sp.time.Time {
+    let .Some(n) = neighbor else { return ZERO }
+    if crossfade && gap == ZERO { t.clips[n].duration.minus(frame) } else { ZERO }
+}
+
+/// After a trim that crossed a neighbor: the earlier clip's tail goes and the overlap becomes the
+/// later clip's crossfade.
+priv fn crossfade_overlap(mut t: Track, at: u64) {
+    let start = t.clips[at].start
+    let end = t.clips[at].end()
+    for i in 0..t.clips.len() {
+        if i == at { continue }
+        let other = t.clips[i].start
+        let other_end = t.clips[i].end()
+        if other < start && other_end > start {
+            t.clips[i].duration = start.minus(other)
+            t.clips[at].fade_in = other_end.minus(start)
+            t.clips[at].crossfade = true
+        } else if other > start && other < end {
+            t.clips[at].duration = other.minus(start)
+            t.clips[i].fade_in = end.minus(other)
+            t.clips[i].crossfade = true
+        }
+    }
+}
+
+/// Moves the cut between a clip and the one right after it by `by`: one gets longer as the other
+/// gets shorter.
+pub fn Video.roll(mut v: Video, clip: u64, by: sp.time.Time) -> sp.time.Time fails { sp.base.Fault } {
+    let frame = v.rate.frame_duration()
+    let moved = v.snap(by)
+    let pairs: Vec<(Place, u64)> = []
+    for id in v.with_links([clip]) {
+        let p = found(v, id)?
+        let .Some(next) = after(v.tracks[p.track], p.clip) else { continue }
+        unlocked(v.tracks[p.track])?
+        let left = v.clip(p).clone()
+        let right = v.tracks[p.track].clips[next].clone()
+        moved = earlier(later(moved, frame.minus(left.duration)), right.duration.minus(frame))
+        if left.source_left() is .Some(more) { moved = earlier(moved, more) }
+        if !right.source.is_still() && right.speed.is_normal() { moved = later(moved, right.source_in.negated()) }
+        pairs.push((p, next))
+    }
+    if pairs.is_empty() { fail sp.base.Fault.new("no clip comes right after this one") }
+    for (p, next) in pairs {
+        v.tracks[p.track].clips[p.clip].duration = v.clip(p).duration.plus(moved)
+        trim_front(mut v.tracks[p.track].clips[next], moved)
+    }
+    moved
+}
+
+/// Shows a different part of the source in the same place: the clip's in point moves by `by`.
+pub fn Video.slip(mut v: Video, clip: u64, by: sp.time.Time) -> sp.time.Time fails { sp.base.Fault } {
+    let moved = v.snap(by)
+    let ids = v.with_links([clip])
+    for id in ids {
+        let p = found(v, id)?
+        unlocked(v.tracks[p.track])?
+        if v.clip(p).source.is_still() { continue }
+        if v.clip(p).source_left() is .Some(left) {
+            moved = earlier(later(moved, v.clip(p).source_in.negated()), left)
+        }
+    }
+    for id in ids {
+        let p = found(v, id)?
+        v.tracks[p.track].clips[p.clip].source_in = v.clip(p).source_in.plus(moved)
+    }
+    moved
+}
+
+priv struct Slide { place: Place, before: Option<u64>, next: Option<u64> }
+
+/// Moves a clip along between its neighbors, which give and take the time: the one before gets
+/// longer as the one after gets shorter.
+pub fn Video.slide(mut v: Video, clip: u64, by: sp.time.Time) -> sp.time.Time fails { sp.base.Fault } {
+    let frame = v.rate.frame_duration()
+    let moved = v.snap(by)
+    let slides: Vec<Slide> = []
+    for id in v.with_links([clip]) {
+        let p = found(v, id)?
+        unlocked(v.tracks[p.track])?
+        let before = ahead_of(v.tracks[p.track], p.clip)
+        let next = after(v.tracks[p.track], p.clip)
+        if before is .Some(b) {
+            let c = v.tracks[p.track].clips[b].clone()
+            moved = later(moved, frame.minus(c.duration))
+            if c.source_left() is .Some(more) { moved = earlier(moved, more) }
+        } else {
+            moved = later(moved, gap_before(v.tracks[p.track], p.clip).negated())
+        }
+        if next is .Some(n) {
+            let c = v.tracks[p.track].clips[n].clone()
+            moved = earlier(moved, c.duration.minus(frame))
+            if !c.source.is_still() && c.speed.is_normal() { moved = later(moved, c.source_in.negated()) }
+        } else if gap_after(v.tracks[p.track], p.clip) is .Some(gap) {
+            moved = earlier(moved, gap)
+        }
+        slides.push(Slide { place: p, before, next })
+    }
+    for s in slides {
+        let t = s.place.track
+        if s.before is .Some(b) { v.tracks[t].clips[b].duration = v.tracks[t].clips[b].duration.plus(moved) }
+        if s.next is .Some(n) { trim_front(mut v.tracks[t].clips[n], moved) }
+        v.tracks[t].clips[s.place.clip].start = v.clip(s.place).start.plus(moved)
+    }
+    moved
+}
+
+/// Cuts clips at `at`: the given ones and their linked clips, or every clip there on unlocked
+/// tracks. Returns the new right-hand clips.
+pub fn Video.split(mut v: Video, at: sp.time.Time, clips: Vec<u64>) -> Vec<u64> fails { sp.base.Fault } {
+    let time = v.snap(at)
+    let wanted: Vec<u64> = []
+    if clips.is_empty() {
+        for t in v.tracks { for c in t.clips { wanted.push(c.id) } }
+    } else {
+        wanted = v.with_links(clips)
+    }
+    let links: Map<u64, u64> = Map.new()
+    let made: Vec<u64> = []
+    for id in wanted {
+        let p = found(v, id)?
+        if v.tracks[p.track].locked || v.clip(p).start >= time || time >= v.clip(p).end() { continue }
+        let new_id = v.take_id()
+        let right = cut(mut v.tracks[p.track].clips[p.clip], time, new_id)
+        if right.link is .Some(link) {
+            // The right halves link to each other, not to the left halves.
+            if !links.contains(link) { links.insert(link, new_id) }
+            right.link = links.lookup(link)
+        }
+        place_clip(mut v.tracks[p.track], move right)
+        made.push(new_id)
+    }
+    made
+}
+
+priv struct Gap { track: u64, start: sp.time.Time, duration: sp.time.Time }
+
+/// Removes clips and their linked clips; with `ripple`, what follows on their tracks moves back to
+/// close the gap.
+pub fn Video.delete(mut v: Video, clips: Vec<u64>, ripple: bool) fails { sp.base.Fault } {
+    let gaps: Vec<Gap> = []
+    for id in v.with_links(clips) {
+        let p = found(v, id)?
+        unlocked(v.tracks[p.track])?
+        let c = v.tracks[p.track].clips.remove(p.clip) catch { std.NotFound {} => none("clip")? }
+        gaps.push(Gap { track: p.track, start: c.start, duration: c.duration })
+    }
+    if !ripple { return }
+    // Latest first, so earlier gaps close after later ones.
+    gaps.sort_by { a, b => b.start.cmp(a.start) }
+    for g in gaps { shift_clips(mut v.tracks[g.track], g.start.plus(g.duration), g.duration.negated()) }
+}
+
+/// Links clips so they change together, or unlinks them.
+pub fn Video.link(mut v: Video, clips: Vec<u64>, linked: bool) fails { sp.base.Fault } {
+    let link: Option<u64> = if linked { .Some(v.take_id()) } else { .None }
+    for id in v.with_links(clips) {
+        let p = found(v, id)?
+        v.tracks[p.track].clips[p.clip].link = link
+    }
+}

@@ -53,7 +53,7 @@ priv fn card(a: sp.library.Asset, desk: Desk, detail: str) -> Card {
 
 /// Draws one missing thumbnail, so a big library fills in while the window stays live. True when
 /// there was one to draw.
-pub fn draw_a_thumb(mut s: App, mut desk: Desk, mut sh: ui.Window) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native } {
+pub fn draw_a_thumb(mut s: App, mut desk: Desk, mut sh: ui.Window) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native } {
     if s.is_editing() { return false }
     let next = ""
     for c in s.cards { if next == "" && c.thumb.is_none() && !desk.tried.contains(c.id) { next = c.id.clone() } }
@@ -156,7 +156,7 @@ pub fn jump(mut e: Editor, desk: Desk, revision: str) needs { std.sys.Fs, std.sy
     take_view(mut e, desk, desk.service.open_image(id)?)?
 }
 
-pub fn import(s: App, desk: Desk, paths: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+pub fn import(s: App, desk: Desk, paths: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
     let project: Option<sp.revisions.Id> = if s.project is .Some(p) { .Some(id_of(p)?) } else { .None }
     let _ = desk.service.import_files(paths, project)?
 }
