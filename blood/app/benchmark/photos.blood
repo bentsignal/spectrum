@@ -1,0 +1,87 @@
+/// The benchmark's pictures and sound, made rather than kept: a photo's size and roughness, so that
+/// decoding and adjusting them costs what a real one costs.
+namespace sp.app
+
+priv fn grain_at(x: u32, y: u32) -> f32 { ((x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503)) >> 24).to_f32() * 0.25 }
+
+priv fn shade(v: f32) -> u8 { sp.imaging.clamp(v, 0.0, 255.0).to_u8() }
+
+/// A textured JPEG, not a flat gradient. Every `seed` is another picture.
+priv fn make_photo(path: str, width: u32, height: u32, seed: u32) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let across: Vec<f32> = []
+    for x in 0..width { across.push(std.f32.sin((x + seed * 997).to_f32() * 0.013)) }
+    let data = Vec.filled(width.to_u64() * height.to_u64() * 4, 255u8)
+    std.tasks.par_for_chunks_mut(mut data, width.to_u64() * 4) { i, mut row =>
+        let y = i.to_u32() + seed * 613
+        let down = std.f32.cos(y.to_f32() * 0.021)
+        for n in 0..width {
+            let x = n + seed * 997
+            let wave = (across[n] + down) * 40.0
+            let grain = grain_at(x, y)
+            let o = n.to_u64() * 4
+            row[o] = shade(90.0 + wave + grain + y.to_f32() * 0.02)
+            row[o + 1] = shade(110.0 + wave * 0.5 + grain + x.to_f32() * 0.01)
+            row[o + 2] = shade(140.0 - wave + grain)
+        }
+    }
+    let bytes = sp.image.encode(sp.imaging.Pixels { data, width, height }, .Jpeg, 75)?
+    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "could not write $path") }
+}
+
+priv const FOOTAGE_SECONDS: u32 = 6
+
+/// A Sony-style clip made with the `ffmpeg` command: moving test patterns with grain, so it codes like
+/// a real picture rather than flat color.
+priv fn make_footage(folder: str) -> str needs { std.sys.Process } fails { sp.base.Fault } {
+    let path = sp.revisions.join(folder, "C0001.MP4")
+    let command = std.sys.argv_command([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y"
+        "-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=60000/1001:d=$FOOTAGE_SECONDS,noise=alls=10:allf=t"
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=$FOOTAGE_SECONDS"
+        "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv422p10le"
+        "-b:v", "150M", "-x265-params", "log-level=error:keyint=60"
+        "-tag:v", "hvc1", "-c:a", "pcm_s24le", "-ac", "2", path.clone()
+    ])
+    let _ = std.sys.Process.run(command) catch {
+        std.sys.Nonzero { .. } => fail sp.base.Fault.new("ffmpeg could not make the benchmark footage")
+        _ => fail sp.base.Fault.new("the benchmark makes its footage with the ffmpeg command; install FFmpeg")
+    }
+    path
+}
+
+/// Ten seconds of stereo sound at 44.1 kHz as a WAV file: a tone that swells and fades, so its waveform
+/// has a shape.
+priv fn make_song(folder: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let path = sp.revisions.join(folder, "song.wav")
+    let rate = 44100u32
+    let frames = rate * 10
+    let size = frames * 4
+    let out: Vec<u8> = []
+    put_word(mut out, "RIFF")
+    put_u32(mut out, 36 + size)
+    put_word(mut out, "WAVEfmt ")
+    put_u32(mut out, 16)
+    // Whole numbers, in stereo.
+    put_u16(mut out, 1)
+    put_u16(mut out, 2)
+    put_u32(mut out, rate)
+    put_u32(mut out, rate * 4)
+    put_u16(mut out, 4)
+    put_u16(mut out, 16)
+    put_word(mut out, "data")
+    put_u32(mut out, size)
+    for n in 0..frames {
+        let t = n.to_f32() / rate.to_f32()
+        let level = std.f32.sin(t * std.f32.PI / 10.0) * 0.6
+        let sample = (std.f32.sin(t * 440.0 * 2.0 * std.f32.PI) * level * 32767.0).to_i32()
+        let bits = (sample & 0xffff).to_u16()
+        put_u16(mut out, bits)
+        put_u16(mut out, bits)
+    }
+    std.sys.Fs.write(path, out) catch { e => fail sp.base.io(e, "could not write $path") }
+    path
+}
+
+priv fn put_word(mut out: Vec<u8>, w: str) { for i in 0..w.len() { out.push(w.byte(i)) } }
+priv fn put_u16(mut out: Vec<u8>, v: u16) { out.push((v & 255).to_u8()); out.push((v >> 8).to_u8()) }
+priv fn put_u32(mut out: Vec<u8>, v: u32) { put_u16(mut out, (v & 0xffff).to_u16()); put_u16(mut out, (v >> 16).to_u16()) }
