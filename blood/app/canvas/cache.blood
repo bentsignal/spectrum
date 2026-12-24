@@ -1,0 +1,358 @@
+/// Pictures of the open canvas, each layer drawn by itself. They stay on the graphics card and are put
+/// together on screen in every frame, so any layer can move at once and one that changes is drawn again
+/// alone. A canvas whose layers blend with what is under them needs a picture of the whole instead
+/// (`whole`). `key` says what a picture shows, so nothing older than the document stays on screen once
+/// the newer one is there.
+namespace sp.app
+
+/// Changes closer together than this, as while a slider is dragged, are drawn as drafts. The full
+/// picture follows once they stop.
+pub const RAPID: i64 = 150 * MS
+
+/// A picture of a layer holds at most this many pixels. Zoomed in further, the part on screen is drawn
+/// sharp over it (`detail`).
+priv const WHOLE_PIXELS: f32 = 4000000.0
+
+/// Drafts hold at most this many, so they stay fast for large images while small layers such as text
+/// keep all their sharpness.
+priv const DRAFT_PIXELS: f32 = 1200000.0
+
+/// A picture on the graphics card, and where it belongs.
+@derive(Copy)
+pub struct Hung {
+    pub image: sp.window.ImageId
+    /// Its size in pixels.
+    pub wide: f32
+    pub tall: f32
+    /// Its top left on the canvas's grid of pixels.
+    pub x: f32
+    pub y: f32
+    /// Its size in canvas units.
+    pub w: f32
+    pub h: f32
+    pub density: f32
+    /// Where the layer was.
+    pub bounds: sp.canvas.Box
+    /// What it shows. 0 is out of date.
+    pub key: u64 = 0
+    pub draft: bool = false
+}
+
+pub fn Hung.moved(s: Hung, dx: f32, dy: f32) -> Hung {
+    Hung { x: s.x + dx * s.density, y: s.y + dy * s.density, bounds: moved_box(s.bounds, dx, dy), ..s }
+}
+
+/// The part of the canvas it covers, in canvas units.
+pub fn Hung.area(s: Hung) -> sp.canvas.Box {
+    let (x, y) = (s.x / s.density, s.y / s.density)
+    box_of(x, y, x + s.w, y + s.h)
+}
+
+/// Whether it holds all of `area`, give or take a pixel.
+pub fn Hung.covers(s: Hung, area: sp.canvas.Box) -> bool {
+    let own = grown(s.area(), 1.0 / s.density)
+    own.min.x <= area.min.x && own.min.y <= area.min.y && own.max.x >= area.max.x && own.max.y >= area.max.y
+}
+
+pub fn Hung.is_sharp(s: Hung, density: f32) -> bool { !s.draft && std.f32.abs(s.density - density) <= density * 0.01 }
+
+pub struct CanvasArt {
+    /// Each layer with those inside it.
+    pub layers: Map<u64, Hung> = Map.new()
+    /// Layers being drawn, and what each will show.
+    pub busy: Map<u64, u64> = Map.new()
+    /// What could not be drawn. It is not tried again until the layer changes.
+    pub failed: Map<u64, u64> = Map.new()
+    /// What each layer's latest full picture shows or will show, and since when.
+    pub changed: Map<u64, (u64, i64)> = Map.new()
+    /// The change each layer's last measured picture showed, so that drawing the same change again,
+    /// as for a new zoom, is not measured as that change reaching the screen.
+    pub measured: Map<u64, i64> = Map.new()
+    /// The sharp part on screen of layers too large to draw whole.
+    pub details: Map<u64, Hung> = Map.new()
+    pub detail_busy: Map<u64, u64> = Map.new()
+    pub detail_failed: Map<u64, u64> = Map.new()
+
+    /// The canvas as one picture, when it blends its layers, and the sharp part of it on screen.
+    pub whole: Option<Hung> = .None
+    pub part: Option<Hung> = .None
+    pub part_busy: bool = false
+    /// The last pictures of the whole, so that zooming back to a size shows it at once.
+    pub kept: Vec<Hung> = []
+    pub drawing: bool = false
+    /// The `version` the whole was last drawn for.
+    pub drawn: u64 = 0
+    pub asked: Option<i64> = .None
+    /// Counts changes from outside the document, such as a linked image's picture.
+    pub outside: u64 = 0
+
+    pub split: Option<Split> = .None
+    pub unit: Option<UnitDrag> = .None
+    pub patch: Option<StrokePatch> = .None
+    /// Where each layer's picture shows anything, for the Eraser.
+    pub solid: Map<u64, Solid> = Map.new()
+    /// How far the layer moved in the last picture that has a drag in it, for the benchmark.
+    pub drawn_drag: Option<(f32, f32)> = .None
+    /// How many of `points` the screen shows, for the benchmark.
+    pub stroke_shown: u64 = 0
+    /// Linked images whose full pictures are being drawn.
+    pub full: Vec<sp.revisions.Id> = []
+    /// The graphics card started over: everything is drawn again.
+    pub lost: bool = false
+}
+
+/// Moves every layer's picture, as when the canvas is cropped.
+pub fn CanvasArt.move_all(mut art: CanvasArt, dx: f32, dy: f32) {
+    for id in art.layers.keys() { if art.layers.get_cloned(id) is .Some(s) { art.layers.insert(id, s.moved(dx, dy)) } }
+}
+
+/// Has every layer drawn again, showing what there is until then.
+pub fn CanvasArt.forget_keys(mut art: CanvasArt) {
+    for id in art.layers.keys() { art.forget_key(id) }
+    for id in art.details.keys() { art.forget_key(id) }
+    art.detail_failed.clear()
+}
+
+pub fn CanvasArt.forget_key(mut art: CanvasArt, id: u64) {
+    if art.layers.get_cloned(id) is .Some(s) { art.layers.insert(id, Hung { key: 0, ..s }) }
+    if art.details.get_cloned(id) is .Some(s) { art.details.insert(id, Hung { key: 0, ..s }) }
+}
+
+/// Whether every visible layer shows sharp at the canvas's scale wherever it is on screen.
+pub fn CanvasState.is_sharp(c: CanvasState, view: Option<sp.canvas.Box>) -> bool {
+    for l in c.doc.layers {
+        let .Some(s) = c.art.layers.get_cloned(l.id) else { continue }
+        if !l.visible || s.is_sharp(c.density) { continue }
+        // Off screen, its smaller picture is all it needs.
+        if s.draft { return false }
+        let .Some(v) = view else { continue }
+        let .Some(b) = c.bounds.get_cloned(l.id) else { continue }
+        let .Some(seen) = shared_box(b, v) else { continue }
+        let .Some(d) = c.art.details.get_cloned(l.id) else { return false }
+        if !d.is_sharp(c.density) || !d.covers(seen) { return false }
+    }
+    true
+}
+
+/// Puts a picture on the graphics card, in place of `old` if that has the same size.
+pub fn App.hang(mut a: App, p: LayerPicture, old: Option<Hung>, key: u64, draft: bool) -> Hung needs { sp.window.Native } {
+    let image = a.hang_pixels(p.pixels, old)
+    Hung { image, wide: p.pixels.width.to_f32(), tall: p.pixels.height.to_f32(), x: p.x, y: p.y, w: p.w, h: p.h, density: p.density, bounds: p.bounds, key, draft }
+}
+
+pub fn App.hang_pixels(mut a: App, p: sp.imaging.Pixels, old: Option<Hung>) -> sp.window.ImageId needs { sp.window.Native } {
+    if old is .Some(o) {
+        if o.wide == p.width.to_f32() && o.tall == p.height.to_f32() {
+            a.ui.win.replace_image(o.image, p.data.view_of(), p.width, p.height)
+            return o.image
+        }
+        a.ui.win.free_image(o.image)
+    }
+    a.ui.win.image(p.data.view_of(), p.width, p.height)
+}
+
+pub fn App.take_down(mut a: App, s: Option<Hung>) needs { sp.window.Native } { if s is .Some(s) { a.ui.win.free_image(s.image) } }
+
+/// Frees every picture of the canvas.
+pub fn drop_canvas_art(mut a: App) needs { sp.window.Native } {
+    drop_split(mut a)
+    drop_unit_drag(mut a)
+    drop_patch(mut a)
+    let art = std.mem.replace(mut a.canvas.art, CanvasArt {})
+    for id in art.layers.keys() { a.take_down(art.layers.get_cloned(id)) }
+    for id in art.details.keys() { a.take_down(art.details.get_cloned(id)) }
+    a.take_down(art.part)
+    let whole = art.whole
+    for s in art.kept {
+        if whole is .Some(w) && w.image == s.image { whole = .None }
+        a.ui.win.free_image(s.image)
+    }
+    a.take_down(whole)
+}
+
+/// The graphics card started over and holds none of the canvas's pictures. The next frame asks for
+/// new ones.
+pub fn forget_canvas_art(mut a: App) { a.canvas.art = CanvasArt { lost: true, outside: a.canvas.art.outside + 1 } }
+
+/// The scale a layer's picture is drawn at: the canvas's, unless that makes it too large.
+pub fn whole_density(bounds: Option<sp.canvas.Box>, reach: f32, density: f32) -> f32 {
+    let .Some(b) = bounds else { return density }
+    let area = pixels_of(b, reach, density)
+    if area <= WHOLE_PIXELS { density } else { density * std.f32.sqrt(WHOLE_PIXELS / area) }
+}
+
+priv fn draft_density(bounds: Option<sp.canvas.Box>, reach: f32, density: f32) -> f32 {
+    let .Some(b) = bounds else { return std.f32.max(density * 0.5, 0.25) }
+    density * std.f32.clamp(std.f32.sqrt(DRAFT_PIXELS / std.f32.max(pixels_of(b, reach, density), 1.0)), 0.25, 1.0)
+}
+
+priv fn pixels_of(b: sp.canvas.Box, reach: f32, density: f32) -> f32 { (box_width(b) + 2.0 * reach) * (box_height(b) + 2.0 * reach) * density * density }
+
+/// The document as drawn: with a stroke being painted.
+pub fn CanvasState.shown(c: CanvasState) -> view sp.canvas.Document { if c.live is .Some(d) { d } else { c.doc } }
+
+/// Whether the canvas can be put together from its layers' pictures: none that shows blends with what
+/// is under it. A layer and those inside it are one picture.
+pub fn stackable(d: sp.canvas.Document) -> bool { d.layers.all({ l => !l.visible || l.blend_mode == .Normal }) }
+
+/// Whether the layer at `i` is drawn inside the one below it.
+pub fn is_inside(d: sp.canvas.Document, i: u64) -> bool { i > 0 && d.layers[i].clip_to_below }
+
+/// Where the unit starting at `i` ends: past the layers inside it.
+pub fn unit_end(d: sp.canvas.Document, i: u64) -> u64 {
+    let end = i + 1
+    while end < d.layers.len() && d.layers[end].clip_to_below { end += 1 }
+    end
+}
+
+/// The layers drawn as one picture with the one at `i`: it, then those inside it.
+pub fn unit_members(d: sp.canvas.Document, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in i..unit_end(d, i) { out.push(d.layers[k].id) }
+    out
+}
+
+/// Where the layer is whose picture shows this one: itself, or what holds it.
+pub fn holder_index(d: sp.canvas.Document, id: u64) -> Option<u64> {
+    for i in 0..d.layers.len() {
+        if d.layers[i].id != id { continue }
+        let k = i
+        while is_inside(d, k) { k -= 1 }
+        return .Some(k)
+    }
+    .None
+}
+
+pub fn holder_of(d: sp.canvas.Document, id: u64) -> Option<u64> { if holder_index(d, id) is .Some(i) { .Some(d.layers[i].id) } else { .None } }
+
+/// A layer shown somewhere else than the document has it, as while it is dragged.
+@derive(Copy)
+pub struct Reshaped { pub id: u64, pub to: sp.canvas.Transform }
+
+priv fn placed_at(l: sp.canvas.Layer, moved: Option<Reshaped>) -> sp.canvas.Transform { if moved is .Some(m) && m.id == l.id { m.to } else { l.transform } }
+
+/// Whether unsaved edits to a shared image show in this layer: those that do not adjust it themselves.
+priv fn shows_shared(l: sp.canvas.Layer, s: SharedEdit) -> bool {
+    l.image_asset is .Some(asset) && asset == s.asset && l.adjustments == sp.imaging.Adjustments {}
+}
+
+/// The document with only the layers from `from` to `to`, as they show now: what a picture of them
+/// needs, however large the rest is.
+pub fn CanvasState.cut_out(c: CanvasState, from: u64, to: u64, moved: Option<Reshaped>) -> sp.canvas.Document {
+    let d = c.shown()
+    let layers: Vec<sp.canvas.Layer> = []
+    for i in from..to {
+        let l = d.layers[i].clone()
+        l.transform = placed_at(l, moved)
+        if c.shared_edit is .Some(s) && shows_shared(l, s) {
+            l.image_asset = .None
+            l.kind = .Raster { path: s.original.clone() }
+            l.adjustments = s.edits.clone()
+        }
+        layers.push(move l)
+    }
+    sp.canvas.Document {
+        width: d.width, height: d.height, background: d.background, font_assets: d.font_assets.clone()
+        sampled_sources: d.sampled_sources.clone(), layers, next_font_id: d.next_font_id
+    }
+}
+
+/// What a layer looks like: all of it but its name, its lock, where it is, and whether it shows.
+/// Strokes and masks count by their samples and hashes, as writing them out at every edit would take
+/// longer than drawing them.
+priv fn look_of(l: sp.canvas.Layer, t: sp.canvas.Transform, shared: Option<SharedEdit>) -> u64 {
+    let bare = sp.canvas.Layer {
+        image_asset: l.image_asset.clone(), id: 0, name: "", opacity: l.opacity, blend_mode: l.blend_mode, dissolve_seed: l.dissolve_seed
+        transform: sp.canvas.Transform { x: 0.0, y: 0.0, ..t }, adjustments: l.adjustments.clone(), mask: l.mask
+        style: l.style.clone(), shape_fill: l.shape_fill.clone(), stroke: l.stroke
+    }
+    let h = 0u64
+    if l.kind is .Paint { program } { h = program_look(program) } else { bare.kind = l.kind.clone() }
+    if l.pixel_mask is .Some(m) { h = mixed(h, mask_look(m)) }
+    if l.vector_mask is .Some(m) {
+        h = mixed(h, std.hash.xxh64(std.json.encode(m.path), if m.enabled { 1 } else { 0 } + if m.invert { 2 } else { 0 }))
+        if m.alpha is .Some(p) { h = mixed(h, mask_look(p)) }
+    }
+    if shared is .Some(s) && shows_shared(l, s) {
+        bare.adjustments = s.edits.clone()
+        h = mixed(h, 1)
+    }
+    std.hash.xxh64(std.json.encode(bare), h)
+}
+
+priv fn mask_look(m: sp.canvas.PixelMask) -> u64 { std.hash.xxh64(m.content_hash.bytes, 3) }
+
+priv fn program_look(p: sp.canvas.BrushProgram) -> u64 {
+    let h = mixed(p.width.to_u64(), p.height.to_u64())
+    for s in p.strokes {
+        h = std.hash.xxh64(std.json.encode(s.style), h)
+        if s.clip is .Some(c) { h = mixed(h, clip_look(c)) }
+        if s.source_id() is .Some(id) { h = mixed(h, named(id)) }
+        for b in s.samples {
+            h = mixed(h, b.x.to_bits().to_u64() | b.y.to_bits().to_u64() << 32)
+            h = mixed(h, b.pressure.to_bits().to_u64())
+        }
+    }
+    h
+}
+
+priv fn clip_look(c: sp.canvas.BrushClip) -> u64 {
+    match c {
+        .Rectangle { x, y, width, height } => std.hash.xxh64("$x,$y,$width,$height", 0)
+        .Alpha { x, y, width, height, alpha } => std.hash.xxh64(alpha.bytes, std.hash.xxh64("$x,$y,$width,$height", 1))
+    }
+}
+
+/// Where a point falls within a pixel, to a tenth of one.
+priv fn phase(v: f32, density: f32) -> u64 { std.f32.round(std.f32.rem_euclid(v * density, 1.0) * 10.0).to_u64() % 10 }
+
+/// What a picture at `density` of the layer at `i`, with those inside it, shows.
+pub fn CanvasState.unit_key(c: CanvasState, i: u64, density: f32, moved: Option<Reshaped>) -> u64 {
+    let d = c.shown()
+    let l = d.layers[i]
+    let t = placed_at(l, moved)
+    let h = mixed(look_of(l, t, c.shared_edit), density.to_bits().to_u64())
+    h = mixed(h, phase(t.x, density) * 10 + phase(t.y, density))
+    for k in i..unit_end(d, i) {
+        let inner = d.layers[k]
+        if c.font_preview is .Some((id, path)) && id == inner.id { h = mixed(mixed(h, id), named(path)) }
+        if c.erasing.is_some() && c.erase_target == .Some(inner.id) { h = mixed(h, c.points.len()) }
+        if k == i { continue }
+        let at = placed_at(inner, moved)
+        h = mixed(h, look_of(inner, at, c.shared_edit))
+        h = mixed(h, if inner.visible { 1 } else { 0 })
+        h = mixed(h, std.f32.round((at.x - t.x) * 100.0).to_bits().to_u64())
+        h = mixed(h, std.f32.round((at.y - t.y) * 100.0).to_bits().to_u64())
+    }
+    h
+}
+
+test "a layer's look follows what shows and not its name or place" {
+    let c = CanvasState { loaded: true }
+    c.doc.layers.push(sp.canvas.Layer { id: 1 })
+    c.doc.layers.push(sp.canvas.Layer { id: 2, clip_to_below: true })
+    let key = c.unit_key(0, 1.0, .None)
+    c.doc.layers[0].name = "Other"
+    c.doc.layers[0].transform.x = 10.0
+    c.doc.layers[1].transform.x = 10.0
+    assert c.unit_key(0, 1.0, .None) == key
+    c.doc.layers[1].transform.x = 11.0
+    assert c.unit_key(0, 1.0, .None) != key
+    c.doc.layers[1].transform.x = 10.0
+    c.doc.layers[0].transform.x = 10.5
+    c.doc.layers[1].transform.x = 10.5
+    assert c.unit_key(0, 1.0, .None) != key
+    c.doc.layers[0].transform.x = 10.0
+    c.doc.layers[1].transform.x = 10.0
+    c.doc.layers[0].opacity = 0.5
+    assert c.unit_key(0, 1.0, .None) != key
+}
+
+test "layers inside another are one unit with it" {
+    let d = sp.canvas.Document {}
+    d.layers = [sp.canvas.Layer { id: 1 }, sp.canvas.Layer { id: 2, clip_to_below: true }, sp.canvas.Layer { id: 3, clip_to_below: true }, sp.canvas.Layer { id: 4 }]
+    assert unit_members(d, 0).view_of() == [1u64, 2, 3]
+    assert holder_of(d, 3) == .Some(1)
+    assert holder_of(d, 4) == .Some(4)
+    assert holder_of(d, 9).is_none()
+}

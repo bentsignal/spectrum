@@ -29,16 +29,12 @@ pub fn font_field(mut a: App, what: FieldEvent) needs { Outside } {}
 /// Keys the sidebar's lists take before the shortcuts, such as the arrows in the font browser.
 pub fn side_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
 
-/// Sets the foreground color, or the background color, and what its well shows.
-pub fn set_default_color(mut a: App, c: sp.imaging.Rgba, background: bool) needs { Outside } {
-    if background { a.canvas_ui.back = c } else { a.canvas_ui.fore = c }
-    a.ui.stale = true
+/// Ends editing text on the canvas, which leaves the keyboard to the shortcuts.
+pub fn stop_editing_text(mut a: App) needs { Outside } {
+    if a.canvas.editing.is_none() { return }
+    a.canvas.editing = .None
+    set_focus(mut a, .Workspace)
 }
-/// The foreground and background colors with a button that swaps them.
-pub fn color_pair(a: App) -> El { div() }
-/// A color as text, in the format chosen in the pickers.
-pub fn color_code(a: App, c: sp.imaging.Rgba) -> str { "" }
-/// Whether a color picker waits for a color from the canvas.
-pub fn App.is_sampling(a: App) -> bool { false }
-/// Gives a color from the canvas to the picker that waits for one. Says whether one did.
-pub fn take_sampled(mut a: App, c: sp.imaging.Rgba) -> bool needs { Outside } { false }
+
+/// A font that could not be shown in a layer.
+pub fn refuse_font(mut a: App, path: str) {}

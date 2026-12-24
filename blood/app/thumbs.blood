@@ -92,6 +92,7 @@ pub fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { sp.base.Faul
 
 /// The graphics card started over and holds no pictures any more: they are drawn again as they show.
 pub fn forget_pictures(mut a: App) {
+    forget_canvas_art(mut a)
     a.with_store() { mut s =>
         s.thumbs.clear()
         s.waiting.clear()

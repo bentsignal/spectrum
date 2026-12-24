@@ -1,0 +1,111 @@
+/// Moving a layer inside another, clipped to the one below it. The two are one picture, which would
+/// have to be drawn again for every step of the drag. Instead the rest of the unit and the moving
+/// layer are drawn apart when it starts, and each frame shows the layer where the drag has it, cut to
+/// its holder's box. The unit is drawn whole once the layer is dropped.
+namespace sp.app
+
+pub struct UnitDrag {
+    pub member: u64
+    pub holder: u64
+    /// The unit without the layer that moves, and that layer alone, not cut.
+    pub rest: Option<Hung> = .None
+    pub alone: Option<Hung> = .None
+    /// The layer has moved, so the parts show instead of the unit's picture.
+    pub moved: bool = false
+    /// The canvas's `version` they were drawn for.
+    pub version: u64
+}
+
+pub fn UnitDrag.ready(u: UnitDrag) -> bool { u.rest.is_some() && u.alone.is_some() }
+
+/// Whether this layer moves inside its unit with its parts drawn apart.
+pub fn App.unit_apart(a: App, member: u64) -> bool { a.canvas.art.unit is .Some(u) && u.member == member && u.ready() }
+
+pub fn drop_unit_drag(mut a: App) needs { sp.window.Native } {
+    let held = std.mem.take(mut a.canvas.art.unit)
+    if held is .Some(u) {
+        a.take_down(u.rest)
+        a.take_down(u.alone)
+    }
+}
+
+/// Draws the parts for moving `member` inside its unit. With `moving` they show from now on.
+pub fn prepare_unit_drag(mut a: App, member: u64, moving: bool) needs { Outside } {
+    if !a.canvas.loaded || !stackable(a.canvas.doc) { return }
+    let .Some(i) = holder_index(a.canvas.doc, member) else { return }
+    let holder = a.canvas.doc.layers[i].id
+    if holder == member { return }
+    // The parts drawn when the layer was selected or pressed serve the drag, unless the canvas changed
+    // before the press.
+    let version = a.canvas.version
+    let held = std.mem.take(mut a.canvas.art.unit)
+    if move held is .Some(u) {
+        let serves = u.member == member && (moving || u.version == version)
+        if serves && moving { u.moved = true }
+        a.canvas.art.unit = .Some(u)
+        if serves { return }
+    }
+    drop_unit_drag(mut a)
+    let density = if a.canvas.art.layers.get_cloned(holder) is .Some(s) { s.density } else { a.canvas.density }
+    a.canvas.art.unit = .Some(UnitDrag { member, holder, moved: moving, version })
+    let rest = a.canvas.cut_out(i, unit_end(a.canvas.doc, i), .None)
+    rest.layers.retain({ l => l.id != member })
+    ask_piece(mut a, .Rest(member), CanvasScene { doc: rest, density }, .None)
+    let .Some(k) = a.canvas.index_of(member) else { return }
+    let alone = a.canvas.cut_out(k, k + 1, .None)
+    alone.layers[0].clip_to_below = false
+    ask_piece(mut a, .Alone(member), CanvasScene { doc: alone, density }, .None)
+}
+
+priv fn unit_part_drawn(mut a: App, member: u64, alone: bool, move made: std.Result<LayerPicture, sp.base.Fault>) needs { Outside } {
+    let .Ok(p) = made else { return }
+    let old: Option<Hung> = .None
+    let .Some(u) = a.canvas.art.unit else { return }
+    if u.member != member { return }
+    old = if alone { u.alone } else { u.rest }
+    let hung = a.hang(p, old, 0, false)
+    let held = std.mem.take(mut a.canvas.art.unit)
+    if move held is .Some(u) {
+        if alone { u.alone = .Some(hung) } else { u.rest = .Some(hung) }
+        a.canvas.art.unit = .Some(u)
+    }
+}
+
+/// Draws the parts a drag of the selected layer shows it apart with, so that one right after keeps up
+/// from its first frame.
+pub fn prepare_selected_drag(mut a: App) needs { Outside } {
+    if a.canvas.drag.is_some() { return }
+    let .Some(id) = a.canvas.selected else { return }
+    prepare_split(mut a, id)
+    if a.canvas.art.unit is .Some(u) && u.member == id { return }
+    prepare_unit_drag(mut a, id, false)
+}
+
+/// For the benchmark: how far what is on screen is behind the pointer in a drag, in points, and how many
+/// points of a stroke are not there yet.
+priv fn record_canvas_lag(mut a: App) {
+    if a.drag_lag() is .Some(far) { a.record_value("drag_lag", far.to_f64()) }
+    let c = a.canvas
+    if c.tool.paints() && c.points.len() >= 2 { a.record_value("stroke_lag", (c.points.len() - std.num.min(c.art.stroke_shown, c.points.len())).to_f64()) }
+}
+
+priv fn App.drag_lag(a: App) -> Option<f32> {
+    let c = a.canvas
+    let .Some(drag) = c.drag else { return .None }
+    if drag.reshapes() { return .None }
+    let .Some((dx, dy)) = a.drag_delta() else { return .None }
+    if dx == 0.0 && dy == 0.0 { return .None }
+    let (_, scale) = a.canvas_rect()
+    let drawn = c.art.drawn_drag ?? ORIGIN
+    let behind = std.f32.hypot(dx - drawn.0, dy - drawn.1) * scale
+    if stackable(c.doc) { return .Some(if holder_of(c.doc, drag.id) == .Some(drag.id) || a.unit_apart(drag.id) { 0.0 } else { behind }) }
+    let .Some(s) = c.art.split else { return .Some(behind) }
+    let .Some(alone) = s.alone else { return .Some(behind) }
+    if s.layer != drag.id || !s.ready() { return .Some(behind) }
+    // By itself: how far its picture is from where the layer is, and how much its size is off.
+    let .Some(now) = a.bounds_now(drag.id) else { return .Some(0.0) }
+    let at = place_split_layer(alone, now, scale, a.ui.scale)
+    let x = (now.min.x + alone.x / alone.density - alone.bounds.min.x) * scale
+    let y = (now.min.y + alone.y / alone.density - alone.bounds.min.y) * scale
+    .Some(std.f32.hypot(at.x - x, at.y - y) + std.f32.abs(at.w - alone.wide / alone.density * scale))
+}

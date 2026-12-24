@@ -1,5 +1,9 @@
 /// The canvas editor. What the rest of the app asks of it, and what it asks of itself later: its
 /// messages, and its work on other threads. `state` holds the open canvas and is where to start.
+///
+/// For the benchmark: `App.canvas_idle` says whether everything is drawn and saved, `App.canvas_drawn`
+/// whether everything shows sharp, `App.canvas_rect` where the canvas is in the window and its scale,
+/// and `canvas.bounds` where each layer is on it.
 namespace sp.app
 
 pub const STYLE_SECTIONS: u64 = 4
@@ -12,15 +16,83 @@ pub struct CanvasControls {
     /// New layers take the foreground color; gradients run from it to the background color.
     pub fore: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 }
     pub back: sp.imaging.Rgba = sp.imaging.Rgba { r: 214, g: 214, b: 214, a: 255 }
+    /// Move takes the layer it is pressed on, and not always the selected one.
+    pub auto_select: bool = true
+    pub brush_size: f32 = 32.0
+    /// In percent.
+    pub brush_hardness: f32 = 80.0
+    pub brush_opacity: f32 = 100.0
+    /// How far apart colors may be that the Magic wand takes for one, and whether only those it
+    /// reaches from the one clicked.
+    pub tolerance: f32 = 20.0
+    pub contiguous: bool = true
+    /// The size dialog: whether the edges stay in proportion, and in which.
+    pub keep_proportions: bool = true
+    pub size_ratio: f32 = 1.0
+    pub gestures: Gestures = Gestures {}
     /// Edits to canvases that were closed while an earlier save was under way.
     pub parting: Vec<(u64, Vec<sp.canvas.Command>)> = []
 }
 
 pub enum CanvasMsg {
-    ToggleSnapping
-    ToggleGuides
+    // The pointer.
+    Down
+    MiddleDown
+    MiddleUp
+    Wheel
+    Move
+    Up
+    Around
+
+    // After a moment.
     /// Edits have had a moment to go on: save them unless more came.
     SaveSoon
+    /// A change may have been the last of several: draw sharp what was drawn as a draft.
+    Refresh
+    RefreshDetails
+    RefreshPart
+    SharpenWhole
+    ZoomSettled
+    Panned
+    /// The marching ants take a step. The number is the canvas's `token`.
+    Ants(u64)
+
+    // Tools and their settings.
+    OpenTools
+    PickTool(Tool)
+    AutoSelect
+    BrushSize
+    BrushHardness
+    BrushOpacity
+    Tolerance
+    Contiguous
+
+    // The selection.
+    SelectAll
+    SelectNone
+    SelectInvert
+    FillSelection
+    HideSelection
+    CropSelection
+
+    // Guides.
+    ToggleSnapping
+    ToggleGuides
+    AddGuide(sp.canvas.GuideOrientation)
+
+    // The selected layer's mask.
+    PutInside(bool)
+    ShowMask
+    InvertMask
+    RemoveMask
+    RestoreErased
+    MaskToSelection
+
+    // The size dialog.
+    KeepProportions
+    SizePresets
+    SizePreset { width: u32, height: u32 }
+    Resize
 }
 
 /// Work for other threads. `token` says which opening of a canvas it is for.
@@ -31,16 +103,30 @@ pub enum CanvasWork {
     Save { token: u64, id: sp.revisions.Id, base: Option<sp.revisions.Id>, commands: Vec<sp.canvas.Command> }
     /// Reads images to add as layers that show them.
     Place { token: u64, ids: Vec<sp.revisions.Id> }
+    /// Draws one or a few layers, or only the part of them in `clip`.
+    Draw { token: u64, piece: ArtPiece, scene: CanvasScene, clip: Option<sp.canvas.Box> }
+    DrawAll { token: u64, whole: Whole, scene: CanvasScene }
+    /// Draws the full picture of an image that layers show a stand-in for.
+    FullPicture { token: u64, image: sp.revisions.Id }
+    Wand { token: u64, ask: WandAsk }
+    /// Draws the canvas flat for the Eyedropper and the Magic wand. `key` is what it looks like.
+    Flat { token: u64, key: u64, doc: sp.canvas.Document }
+    /// Reads one color.
+    Sample { token: u64, doc: sp.canvas.Document, x: u32, y: u32, background: bool }
 }
 
 pub enum CanvasDone {
     Loaded { token: u64, edits: u64, view: std.Result<sp.assets.CanvasView, sp.base.Fault> }
     Saved { token: u64, id: sp.revisions.Id, saved: std.Result<SavedCanvas, sp.base.Fault> }
     Placed { token: u64, commands: std.Result<Vec<sp.canvas.Command>, sp.base.Fault> }
+    Drawn { token: u64, piece: ArtPiece, made: std.Result<LayerPicture, sp.base.Fault> }
+    DrawnAll { token: u64, whole: Whole, made: std.Result<WholePicture, sp.base.Fault> }
+    /// `wrong` is empty if it went well.
+    FullDrawn { token: u64, image: sp.revisions.Id, wrong: str, ms: f64 }
+    Wanded { token: u64, made: std.Result<Wanded, sp.base.Fault> }
+    FlatDrawn { token: u64, key: u64, made: std.Result<sp.imaging.Pixels, sp.base.Fault> }
+    Sampled { token: u64, color: std.Result<sp.imaging.Rgba, sp.base.Fault>, background: bool }
 }
-
-@derive(Copy)
-pub enum CanvasPaint { Nothing }
 
 @derive(Copy, std.Eq, std.Hash)
 pub enum SizeField { Width, Height }
@@ -48,84 +134,135 @@ pub enum SizeField { Width, Height }
 /// A row of the layer list being dragged.
 pub struct LayerRow { pub id: u64 }
 
-pub enum CanvasDialog { Nothing }
-
 pub fn canvas_update(mut a: App, move m: CanvasMsg, mut ev: Ev) needs { Outside } {
     match m {
+        .Down => canvas_down(mut a, mut ev)
+        .MiddleDown => { start_pan(mut a, ev); a.ui.stale = true }
+        .MiddleUp => { let _ = end_pan(mut a) }
+        .Wheel => { canvas_wheel(mut a, mut ev); a.ui.stale = true }
+        .Move => canvas_move(mut a, ev)
+        .Up => canvas_up(mut a, ev)
+        .Around => canvas_around(mut a, ev)
+
+        .SaveSoon => { a.canvas.save_waiting = false; save_canvas(mut a) }
+        .Refresh => refresh_layers(mut a)
+        .RefreshDetails => refresh_details(mut a)
+        .RefreshPart => refresh_part(mut a)
+        .SharpenWhole => sharpen_whole(mut a)
+        .ZoomSettled => zoom_settled(mut a)
+        .Panned => show_what_came(mut a)
+        .Ants(token) => step_ants(mut a, token)
+
+        .OpenTools => open_tools(mut a)
+        .PickTool(t) => pick_tool(mut a, t)
+        .AutoSelect => a.canvas_ui.auto_select = !a.canvas_ui.auto_select
+        .BrushSize => a.canvas_ui.brush_size = ev.value
+        .BrushHardness => a.canvas_ui.brush_hardness = ev.value
+        .BrushOpacity => a.canvas_ui.brush_opacity = ev.value
+        .Tolerance => a.canvas_ui.tolerance = ev.value
+        .Contiguous => a.canvas_ui.contiguous = !a.canvas_ui.contiguous
+
+        .SelectAll => select_canvas(mut a)
+        .SelectNone => deselect(mut a)
+        .SelectInvert => invert_selection(mut a)
+        .FillSelection => fill_canvas_selection(mut a)
+        .HideSelection => delete_in_selection(mut a)
+        .CropSelection => crop_to_canvas_selection(mut a)
+
         .ToggleSnapping => toggle_snapping(mut a)
         .ToggleGuides => toggle_guides(mut a)
-        .SaveSoon => {
-            a.canvas.save_waiting = false
-            save_canvas(mut a)
-        }
+        .AddGuide(o) => add_guide(mut a, o)
+
+        .PutInside(yes) => on_selected(mut a) { id => .SetClipping { id, enabled: yes } }
+        .ShowMask => change_mask(mut a) { m => .Some(sp.canvas.VectorMask { enabled: !m.enabled, ..m.clone() }) }
+        .InvertMask => change_mask(mut a) { m => .Some(sp.canvas.VectorMask { invert: !m.invert, ..m.clone() }) }
+        .RemoveMask => change_mask(mut a) { m => .None }
+        .RestoreErased => change_mask(mut a) { m => m.without_painted() }
+        .MaskToSelection => mask_to_selection(mut a)
+
+        .KeepProportions => flip_keep_proportions(mut a)
+        .SizePresets => open_canvas_sizes(mut a)
+        .SizePreset { width, height } => write_canvas_size(mut a, width, height)
+        .Resize => resize_canvas(mut a, mut ev)
     }
 }
 
 pub fn canvas_work(root: str, move w: CanvasWork) -> CanvasDone needs { Away } {
-    match w {
+    match move w {
         .Load { token, id, edits } => .Loaded { token, edits, view: try read_canvas_view(root, id) }
         .Save { token, id, base, commands } => .Saved { token, id, saved: try write_canvas(root, id, base, commands) }
         .Place { token, ids } => .Placed { token, commands: try commands_to_place(root, ids) }
+        .Draw { token, piece, scene, clip } => {
+            let made = try draw_piece(root, piece, move scene, clip)
+            .Drawn { token, piece, made }
+        }
+        .DrawAll { token, whole, scene } => .DrawnAll { token, whole, made: try draw_whole(root, move scene) }
+        .FullPicture { token, image } => {
+            let from = std.sys.Clock.now()
+            let wrong = if (try draw_full_picture(root, image)) is .Err(e) { e.message } else { "" }
+            .FullDrawn { token, image, wrong, ms: ms_since(from) }
+        }
+        .Wand { token, ask } => .Wanded { token, made: try work_wand(root, move ask) }
+        .Flat { token, key, doc } => .FlatDrawn { token, key, made: try draw_flat(root, move doc) }
+        .Sample { token, doc, x, y, background } => .Sampled { token, color: try sample_canvas(root, move doc, x, y), background }
     }
 }
 
 pub fn canvas_done(mut a: App, move d: CanvasDone) needs { Outside } {
-    match d {
-        .Loaded { token, edits, view } => canvas_loaded(mut a, token, edits, view)
+    match move d {
+        .Loaded { token, edits, view } => canvas_loaded(mut a, token, edits, move view)
         .Saved { token, id, saved } => canvas_saved(mut a, token, id, saved)
         .Placed { token, commands } => {
             if a.canvas.token != token { return }
-            match commands { .Ok(c) => canvas_commands(mut a, c), .Err(e) => a.say_error(e.message) }
+            match move commands { .Ok(c) => canvas_commands(mut a, c), .Err(e) => a.say_error(e.message) }
+        }
+        .Drawn { token, piece, made } => piece_drawn(mut a, token, piece, move made)
+        .DrawnAll { token, whole, made } => whole_drawn(mut a, token, whole, move made)
+        .FullDrawn { token, image, wrong, ms } => full_picture_drawn(mut a, token, image, wrong, ms)
+        .Wanded { token, made } => wand_done(mut a, token, move made)
+        .FlatDrawn { token, key, made } => flat_drawn(mut a, token, key, move made)
+        .Sampled { token, color, background } => {
+            if a.canvas.token != token { return }
+            match color { .Ok(c) => take_picked(mut a, c, background), .Err(e) => a.say_error(e.message) }
         }
     }
-}
-
-pub fn canvas_frame(mut a: App) needs { Outside } {}
-pub fn paint_board(a: App, p: CanvasPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
-pub fn canvas_dialog_body(a: App, d: CanvasDialog) -> El { div() }
-
-pub fn canvas_main(a: App) -> El { div().size_full() }
-pub fn tool_sidebar(a: App) -> El { div() }
-pub fn tool_button(a: App) -> El { div() }
-
-/// The palette's list of tools whose name has `typed` in it.
-pub fn tool_choices(typed: str) -> Vec<Choice> { [] }
-/// Photoshop's one-key tools.
-pub fn tool_key(mut a: App, k: KeyIn) needs { Outside } {}
-/// Keys its lists take before the shortcuts, such as the arrows in the font browser.
-pub fn canvas_key(mut a: App, k: KeyIn) -> bool needs { Outside } { side_key(mut a, k) }
-pub fn hold_space(mut a: App, held: bool) needs { Outside } {}
-
-pub fn App.has_canvas_selection(a: App) -> bool { a.canvas.doc.selection.is_some() }
-pub fn select_canvas(mut a: App) needs { Outside } {}
-pub fn deselect(mut a: App) needs { Outside } {}
-pub fn invert_selection(mut a: App) needs { Outside } {}
-pub fn delete_in_selection(mut a: App) needs { Outside } {}
-pub fn copy_layer(mut a: App) needs { Outside } {}
-pub fn paste_layer(mut a: App) needs { Outside } {}
-pub fn nudge(mut a: App, x: f32, y: f32) needs { Outside } {}
-pub fn edit_text(mut a: App) needs { Outside } {}
-pub fn App.pen_started(a: App) -> bool { false }
-pub fn finish_pen(mut a: App) needs { Outside } {}
-/// Gives up a shape being drawn with the Pen. Says whether there was one.
-pub fn drop_pen(mut a: App) -> bool needs { Outside } { false }
-
-pub fn toggle_guides(mut a: App) needs { Outside } {
-    a.canvas_ui.guides_visible = !a.canvas_ui.guides_visible
     a.ui.stale = true
 }
-pub fn toggle_snapping(mut a: App) needs { Outside } {
-    let on = !a.canvas.doc.snapping_enabled
-    canvas_commands(mut a, [.SetSnapping { enabled: on }])
+
+/// Before each frame: draws at the size the canvas has now, and moves what is on its way.
+pub fn canvas_frame(mut a: App) needs { Outside } {
+    if !a.canvas.is_open() { return }
+    if a.canvas.art.lost && a.canvas.loaded {
+        a.canvas.art.lost = false
+        a.canvas.version += 1
+        draw_canvas(mut a)
+    }
+    fit_canvas_density(mut a)
+    step_zoom(mut a)
+    a.canvas.trace_selection()
+    if a.perf.on { record_canvas_lag(mut a) }
 }
-pub fn App.is_snapping(a: App) -> bool { a.canvas.is_open() && a.canvas.doc.snapping_enabled }
 
-/// Style > Arrange's and the canvas settings' Guides group.
-pub fn guides_section(a: App) -> El { div() }
-/// Style > Look's Inside and mask group, for the selected layer.
-pub fn mask_section(a: App) -> El { div() }
-/// Asks for a new size for the open canvas.
-pub fn open_canvas_size(mut a: App) needs { Outside } {}
+/// Whether everything shows sharp and nothing is being drawn.
+pub fn App.canvas_drawn(a: App) -> bool {
+    let c = a.canvas
+    let art = c.art
+    if !c.loaded || c.reload || c.loading || c.gliding.is_some() || art.drawing || art.part_busy || art.drawn != c.version { return false }
+    if !art.busy.is_empty() || !art.detail_busy.is_empty() || !art.full.is_empty() { return false }
+    if c.zoomed_at is .Some(at) && a.ui.now - at < 90 * MS { return false }
+    let seen = a.canvas_seen()
+    c.is_sharp(seen) && c.is_part_sharp(seen)
+}
 
-pub fn add_canvas_fields(mut a: App) { add_side_fields(mut a) }
-pub fn size_field(mut a: App, f: SizeField, what: FieldEvent) needs { Outside } {}
+/// Whether nothing is being drawn, saved, or worked out.
+pub fn App.canvas_idle(a: App) -> bool {
+    let c = a.canvas
+    a.canvas_drawn() && c.queue.is_empty() && !c.saving && !c.wand_busy && !c.flat_busy
+}
+
+/// Keys it takes before the shortcuts: Escape while text is edited on the canvas, and those its lists
+/// take, such as the arrows in the font browser.
+pub fn canvas_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
+    if k.key == "escape" && a.canvas.editing.is_some() && a.ui.focus == .Field(.Text) { stop_editing_text(mut a); return true }
+    side_key(mut a, k)
+}

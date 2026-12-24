@@ -16,7 +16,7 @@
 /// - `font_preview`: a text layer in a font that is only being looked at.
 /// - `shared_edit`: edits to a library image that layers show, before they are saved.
 /// - `live`, `drag`, `drag_preview`: a stroke or a layer under the pointer.
-/// After changing one of the first two, call `redraw_canvas` or `rerender_canvas`.
+/// After changing `font_preview` call `refresh_layers`, and after `shared_edit` `rerender_canvas`.
 ///
 /// `selected` is the layer whose controls show; `select_layer` changes it.
 namespace sp.app
@@ -64,14 +64,67 @@ pub struct CanvasState {
     /// Read the canvas again once saving finishes, as after undo or redo.
     pub reload: bool = false
     pub loading: bool = false
+
+    /// The scale its pictures are drawn at, in device pixels for each canvas unit: its scale on screen,
+    /// so that they show pixel for pixel.
+    pub density: f32 = 1.0
+    pub art: CanvasArt = CanvasArt {}
+    /// The scale on screen, or none to fit it, and how far it is moved from the middle of the view.
+    pub zoom: Option<f32> = .None
+    pub pan: (f32, f32) = ORIGIN
+    /// When the wheel last changed the zoom. It is drawn sharp once that stops.
+    pub zoomed_at: Option<i64> = .None
+    /// A zoom from the keys or the header, on its way to `zoom` and `pan`.
+    pub gliding: Option<ZoomAnim> = .None
+    /// Where a pan started, and the pan then.
+    pub panning: Option<((f32, f32), (f32, f32))> = .None
+    /// Space is held, so drags pan.
+    pub space_held: bool = false
+
+    pub tool: Tool = .Move
+    /// Where the pointer is on the canvas.
+    pub pointer: Option<(f32, f32)> = .None
+    /// The layer being moved, resized, or turned.
+    pub drag: Option<LayerDrag> = .None
+    /// A drag or a nudge ended: the parts it was drawn with stay until the canvas is drawn again.
+    pub settling: bool = false
+    /// The transform a dragged layer has now, for canvases drawn as one picture.
+    pub drag_preview: Option<(u64, sp.canvas.Transform)> = .None
+    pub guide_drag: Option<GuideDrag> = .None
+    /// The guide under the pointer, which a drag would move.
+    pub hover_guide: Option<sp.canvas.GuideOrientation> = .None
+    /// What is being drawn with a tool: from and to.
+    pub creating: Option<((f32, f32), (f32, f32))> = .None
+    /// The points of a lasso or of a stroke.
+    pub points: Vec<(f32, f32)> = []
+    pub select_mode: sp.canvas.SelectionCombineMode = .Replace
+    /// The outline of the selection.
+    pub ants: Option<Ants> = .None
+    pub ants_running: bool = false
+    pub wand_busy: bool = false
+    /// The document with the stroke being painted.
+    pub live: Option<sp.canvas.Document> = .None
+    /// The stroke being erased from a layer that is not a Paint layer.
+    pub erasing: Option<sp.canvas.Command> = .None
+    /// The layer the Eraser started on.
+    pub erase_target: Option<u64> = .None
+    pub pen: Vec<PenPoint> = []
+    /// A point was just placed: moving pulls out its handles.
+    pub pen_dragging: bool = false
+    /// The whole canvas at one pixel for each unit, for the Eyedropper and the Magic wand, and the look
+    /// it was drawn from.
+    pub flat: Option<(u64, sp.imaging.Pixels)> = .None
+    pub flat_busy: bool = false
+    /// The look at a `version`: see `look_now`.
+    pub look: Option<(u64, u64)> = .None
 }
 
 /// A library image being edited from the canvas. Layers that show it draw its original file with
 /// these edits until they are saved.
 pub struct SharedEdit { pub asset: str, pub original: str, pub edits: sp.imaging.Adjustments }
 
-/// What saving gives back: the revision made, and the document file as it then was.
-pub struct SavedCanvas { pub revision: sp.revisions.Id, pub stamp: Option<(i64, u64)> }
+/// What saving gives back: the revision made, the document file as it then was, and how long it took.
+pub struct SavedCanvas { pub revision: sp.revisions.Id, pub stamp: Option<(i64, u64)>, pub ms: f64 }
 
 pub fn CanvasState.is_open(c: CanvasState) -> bool { c.id.is_some() }
 
@@ -100,6 +153,7 @@ pub fn load_canvas(mut a: App, id: sp.revisions.Id) needs { Outside } {
 
 /// Saves what is waiting and lets go of the open canvas.
 pub fn close_canvas(mut a: App) needs { Outside } {
+    drop_canvas_art(mut a)
     if a.canvas.id is .Some(id) && !a.canvas.queue.is_empty() {
         let commands = std.mem.take(mut a.canvas.queue)
         // One save at a time, or the second would not go on from the first.
@@ -144,10 +198,15 @@ priv fn canvas_loaded(mut a: App, token: u64, edits: u64, move view: std.Result<
             follow_moves(mut a.canvas, v.canvas)
             a.canvas.doc = v.canvas.clone()
             keep_selected(mut a.canvas)
+            keep_flat(mut a)
             a.canvas.edits += 1
             a.canvas.version += 1
             a.canvas.loaded = true
+            keep_ants_marching(mut a)
+            // The scale first, so layers are drawn once, at the size they show.
+            fit_canvas_density(mut a)
             draw_canvas(mut a)
+            prepare_selected_drag(mut a)
             sync_layer_controls(mut a)
         }
     }
@@ -165,6 +224,7 @@ priv fn follow_moves(mut c: CanvasState, doc: sp.canvas.Document) {
         let (dx, dy) = (t.x - o.x, t.y - o.y)
         if t.scale_x != o.scale_x || t.scale_y != o.scale_y || t.rotation != o.rotation || dx == 0.0 && dy == 0.0 { continue }
         c.move_bounds(l.id, dx, dy)
+        if c.art.layers.get_cloned(l.id) is .Some(d) { c.art.layers.insert(l.id, d.moved(dx, dy)) }
     }
 }
 
@@ -181,25 +241,51 @@ pub fn moved_box(b: sp.canvas.Box, dx: f32, dy: f32) -> sp.canvas.Box {
 /// Applies commands to the open canvas now, and saves them in a moment.
 pub fn canvas_commands(mut a: App, move commands: Vec<sp.canvas.Command>) needs { Outside } {
     if !a.canvas.loaded || commands.is_empty() { return }
+    let edit = split_edit(mut a, commands)
     let history = commands.any({ c => is_history(c) })
     if !history {
+        let origin = a.canvas.crop_origin(commands)
         let first_new = a.canvas.doc.next_id
         let r = try sp.canvas.apply_all(mut a.canvas.doc, commands)
-        if r is .Err(e) { a.say_error(e.message); return }
+        if r is .Err(e) {
+            // The Eraser may pass over nothing of its layer.
+            if !(commands[0] is .EraseLayer { .. }) { a.say_error(e.message) }
+            return
+        }
         // What was just added is selected, ready to style.
         for l in a.canvas.doc.layers { if l.id >= first_new && (a.canvas.selected ?? 0) < l.id { a.canvas.selected = .Some(l.id) } }
         keep_selected(mut a.canvas)
         a.canvas.edits += 1
         a.canvas.version += 1
         a.canvas.edited_at = .Some(a.ui.now)
+        // A crop moves every layer with the canvas's corner. What is on screen moves now, not when each
+        // layer is drawn again.
+        if origin is .Some((x, y)) {
+            a.canvas.art.move_all(-x, -y)
+            for id in a.canvas.bounds.keys() { a.canvas.move_bounds(id, -x, -y) }
+        }
     }
     a.canvas.changed_at = .Some(a.ui.now)
     if history { a.canvas.reload = true }
     for c in move commands { queue_command(mut a.canvas.queue, move c) }
+    follow_split(mut a, edit)
     draw_canvas(mut a)
     save_canvas(mut a)
+    prepare_selected_drag(mut a)
     sync_layer_controls(mut a)
     a.ui.stale = true
+}
+
+/// The new corner of the canvas that commands crop it to.
+priv fn CanvasState.crop_origin(c: CanvasState, commands: [sp.canvas.Command]) -> Option<(f32, f32)> {
+    for command in commands {
+        if command is .CropCanvas { x, y, .. } { return .Some((x.to_f32(), y.to_f32())) }
+        if command is .CropToSelection && c.doc.selection is .Some(s) {
+            let b = s.bounds()
+            return .Some((b.x.to_f32(), b.y.to_f32()))
+        }
+    }
+    .None
 }
 
 /// Runs one command on the selected layer, if there is one.
@@ -211,6 +297,7 @@ pub fn on_selected(mut a: App, command: (u64) -> sp.canvas.Command) needs { Outs
 pub fn select_layer(mut a: App, id: Option<u64>) needs { Outside } {
     a.canvas.selected = id
     a.ui.stale = true
+    prepare_selected_drag(mut a)
     sync_layer_controls(mut a)
 }
 
@@ -282,15 +369,19 @@ priv fn save_canvas(mut a: App) {
 }
 
 priv fn write_canvas(root: str, id: sp.revisions.Id, base: Option<sp.revisions.Id>, commands: Vec<sp.canvas.Command>) -> SavedCanvas needs { Away } fails { sp.base.Fault } {
+    let from = std.sys.Clock.now()
     let service = sp.assets.Service.open(root)?
     let (_, revision) = service.edit_canvas_from(id, base, commands)?
-    SavedCanvas { revision, stamp: service.document_stamp(id) }
+    SavedCanvas { revision, stamp: service.document_stamp(id), ms: ms_since(from) }
 }
 
 priv fn canvas_saved(mut a: App, token: u64, id: sp.revisions.Id, saved: std.Result<SavedCanvas, sp.base.Fault>) needs { Outside } {
     if saved is .Err(e) { a.say_error(e.message) }
     forget_thumbnail(mut a, id)
-    if saved is .Ok(s) { saved_stamp(mut a, id, s.stamp) }
+    if saved is .Ok(s) {
+        a.record_value("canvas_save", s.ms)
+        saved_stamp(mut a, id, s.stamp)
+    }
     if a.canvas.token != token {
         // The last edits to a canvas closed while it was being saved.
         for i in 0..a.canvas_ui.parting.len() {
@@ -320,7 +411,7 @@ priv fn canvas_saved(mut a: App, token: u64, id: sp.revisions.Id, saved: std.Res
 pub fn App.canvas_settled(a: App) -> Option<(sp.revisions.Id, Option<sp.revisions.Id>)> {
     let c = a.canvas
     let .Some(id) = c.id else { return .None }
-    if c.saving || !c.queue.is_empty() || c.reload || c.loading || !c.loaded || c.editing.is_some() { return .None }
+    if c.saving || !c.queue.is_empty() || c.reload || c.loading || !c.loaded || c.drag.is_some() || c.editing.is_some() || !c.points.is_empty() { return .None }
     .Some((id, c.revision))
 }
 
@@ -346,14 +437,27 @@ pub fn link_image(mut a: App, layer: u64, asset: sp.revisions.Id) needs { Outsid
 // Drawing.
 
 /// Draws what changed: called after every edit.
-pub fn draw_canvas(mut a: App) needs { Outside } { a.ui.stale = true }
+pub fn draw_canvas(mut a: App) needs { Outside } {
+    draw_whole_canvas(mut a)
+    refresh_layers(mut a)
+    a.ui.stale = true
+}
 
-/// Draws again after a linked image's picture changed, keeping what is on screen until then.
+/// Draws a canvas that blends its layers again, after a linked image's picture changed, keeping what is
+/// on screen until then.
 pub fn redraw_canvas(mut a: App) needs { Outside } {
     a.canvas.version += 1
-    draw_canvas(mut a)
+    forget_kept(mut a)
+    draw_whole_canvas(mut a)
+    a.ui.stale = true
 }
 
 /// Draws every layer again after something outside the document changed, such as a shared image's
 /// edits.
-pub fn rerender_canvas(mut a: App) needs { Outside } { redraw_canvas(mut a) }
+pub fn rerender_canvas(mut a: App) needs { Outside } {
+    a.canvas.version += 1
+    forget_kept(mut a)
+    drop_split(mut a)
+    a.canvas.art.forget_keys()
+    draw_canvas(mut a)
+}

@@ -1,0 +1,214 @@
+/// Drawing each layer again when its look, its scale, or its place within a pixel changes.
+namespace sp.app
+
+/// A layer that a drag shows otherwise than the document has it, and how far it moved if it only
+/// moved.
+@derive(Copy)
+priv struct Dragged { to: Reshaped, by: Option<(f32, f32)> }
+
+/// What the drag under way changes about a layer's picture. A layer being resized or turned is drawn
+/// as it will be, so its effects keep their size. One moving inside a unit changes how the unit looks,
+/// until its parts are drawn apart (`unit_drag`); moving a whole unit only moves its picture.
+priv fn App.dragged_layer(a: App) -> Option<Dragged> {
+    let c = a.canvas
+    let .Some(drag) = c.drag else { return .None }
+    if c.resized_to(drag) is .Some((to, _)) { return .Some(Dragged { to: Reshaped { id: drag.id, to }, by: .None }) }
+    if c.turned_to(drag) is .Some(to) { return .Some(Dragged { to: Reshaped { id: drag.id, to }, by: .None }) }
+    if holder_of(c.doc, drag.id) == .Some(drag.id) || a.unit_apart(drag.id) { return .None }
+    let .Some((dx, dy)) = a.drag_delta() else { return .None }
+    let .Some(i) = c.index_of(drag.id) else { return .None }
+    let t = c.doc.layers[i].transform
+    .Some(Dragged { to: Reshaped { id: drag.id, to: sp.canvas.Transform { x: t.x + dx, y: t.y + dy, ..t } }, by: .Some((dx, dy)) })
+}
+
+/// Asks for a new picture of each layer that needs one. Until it comes, the one there is stays.
+pub fn refresh_layers(mut a: App) needs { Outside } {
+    if !a.canvas.loaded || !stackable(a.canvas.doc) { return }
+    let from = a.ui.now
+    let gone: Vec<u64> = []
+    for id in a.canvas.art.layers.keys() { if !a.canvas.shown().layers.any({ l => l.id == id }) { gone.push(id) } }
+    for id in gone {
+        a.take_down(a.canvas.art.layers.remove(id))
+        let _ = a.canvas.art.solid.remove(id)
+    }
+    let seen = a.canvas_seen()
+    let dragged = a.dragged_layer()
+    let count = a.canvas.shown().layers.len()
+    for i in 0..count { if !is_inside(a.canvas.shown(), i) { refresh_layer(mut a, i, seen, dragged) } }
+    refresh_details(mut a)
+}
+
+priv fn refresh_layer(mut a: App, i: u64, seen: Option<sp.canvas.Box>, dragged: Option<Dragged>) needs { Outside } {
+    let now = a.ui.now
+    let members = unit_members(a.canvas.shown(), i)
+    let id = members[0]
+    let current = a.canvas.art.layers.get_cloned(id)
+    // A hidden layer keeps the picture it had, ready to show again. One is drawn at first even so, to
+    // know where the layer is.
+    if !a.canvas.shown().layers[i].visible && current.is_some() { return }
+    let reach = sp.canvas.style_reach(a.canvas.shown().layers[i].style)
+    let bounds = a.canvas.bounds.get_cloned(id)
+    // One off screen keeps its picture until it comes into view, so zooming draws only what shows.
+    if current.is_some() && seen is .Some(v) && bounds is .Some(b) {
+        if shared_box(grown(b, reach), wider(v)).is_none() { return }
+    }
+    // A stroke being painted shows as a patch. Its layer is drawn once the stroke is part of it, and
+    // the patch goes when that picture is there.
+    let patched: Option<bool> = .None
+    if a.canvas.art.patch is .Some(p) && members.contains(p.layer) { patched = .Some(p.committed) }
+    if patched == .Some(false) { return }
+    let moved: Option<Reshaped> = .None
+    let by: Option<(f32, f32)> = .None
+    if dragged is .Some(d) && members.contains(d.to.id) {
+        moved = .Some(d.to)
+        by = d.by
+    }
+    let density = a.canvas.density
+    let base = whole_density(bounds, reach, density)
+    let full = a.canvas.unit_key(i, base, moved)
+    if current is .Some(s) && s.key == full && !s.draft {
+        if patched == .Some(true) { drop_patch(mut a) }
+        return
+    }
+    // A change soon after the last one is drawn as a draft, and so is all of a drag.
+    let last = a.canvas.art.changed.get_cloned(id)
+    let rapid = if last is .Some((_, at)) { now - at < RAPID } else { false }
+    if last is .Some((key, _)) && key == full {} else { a.canvas.art.changed.insert(id, (full, now)) }
+    if a.canvas.drag is .Some(d) && members.contains(d.id) { rapid = true }
+    let scale = if rapid { std.f32.min(draft_density(bounds, reach, density), base) } else { base }
+    let key = if rapid { a.canvas.unit_key(i, scale, moved) } else { full }
+    if current is .Some(s) && s.key == key && s.draft == rapid { return }
+    // Drafts and full pictures of the same look are told apart, as a failed draft says nothing of it.
+    let wanted = mixed(key, if rapid { 1 } else { 0 })
+    if a.canvas.art.busy.contains(id) || a.canvas.art.failed.get_cloned(id) == .Some(wanted) { return }
+    if rapid { let _ = a.ui.after((RAPID / MS).to_u32() + 20, .Canvas(.Refresh)) }
+    a.canvas.art.busy.insert(id, wanted)
+    let changed: Option<i64> = .None
+    if a.canvas.art.changed.get_cloned(id) is .Some((_, at)) { changed = .Some(at) }
+    let doc = a.canvas.cut_out(i, i + members.len(), moved)
+    doc.layers[0].visible = true
+    let t = doc.layers[0].transform
+    let font: Option<(u64, str)> = .None
+    if a.canvas.font_preview is .Some((of, path)) && members.contains(of) { font = .Some((of, path.clone())) }
+    let stroke: Option<sp.canvas.Command> = .None
+    if a.canvas.erase_target is .Some(of) && members.contains(of) { stroke = a.canvas.erasing.clone() }
+    let ask = LayerAsk { id, key, draft: rapid, changed, x: t.x, y: t.y, drag: by, points: if stroke.is_some() { .Some(a.canvas.points.len()) } else { .None } }
+    ask_piece(mut a, .Layer(ask), CanvasScene { doc, density: scale, font, stroke }, .None)
+}
+
+/// The view with a quarter of it more on every side.
+pub fn wider(v: sp.canvas.Box) -> sp.canvas.Box {
+    let (dx, dy) = (box_width(v) * 0.25, box_height(v) * 0.25)
+    box_of(v.min.x - dx, v.min.y - dy, v.max.x + dx, v.max.y + dy)
+}
+
+priv fn layer_drawn(mut a: App, ask: LayerAsk, move made: std.Result<LayerPicture, sp.base.Fault>) needs { Outside } {
+    let _ = a.canvas.art.busy.remove(ask.id)
+    if ask.changed is .Some(at) && a.canvas.art.measured.get_cloned(ask.id) != .Some(at) {
+        a.canvas.art.measured.insert(ask.id, at)
+        a.record_since("canvas_edit_to_screen", at)
+    }
+    match made {
+        .Err(e) => {
+            a.canvas.art.failed.insert(ask.id, mixed(ask.key, if ask.draft { 1 } else { 0 }))
+            // The Eraser may pass over nothing of the layer, and a font that cannot be embedded is
+            // marked in the list of fonts instead of interrupting.
+            if ask.points.is_some() {} else if a.canvas.font_preview is .Some((id, path)) && holder_of(a.canvas.doc, id) == .Some(ask.id) { refuse_font(mut a, path.clone()) } else { a.say_error(e.message) }
+        }
+        .Ok(p) => {
+            a.record_value("canvas_layer_render", p.ms)
+            let old = a.canvas.art.layers.remove(ask.id)
+            let hung = a.hang(p, old, ask.key, ask.draft)
+            // Out of date already if it was asked to be drawn again meanwhile.
+            a.canvas.art.layers.insert(ask.id, hung)
+            if ask.drag.is_some() { a.canvas.art.drawn_drag = ask.drag }
+            a.canvas.art.solid.insert(ask.id, Solid { x: p.x, y: p.y, wide: p.pixels.width, tall: p.pixels.height, density: p.density, alpha: std.mem.take(mut p.alpha) })
+            if ask.points is .Some(n) { a.canvas.art.stroke_shown = n }
+            // A unit drawn in parts for a move inside it is whole again once that is dropped and drawn.
+            let parts = a.canvas.art.unit is .Some(u) && u.holder == ask.id
+            if parts && !ask.draft && a.canvas.drag.is_none() { drop_unit_drag(mut a) }
+            keep_bounds(mut a.canvas, ask, p)
+            ask_full_pictures(mut a, p.pending)
+        }
+    }
+    refresh_layers(mut a)
+}
+
+/// Remembers where a layer and those inside it are, wherever they moved since it was drawn.
+priv fn keep_bounds(mut c: CanvasState, ask: LayerAsk, p: LayerPicture) {
+    let dragged: Option<u64> = if c.drag is .Some(d) { .Some(d.id) } else { .None }
+    if dragged != .Some(ask.id) {
+        let now: Option<sp.canvas.Transform> = .None
+        for l in c.shown().layers { if l.id == ask.id { now = .Some(l.transform) } }
+        if now is .Some(t) { c.bounds.insert(ask.id, moved_box(p.bounds, t.x - ask.x, t.y - ask.y)) }
+    }
+    for (id, b) in p.members { if dragged != .Some(id) { c.bounds.insert(id, b) } }
+}
+
+// The sharp part on screen of layers too large to draw whole. Zoomed in on a large photo, its layer
+// keeps one picture of all of it at a limited size and, over it, the part on screen at the canvas's
+// scale, so zooming and panning cost what the screen shows and never the whole layer.
+
+/// Draws the sharp part of each such layer unless the one it has covers the screen, and drops those
+/// of layers that changed, moved apart, or are small enough again.
+pub fn refresh_details(mut a: App) needs { Outside } {
+    if !a.canvas.loaded || !stackable(a.canvas.doc) { return }
+    let gone: Vec<u64> = []
+    for id in a.canvas.art.details.keys() { if !a.canvas.shown().layers.any({ l => l.id == id }) { gone.push(id) } }
+    for id in gone { a.take_down(a.canvas.art.details.remove(id)) }
+    let seen = a.canvas_seen()
+    let again = false
+    let count = a.canvas.shown().layers.len()
+    for i in 0..count { if !is_inside(a.canvas.shown(), i) && refresh_detail_of(mut a, i, seen) { again = true } }
+    if again { let _ = a.ui.after((RAPID / MS).to_u32() + 20, .Canvas(.RefreshDetails)) }
+}
+
+/// Says whether the layer is still changing, to look again once it settles.
+priv fn refresh_detail_of(mut a: App, i: u64, seen: Option<sp.canvas.Box>) -> bool needs { Outside } {
+    let density = a.canvas.density
+    let id = a.canvas.shown().layers[i].id
+    let reach = sp.canvas.style_reach(a.canvas.shown().layers[i].style)
+    let bounds = a.canvas.bounds.get_cloned(id)
+    let large = whole_density(bounds, reach, density) < density
+    let has = a.canvas.art.details.get_cloned(id)
+    if !large {
+        if has.is_some() { a.take_down(a.canvas.art.details.remove(id)) }
+        return false
+    }
+    let members = unit_members(a.canvas.shown(), i)
+    // One being painted on shows the stroke over its picture.
+    if a.canvas.art.patch is .Some(p) && members.contains(p.layer) { return false }
+    let key = a.canvas.unit_key(i, density, .None)
+    if has is .Some(d) && d.key != key {
+        a.take_down(a.canvas.art.details.remove(id))
+        has = .None
+    }
+    let changing = if a.canvas.art.changed.get_cloned(id) is .Some((_, at)) { a.ui.now - at < RAPID } else { false }
+    let busy = changing || a.canvas.drag is .Some(d) && members.contains(d.id) || a.canvas.font_preview is .Some((of, _)) && members.contains(of)
+    if busy || !a.canvas.shown().layers[i].visible { return changing }
+    let .Some(v) = seen else { return false }
+    let .Some(b) = bounds else { return false }
+    let .Some(part) = shared_box(grown(b, reach), v) else { return false }
+    if has is .Some(d) && d.covers(part) { return false }
+    if a.canvas.art.detail_busy.contains(id) || a.canvas.art.detail_failed.get_cloned(id) == .Some(key) { return false }
+    let area = shared_box(grown(b, reach), wider(v)) ?? part
+    a.canvas.art.detail_busy.insert(id, key)
+    let doc = a.canvas.cut_out(i, i + members.len(), .None)
+    ask_piece(mut a, .Detail { id, key }, CanvasScene { doc, density }, .Some(area))
+    false
+}
+
+priv fn detail_drawn_at(mut a: App, id: u64, key: u64, move made: std.Result<LayerPicture, sp.base.Fault>) needs { Outside } {
+    let _ = a.canvas.art.detail_busy.remove(id)
+    match made {
+        .Err(_) => a.canvas.art.detail_failed.insert(id, key)
+        .Ok(p) => {
+            a.record_value("canvas_detail_render", p.ms)
+            let old = a.canvas.art.details.remove(id)
+            let hung = a.hang(p, old, key, false)
+            a.canvas.art.details.insert(id, hung)
+        }
+    }
+    // The view may have moved on.
+    refresh_details(mut a)
+}

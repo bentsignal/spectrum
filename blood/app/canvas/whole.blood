@@ -1,0 +1,171 @@
+/// A canvas that blends its layers, drawn as one picture.
+namespace sp.app
+
+pub fn CanvasState.area(c: CanvasState) -> sp.canvas.Box { box_of(0.0, 0.0, c.doc.width.to_f32(), c.doc.height.to_f32()) }
+
+/// The scale the whole canvas is drawn at.
+pub fn CanvasState.capped_density(c: CanvasState) -> f32 { whole_density(.Some(c.area()), 0.0, c.density) }
+
+/// Whether what is drawn differs from the document for now: a stroke being painted, a layer being
+/// dragged, or a shared image's unsaved edits. Pictures of these are never kept.
+priv fn CanvasState.is_transient(c: CanvasState) -> bool { c.live.is_some() || c.erasing.is_some() || c.drag_preview.is_some() || c.shared_edit.is_some() }
+
+/// What a picture of the whole shows, whatever its size: the document's edits and what changed outside
+/// it, or while something is under way, this very moment.
+priv fn CanvasState.whole_look(c: CanvasState) -> u64 {
+    if c.is_transient() { mixed(c.version, 1) } else { mixed(c.edits, c.art.outside << 1) }
+}
+
+/// Forgets kept pictures after something outside the document changed. The one on screen stays.
+pub fn forget_kept(mut a: App) needs { sp.window.Native } {
+    a.canvas.art.outside += 1
+    let on = a.canvas.art.whole
+    for s in std.mem.take(mut a.canvas.art.kept) { if on is .Some(w) && w.image == s.image {} else { a.ui.win.free_image(s.image) } }
+}
+
+/// Shows another picture of the whole, keeping the last two that can be shown again.
+priv fn show_whole(mut a: App, s: Hung, keep: bool) needs { sp.window.Native } {
+    let old = a.canvas.art.whole
+    a.canvas.art.whole = .Some(s)
+    if keep {
+        a.canvas.art.kept.retain({ k => k.image != s.image })
+        a.canvas.art.kept.push(s)
+    }
+    if old is .Some(o) && o.image != s.image && !a.canvas.art.kept.any({ k => k.image == o.image }) { a.ui.win.free_image(o.image) }
+    while a.canvas.art.kept.len() > 2 {
+        let first = a.canvas.art.kept[0]
+        let _ = try a.canvas.art.kept.remove(0)
+        if first.image != s.image { a.ui.win.free_image(first.image) }
+    }
+}
+
+/// Draws the whole canvas unless that is under way or it shows already. The one under way starts
+/// another when it is done if something changed since.
+pub fn draw_whole_canvas(mut a: App) needs { Outside } {
+    if !a.canvas.loaded || a.canvas.art.drawing || a.canvas.art.drawn == a.canvas.version { return }
+    if stackable(a.canvas.doc) {
+        // It is put together from its layers.
+        a.canvas.art.drawn = a.canvas.version
+        a.canvas.settling = false
+        return
+    }
+    let now = a.ui.now
+    let rapid = if a.canvas.art.asked is .Some(at) { now - at < RAPID } else { false }
+    a.canvas.art.asked = .Some(now)
+    let density = std.f32.min(if rapid { std.f32.max(a.canvas.density * 0.5, 0.5) } else { a.canvas.density }, a.canvas.capped_density())
+    let keep = !a.canvas.is_transient()
+    let key = mixed(a.canvas.whole_look(), density.to_bits().to_u64())
+    if keep {
+        // A size shown a moment ago, as zooming back and forth does.
+        let held: Option<Hung> = .None
+        for s in a.canvas.art.kept { if s.key == key { held = .Some(s) } }
+        if held is .Some(s) {
+            a.canvas.art.drawn = a.canvas.version
+            show_whole(mut a, s, true)
+            a.ui.stale = true
+            return
+        }
+    }
+    // Drawn sharp once the changes stop.
+    if rapid { let _ = a.ui.after((RAPID / MS).to_u32() + 30, .Canvas(.SharpenWhole)) }
+    a.canvas.art.drawing = true
+    let moved: Option<Reshaped> = .None
+    let drag: Option<(f32, f32)> = .None
+    if a.canvas.drag_preview is .Some((id, to)) && a.canvas.index_of(id) is .Some(i) {
+        moved = .Some(Reshaped { id, to })
+        let t = a.canvas.doc.layers[i].transform
+        drag = .Some((to.x - t.x, to.y - t.y))
+    }
+    let points: Option<u64> = if a.canvas.live.is_some() || a.canvas.erasing.is_some() { .Some(a.canvas.points.len()) } else { .None }
+    let doc = a.canvas.cut_out(0, a.canvas.shown().layers.len(), moved)
+    let ask = WholeAsk { version: a.canvas.version, key: if keep { .Some(key) } else { .None }, drag, points }
+    ask_whole(mut a, .All(ask), CanvasScene { doc, density, font: a.canvas.font_preview.clone(), stroke: a.canvas.erasing.clone() })
+}
+
+/// The changes stopped, unless there was one since.
+priv fn sharpen_whole(mut a: App) needs { Outside } {
+    if a.canvas.art.asked is .Some(at) && a.ui.now - at >= RAPID {
+        a.canvas.version += 1
+        draw_whole_canvas(mut a)
+    }
+}
+
+priv fn canvas_drawn_whole(mut a: App, ask: WholeAsk, move made: std.Result<WholePicture, sp.base.Fault>) needs { Outside } {
+    a.canvas.art.drawing = false
+    a.canvas.art.drawn = ask.version
+    if ask.drag.is_some() { a.canvas.art.drawn_drag = ask.drag }
+    if ask.points is .Some(n) { a.canvas.art.stroke_shown = n }
+    match made {
+        // The Eraser may pass over nothing of its layer.
+        .Err(e) => { if ask.points.is_none() { a.say_error(e.message) } }
+        .Ok(p) => {
+            a.record_value("canvas_render", p.ms)
+            // One that is not kept takes the place of the last such one.
+            let old = a.canvas.art.whole
+            if old is .Some(o) && a.canvas.art.kept.any({ k => k.image == o.image }) { old = .None }
+            if old.is_some() { a.canvas.art.whole = .None }
+            let image = a.hang_pixels(p.pixels, old)
+            let (wide, tall) = (p.pixels.width.to_f32(), p.pixels.height.to_f32())
+            show_whole(mut a, Hung { image, wide, tall, x: 0.0, y: 0.0, w: a.canvas.size().0, h: a.canvas.size().1, density: p.density, bounds: a.canvas.area(), key: ask.key ?? 0 }, ask.key.is_some())
+            // An older picture leaves the bounds that later edits moved.
+            if ask.version == a.canvas.version && a.canvas.drag.is_none() {
+                a.canvas.bounds.clear()
+                for (id, b) in p.bounds { a.canvas.bounds.insert(id, b) }
+                a.canvas.settling = false
+            }
+            ask_full_pictures(mut a, p.pending)
+        }
+    }
+    draw_whole_canvas(mut a)
+    refresh_part(mut a)
+}
+
+// The part on screen, when all of the canvas at its scale is too large.
+
+/// Draws the part on screen sharp over the whole, unless the one there is covers it.
+pub fn refresh_part(mut a: App) needs { Outside } {
+    let density = a.canvas.density
+    let wanted = a.canvas.loaded && !stackable(a.canvas.doc) && a.canvas.capped_density() < density
+    let key = mixed(a.canvas.whole_look(), density.to_bits().to_u64())
+    if a.canvas.art.part is .Some(s) && (!wanted || s.key != key) {
+        a.take_down(.Some(s))
+        a.canvas.art.part = .None
+    }
+    if !wanted { return }
+    let settled = if a.canvas.edited_at is .Some(at) { a.ui.now - at >= RAPID } else { true }
+    if !settled {
+        let _ = a.ui.after((RAPID / MS).to_u32() + 20, .Canvas(.RefreshPart))
+        return
+    }
+    if a.canvas.art.part_busy { return }
+    let .Some(v) = a.canvas_seen() else { return }
+    let .Some(seen) = shared_box(v, a.canvas.area()) else { return }
+    if a.canvas.art.part is .Some(s) && s.covers(seen) { return }
+    let .Some(area) = shared_box(wider(v), a.canvas.area()) else { return }
+    a.canvas.art.part_busy = true
+    let doc = a.canvas.cut_out(0, a.canvas.shown().layers.len(), .None)
+    ask_piece(mut a, .Part { key }, CanvasScene { doc, density }, .Some(area))
+}
+
+priv fn part_drawn(mut a: App, key: u64, move made: std.Result<LayerPicture, sp.base.Fault>) needs { Outside } {
+    a.canvas.art.part_busy = false
+    match made {
+        .Err(e) => { a.say_error(e.message); return }
+        .Ok(p) => {
+            a.record_value("canvas_detail_render", p.ms)
+            let hung = a.hang(p, a.canvas.art.part, key, false)
+            a.canvas.art.part = .Some(hung)
+        }
+    }
+    // The view or the canvas may have moved on.
+    refresh_part(mut a)
+}
+
+/// Whether a canvas drawn as one picture shows sharp everywhere on screen.
+pub fn CanvasState.is_part_sharp(c: CanvasState, view: Option<sp.canvas.Box>) -> bool {
+    if stackable(c.doc) || c.capped_density() >= c.density { return true }
+    let .Some(v) = view else { return true }
+    let .Some(seen) = shared_box(v, c.area()) else { return true }
+    let .Some(s) = c.art.part else { return false }
+    s.key == mixed(c.whole_look(), c.density.to_bits().to_u64()) && s.covers(seen)
+}

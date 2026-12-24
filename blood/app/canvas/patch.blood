@@ -1,0 +1,144 @@
+/// A stroke's pixels while it is painted, over its layer's picture. The patch has room on the graphics
+/// card for all of the layer, one pixel for each of its own, and what it holds is the box around the
+/// stroke. Each new point draws only what it changed and what the box newly takes in, so a stroke stays
+/// as quick as it began however long it gets.
+namespace sp.app
+
+@derive(Copy)
+pub struct StrokePatch {
+    pub layer: u64
+    pub image: sp.window.ImageId
+    pub wide: u32
+    pub tall: u32
+    /// What is drawn of it, in the layer's pixels.
+    pub held: sp.imaging.PixelRegion
+    /// The stroke is part of the document, which had this many edits then. The patch stays until the
+    /// layer's picture has the stroke as well.
+    pub committed: bool = false
+    pub edits: u64 = 0
+}
+
+/// Drawn around what shows, so its edge is smooth when it is scaled.
+priv const PATCH_ROOM: u32 = 2
+
+pub fn drop_patch(mut a: App) needs { sp.window.Native } {
+    if a.canvas.art.patch is .Some(p) { a.ui.win.free_image(p.image) }
+    a.canvas.art.patch = .None
+}
+
+/// Keeps the patch once its stroke is in the document, or drops it when it did not get there.
+priv fn keep_patch(mut a: App, saved: bool) needs { sp.window.Native } {
+    if !saved { drop_patch(mut a); return }
+    if a.canvas.art.patch is .Some(p) { a.canvas.art.patch = .Some(StrokePatch { committed: true, edits: a.canvas.edits, ..p }) }
+}
+
+/// Draws what the last points of the stroke changed, and what the box around the stroke newly takes in.
+priv fn paint_patch(mut a: App, id: u64) needs { Outside } {
+    let .Some(((wide, tall), box)) = a.canvas.fresh_paint(id, a.canvas_ui.brush_size) else { return }
+    if a.canvas.art.patch is .Some(p) {
+        // The last stroke's patch goes on when nothing happened since: its layer's picture may not have
+        // that stroke yet.
+        let keeps = p.layer == id && p.wide == wide && p.tall == tall && (!p.committed || p.edits == a.canvas.edits)
+        if !keeps { drop_patch(mut a) }
+    }
+    let parts: Vec<sp.imaging.PixelRegion> = [box]
+    let p = StrokePatch { layer: id, image: sp.window.ImageId { n: 0 }, wide, tall, held: box }
+    if a.canvas.art.patch is .Some(old) {
+        let all = region_around(old.held, box)
+        parts.append_move(region_added(old.held, all))
+        p = StrokePatch { held: all, committed: false, ..old }
+    } else {
+        p.image = a.ui.win.blank_image(wide, tall)
+    }
+    a.canvas.art.patch = .Some(p)
+    for part in parts {
+        let made: Option<sp.imaging.Pixels> = .None
+        if a.canvas.live is .Some(d) { made = (try sp.canvas.render_paint_layer_region(d, id, part)).ok() }
+        if made is .Some(pixels) { a.ui.win.update_image(p.image, part.x, part.y, pixels.data, part.width, part.height) }
+    }
+}
+
+/// The size of the layer painted on, and the part of it that the last points may have changed.
+priv fn CanvasState.fresh_paint(c: CanvasState, id: u64, size: f32) -> Option<((u32, u32), sp.imaging.PixelRegion)> {
+    let .Some(d) = c.live else { return .None }
+    for l in d.layers {
+        if l.id != id { continue }
+        let .Paint { program } = l.kind else { return .None }
+        return if touched_by(program.strokes[program.strokes.len() - 1].samples, size, program.width, program.height) is .Some(r) { .Some(((program.width, program.height), r)) } else { .None }
+    }
+    .None
+}
+
+/// The box around the last points of a stroke, within its layer.
+priv fn touched_by(samples: [sp.canvas.BrushSample], size: f32, wide: u32, tall: u32) -> Option<sp.imaging.PixelRegion> {
+    // What the end of the stroke looked like before the last point changed too.
+    let first = if samples.len() > 3 { samples.len() - 3 } else { 0 }
+    let (x0, y0, x1, y1) = (samples[first].x, samples[first].y, samples[first].x, samples[first].y)
+    for i in first..samples.len() {
+        x0 = std.f32.min(x0, samples[i].x)
+        y0 = std.f32.min(y0, samples[i].y)
+        x1 = std.f32.max(x1, samples[i].x)
+        y1 = std.f32.max(y1, samples[i].y)
+    }
+    let reach = size / 2.0 + 2.0 + PATCH_ROOM.to_f32()
+    let left = sp.imaging.clamp(std.f32.floor(x0 - reach), 0.0, wide.to_f32()).to_u32()
+    let top = sp.imaging.clamp(std.f32.floor(y0 - reach), 0.0, tall.to_f32()).to_u32()
+    let right = sp.imaging.clamp(std.f32.ceil(x1 + reach), 0.0, wide.to_f32()).to_u32()
+    let bottom = sp.imaging.clamp(std.f32.ceil(y1 + reach), 0.0, tall.to_f32()).to_u32()
+    if right <= left || bottom <= top { return .None }
+    .Some(sp.imaging.PixelRegion { x: left, y: top, width: right - left, height: bottom - top })
+}
+
+/// The box around two.
+priv fn region_around(a: sp.imaging.PixelRegion, b: sp.imaging.PixelRegion) -> sp.imaging.PixelRegion {
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    sp.imaging.PixelRegion { x, y, width: std.num.max(a.x + a.width, b.x + b.width) - x, height: std.num.max(a.y + a.height, b.y + b.height) - y }
+}
+
+/// What `all` has besides `held`, which is inside it: at most four strips.
+priv fn region_added(held: sp.imaging.PixelRegion, all: sp.imaging.PixelRegion) -> Vec<sp.imaging.PixelRegion> {
+    let out: Vec<sp.imaging.PixelRegion> = []
+    let (right, bottom) = (held.x + held.width, held.y + held.height)
+    if held.y > all.y { out.push(sp.imaging.PixelRegion { height: held.y - all.y, ..all }) }
+    if all.y + all.height > bottom { out.push(sp.imaging.PixelRegion { y: bottom, height: all.y + all.height - bottom, ..all }) }
+    if held.x > all.x { out.push(sp.imaging.PixelRegion { x: all.x, y: held.y, width: held.x - all.x, height: held.height }) }
+    if all.x + all.width > right { out.push(sp.imaging.PixelRegion { x: right, y: held.y, width: all.x + all.width - right, height: held.height }) }
+    out
+}
+
+/// Where the patch goes, all of it and the part that shows, from the canvas's corner. Its room is left
+/// out: only the graphics card reads it, to smooth the edge.
+pub fn CanvasState.place_patch(c: CanvasState, p: StrokePatch, scale: f32) -> Option<(sp.window.Rect, sp.window.Rect)> {
+    for l in c.shown().layers {
+        if l.id != p.layer { continue }
+        let t = l.transform
+        let (sx, sy) = (t.scale_x * scale, t.scale_y * scale)
+        let whole = rect(t.x * scale, t.y * scale, p.wide.to_f32() * sx, p.tall.to_f32() * sy)
+        let right = p.held.x + p.held.width
+        let bottom = p.held.y + p.held.height
+        let x0 = p.held.x + if p.held.x > 0 { PATCH_ROOM } else { 0 }
+        let y0 = p.held.y + if p.held.y > 0 { PATCH_ROOM } else { 0 }
+        let x1 = right - if right < p.wide { PATCH_ROOM } else { 0 }
+        let y1 = bottom - if bottom < p.tall { PATCH_ROOM } else { 0 }
+        if x1 <= x0 || y1 <= y0 { return .None }
+        return .Some((whole, rect(whole.x + x0.to_f32() * sx, whole.y + y0.to_f32() * sy, (x1 - x0).to_f32() * sx, (y1 - y0).to_f32() * sy)))
+    }
+    .None
+}
+
+test "a patch grows by what the stroke's box newly takes in" {
+    let held = sp.imaging.PixelRegion { x: 10, y: 10, width: 10, height: 10 }
+    let all = region_around(held, sp.imaging.PixelRegion { x: 15, y: 5, width: 20, height: 10 })
+    assert all == sp.imaging.PixelRegion { x: 10, y: 5, width: 25, height: 15 }
+    let area = 0u32
+    for r in region_added(held, all) { area += r.width * r.height }
+    assert area == 25 * 15 - 100
+    assert region_added(held, held).is_empty()
+}
+
+test "a point draws again only what is near the end of the stroke" {
+    let samples: Vec<sp.canvas.BrushSample> = []
+    for i in 0..10 { samples.push(sp.canvas.BrushSample { x: i.to_f32() * 100.0, y: 50.0, pressure: 1.0 }) }
+    assert touched_by(samples, 20.0, 2000, 60) == .Some(sp.imaging.PixelRegion { x: 686, y: 36, width: 228, height: 24 })
+}

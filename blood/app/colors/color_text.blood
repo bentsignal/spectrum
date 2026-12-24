@@ -144,8 +144,8 @@ priv fn read_hex(digits: str) -> Option<sp.imaging.Rgba> {
 
 /// Reads a color in any format. Bare numbers are read as `shown`.
 pub fn read_color(typed: str, shown: ColorFormat) -> Option<sp.imaging.Rgba> {
-    let words = std.text.ascii_lower_str(typed.trim().to_owned())
-    let format = if words.starts_with("rgb") { ColorFormat.Rgb } else if words.starts_with("hsl") { .Hsl } else if words.starts_with("oklch") { .Oklch } else if words.starts_with("#") { .Hex } else { shown }
+    let words = std.text.ascii_lower_str(typed.trim())
+    let format = if words.starts_with("rgb") { ColorFormat.Rgb } else if words.starts_with("hsl") { ColorFormat.Hsl } else if words.starts_with("oklch") { ColorFormat.Oklch } else if words.starts_with("#") { ColorFormat.Hex } else { shown }
     if format == .Hex {
         while words.starts_with("#") { words = words[1..].clone() }
         return read_hex(words)
