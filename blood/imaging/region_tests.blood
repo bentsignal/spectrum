@@ -32,3 +32,36 @@ test "a part reads as far around itself as its filters do" {
         assert same_part(Adjustments { spots, noise_reduction: 60.0, sharpening: 70.0, exposure: 0.3, vignette: 40.0, straighten: 3.0 })
     }
 }
+
+test "a part needs no more of the photo than it says" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let source = textured(97, 71)
+        let looks = [
+            Adjustments { exposure: 0.2 }
+            Adjustments { noise_reduction: 50.0, sharpening: 40.0, rotation: 90, flip_horizontal: true, straighten: -6.0 }
+            Adjustments { spots: [SpotRemoval { x: 0.3, y: 0.4, radius: 0.1, opacity: 1.0 }], crop: .Some(CropRect { x: 0.1, y: 0.1, width: 0.8, height: 0.7 }), rotation: 270 }
+        ]
+        for a in looks {
+            let whole = render(source, a, 0)
+            let part = PixelRegion { x: 20, y: 18, width: 15, height: 12 }
+            let needed = region_needed(97, 71, a, part)
+            assert needed.width.to_u64() * needed.height.to_u64() < 97 * 71
+            assert render_held(source.cropped(needed), needed, (97, 71), a, part) == whole.cropped(part)
+        }
+    }
+}
+
+test "blocks of eight pixels get the colors one at a time does" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let source = textured(43, 9)
+        let look = Adjustments { exposure: 0.6, temperature: 20.0, tint: -8.0, contrast: 25.0, highlights: -40.0, shadows: 30.0, whites: 12.0, blacks: -9.0, texture: 14.0, clarity: 22.0, dehaze: 11.0, saturation: -10.0, vibrance: 35.0 }
+        look.curves.master = ToneCurve { points: [CurvePoint { x: 0.0, y: 0.05 }, CurvePoint { x: 0.3, y: 0.2 }, CurvePoint { x: 0.7, y: 0.85 }, CurvePoint { x: 1.0, y: 0.95 }] }
+        look.curves.blue = ToneCurve { points: [CurvePoint { x: 0.0, y: 0.1 }, CurvePoint { x: 1.0, y: 0.9 }] }
+        let row = render(source, look, 0)
+        // Columns too narrow for a block.
+        for x in 0..43u32 {
+            let one = PixelRegion { x, y: 0, width: 1, height: 9 }
+            assert render_region(source, look, one) == row.cropped(one)
+        }
+    }
+}

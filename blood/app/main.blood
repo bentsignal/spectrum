@@ -78,7 +78,7 @@ priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, outp
     load_color_format(mut a)
     open_library(mut a, false)
     start_following(mut a)
-    watch_for_updates(mut a)
+    if bench is .None { watch_for_updates(mut a) }
     // Beside the playback engine, whose threads end with it.
     let held = move script
     sp.program.run(sp.program.Options { output }) { mut engine => run(mut a, mut engine, std.mem.take(mut held), bench, works) }
@@ -165,23 +165,33 @@ priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Scrip
 pub fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, works: Works, mut wait: u32) needs { Outside } {
     // What happens is answered at once, though the last frame may still wait for the screen.
     let drawing = (a.ui.stale || a.ui.moving) && !a.ui.win.minimized()
+    let started = a.perf.lap("between turns", a.perf.left)
     let events = a.ui.win.poll(a.perf.may_wait(wait), drawing)
+    let _ = a.perf.lap("poll", started)
     a.ui.now = std.sys.Clock.now().to_i64()
+    let lap = a.ui.now
     a.tick()
     a.ui.wall = std.sys.Clock.wall().ns / 1000000000
     for e in move events { handle(mut a, move e) }
+    lap = a.perf.lap("events", lap)
     let now = std.mem.take(mut script)
     if move now is .Some(s) {
         if !s.step(mut a) { a.ui.closing = true }
         script = .Some(s)
     }
     while works.done.try_recv() is .Ok(d) { on_done(mut a, move d) }
+    lap = a.perf.lap("done", lap)
     let next = run_timers(mut a)
+    lap = a.perf.lap("timers", lap)
     wait = std.num.min(next, run_stage(mut a, mut engine))
+    lap = a.perf.lap("stage", lap)
     if script.is_some() { wait = std.num.min(wait, 5) }
     hand_out(mut a, works)
+    lap = a.perf.lap("hand_out", lap)
     if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() && a.ui.win.may_draw() { draw(mut a) }
+    lap = a.perf.lap("draw", lap)
     hand_out(mut a, works)
+    a.perf.left = a.perf.lap("hand_out", lap)
 }
 
 /// Saves the last edits before the app goes, waiting a little for a save under way.

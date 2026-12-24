@@ -102,6 +102,32 @@ test "edits and files survive reopening" {
     }
 }
 
+test "an unpacked copy that is no longer the file is made again" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let photo = sp.revisions.join(tmp.path(), "photo.png")
+        std.sys.Fs.write(photo, bytes_of("pixels"))?
+        let copy = act(b, mine(b), [.Attach(photo.clone())])?.document.attachments[0].clone()
+        assert std.sys.Fs.read_text(copy)? == "pixels"
+        // As long as before, with other bytes.
+        std.sys.Fs.remove(copy)?
+        std.sys.Fs.write(copy, bytes_of("poxels"))?
+        assert read_session(NotesModel {}, b.path, b.me)?.document.attachments[0] == copy
+        assert std.sys.Fs.read_text(copy)? == "pixels"
+        // The same while the document is edited.
+        std.sys.Fs.write(copy, bytes_of("pixel5"))?
+        let _ = act(b, mine(b), [.Attach(photo)])?
+        assert std.sys.Fs.read_text(copy)? == "pixels"
+        // A good copy is left as it is.
+        let before = std.sys.Fs.stat(copy)?
+        let _ = read_session(NotesModel {}, b.path, b.me)?
+        let after = std.sys.Fs.stat(copy)?
+        assert after.modified == before.modified && after.inode == before.inode
+    }
+}
+
 test "history undoes, redoes, and branches" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("sp-doc")?

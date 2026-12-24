@@ -94,6 +94,7 @@ pub fn marching_ants(
 }
 
 priv fn remainder(v: f32, by: f32) -> f32 {
+    if v >= 0.0 && v < by { return v }
     let r = v % by
     if r < 0.0 { r + by } else { r }
 }
@@ -138,9 +139,11 @@ priv fn is_selected(alpha: [u8], width: u32, x: u32, y: u32) -> bool {
 /// The sides between selected pixels and the rest, or `None` when there are too many.
 priv fn mask_edges(width: u32, height: u32, view: sp.imaging.PixelRegion, alpha: [u8]) -> Option<Vec<MaskEdge>> {
     let edges: Vec<MaskEdge> = []
+    let w = width.to_u64()
     for y in view.y..view.y + view.height {
+        let row = alpha[y.to_u64() * w..(y.to_u64() + 1) * w]
         for x in view.x..view.x + view.width {
-            if !is_selected(alpha, width, x, y) { continue }
+            if row[x.to_u64()] < SELECTED_FROM { continue }
             if y == 0 || !is_selected(alpha, width, x, y - 1) {
                 edges.push(MaskEdge { start: (x, y), end: (x + 1, y), direction: 0 })
             }
@@ -238,7 +241,8 @@ priv fn coarse_outline(bounds: sp.imaging.PixelRegion, alpha: [u8], view: sp.ima
             let b = block(view, span, column, row)
             let count: u64 = 0
             for y in b.y..b.y + b.height {
-                for x in b.x..b.x + b.width { if is_selected(alpha, bounds.width, x, y) { count += 1 } }
+                let start = y.to_u64() * bounds.width.to_u64() + b.x.to_u64()
+                for a in alpha[start..start + b.width.to_u64()] { if a >= SELECTED_FROM { count += 1 } }
             }
             let every = b.width.to_u64() * b.height.to_u64()
             cells.push(if count == 0 { BlockFill.Empty } else if count == every { BlockFill.Full } else { BlockFill.Mixed })

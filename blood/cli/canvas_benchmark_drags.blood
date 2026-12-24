@@ -13,7 +13,10 @@ priv fn time_painting(mut r: Report, p: Profile) needs { std.sys.Fs, std.sys.Clo
     let stroke = sp.canvas.BrushStroke.new(sp.canvas.BrushStyle { color: ink, size: 24.0, hardness: 0.75, opacity: 0.9 }, move long)?
     let d = sp.canvas.Document.new("Sparse Paint benchmark", 16384, 16384)
     d.layers.push(sp.canvas.Layer { id: 1, kind: .Paint { program: sp.canvas.BrushProgram.new(16384, 16384)?.append(move stroke)? } })
-    r.add("16k_max_sample_sparse_paint_viewport", time_region(d, 1.0, area(8032, 8102, 320, 180), 7)?, budget(p, 500.0, 1500.0))
+    let sparse = sp.canvas.Pictures.new()
+    defer sparse.release()
+    r.add("16k_max_sample_sparse_paint_viewport", time_open_region(d, 1.0, area(8032, 8102, 320, 180), 7, sparse)?, budget(p, 500.0, 1500.0))
+    r.setup = (move r.setup).with("paint_max_source_staging_pixels", sparse.largest().source)
 
     let base = sp.canvas.Document.new("Live Brush preview benchmark", 16384, 16384)
     base.background = rgba(0, 0, 0, 0)
@@ -21,25 +24,57 @@ priv fn time_painting(mut r: Report, p: Profile) needs { std.sys.Fs, std.sys.Clo
     base.selected = .Some(1)
     base.next_id = 2
     let style = sp.canvas.BrushStyle { color: ink, size: 36.0, hardness: 0.75, opacity: 0.9 }
-    let seen: u64 = 0
-    let s = samples(24)
-    while s.more() {
-        let count = (s.ms.len() + 1) * 4
-        let start = std.sys.Clock.now()
-        let points: Vec<sp.canvas.BrushSample> = []
-        for i in 0..count {
-            points.push(sp.canvas.BrushSample { x: 7040.0 + i.to_f32() * 5.0, y: 8000.0 + std.f32.sin(i.to_f32() * 0.19) * 84.0, pressure: 0.55 + i.to_f32() / count.to_f32() * 0.45 })
+    // Two frames are drawn at once, as an editor draws the next while the last is on its way.
+    let s = samples(25)
+    let frames: Vec<LiveFrame> = []
+    for i in 0..24u64 { frames.push(LiveFrame { count: (i + 1) * 4, ms: 0.0, picture: sp.imaging.Pixels.new(1, 1), fault: .None, largest: 0 }) }
+    for pair in 0..12u64 {
+        std.tasks.par_for_chunks_mut(mut frames[pair * 2..pair * 2 + 2], 1) { _, mut frame =>
+            let start = std.sys.Clock.now()
+            match try live_frame(base, style, frame[0].count, true) {
+                .Ok((picture, largest)) => { frame[0].picture = move picture; frame[0].largest = largest }
+                .Err(e) => { frame[0].fault = .Some(move e) }
+            }
+            frame[0].ms = since(start)
         }
-        let preview = base.clone()
-        perform(mut preview, .AddBrushStroke { id: 1, stroke: sp.canvas.BrushStroke.new(style, move points)?, selection: .Current })?
-        let picture = for_screen(sp.canvas.render_document_region(preview, 1.0, area(7000, 7800, 640, 400))?)
-        s.add(start)
-        let now = solid_pixels(picture)
+    }
+    let seen: u64 = 0
+    let largest: u64 = 0
+    for f in frames {
+        if f.fault is .Some(e) { fail e.clone() }
+        s.ms.push(f.ms)
+        largest = std.num.max(largest, f.largest)
+        let now = solid_pixels(f.picture)
         if now <= seen { fail sp.base.Fault.new("a growing brush stroke did not cover more of the canvas") }
         seen = now
     }
-    r.add("16k_live_brush_drag_bounded_render", s, budget(p, 16.0, 50.0))
-    r.setup = (move r.setup).with("live_brush_final_visible_pixels", seen)
+    let start = std.sys.Clock.now()
+    let (settled, _) = live_frame(base, style, 96, false)?
+    s.add(start)
+    if settled.data != frames[23].picture.data { fail sp.base.Fault.new("a finished brush stroke differs from the last one drawn while it grew") }
+    // Two frames being drawn and one shown, each as pixels and as what goes to the screen, and the strokes.
+    let held: u64 = 640 * 400 * 8 * 3 + 2 * 24 * 4 * 12
+    r.add("16k_live_brush_drag_bounded_render", s, budget(p, 16.0, 50.0), held <= 16 << 20)
+    r.setup = (move r.setup).with("live_brush_final_visible_pixels", seen).with("live_brush_max_source_staging_pixels", largest).with("live_brush_peak_bytes", held)
+}
+
+priv struct LiveFrame { count: u64, ms: f64, picture: sp.imaging.Pixels, fault: Option<sp.base.Fault>, largest: u64 }
+
+/// The canvas with a stroke of `count` samples, and the most pixels of the layer that were drawn.
+priv fn live_frame(
+    base: sp.canvas.Document, style: sp.canvas.BrushStyle, count: u64, draft: bool,
+) -> (sp.imaging.Pixels, u64) needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let points: Vec<sp.canvas.BrushSample> = []
+    for i in 0..count {
+        points.push(sp.canvas.BrushSample { x: 7040.0 + i.to_f32() * 5.0, y: 8000.0 + std.f32.sin(i.to_f32() * 0.19) * 84.0, pressure: 0.55 + i.to_f32() / count.to_f32() * 0.45 })
+    }
+    let command = sp.canvas.Command.AddBrushStroke { id: 1, stroke: sp.canvas.BrushStroke.new(style, move points)?, selection: .Current }
+    let d = if draft { sp.canvas.preview_paint_command(base, command)? } else { base.clone() }
+    if !draft { perform(mut d, command)? }
+    let pictures = sp.canvas.Pictures.new()
+    defer pictures.release()
+    let picture = for_screen(sp.canvas.render_document_region_with(d, 1.0, area(7000, 7800, 640, 400), pictures)?)
+    (move picture, pictures.largest().source)
 }
 
 priv fn solid_pixels(p: sp.imaging.Pixels) -> u64 {
@@ -48,32 +83,60 @@ priv fn solid_pixels(p: sp.imaging.Pixels) -> u64 {
     n
 }
 
-/// Cloning onto a 16K layer: a finished stroke, and one while it grows. The photo cloned from is 8K,
-/// a quarter of the Rust version's, since 16K is more than this version opens.
+/// Cloning onto a 16K layer from a 16K photo: a finished stroke, and one while it grows.
 priv fn time_cloning(mut r: Report, folder: str, p: Profile) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let photo = sp.revisions.join(folder, "clone-source.tiff")
-    save_file(photo, gray_photo(8192, 8192, 17, 29).encode(.Tiff, 100)?)?
-    let base = sp.canvas.Document.new("Clone Stamp benchmark", 16384, 16384)
-    base.background = rgba(0, 0, 0, 0)
-    base.layers.push(sp.canvas.Layer { id: 1, visible: false, name: "Immutable source", transform: sp.canvas.Transform { x: 4096.0, y: 4096.0 }, kind: .Raster { path: move photo } })
-    base.selected = .Some(1)
-    base.next_id = 2
-    perform(mut base, .SetCloneSource { id: 1, document_x: 7680.5, document_y: 7900.5, resolved_source: .None })?
+    gray_tiff(photo, 16384, 16384)?
+    let base = clone_canvas("Clone Stamp benchmark", 16384, 16384, photo)?
     perform(mut base, .AddPaintLayer { name: .Some("Clone"), width: 16384, height: 16384 })?
     let part = area(8000, 8000, 640, 400)
-    let finished = base.clone()
-    perform(mut finished, clone_stroke(384)?)?
-    r.add("16k_provider_backed_clone_stamp_viewport", time_region(finished, 1.0, part, 7)?, budget(p, 500.0, 1500.0))
+    let pictures = sp.canvas.Pictures.new()
+    defer pictures.release()
+    let finished = sp.canvas.preview_paint_command(base, clone_stroke(384)?)?
+    // Reads the photo, which is not part of what is timed.
+    used(sp.canvas.render_document_region_with(finished, 1.0, part, pictures)?)
+    r.add("16k_provider_backed_clone_stamp_viewport", time_open_region(finished, 1.0, part, 7, pictures)?, budget(p, 500.0, 1500.0))
+    let last = sp.imaging.Pixels.new(1, 1)
     let s = samples(24)
     while s.more() {
         let start = std.sys.Clock.now()
-        let preview = base.clone()
-        perform(mut preview, clone_stroke((s.ms.len() + 1) * 4)?)?
-        used(sp.canvas.render_document_region(preview, 1.0, part)?)
+        let preview = sp.canvas.preview_paint_command(base, clone_stroke((s.ms.len() + 1) * 4)?)?
+        last = sp.canvas.render_document_region_with(preview, 1.0, part, pictures)?
         s.add(start)
     }
+    let settled = sp.canvas.preview_paint_command(base, clone_stroke(s.ms.len() * 4)?)?
+    if sp.canvas.render_document_region(settled, 1.0, part)?.data != last.data {
+        fail sp.base.Fault.new("a finished Clone Stamp stroke differs from the last one drawn while it grew")
+    }
+    check_clone_export(folder, photo, pictures)?
+    if pictures.largest().stamp == 0 || pictures.largest().stamp > 640 * 400 { fail sp.base.Fault.new("a Clone Stamp read more of its source than the window shows") }
     r.add("16k_live_clone_stamp_drag_bounded_render", s, budget(p, 50.0, 150.0))
-    r.setup = (move r.setup).with("clone_stamp_source_full_plane_bytes", 8192u64 * 8192 * 4)
+    r.setup = (move r.setup).with("clone_stamp_max_provider_region_pixels", pictures.largest().stamp).with("clone_stamp_source_full_plane_bytes", 16384u64 * 16384 * 4)
+}
+
+/// An empty canvas with a photo to clone from picked.
+priv fn clone_canvas(name: str, width: u32, height: u32, photo: str) -> sp.canvas.Document needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let d = sp.canvas.Document.new(name, width, height)
+    d.background = rgba(0, 0, 0, 0)
+    d.layers.push(sp.canvas.Layer { id: 1, visible: false, name: "Immutable source", kind: .Raster { path: photo.clone() } })
+    d.selected = .Some(1)
+    d.next_id = 2
+    perform(mut d, .SetCloneSource { id: 1, document_x: 7680.5, document_y: 7900.5, resolved_source: .None })?
+    d
+}
+
+/// Fails unless a cloned stroke is the same drawn whole, as a region, and in an exported file.
+priv fn check_clone_export(folder: str, photo: str, pictures: sp.canvas.Pictures) needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let d = clone_canvas("Large Clone export", 640, 400, photo)?
+    let style = sp.canvas.BrushStyle { color: rgba(0, 0, 0, 0), size: 180.0, hardness: 0.82, opacity: 1.0, spacing: 0.12 }
+    let points = [sp.canvas.BrushSample { x: 310.0, y: 130.0, pressure: 1.0 }, sp.canvas.BrushSample { x: 430.0, y: 270.0, pressure: 1.0 }]
+    perform(mut d, .AddPaintLayerWithStroke {
+        name: .Some("Clone"), width: 640, height: 400, stroke: sp.canvas.BrushStroke.new(style, points.to_vec())?.as_current_clone()?, selection: .None
+    })?
+    let whole = sp.canvas.render_document_scaled_with(d, 1.0, pictures)?
+    let part = sp.canvas.render_document_region_with(d, 1.0, area(0, 0, 640, 400), pictures)?
+    let file = sp.image.decode(sp.image.encode(whole, .Png, 92)?)?
+    if solid_pixels(whole) == 0 || whole.data != part.data || whole.data != file.data { fail sp.base.Fault.new("a Clone Stamp stroke differs between a region, the whole canvas, and a file") }
 }
 
 priv fn clone_stroke(count: u64) -> sp.canvas.Command fails { sp.base.Fault } {
@@ -104,13 +167,16 @@ priv fn time_drags(mut r: Report, folder: str, font: str, p: Profile) needs { st
     d.layers.push(sp.canvas.Layer { id: 1, transform: sp.canvas.Transform { x: 180.0, y: 60.0, scale_x: 0.6, scale_y: 0.6 }, kind: .Raster { path: move path } })
     d.next_id = 2
     let density = 2.0 * sp.imaging.clamp(std.f32.sqrt(1_200_000.0 / (1536.0 * 960.0 * 4.0)), 0.25, 1.0)
-    used(sp.canvas.render_document_scaled(d, 2.0)?)
+    // The photo is on screen at full sharpness before it is dragged.
+    let pictures = sp.canvas.Pictures.interactive()
+    defer pictures.release()
+    used(sp.canvas.render_document_scaled_with(d, 2.0, pictures)?)
 
     let rotate = samples(24)
     while rotate.more() {
         d.layers[0].transform.rotation = rotate.ms.len().to_f32() * 3.0
         let start = std.sys.Clock.now()
-        used(sp.canvas.render_document_scaled(d, density)?)
+        used(sp.canvas.render_document_scaled_with(d, density, pictures)?)
         rotate.add(start)
     }
     r.add("interactive_rotate_2560px_image_draft_frame", rotate, slow)
@@ -119,7 +185,7 @@ priv fn time_drags(mut r: Report, folder: str, font: str, p: Profile) needs { st
     while overlay.more() {
         d.layers[0].style.gradient_overlay = .Some(sp.canvas.GradientOverlay { gradient: sp.imaging.Gradient { angle: overlay.ms.len().to_f32() * 7.0 } })
         let start = std.sys.Clock.now()
-        used(sp.canvas.render_document_scaled(d, density)?)
+        used(sp.canvas.render_document_scaled_with(d, density, pictures)?)
         overlay.add(start)
     }
     r.add("interactive_gradient_overlay_on_image_draft_frame", overlay, slow)
@@ -131,7 +197,7 @@ priv fn time_drags(mut r: Report, folder: str, font: str, p: Profile) needs { st
         let start = std.sys.Clock.now()
         let local = d.clone()
         perform(mut local, erased(across, (erase.ms.len() + 1) * 2)?)?
-        used(sp.canvas.render_document_scaled(local, density)?)
+        used(sp.canvas.render_document_scaled_with(local, density, pictures)?)
         erase.add(start)
     }
     r.add("interactive_erase_image_draft_frame", erase, slow)
@@ -149,7 +215,7 @@ priv fn time_drags(mut r: Report, folder: str, font: str, p: Profile) needs { st
         text.layers[0].transform.rotation = turn.ms.len().to_f32() * 4.0
         let part = around(text)?
         let start = std.sys.Clock.now()
-        used(sp.canvas.render_document_region(text, 2.0, part)?)
+        used(sp.canvas.render_document_region_with(text, 2.0, part, pictures)?)
         turn.add(start)
     }
     r.add("interactive_rotate_text_full_density_frame", turn, slow)
@@ -166,7 +232,7 @@ priv fn time_drags(mut r: Report, folder: str, font: str, p: Profile) needs { st
         let start = std.sys.Clock.now()
         let local = text.clone()
         perform(mut local, erased(line, (rub.ms.len() + 1) * 2)?)?
-        used(sp.canvas.render_document_region(local, 2.0, part)?)
+        used(sp.canvas.render_document_region_with(local, 2.0, part, pictures)?)
         rub.add(start)
     }
     r.add("interactive_erase_text_full_density_frame", rub, slow)
@@ -178,7 +244,7 @@ priv fn time_drags(mut r: Report, folder: str, font: str, p: Profile) needs { st
         let start = std.sys.Clock.now()
         let local = text.clone()
         perform(mut local, .UpdateText { id: 1, text: "Spring sale!", font_size: 160.0 + grow.ms.len().to_f32() * 2.0, color: white })?
-        used(sp.canvas.render_document_region(local, 2.0, around(local)?)?)
+        used(sp.canvas.render_document_region_with(local, 2.0, around(local)?, pictures)?)
         grow.add(start)
     }
     r.add("interactive_text_size_imported_font_frame", grow, fast)

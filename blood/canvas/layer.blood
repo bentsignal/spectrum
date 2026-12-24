@@ -164,8 +164,17 @@ pub fn Layer.validate_pixel_mask(l: Layer) needs { std.sys.Fs } fails { sp.base.
     }
 }
 
-/// The size of an image file.
+/// The size of an image file. Most say it at their start, so the rest is only read if that fails.
 priv fn raster_dimensions(path: str) -> (u32, u32) needs { std.sys.Fs } fails { sp.base.Fault } {
+    if (try file_start(path)) is .Ok(start) && (try sp.image.dimensions(start)) is .Ok(size) { return size }
     let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not inspect raster layer $path") }
     sp.image.dimensions(bytes) catch { e => fail e.because("could not inspect raster layer $path") }
+}
+
+priv const START_BYTES: u64 = 65536
+
+priv fn file_start(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.read_exact_at(file, 0, std.num.min(std.sys.Fs.size(file)?, START_BYTES))?
 }

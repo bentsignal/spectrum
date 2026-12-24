@@ -46,11 +46,12 @@ pub struct Metric { name: str, median_ms: f64, p95_ms: f64, budget_ms: f64, pass
 /// A canvas benchmark's results so far, and which workloads were stopped before their last sample.
 pub struct Report { metrics: Vec<Metric>, shortened: Vec<str>, setup: Answer }
 
-pub fn Report.add(mut r: Report, name: str, s: Samples, budget_ms: f64) {
+/// `bounded` is false when the workload took more memory than it may.
+pub fn Report.add(mut r: Report, name: str, s: Samples, budget_ms: f64, bounded: bool = true) {
     let ms = sorted(s.ms)
     let last = std.f64.ceil(ms.len().to_f64() * 0.95).to_u64().saturating_sub(1)
     let p95 = ms[std.num.min(last, ms.len() - 1)]
-    r.metrics.push(Metric { name: name.clone(), median_ms: ms[ms.len() / 2], p95_ms: p95, budget_ms, pass: p95 <= budget_ms })
+    r.metrics.push(Metric { name: name.clone(), median_ms: ms[ms.len() / 2], p95_ms: p95, budget_ms, pass: bounded && p95 <= budget_ms })
     if ms.len() < s.wanted { r.shortened.push(name.clone()) }
 }
 
