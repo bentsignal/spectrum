@@ -1,0 +1,95 @@
+/// Resizing exactly as the Rust version's stills, footage, and motion do (the `image` crate's
+/// triangle filter): down the columns first, then along the rows, each result to the nearest whole
+/// number.
+namespace sp.imaging
+
+/// Which source samples each output position draws on: `counts[i]` of them from `firsts[i]`, their
+/// shares from `starts[i]` in `weights`.
+priv struct Reach { firsts: Vec<u64>, counts: Vec<u64>, starts: Vec<u64>, weights: Vec<f32> }
+
+priv fn reach(from: u32, to: u32) -> Reach {
+    let ratio = from.to_f32() / to.to_f32()
+    let spread = if ratio < 1.0 { 1.0f32 } else { ratio }
+    let out = Reach { firsts: [], counts: [], starts: [], weights: [] }
+    for i in 0..to {
+        let center = (i.to_f32() + 0.5) * ratio
+        let left = std.num.clamp(std.f32.floor(center - spread).to_i64(), 0, from.to_i64() - 1)
+        let right = std.num.clamp(std.f32.ceil(center + spread).to_i64(), left + 1, from.to_i64())
+        let middle = center - 0.5
+        let start = out.weights.len()
+        let total: f32 = 0.0
+        for k in left..right {
+            let away = std.f32.abs((k.to_f32() - middle) / spread)
+            let weight = if away < 1.0 { 1.0 - away } else { 0.0f32 }
+            out.weights.push(weight)
+            total += weight
+        }
+        for k in start..out.weights.len() { out.weights[k] = out.weights[k] / total }
+        out.firsts.push(left.to_u64())
+        out.counts.push((right - left).to_u64())
+        out.starts.push(start)
+    }
+    out
+}
+
+/// `image` resized to exactly `width` x `height`.
+pub fn triangle(image: Pixels, width: u32, height: u32) -> Pixels needs { std.tasks.Tasks } {
+    if width == image.width && height == image.height { return image.clone() }
+    let out = Pixels.new(width, height)
+    if image.width == 0 || image.height == 0 || width == 0 || height == 0 { return out }
+    let columns = reach(image.width, width)
+    let lines = reach(image.height, height)
+    let stride = width.to_u64() * 4
+    let rows = 8u64
+    std.tasks.par_for_chunks_mut(mut out.data, stride * rows) { index, mut chunk =>
+        let row: Vec<f32> = Vec.filled(image.width.to_u64() * 4, 0.0f32)
+        for r in 0..chunk.len() / stride {
+            down(image, lines, index * rows + r, mut row)
+            along(row, columns, mut chunk[r * stride..(r + 1) * stride])
+        }
+    }
+    out
+}
+
+/// One output row, still as wide as the source.
+priv fn down(image: Pixels, lines: Reach, y: u64, mut row: [f32]) {
+    let stride = row.len()
+    for i in 0..stride { row[i] = 0.0 }
+    let start = lines.starts[y]
+    for k in 0..lines.counts[y] {
+        let weight = lines.weights[start + k]
+        let from = (lines.firsts[y] + k) * stride
+        let source = image.data[from..from + stride]
+        for i in 0..stride { row[i] += source[i].to_f32() * weight }
+    }
+}
+
+priv fn along(row: [f32], columns: Reach, mut out: [u8]) {
+    for x in 0..out.len() / 4 {
+        let count = columns.counts[x]
+        let weights = columns.weights[columns.starts[x]..columns.starts[x] + count]
+        let source = row[columns.firsts[x] * 4..(columns.firsts[x] + count) * 4]
+        let (r, g, b, a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        for k in 0..count {
+            let weight = weights[k]
+            let at = k * 4
+            r += source[at] * weight
+            g += source[at + 1] * weight
+            b += source[at + 2] * weight
+            a += source[at + 3] * weight
+        }
+        out[x * 4] = nearest_byte(r)
+        out[x * 4 + 1] = nearest_byte(g)
+        out[x * 4 + 2] = nearest_byte(b)
+        out[x * 4 + 3] = nearest_byte(a)
+    }
+}
+
+/// The nearest whole number from 0 to 255, halves going up. Adding a half and cutting off is not
+/// the same: just under a half, the sum itself rounds up.
+@inline(always)
+priv fn nearest_byte(value: f32) -> u8 {
+    let held = clamp(value, 0.0, 255.0)
+    let whole = held.to_i32()
+    (if held - whole.to_f32() >= 0.5 { whole + 1 } else { whole }).to_u8()
+}

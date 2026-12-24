@@ -19,7 +19,7 @@ priv fn long_clip(mut v: Video, asset: str, at: i64, length: i64) -> Pair fails 
 
 /// The first asset draws red and the second blue, and they sound as steady 0.5 and 0.25.
 priv fn color_at(v: Video, at: i64) -> [u8; 4] {
-    frame(v, frames(at), 8, 8) { c, _ =>
+    frame(v, frames(at), 8, 8, false) { c, _ =>
         .Some(sp.imaging.Pixels.filled(8, 8, if c.source.asset() == ASSET { [200, 0, 0, 255] } else { [0, 0, 200, 255] }))
     }.pixel(4, 4)
 }

@@ -3,6 +3,11 @@ namespace sp.program
 /// Draws a video's frames and mixes its sound from real files. Keeps readers and stills open
 /// between calls, so it is fastest asked for one moment after another. Close it when done.
 pub linear struct Program {
+    /// The graphics card's decoder: one given to share, or this program's own once it needs one.
+    priv hardware: Option<sp.media.Hardware>
+    priv owns_hardware: bool
+    /// Pictures in blue, green, red, alpha order, as the screen takes them.
+    priv bgra: bool
     priv files: Vec<File>
     priv readers: Vec<PictureReader>
     priv sounds: Vec<SoundReader>
@@ -14,6 +19,11 @@ pub linear struct Program {
     /// frames again and again, often out of order, and playing backward takes them from a group
     /// decoded at once.
     priv recent: Vec<Recent>
+    /// The most memory the recent frames take.
+    priv recent_bytes: u64
+    /// The last pair of frames motion was worked out between: slow motion draws many moments of
+    /// one pair.
+    priv motion: Option<Motion>
     /// Files that would not open, so playback does not try them again for every frame.
     priv broken: Vec<Broken>
     /// Why assets have no file, for those where it is known.
@@ -63,10 +73,40 @@ priv struct Still { asset: str, fit: Size, picture: sp.imaging.Pixels }
 
 priv struct Recent { asset: str, index: i64, fit: Size, picture: sp.imaging.Pixels }
 
-pub fn Program.new() -> Program {
+priv struct Motion { asset: str, index: i64, fit: Size, pair: sp.imaging.MotionPair }
+
+pub fn Program.new() -> Program { make(.None) }
+
+/// A program that decodes with `hardware`, which others share and which outlives it.
+pub fn Program.with_hardware(hardware: sp.media.Hardware) -> Program { make(.Some(hardware)) }
+
+priv fn make(hardware: Option<sp.media.Hardware>) -> Program {
     Program {
-        files: [], readers: Vec.new_linear(), sounds: Vec.new_linear(), windows: [], stills: [], recent: [], broken: [], missing: [], problem: .None
+        hardware, owns_hardware: false, bgra: false, motion: .None
+        files: [], readers: Vec.new_linear(), sounds: Vec.new_linear(), windows: [], stills: [], recent: [], recent_bytes: 536870912, broken: [], missing: [], problem: .None
     }
+}
+
+/// Keeps at most this much memory of recent frames, rather than half a gigabyte: enough where
+/// frames are asked for in order.
+pub fn Program.keep_at_most(mut p: Program, bytes: u64) { p.recent_bytes = bytes }
+
+/// Pictures in blue, green, red, alpha order from now on, as the screen takes them.
+pub fn Program.use_bgra(mut p: Program) { p.bgra = true }
+
+/// The hardware footage decodes with, opened now if this program has none yet.
+priv fn hardware_of(mut p: Program) -> sp.media.Hardware needs { sp.media.Native } {
+    if p.hardware is .Some(known) { return known }
+    let opened = sp.media.Hardware.open()
+    p.hardware = .Some(opened)
+    p.owns_hardware = true
+    opened
+}
+
+/// The hardware that decoded an asset's frames so far, or nothing for software.
+pub fn Program.decoded_by(p: Program, asset: str) -> Option<str> {
+    for r in p.readers { if r.asset == asset { return r.reader.hardware() } }
+    .None
 }
 
 /// The file an asset is read from: footage or audio, or a PNG or JPEG for an image or canvas.
@@ -112,13 +152,28 @@ pub fn Program.has(p: Program, asset: str) -> bool {
     false
 }
 
+/// Whether an asset is known to have no file.
+pub fn Program.lacks(p: Program, asset: str) -> bool {
+    for m in p.missing { if m.asset == asset { return true } }
+    false
+}
+
+/// Forgets an asset's file and everything read from it, as when it has changed.
+pub fn Program.forget_file(mut p: Program, asset: str) needs { sp.media.Native } {
+    forget(mut p, asset)
+    mend(mut p, asset)
+    p.files.retain { f => f.asset != asset }
+    p.missing.retain { m => m.asset != asset }
+}
+
 /// Why the last frame or sound is missing something, if it is.
 pub fn Program.problem(p: Program) -> Option<sp.base.Fault> { p.problem.clone() }
 
 pub fn Program.close(move p: Program) needs { sp.media.Native } {
-    let Program { readers, sounds, .. } = move p
+    let Program { readers, sounds, hardware, owns_hardware, .. } = move p
     readers.drain_with { move r => close_picture(move r) }
     sounds.drain_with { move s => close_sound(move s) }
+    if owns_hardware && hardware is .Some(opened) { opened.close() }
 }
 
 priv fn close_picture(move r: PictureReader) needs { sp.media.Native } {
@@ -146,6 +201,7 @@ priv fn forget(mut p: Program, asset: str) needs { sp.media.Native } {
     p.windows.retain { w => w.of.asset != asset }
     p.stills.retain { s => s.asset != asset }
     p.recent.retain { r => r.asset != asset }
+    if p.motion is .Some(m) && m.asset == asset { p.motion = .None }
 }
 
 priv fn mend(mut p: Program, asset: str) { p.broken.retain { b => b.asset != asset } }
@@ -161,16 +217,12 @@ priv fn file_of(p: Program, asset: str, sound: bool) -> File fails { sp.base.Fau
 
 /// The frame showing at `time`, fitted to `width` x `height`. A clip whose file is missing or
 /// unreadable draws nothing, and `problem` says why.
-///
-/// `Interpolation.Motion` is not ported yet: it blends the two nearest frames, as `Blend` does.
 pub fn Program.frame(mut p: Program, v: sp.video.Video, time: sp.time.Time, width: u32, height: u32, quality: sp.video.Quality) -> sp.imaging.Pixels needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     if width == 0 || height == 0 { fail sp.base.Fault.new("a frame needs a width and height") }
     p.problem = .None
     let fit = Size { width, height }
-    // Both qualities differ only in how motion is followed, which neither does yet.
-    let _ = quality
-    sp.video.frame(v, time, width, height) { clip, seconds =>
-        try { picture(mut p, clip, seconds, fit)? } catch {
+    sp.video.frame(v, time, width, height, p.bgra) { clip, seconds =>
+        try { picture(mut p, clip, seconds, fit, quality)? } catch {
             e => {
                 note(mut p, e)
                 Option<sp.imaging.Pixels>.None
@@ -185,9 +237,9 @@ priv fn note(mut p: Program, e: sp.base.Fault) { if p.problem is .None { p.probl
 /// Remembers that an asset's file would not open.
 priv fn give_up(mut p: Program, asset: str, sound: bool) { p.broken.push(Broken { asset: asset.clone(), sound }) }
 
-priv fn picture(mut p: Program, clip: sp.video.Clip, seconds: f64, fit: Size) -> Option<sp.imaging.Pixels> needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+priv fn picture(mut p: Program, clip: sp.video.Clip, seconds: f64, fit: Size, quality: sp.video.Quality) -> Option<sp.imaging.Pixels> needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     match clip.source {
-        .Footage { asset } => .Some(footage(mut p, clip, asset, seconds, fit)?)
+        .Footage { asset } => .Some(footage(mut p, clip, asset, seconds, fit, quality)?)
         .Image { asset } => .Some(still(mut p, asset, fit)?)
         .Canvas { asset } => .Some(still(mut p, asset, fit)?)
         .Sound { .. } => .None
@@ -206,10 +258,21 @@ priv fn still(mut p: Program, asset: str, fit: Size) -> sp.imaging.Pixels needs 
     }
     let size = fitted(Size { width: whole.width, height: whole.height }, fit)
     let picture = scaled(move whole, size)
+    if p.bgra { swap_red_and_blue(mut picture) }
     // Resizing the view asks for many sizes in turn; the oldest are let go.
     if p.stills.len() >= 32 { let _ = p.stills.try_remove(0) }
     p.stills.push(Still { asset: asset.clone(), fit, picture: picture.clone() })
     picture
+}
+
+priv fn swap_red_and_blue(mut picture: sp.imaging.Pixels) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut picture.data, 65536) { _, mut chunk =>
+        for i in 0..chunk.len() / 4 {
+            let red = chunk[i * 4]
+            chunk[i * 4] = chunk[i * 4 + 2]
+            chunk[i * 4 + 2] = red
+        }
+    }
 }
 
 priv fn open_still(path: str) -> sp.imaging.Pixels needs { std.sys.Fs } fails { sp.base.Fault } {
@@ -219,41 +282,38 @@ priv fn open_still(path: str) -> sp.imaging.Pixels needs { std.sys.Fs } fails { 
 
 /// Footage at exact source seconds: the frame showing then, or (for a sped-up or slowed clip
 /// between source frames) one made between the two nearest, as the clip asks.
-priv fn footage(mut p: Program, clip: sp.video.Clip, asset: str, seconds: f64, fit: Size) -> sp.imaging.Pixels needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+priv fn footage(mut p: Program, clip: sp.video.Clip, asset: str, seconds: f64, fit: Size, quality: sp.video.Quality) -> sp.imaging.Pixels needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let at = reader_of(mut p, asset)?
     let position = seconds * p.readers[at].reader.rate().fps()
     let index = std.f64.floor(position + 1e-6).to_i64()
     let between = (position - index.to_f64()).to_f32()
+    if clip.speed.is_normal() || between < 0.01 || clip.interpolation is .Off { return footage_frame(mut p, at, index, fit)? }
+    // Following motion takes too long to play.
+    let follow = clip.interpolation is .Motion && quality is .Final
+    if follow && p.motion is .Some(m) && m.index == index && m.fit == fit && m.asset == asset { return m.pair.at(between) }
     let first = footage_frame(mut p, at, index, fit)?
-    if clip.speed.is_normal() || between < 0.01 || clip.interpolation is .Off { return first }
     let second = footage_frame(mut p, at, index + 1, fit)?
-    blend(move first, second, between)
-}
-
-/// `a` and `b` mixed: `t` of the way from `a` to `b`.
-priv fn blend(move a: sp.imaging.Pixels, b: sp.imaging.Pixels, t: f32) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
-    let part = sp.imaging.clamp(t, 0.0, 1.0)
-    let rows = a.width.to_u64() * 4 * 16
-    std.tasks.par_for_chunks_mut(mut a.data, rows) { index, mut chunk =>
-        let other = b.data[index * rows..index * rows + chunk.len()]
-        for i in 0..chunk.len() {
-            chunk[i] = (chunk[i].to_f32() * (1.0 - part) + other[i].to_f32() * part + 0.5).to_u8()
-        }
-    }
-    a
+    if !follow { return sp.imaging.blend(first, second, between) }
+    let pair = sp.imaging.MotionPair.new(move first, move second)
+    let picture = pair.at(between)
+    p.motion = .Some(Motion { asset: asset.clone(), index, fit, pair: move pair })
+    picture
 }
 
 /// The index of footage's open reader, opened now if need be.
 priv fn reader_of(mut p: Program, asset: str) -> u64 needs { sp.media.Native } fails { sp.base.Fault } {
     for i in 0..p.readers.len() { if p.readers[i].asset == asset { return i } }
     let file = file_of(p, asset, false)?
-    let reader = sp.media.FrameReader.open(if file.copy is .Some(c) { c.0.clone() } else { file.path.clone() }) catch {
+    // Playback copies decode faster in software.
+    let hardware = if file.copy is .Some(_) { sp.media.Hardware.none() } else { hardware_of(mut p) }
+    let reader = sp.media.FrameReader.open_with(if file.copy is .Some(c) { c.0.clone() } else { file.path.clone() }, hardware) catch {
         e => {
             give_up(mut p, asset, false)
             fail e
         }
     }
     if file.copy is .Some(c) { reader.set_rotation(c.1) }
+    if p.bgra { reader.use_bgra() }
     p.readers.push(PictureReader { asset: asset.clone(), reader: move reader, last: .None })
     p.readers.len() - 1
 }
@@ -288,14 +348,14 @@ priv fn footage_frame(mut p: Program, at: u64, index: i64, fit: Size) -> sp.imag
     picture
 }
 
-/// Keeps a decoded frame among the recent ones, forgetting the oldest past a few frames and half a
-/// gigabyte.
+/// Keeps a decoded frame among the recent ones, forgetting the oldest past a few frames and the
+/// memory allowed.
 priv fn keep(mut p: Program, move frame: Recent) {
     p.recent.retain { r => r.index != frame.index || r.fit != frame.fit || r.asset != frame.asset }
     p.recent.push(move frame)
     let bytes = 0u64
     for r in p.recent { bytes += r.picture.data.len() }
-    while p.recent.len() > 4 && bytes > 536870912 {
+    while p.recent.len() > 4 && bytes > p.recent_bytes {
         if p.recent.try_remove(0) is .Some(old) { bytes -= old.picture.data.len() }
     }
 }
@@ -325,5 +385,5 @@ priv fn fitted(source: Size, fit: Size) -> Size {
 /// `picture` at `size`, resized only when it differs.
 priv fn scaled(move picture: sp.imaging.Pixels, size: Size) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
     if picture.width == size.width && picture.height == size.height { return picture }
-    sp.imaging.resample(picture, size.width, size.height)
+    sp.imaging.triangle(picture, size.width, size.height)
 }

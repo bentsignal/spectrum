@@ -171,30 +171,68 @@ pub fn Service.copy_video(s: Service, id: sp.revisions.Id, name: str) -> sp.libr
 /// A file that cannot be found is for the drawing to report, since its clip may never show.
 /// With `copies`, footage's pictures come from its playback copies where they are made.
 priv fn Service.find_files(s: Service, mut p: sp.program.Program, video: sp.video.Video, long: u32, copies: bool, only: Option<sp.time.Time>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } {
-    for track in video.tracks {
-        for clip in track.clips {
-            if only is .Some(time) && !clip.covers(time) { continue }
-            let asset = clip.source.asset()
-            if p.has(asset) { continue }
-            try {
-                let id = asset_id(asset)?
-                if clip.source.is_still() {
-                    p.set_file(asset, s.thumbnail(id, still_size(clip.source, long))?)
-                } else {
-                    let view = s.open_media(id)?
-                    p.set_file(asset, view.path)
-                    if copies && copy_of(s, view.media) is .Some(copy) && view.media.info.video is .Some(v) { p.set_copy(asset, copy, v.rotation) }
-                }
-            } catch { e => p.set_missing(asset, e) }
-        }
+    let sources: Vec<sp.video.Source> = []
+    // A crossfade shows a clip past its end too, so what shows is asked of the video.
+    if only is .Some(time) { for layer in video.layers(time) { sources.push(video.clip(layer.place).source.clone()) } }
+    else { for track in video.tracks { for clip in track.clips { sources.push(clip.source.clone()) } } }
+    for source in sources {
+        let asset = source.asset()
+        if p.has(asset) { continue }
+        try {
+            let found = s.find_file(asset, long)?
+            p.set_file(asset, found.path)
+            if copies && found.copy is .Some(copy) { p.set_copy(asset, copy.0, copy.1) }
+        } catch { e => p.set_missing(asset, e) }
     }
 }
 
-/// The size to draw a still at for a frame `long` pixels on its long edge: the next size up that
-/// pictures are kept at, or beyond those, all of an image and as much of a canvas as shows.
-priv fn still_size(source: sp.video.Source, long: u32) -> u32 {
-    for size in [512u32, 1024, 2048] { if size >= long { return size } }
-    if source is .Image { .. } { 100000 } else { long }
+/// An image's picture at its full size, as a file. A photo without edits is its own picture.
+priv fn Service.whole_image(s: Service, id: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let image = s.image(id)?
+    if image.adjustments.is_identity() && !sp.image.is_raw_image(image.path) { return image.path }
+    let edits = "[${std.json.encode(image.path)},${std.json.encode(image.adjustments)}]"
+    let path = s.preview_path("$id-${sp.document.hex(std.crypto.sha256(edits))}.png")
+    if !sp.revisions.exists(path) { save_picture(sp.imaging.render(decode_photo(image)?, image.adjustments, 0), path)? }
+    path
+}
+
+/// The file an asset in a video is read from, for a frame `long` pixels on its long edge.
+priv fn Service.find_file(s: Service, asset: str, long: u32) -> sp.program.Found needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    let id = asset_id(asset)?
+    let kind = s.asset(id)?.kind
+    if kind == .Image || kind == .Canvas {
+        // The sizes pictures are kept at. A larger frame reads all of an image, and as much of a
+        // canvas as shows.
+        for size in [512u32, 1024, 2048] { if size >= long { return sp.program.Found { path: s.thumbnail(id, size)?, copy: .None } } }
+        return sp.program.Found { path: if kind == .Image { s.whole_image(id)? } else { s.thumbnail(id, long)? }, copy: .None }
+    }
+    let view = s.open_media(id)?
+    let copy: Option<(str, u16)> = .None
+    if copy_of(s, view.media) is .Some(path) && view.media.info.video is .Some(v) { copy = .Some((path.clone(), v.rotation)) }
+    sp.program.Found { path: view.path.clone(), copy }
+}
+
+/// A library's files for the playback engine's threads, which each open it for themselves: give it
+/// to `sp.program.run`.
+pub layer LibraryFiles(root: str): sp.program.Files needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } {
+    fn find(asset: str, long: u32) -> sp.program.Found fails { sp.base.Fault } { Service.open(root)?.find_file(asset, long)? }
+    fn copy_to_make(asset: str) -> Option<sp.program.CopyPlan> fails { sp.base.Fault } { Service.open(root)?.copy_plan(asset_id(asset)?)? }
+    fn check_export(destination: str) fails { sp.base.Fault } { Service.open(root)?.check_export(destination)? }
+}
+
+/// The playback copy footage needs and does not have yet, for whoever makes it.
+pub fn Service.copy_plan(s: Service, id: sp.revisions.Id) -> Option<sp.program.CopyPlan> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let view = s.open_media(id)?
+    let path = copy_path(s, view.media.file)
+    if !sp.media.needs_playback_copy(view.media.info) || sp.revisions.exists(path) { return .None }
+    make_folder(sp.revisions.folder_of(path))?
+    .Some(sp.program.CopyPlan { source: view.path.clone(), destination: path })
+}
+
+/// Footage or audio as the player opens it.
+pub fn Service.clip_to_play(s: Service, id: sp.revisions.Id) -> sp.program.Clip needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let view = s.open_media(id)?
+    sp.program.Clip { asset: "$id", path: view.path.clone(), copy: copy_of(s, view.media), info: view.media.info.clone() }
 }
 
 /// The frame of a video showing at `time`, drawn from its original files. It fails when a clip

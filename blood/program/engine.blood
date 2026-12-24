@@ -1,0 +1,122 @@
+/// Everything that plays, renders, and writes video and sound beside the app's window, each on its
+/// own thread. The app's loop holds the `Engine`, asks for things, and once a pass takes what is
+/// ready; nothing it calls waits for a file or a frame.
+///
+/// ```
+/// provide { sp.assets.LibraryFiles(root), sp.media.Native.Ffi, sp.program.Wave.Ffi } in {
+///     sp.program.run(sp.program.Options { bgra: true }) { mut engine =>
+///         engine.player.open_clip(clip)
+///         while running {
+///             if engine.step() { /* the playhead, progress, or picture changed: draw */ }
+///             if engine.player.take_frame() is .Some(frame) { /* give it to the window */ }
+///         }
+///     }
+/// }
+/// ```
+namespace sp.program
+
+/// How the engine works.
+pub struct Options {
+    /// Pictures in blue, green, red, alpha order, as Windows' screens take them.
+    pub bgra: bool = false
+    pub output: Output = .Speakers
+}
+
+/// What the app's loop holds. `run` makes and closes it.
+pub linear struct Engine {
+    pub player: Player
+    pub previews: Previews
+    pub copies: Copies
+    pub exports: Exports
+    pub waveforms: Waveforms
+}
+
+/// Runs the engine's threads while `body`, the app's loop, runs.
+@inline
+pub fn run<R>(options: Options, body: (mut Engine) -> R fails E) -> R needs { sp.media.Native, Wave, Files, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails E {
+    let hardware = sp.media.Hardware.open()
+    defer sp.media.Hardware.close(hardware)
+    let (bgra, output) = (options.bgra, options.output)
+    let store = std.sync.Shared.new_mutex(PreviewStore { frames: std.Map.new(), bytes: 0 })
+    defer std.sync.Shared.release_mutex(move store)
+    let pictures = std.sync.Shared.new_mutex(PictureDesk.new())
+    defer std.sync.Shared.release_mutex(move pictures)
+    let originals = std.sync.Shared.new_mutex(PictureDesk.new())
+    defer std.sync.Shared.release_mutex(move originals)
+    let sound = std.sync.Shared.new_mutex(SoundDesk.new())
+    defer std.sync.Shared.release_mutex(move sound)
+    let rendering = std.sync.Shared.new_mutex(PreviewDesk { job: .None, running: false, stop: false, done: 0, total: 0, problem: .None })
+    defer std.sync.Shared.release_mutex(move rendering)
+    let copying = std.sync.Shared.new_mutex(CopyDesk.new())
+    defer std.sync.Shared.release_mutex(move copying)
+    let exporting = std.sync.Shared.new_mutex(ExportDesk.new())
+    defer std.sync.Shared.release_mutex(move exporting)
+    let reading = std.sync.Shared.new_mutex(WaveformDesk.new())
+    defer std.sync.Shared.release_mutex(move reading)
+    let picture_bell = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move picture_bell)
+    let original_bell = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move original_bell)
+    let sound_bell = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move sound_bell)
+    let output_bell = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move output_bell)
+    let preview_bell = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move preview_bell)
+    let copy_bell = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move copy_bell)
+    let export_bell = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move export_bell)
+    let waveform_bell = std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.release(move waveform_bell)
+    let engine = Engine {
+        player: Player.new(
+            Desk { state: pictures.share(), bell: picture_bell.sink() }, Desk { state: originals.share(), bell: original_bell.sink() },
+            Desk { state: sound.share(), bell: sound_bell.sink() },
+        )
+        previews: Previews { desk: Desk { state: rendering.share(), bell: preview_bell.sink() }, store: store.share() }
+        copies: Copies { desk: Desk { state: copying.share(), bell: copy_bell.sink() }, asked: std.Map.new() }
+        exports: Exports { desk: Desk { state: exporting.share(), bell: export_bell.sink() } }
+        waveforms: Waveforms { desk: Desk { state: reading.share(), bell: waveform_bell.sink() }, asked: std.Map.new() }
+    }
+    scope {
+        let a = fork { draw_pictures(pictures, picture_bell, store, hardware, bgra, false) }
+        defer std.tasks.Task.join_ok(move a)
+        let b = fork { draw_pictures(originals, original_bell, store, hardware, bgra, true) }
+        defer std.tasks.Task.join_ok(move b)
+        let c = fork { make_sound(sound, sound_bell, output_bell) }
+        defer std.tasks.Task.join_ok(move c)
+        let d = fork { play_sound(sound, output_bell, sound_bell, output) }
+        defer std.tasks.Task.join_ok(move d)
+        let e = fork { render_previews(rendering, preview_bell, store, hardware, bgra) }
+        defer std.tasks.Task.join_ok(move e)
+        let f = fork { make_copies(copying, copy_bell) }
+        defer std.tasks.Task.join_ok(move f)
+        let g = fork { write_exports(exporting, export_bell, hardware) }
+        defer std.tasks.Task.join_ok(move g)
+        let h = fork { read_waveforms(reading, waveform_bell) }
+        defer std.tasks.Task.join_ok(move h)
+        // The last deferred runs first: the engine closes, so the threads finish and join.
+        defer Engine.close(move engine)
+        body(mut engine)?
+    }
+}
+
+/// Runs every part one pass, holding copies and waveforms while something plays. Returns whether anything the
+/// app shows may have changed.
+pub fn Engine.step(mut e: Engine) -> bool needs { std.sys.Clock } {
+    let playing = e.player.playing()
+    e.copies.hold(playing)
+    e.waveforms.hold(playing)
+    let changed = e.player.step()
+    changed || e.previews.progress() is .Some(_) || e.exports.progress() is .Some(_)
+}
+
+priv fn Engine.close(move e: Engine) {
+    let Engine { player, previews, copies, exports, waveforms } = move e
+    player.close()
+    previews.close()
+    copies.close()
+    exports.close()
+    waveforms.close()
+}

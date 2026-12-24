@@ -13,13 +13,15 @@ pub struct Frame {
     pub time: sp.time.Time
     /// The frame's number at the media's frame rate.
     pub index: i64
+    /// The hardware that decoded it, such as "Direct3D 11", or nothing for software.
+    pub hardware: Option<str>
 }
 
 /// FFmpeg's frame, with its place in the media.
 @derive(Copy)
 priv struct Decoded { frame: u64, time: sp.time.Time, index: i64 }
 
-/// Decodes one file's picture, in software. Close it when done.
+/// Decodes one file's picture, on the graphics card when it can. Close it when done.
 pub linear struct FrameReader {
     priv input: Input
     priv stream: u64
@@ -37,12 +39,30 @@ pub linear struct FrameReader {
     priv current: Option<Decoded>
     /// A frame decoded past the last answer, kept for the next request.
     priv ahead: Option<Decoded>
+    /// The current frame copied from the graphics card, once it is needed.
+    priv in_memory: Option<u64>
+    /// A frame came from the graphics card, so it decodes this stream.
+    priv used_hardware: bool
+    /// The decoder has the hardware and has not decoded a frame yet, so may still refuse the stream.
+    priv unsure: bool
+    /// Where the file was last moved to, in the stream's units, or nothing for its start.
+    priv sought: Option<i64>
     priv sent_end: bool
 }
 
+/// Opens a file on its own. A program that opens several shares one `Hardware` among them.
 pub fn FrameReader.open(path: str) -> FrameReader needs { Native } fails { sp.base.Fault } {
+    open_reader(path, .None)?
+}
+
+/// Opens a file to decode with `hardware`, or in software where that cannot.
+pub fn FrameReader.open_with(path: str, hardware: Hardware) -> FrameReader needs { Native } fails { sp.base.Fault } {
+    open_reader(path, .Some(hardware))?
+}
+
+priv fn open_reader(path: str, hardware: Option<Hardware>) -> FrameReader needs { Native } fails { sp.base.Fault } {
     let input = open_input(path)?
-    let (info, video, index, decoder) = open_picture(input, path) catch {
+    let (info, video, index, decoder, unsure) = open_picture(input, path, hardware) catch {
         e => {
             close_input(move input)
             fail e
@@ -54,22 +74,31 @@ pub fn FrameReader.open(path: str) -> FrameReader needs { Native } fails { sp.ba
     FrameReader {
         input, stream: index, decoder, packet: Native.packet_alloc(), time_base, start
         info, rate: video.rate, frames: video.frames, rotation: video.rotation
-        scaler: .None, bgra: false, current: .None, ahead: .None, sent_end: false
+        scaler: .None, bgra: false, current: .None, ahead: .None
+        in_memory: .None, used_hardware: false, unsure, sought: .None, sent_end: false
     }
 }
 
-priv fn open_picture(input: Input, path: str) -> (MediaInfo, VideoInfo, u64, u64) needs { Native } fails { sp.base.Fault } {
+priv fn open_picture(input: Input, path: str, hardware: Option<Hardware>) -> (MediaInfo, VideoInfo, u64, u64, bool) needs { Native } fails { sp.base.Fault } {
     let info = read_info(input, path)?
     let .Some(video) = info.video.clone() else { fail sp.base.Fault.new("the file has no picture") }
     let .Some(index) = picture_stream(input) else { fail sp.base.Fault.new("the file has no picture") }
-    let decoder = open_decoder(stream_at(input, index)) catch {
+    let stream = stream_at(input, index)
+    // Without one to share, a file that gains from hardware opens its own, which lasts as long as
+    // its decoder.
+    let device = if !wants_hardware(peek_address(stream + STREAM_PARAMETERS)) { Hardware.none() } else { hardware ?? Hardware.open() }
+    let opened = try { Option<u64>.Some(open_decoder(stream, device)?) } catch { _ => Option<u64>.None }
+    if hardware is .None { device.close() }
+    // Software when hardware does not open.
+    let decoder = opened ?? open_decoder(stream, Hardware.none()) catch {
         e => fail e.because("Spectrum cannot decode ${video.codec} pictures")
     }
-    (info, video, index, decoder)
+    (info, video, index, decoder, opened is .Some(_) && peek_address(decoder + CONTEXT_DEVICE) != 0)
 }
 
-/// Opens a decoder for a stream, using every processor for pictures.
-priv fn open_decoder(stream: u64) -> u64 needs { Native } fails { sp.base.Fault } {
+/// Opens a decoder for a stream, using the hardware or every processor for pictures. The hardware
+/// needs one thread: each more makes it hold another full-size frame and decodes no faster.
+priv fn open_decoder(stream: u64, hardware: Hardware) -> u64 needs { Native } fails { sp.base.Fault } {
     let parameters = peek_address(stream + STREAM_PARAMETERS)
     let codec = Native.find_decoder(peek_i32(parameters + PARAMETERS_CODEC))
     if codec == 0 { fail sp.base.Fault.new("FFmpeg has no decoder for it") }
@@ -79,7 +108,8 @@ priv fn open_decoder(stream: u64) -> u64 needs { Native } fails { sp.base.Fault 
     let code = Native.parameters_to_codec(context, parameters)
     if code >= 0 { code = Native.set_ratio(context, zero_ended("pkt_timebase"), peek_ratio(stream + STREAM_TIME_BASE), 0) }
     if code >= 0 && peek_i32(parameters + PARAMETERS_KIND) == KIND_VIDEO {
-        code = Native.set_int(context, zero_ended("threads"), 0, 0)
+        attach_hardware(context, hardware)
+        code = Native.set_int(context, zero_ended("threads"), if peek_address(context + CONTEXT_DEVICE) != 0 { 1 } else { 0 }, 0)
     }
     if code >= 0 { code = Native.codec_open(context, codec, mut options) }
     if code < 0 {
@@ -107,6 +137,10 @@ pub fn FrameReader.duration(r: FrameReader) -> sp.time.Time { r.info.duration }
 /// Clockwise degrees that turn this file's frames upright.
 pub fn FrameReader.rotation(r: FrameReader) -> u16 { r.rotation }
 
+/// The hardware that decoded this file's frames so far, such as "Direct3D 11", or nothing for
+/// software.
+pub fn FrameReader.hardware(r: FrameReader) -> Option<str> { if r.used_hardware { .Some("Direct3D 11") } else { .None } }
+
 /// Turns frames by `degrees` instead of the file's own rotation, as a playback copy of turned
 /// footage needs.
 pub fn FrameReader.set_rotation(mut r: FrameReader, degrees: u16) { r.rotation = degrees }
@@ -119,7 +153,7 @@ pub fn FrameReader.use_bgra(mut r: FrameReader) { r.bgra = true }
 pub fn FrameReader.frame_at(mut r: FrameReader, time: sp.time.Time, max_size: Option<u32>) -> Frame needs { Native } fails { sp.base.Fault } {
     let wanted = r.rate.frame_at(sp.time.Time.of(std.num.max(time.flicks, 0)))
     let shown = r.picture(wanted)?
-    Frame { image: r.convert(shown, max_size)?, time: shown.time, index: shown.index }
+    Frame { image: r.convert(shown, max_size)?, time: shown.time, index: shown.index, hardware: r.hardware() }
 }
 
 /// The keyframe at or before `time`: a frame near it that decodes on its own, quickly, as posters
@@ -134,7 +168,7 @@ pub fn FrameReader.keyframe_near(mut r: FrameReader, time: sp.time.Time, max_siz
     }
     let .Some(first) = decoded else { fail sp.base.Fault.new("the file has no frames") }
     r.set_current(first)
-    Frame { image: r.convert(first, max_size)?, time: first.time, index: first.index }
+    Frame { image: r.convert(first, max_size)?, time: first.time, index: first.index, hardware: r.hardware() }
 }
 
 /// Frames up to and including frame `last`, oldest first: those from the keyframe before it, at
@@ -152,7 +186,7 @@ pub fn FrameReader.frames_before(mut r: FrameReader, last: i64, max: u64, max_si
         }
         r.set_current(next)
         if next.index >= first {
-            frames.push(Frame { image: r.convert(next, max_size)?, time: r.rate.time_of(next.index), index: next.index })
+            frames.push(Frame { image: r.convert(next, max_size)?, time: r.rate.time_of(next.index), index: next.index, hardware: r.hardware() })
         }
     }
     frames
@@ -168,7 +202,10 @@ priv fn FrameReader.picture(mut r: FrameReader, index: i64) -> Decoded needs { N
 
 /// FFmpeg's own frame showing at frame `index`, for re-encoding. The reader keeps it until it
 /// decodes another.
-priv fn picture_for_encoding(mut r: FrameReader, index: i64) -> u64 needs { Native } fails { sp.base.Fault } { r.picture(index)?.frame }
+priv fn picture_for_encoding(mut r: FrameReader, index: i64) -> u64 needs { Native } fails { sp.base.Fault } {
+    let shown = r.picture(index)?
+    r.memory_frame(shown)?
+}
 
 /// Decodes until the current frame is the last one at or before frame `wanted`.
 priv fn FrameReader.decode_to(mut r: FrameReader, wanted: i64) needs { Native } fails { sp.base.Fault } {
@@ -192,6 +229,25 @@ priv fn FrameReader.decode_to(mut r: FrameReader, wanted: i64) needs { Native } 
 priv fn FrameReader.set_current(mut r: FrameReader, next: Decoded) needs { Native } {
     free_decoded(r.current)
     r.current = .Some(next)
+    r.free_memory_frame()
+    if on_hardware(next.frame) { r.used_hardware = true }
+}
+
+/// FFmpeg's frame for the current picture, in memory: itself, or its copy from the graphics card.
+priv fn FrameReader.memory_frame(mut r: FrameReader, shown: Decoded) -> u64 needs { Native } fails { sp.base.Fault } {
+    if !on_hardware(shown.frame) { return shown.frame }
+    if r.in_memory is .Some(copied) { return copied }
+    let copied = download(shown.frame)?
+    r.in_memory = .Some(copied)
+    copied
+}
+
+priv fn FrameReader.free_memory_frame(mut r: FrameReader) needs { Native } {
+    if r.in_memory is .Some(copied) {
+        let frame = copied
+        Native.frame_free(mut frame)
+    }
+    r.in_memory = .None
 }
 
 priv fn free_decoded(decoded: Option<Decoded>) needs { Native } {
@@ -203,6 +259,7 @@ priv fn free_decoded(decoded: Option<Decoded>) needs { Native } {
 
 /// Lets go of the decoded frames.
 priv fn FrameReader.forget(mut r: FrameReader) needs { Native } {
+    r.free_memory_frame()
     free_decoded(r.current)
     free_decoded(r.ahead)
     r.current = .None
@@ -227,6 +284,7 @@ priv fn FrameReader.seek_before(mut r: FrameReader, wanted: i64) needs { Native 
     }
     // Not every kind of file seeks by byte; those that do not are already at their first frame.
     if Native.seek_file(r.input.context, -1, 0, 0, 0, 2) < 0 { return }
+    r.sought = .None
     r.restart()
     r.ahead = r.decode_next()?
 }
@@ -242,9 +300,11 @@ priv fn FrameReader.next_frame(mut r: FrameReader) -> Option<Decoded> needs { Na
 /// Moves to the keyframe at or before `time`, or near it.
 priv fn FrameReader.seek(mut r: FrameReader, time: sp.time.Time) needs { Native } fails { sp.base.Fault } {
     let target = timestamp(time, r.time_base, r.start)
+    r.sought = .Some(target)
     let stream = r.stream.to_i32()
     if Native.seek_file(r.input.context, stream, NO_TIME, target, target, 0) < 0 {
         // Some files only seek by byte or not at all: start over, from any frame.
+        r.sought = .None
         check(Native.seek_file(r.input.context, stream, NO_TIME, NO_TIME, NO_TIME, 5), "could not seek in the file")?
     }
     r.restart()
@@ -254,6 +314,18 @@ priv fn FrameReader.seek(mut r: FrameReader, time: sp.time.Time) needs { Native 
 priv fn FrameReader.restart(mut r: FrameReader) needs { Native } {
     Native.codec_flush(r.decoder)
     r.forget()
+    r.sent_end = false
+}
+
+/// Starts over from where the file was last moved to, in software on every processor: the hardware
+/// turned out not to decode this stream, and its decoder has one thread.
+priv fn FrameReader.use_processors(mut r: FrameReader) needs { Native } fails { sp.base.Fault } {
+    let made = open_decoder(stream_at(r.input, r.stream), Hardware.none())?
+    let old = std.mem.replace(mut r.decoder, made)
+    Native.codec_free(mut old)
+    let stream = r.stream.to_i32()
+    let code = if r.sought is .Some(target) { Native.seek_file(r.input.context, stream, NO_TIME, target, target, 0) } else { Native.seek_file(r.input.context, stream, NO_TIME, NO_TIME, NO_TIME, 5) }
+    check(code, "could not seek in the file")?
     r.sent_end = false
 }
 
@@ -270,6 +342,15 @@ priv fn FrameReader.decode_next(mut r: FrameReader) -> Option<Decoded> needs { N
         if !more {
             Native.frame_free(mut frame)
             return .None
+        }
+        if std.mem.replace(mut r.unsure, false) && !on_hardware(frame) {
+            r.use_processors() catch {
+                e => {
+                    Native.frame_free(mut frame)
+                    fail e
+                }
+            }
+            continue
         }
         let stamp = frame_time(frame)
         if stamp == NO_TIME { continue }
@@ -323,7 +404,7 @@ priv fn feed(input: Input, stream: u64, decoder: u64, packet: u64, mut sent_end:
 
 /// A decoded frame as upright RGBA or BGRA.
 priv fn FrameReader.convert(mut r: FrameReader, decoded: Decoded, max_size: Option<u32>) -> sp.imaging.Pixels needs { Native } fails { sp.base.Fault } {
-    let frame = decoded.frame
+    let frame = r.memory_frame(decoded)?
     let (width, height) = (peek_i32(frame + FRAME_WIDTH), peek_i32(frame + FRAME_HEIGHT))
     let (out_width, out_height) = fit(width, height, max_size)
     let key = ScalerKey {

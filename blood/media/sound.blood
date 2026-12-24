@@ -52,7 +52,7 @@ priv fn open_track(input: Input, track: u64) -> (u64, u64) needs { Native } fail
         let stream = stream_at(input, index)
         if stream_kind(stream) != KIND_AUDIO { continue }
         if seen == track {
-            let decoder = open_decoder(stream) catch { e => fail e.because("Spectrum cannot decode this sound") }
+            let decoder = open_decoder(stream, Hardware.none()) catch { e => fail e.because("Spectrum cannot decode this sound") }
             return (index, decoder)
         }
         seen += 1
@@ -229,12 +229,12 @@ priv fn stereo_layout() -> ChannelLayout needs { Native } {
 /// The loudest sample in each of `buckets` equal spans of a sound track, from 0 to 1, for drawing
 /// its waveform.
 pub fn waveform(path: str, track: u64, duration: sp.time.Time, buckets: u64) -> Vec<f32> needs { Native } fails { sp.base.Fault } {
-    waveform_with(path, track, duration, buckets) { => {} }?
+    waveform_with(path, track, duration, buckets) { => true }?
 }
 
 /// The same, calling `between` before each chunk it reads, so background work can wait there while
-/// something more pressing runs.
-pub fn waveform_with(path: str, track: u64, duration: sp.time.Time, buckets: u64, between: fn()) -> Vec<f32> needs { Native } fails { sp.base.Fault } {
+/// something more pressing runs, or stop by returning false.
+pub fn waveform_with(path: str, track: u64, duration: sp.time.Time, buckets: u64, between: () -> bool) -> Vec<f32> needs { Native } fails { sp.base.Fault } {
     let reader = AudioReader.open(path, track)?
     let peaks: Vec<f32> = Vec.filled(std.num.max(buckets, 1), 0.0f32)
     try {
@@ -242,7 +242,7 @@ pub fn waveform_with(path: str, track: u64, duration: sp.time.Time, buckets: u64
         let chunk: Vec<f32> = Vec.filled(8192 * CHANNELS, 0.0f32)
         let position = 0u64
         loop {
-            between()
+            if !between() { fail sp.base.Fault.new("reading the sound was stopped") }
             let frames = reader.read(mut chunk)?
             for i in 0..frames {
                 let bucket = std.num.min(position * peaks.len() / total, peaks.len() - 1)

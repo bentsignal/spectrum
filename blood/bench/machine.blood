@@ -1,0 +1,43 @@
+/// What this process uses, from Windows.
+namespace sp.bench
+
+@repr(C) @derive(Copy)
+priv struct MemoryUse {
+    size: u32 = 80
+    faults: u32 = 0
+    peak_working: u64 = 0
+    working: u64 = 0
+    peak_paged: u64 = 0
+    paged: u64 = 0
+    peak_unpaged: u64 = 0
+    unpaged: u64 = 0
+    pagefile: u64 = 0
+    peak_pagefile: u64 = 0
+    /// Memory only this process holds.
+    private: u64 = 0
+}
+
+pub extern service Machine {
+    @target(os = "windows")
+    priv fn this_process() -> u64 = "GetCurrentProcess"
+    @target(os = "windows")
+    priv fn memory(process: u64, mut used: MemoryUse, size: u32) -> i32 = "K32GetProcessMemoryInfo"
+    @target(os = "windows")
+    priv fn times(process: u64, mut created: u64, mut exited: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+}
+
+/// Megabytes only this process holds, and in physical memory.
+priv fn memory_used() -> (u64, u64) needs { Machine } {
+    let used = MemoryUse {}
+    if std.os.target_os() != 2 { return (0, 0) }
+    let _ = Machine.memory(Machine.this_process(), mut used, 80)
+    (used.private / 1048576, used.working / 1048576)
+}
+
+/// Milliseconds of processor time used so far, by every thread.
+priv fn processor_ms() -> f64 needs { Machine } {
+    if std.os.target_os() != 2 { return 0.0 }
+    let (created, exited, kernel, user) = (0u64, 0u64, 0u64, 0u64)
+    let _ = Machine.times(Machine.this_process(), mut created, mut exited, mut kernel, mut user)
+    (kernel + user).to_f64() / 10000.0
+}

@@ -19,8 +19,9 @@ priv struct Drawn { opacity: f32, picture: Option<sp.imaging.Pixels> }
 
 /// The frame showing at `time`, `width` by `height`, over the background. `picture` draws a clip at
 /// an exact source time in seconds (it may fall between frames), fitted inside the frame's size or
-/// smaller, or `.None` where there is nothing to show.
-pub fn frame(video: Video, time: sp.time.Time, width: u32, height: u32, picture: (Clip, f64) -> Option<sp.imaging.Pixels> fails E) -> sp.imaging.Pixels fails E {
+/// smaller, or `.None` where there is nothing to show. With `bgra`, pictures and the frame are in
+/// blue, green, red, alpha order.
+pub fn frame(video: Video, time: sp.time.Time, width: u32, height: u32, bgra: bool, picture: (Clip, f64) -> Option<sp.imaging.Pixels> fails E) -> sp.imaging.Pixels fails E {
     // Each clip at how much of it shows. From the top down, until a picture fills the frame
     // opaquely: nothing under it shows, so nothing under it is decoded.
     let shown = video.layers(time)
@@ -34,10 +35,11 @@ pub fn frame(video: Video, time: sp.time.Time, width: u32, height: u32, picture:
     }
     // One whole picture is the frame. As in Rust, that holds for a picture with clear parts too.
     if drawn.len() == 1 && drawn[0].opacity >= 1.0 && drawn[0].picture is .Some(p) && p.width == width && p.height == height {
-        return p.clone()
+        let only = std.mem.take(mut drawn[0].picture)
+        if move only is .Some(whole) { return whole }
     }
     let under = video.background
-    let out = sp.imaging.Pixels.filled(width, height, [under.red, under.green, under.blue, 255])
+    let out = sp.imaging.Pixels.filled(width, height, if bgra { [under.blue, under.green, under.red, 255] } else { [under.red, under.green, under.blue, 255] })
     for back in 0..drawn.len() {
         let at = drawn.len() - 1 - back
         if drawn[at].picture is .Some(p) { lay(mut out, p, drawn[at].opacity) }

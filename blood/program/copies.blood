@@ -1,0 +1,135 @@
+/// Playback copies, made in the background for footage that needs one, one at a time, and held
+/// while the player plays, so they never compete with what a person is doing.
+namespace sp.program
+
+priv struct CopyDesk {
+    /// Footage to look at, the next first.
+    queue: Vec<str>
+    making: Option<str>
+    progress: f32
+    held: bool
+    /// Stops the copy being made.
+    stop: bool
+    made: Vec<str>
+    problems: Vec<sp.base.Fault>
+}
+
+pub fn CopyDesk.new() -> CopyDesk { CopyDesk { queue: [], making: .None, progress: 0.0, held: false, stop: false, made: [], problems: [] } }
+
+/// Makes playback copies of footage.
+pub linear struct Copies {
+    priv desk: Desk<CopyDesk>
+    /// Footage asked for before, so each is looked at once.
+    priv asked: std.Map<str, bool>
+}
+
+/// Makes copies for these assets where they need one; cheap to call again with the same ones.
+pub fn Copies.want(mut c: Copies, assets: Vec<str>) {
+    let new: Vec<str> = []
+    for a in assets {
+        if c.asked.contains(a) { continue }
+        c.asked.insert(a.clone(), true)
+        new.push(a.clone())
+    }
+    if new.is_empty() { return }
+    Desk.ask(c.desk) { mut d => for a in new { d.queue.push(a.clone()) } }
+}
+
+/// Moves these assets, as what is open, ahead of the rest that wait.
+pub fn Copies.first(c: Copies, assets: Vec<str>) {
+    Desk.look(c.desk) { mut d =>
+        let queue: Vec<str> = []
+        for a in assets { if CopyDesk.drop(mut d, a) { queue.push(a.clone()) } }
+        for a in d.queue { queue.push(a.clone()) }
+        d.queue = move queue
+    }
+}
+
+/// Takes an asset off the queue. False when it was not there.
+priv fn CopyDesk.drop(mut d: CopyDesk, asset: str) -> bool {
+    let before = d.queue.len()
+    d.queue.retain { q => q != asset }
+    d.queue.len() < before
+}
+
+/// Holds the copy being made, as while something plays, or lets it go on.
+pub fn Copies.hold(c: Copies, held: bool) { Desk.look(c.desk) { mut d => d.held = held } }
+
+/// The asset whose copy is being made.
+pub fn Copies.making(c: Copies) -> Option<str> { Desk.look(c.desk) { mut d => d.making.clone() } }
+
+/// How far along an asset's copy is, from 0 to 1, while it is being made.
+pub fn Copies.progress(c: Copies, asset: str) -> Option<f32> {
+    Desk.look(c.desk) { mut d => if d.making is .Some(m) && m == asset { Option.Some(d.progress) } else { Option<f32>.None } }
+}
+
+/// Stops an asset's copy, or drops it from those waiting. `want` may ask for it again.
+pub fn Copies.cancel(mut c: Copies, asset: str) {
+    let _ = c.asked.remove(asset)
+    Desk.ask(c.desk) { mut d =>
+        let _ = CopyDesk.drop(mut d, asset)
+        if d.making is .Some(m) && m == asset { d.stop = true }
+    }
+}
+
+/// The assets whose copies were finished since last asked.
+pub fn Copies.take_made(c: Copies) -> Vec<str> { Desk.look(c.desk) { mut d => std.mem.replace(mut d.made, []) } }
+
+/// Why copies could not be made, each said once.
+pub fn Copies.take_problems(c: Copies) -> Vec<sp.base.Fault> { Desk.look(c.desk) { mut d => std.mem.replace(mut d.problems, []) } }
+
+pub fn Copies.close(move c: Copies) {
+    let Copies { desk, .. } = move c
+    Desk.look(desk) { mut d =>
+        d.queue.clear()
+        d.stop = true
+        d.held = false
+    }
+    Desk.close(move desk)
+}
+
+/// Makes the copies asked for at `desk` until nobody will ring `bell` again.
+priv fn make_copies(desk: std.sync.Shared<std.sync.Mutex<CopyDesk>>, bell: std.sync.Channel<u8>) needs { sp.media.Native, std.sys.Fs, Files } {
+    while wait_for_bell(bell, .None) != .Closed {
+        loop {
+            let next = std.sync.Shared.with_mutex(desk) { mut d =>
+                let next = d.queue.try_remove(0)
+                if next is .Some(asset) { d.making = .Some(asset.clone()) }
+                d.progress = 0.0
+                d.stop = false
+                next
+            }
+            let .Some(asset) = move next else { break }
+            let made = try make_copy(desk, bell, asset)
+            std.sync.Shared.with_mutex(desk) { mut d =>
+                d.making = .None
+                match made {
+                    .Ok(finished) => { if finished { d.made.push(asset.clone()) } }
+                    .Err(e) => { if !d.stop { d.problems.push(e.clone()) } }
+                }
+            }
+        }
+    }
+}
+
+/// Makes one asset's copy. False when it needs none.
+priv fn make_copy(desk: std.sync.Shared<std.sync.Mutex<CopyDesk>>, bell: std.sync.Channel<u8>, asset: str) -> bool needs { sp.media.Native, std.sys.Fs, Files } fails { sp.base.Fault } {
+    let .Some(plan) = Files.copy_to_make(asset)? else { return false }
+    sp.media.make_playback_copy(plan.source, plan.destination) { share =>
+        may_go_on(desk, bell, share)
+    }?
+    true
+}
+
+/// Notes the share of a copy done, and waits while it is held. False when it should stop.
+priv fn may_go_on(desk: std.sync.Shared<std.sync.Mutex<CopyDesk>>, bell: std.sync.Channel<u8>, share: f32) -> bool {
+    loop {
+        let (held, stop) = std.sync.Shared.with_mutex(desk) { mut d =>
+            d.progress = share
+            (d.held, d.stop)
+        }
+        if stop || bell.is_closed() { return false }
+        if !held { return true }
+        let _ = wait_for_bell(bell, .Some(50000000))
+    }
+}

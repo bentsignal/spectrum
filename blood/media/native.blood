@@ -31,9 +31,11 @@ pub shareable extern service Native {
     priv fn load_layout(mut to: ChannelLayout, from: u64, count: u64) = "memcpy"
     priv fn store_i32(to: u64, mut from: i32, count: u64) = "memcpy"
     priv fn store_i64(to: u64, mut from: i64, count: u64) = "memcpy"
+    priv fn store_u64(to: u64, mut from: u64, count: u64) = "memcpy"
     priv fn store_ratio(to: u64, mut from: Ratio, count: u64) = "memcpy"
     priv fn store_layout(to: u64, mut from: ChannelLayout, count: u64) = "memcpy"
     priv fn text_length(text: u64) -> u64 = "strlen"
+    priv fn environment(@ptr name: [u8]) -> u64 = "getenv"
 
     // libavutil
     priv fn avutil_version() -> u32 = "avutil_version"
@@ -56,6 +58,11 @@ pub shareable extern service Native {
     priv fn frame_alloc() -> u64 = "av_frame_alloc"
     priv fn frame_free(mut frame: u64) = "av_frame_free"
     priv fn frame_buffer(frame: u64, align: i32) -> i32 = "av_frame_get_buffer"
+    priv fn frame_details(to: u64, from: u64) -> i32 = "av_frame_copy_props"
+    priv fn hardware_open(mut device: u64, kind: i32, name: u64, options: u64, flags: i32) -> i32 = "av_hwdevice_ctx_create"
+    priv fn hardware_download(to: u64, from: u64, flags: i32) -> i32 = "av_hwframe_transfer_data"
+    priv fn buffer_share(buffer: u64) -> u64 = "av_buffer_ref"
+    priv fn buffer_free(mut buffer: u64) = "av_buffer_unref"
     priv fn image_to_buffer(@ptr mut out: [u8], size: i32, planes: u64, strides: u64, format: i32, width: i32, height: i32, align: i32) -> i32 = "av_image_copy_to_buffer"
     priv fn image_from_rows(to: u64, to_stride: i32, @ptr from: [u8], from_stride: i32, row: i32, height: i32) = "av_image_copy_plane"
     priv fn default_layout(mut layout: ChannelLayout, channels: i32) = "av_channel_layout_default"
@@ -160,6 +167,12 @@ priv fn poke_i64(address: u64, value: i64) needs { Native } {
     Native.store_i64(address, mut stored, 8)
 }
 
+/// Stores a pointer at `address`.
+priv fn poke_address(address: u64, value: u64) needs { Native } {
+    let stored = value
+    Native.store_u64(address, mut stored, 8)
+}
+
 priv fn poke_ratio(address: u64, value: Ratio) needs { Native } {
     let stored = value
     Native.store_ratio(address, mut stored, 8)
@@ -217,5 +230,5 @@ priv fn ready() needs { Native } fails { sp.base.Fault } {
             fail sp.base.Fault.new("Spectrum needs FFmpeg 9 ($name $wanted), but found $name $major")
         }
     }
-    Native.log_level(16)
+    Native.log_level(LOG_ERRORS)
 }

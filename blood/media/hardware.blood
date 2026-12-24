@@ -1,0 +1,68 @@
+/// Hardware decoding: Direct3D 11 on Windows. FFmpeg asks which format to decode to and takes the
+/// hardware's when the decoder has a device that offers it, and a software one otherwise, so
+/// footage the hardware cannot decode (or a computer without it) still plays. Frames stay on the
+/// graphics card until one is shown, then are copied out once.
+namespace sp.media
+
+/// The graphics card's video decoder, for readers to share: opening one takes a moment and memory,
+/// so a program opens one and passes it on. Holds nothing on a computer without one.
+@derive(Copy)
+pub struct Hardware { priv device: u64 }
+
+/// Opens the graphics card's decoder, quietly: without one, readers decode in software. So they do
+/// when `SPECTRUM_HARDWARE_DECODING=off`, to compare or to work around a driver.
+pub fn Hardware.open() -> Hardware needs { Native } {
+    if !hardware_allowed() { return Hardware.none() }
+    let device = 0u64
+    Native.log_level(LOG_QUIET)
+    let made = Native.hardware_open(mut device, DEVICE_D3D11, 0, 0, 0)
+    Native.log_level(LOG_ERRORS)
+    Hardware { device: if made >= 0 { device } else { 0 } }
+}
+
+/// Decodes everything in software.
+pub fn Hardware.none() -> Hardware { Hardware { device: 0 } }
+
+/// Lets go of the decoder. Readers opened with it keep working.
+pub fn Hardware.close(hardware: Hardware) needs { Native } {
+    let device = hardware.device
+    if device != 0 { Native.buffer_free(mut device) }
+}
+
+priv fn hardware_allowed() -> bool needs { Native } {
+    (text_at(Native.environment(zero_ended("SPECTRUM_HARDWARE_DECODING"))) ?? "") != "off"
+}
+
+/// Whether a stream may gain from hardware. MPEG-1 and -2 (playback copies among them) decode
+/// faster in software than they download from the graphics card, and Direct3D 11 decodes only 4:2:0.
+priv fn wants_hardware(parameters: u64) -> bool needs { Native } {
+    let codec = peek_i32(parameters + PARAMETERS_CODEC)
+    if codec == CODEC_MPEG1 || codec == CODEC_MPEG2 { return false }
+    let details = Native.pixel_format_details(peek_i32(parameters + PARAMETERS_FORMAT))
+    let rows = [0u8]
+    if details != 0 { Native.copy_bytes(mut rows, details + PIXEL_COLOR_ROWS, 1) }
+    rows[0] == 1
+}
+
+/// Offers the hardware to a decoder that is not open yet.
+priv fn attach_hardware(context: u64, hardware: Hardware) needs { Native } {
+    if hardware.device == 0 { return }
+    poke_address(context + CONTEXT_DEVICE, Native.buffer_share(hardware.device))
+}
+
+/// Whether a decoded frame lives on the graphics card.
+priv fn on_hardware(frame: u64) -> bool needs { Native } { peek_address(frame + FRAME_HARDWARE) != 0 }
+
+/// Copies a frame from the graphics card to memory, keeping its timing and color details. The
+/// caller frees it.
+priv fn download(frame: u64) -> u64 needs { Native } fails { sp.base.Fault } {
+    let copied = Native.frame_alloc()
+    if copied == 0 { fail sp.base.Fault.new("out of memory for a picture") }
+    let code = Native.hardware_download(copied, frame, 0)
+    if code >= 0 { code = Native.frame_details(copied, frame) }
+    if code < 0 {
+        Native.frame_free(mut copied)
+        fail sp.base.Fault.new("could not copy a hardware-decoded frame: ${error_text(code)}")
+    }
+    copied
+}

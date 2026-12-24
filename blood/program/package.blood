@@ -7,4 +7,8 @@ Package {
         Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.image" }
         Dep { name: "sp.media", allow_ffi: true, caps: [.Clock, .Fs] }, Dep { name: "sp.time" }, Dep { name: "sp.video" }
     ]
+    ffi: Ffi {
+        symbols: ["waveOut*", "GlobalAlloc", "GlobalFree", "memcpy"]
+        windows: Link { libs: ["kernel32", "winmm"] }
+    }
 }

@@ -35,7 +35,8 @@ Package `sp.<name>` lives in `<name>/`. Dependencies point down this list.
 | `canvas` | spectrum-canvas | the canvas document, commands, and renderer |
 | `media` | spectrum-media | footage and audio through FFmpeg's C API |
 | `video` | spectrum-video | the video document, commands, and timeline |
-| `program` | the desktop's playback and spectrum-assets' video export | a video's frames and sound, drawn from its files |
+| `program` | the desktop's player, previews, and copies, and spectrum-assets' video export | a video's frames and sound, drawn from its files, and the threads that play and export them |
+| `bench` | the desktop's benchmark, without a window | times footage, audio, and video editing against the budgets |
 | `revisions` | spectrum-revisions | the `.spectrum` revision store |
 | `document` | spectrum-document | a document with undo, sessions, and files |
 | `library` | spectrum-library | the library index |
@@ -115,6 +116,24 @@ Learned porting to 0.0.22. The compiler's hints are good: read them.
   drags need their own held state.
 - The app takes `--headless-daemon --screenshot OUT.png`; see
   `desktop/main.blood`.
+- A `priv` method can only be called in its own file, and `x.method()` never
+  reaches a method on a `priv` type from another file: write `Type.method(x)`
+  or make it a function.
+- A closure handed on to another function goes straight through
+  (`with_mutex(s, change)`), never wrapped in a second closure. Inside a
+  closure, a call that takes a closure of its own must sit in a named function.
+- Threads: `scope { let t = fork { work(...) }; defer std.tasks.Task.join_ok(move t); ... }`.
+  A closure given to a function that `needs { std.tasks.Tasks }` may only use
+  `shareable` services, unless that function is `@inline`.
+
+## Playing, previewing, and exporting video
+
+`sp.program.run` starts the engine's threads and lends the app's loop an
+`Engine`: `player`, `previews`, `copies`, `exports`, and `waveforms`. Nothing
+called on it waits. `program/engine.blood` shows the loop; `sp.assets.LibraryFiles(root)`
+gives the engine a library's files, and `Service.clip_to_play` what the player
+opens. `bench/` times it without a window or sound, against the Rust app's
+budgets: `bench <new folder> <footage> <photo> <song> [scenario...]`.
 
 The language source, standard library, and packages are readable in a clone of
 the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the

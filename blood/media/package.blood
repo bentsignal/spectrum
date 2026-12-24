@@ -9,7 +9,7 @@ Package {
     test_caps: [.Env, .Process, .Scheduler, .Stdio]
     deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.time" }]
     ffi: Ffi {
-        symbols: ["avutil_*", "avcodec_*", "avformat_*", "avio_*", "av_*", "sws_*", "swscale_*", "swr_*", "swresample_*", "memcpy", "strlen"]
+        symbols: ["avutil_*", "avcodec_*", "avformat_*", "avio_*", "av_*", "sws_*", "swscale_*", "swr_*", "swresample_*", "memcpy", "strlen", "getenv"]
         common: Link { libs: ["avformat", "avcodec", "swscale", "swresample", "avutil"] }
     }
 }

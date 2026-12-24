@@ -59,7 +59,14 @@ priv const FRAME_SPACE: u64 = 292
 priv const FRAME_BEST_TIME: u64 = 304
 priv const FRAME_CHANNELS: u64 = 384
 
+/// Set when the frame lives on the graphics card.
+priv const FRAME_HARDWARE: u64 = 328
+/// The hardware a decoder may use.
+priv const CONTEXT_DEVICE: u64 = 560
+
 priv const PIXEL_FLAGS: u64 = 16
+/// How many times color is halved from top to bottom: once in 4:2:0.
+priv const PIXEL_COLOR_ROWS: u64 = 10
 /// `comp[0].depth`: the bits in the first color component.
 priv const PIXEL_DEPTH: u64 = 40
 priv const DICT_VALUE: u64 = 8
@@ -67,6 +74,7 @@ priv const DICT_VALUE: u64 = 8
 // FFmpeg's constants, from the same headers.
 priv const KIND_VIDEO: i32 = 0
 priv const KIND_AUDIO: i32 = 1
+priv const CODEC_MPEG1: i32 = 1
 priv const CODEC_MPEG2: i32 = 2
 priv const CODEC_AAC: i32 = 86018
 priv const FORMAT_YUV420P: i32 = 0
@@ -74,6 +82,9 @@ priv const FORMAT_NV12: i32 = 23
 priv const FORMAT_RGBA: i32 = 26
 priv const FORMAT_BGRA: i32 = 28
 priv const FORMAT_YUV422P10: i32 = 64
+priv const DEVICE_D3D11: i32 = 7
+priv const LOG_QUIET: i32 = -8
+priv const LOG_ERRORS: i32 = 16
 priv const SAMPLES_FLOAT: i32 = 3
 priv const SAMPLES_FLOAT_PLANAR: i32 = 8
 priv const NO_TIME: i64 = std.i64.MIN

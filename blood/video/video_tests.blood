@@ -206,7 +206,7 @@ priv fn solid(c: Clip, width: u32, height: u32) -> Option<sp.imaging.Pixels> {
     }
 }
 
-priv fn drawn(v: Video, at: i64) -> sp.imaging.Pixels { frame(v, frames(at), 40, 20) { c, _ => solid(c, 40, 20) } }
+priv fn drawn(v: Video, at: i64) -> sp.imaging.Pixels { frame(v, frames(at), 40, 20, false) { c, _ => solid(c, 40, 20) } }
 
 test "frames stack tracks and sound mixes clips" {
     let v = Video.new("Edit", 40, 20, RATE)

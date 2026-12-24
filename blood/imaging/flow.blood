@@ -1,0 +1,426 @@
+/// Frames between frames, for slow motion. `blend` mixes two frames; `MotionPair` follows each
+/// pixel's motion from one frame to the next (dense optical flow, coarse to fine) and draws the
+/// frame at any moment between them along that motion, leaning on whichever frame sees a pixel
+/// where the other cannot (as at the edges of moving things).
+///
+/// Pixels may be in either RGBA or BGRA order; both frames must match. Every sum is worked out in
+/// the Rust version's order, so frames match it to the bit.
+namespace sp.imaging
+
+/// The longest edge motion is worked out at; it is then scaled to the frame's size.
+priv const FLOW_EDGE: u32 = 512
+priv const FLOW_LEVELS: u64 = 5
+priv const FLOW_ITERATIONS: u64 = 4
+/// Half the window, in pixels, a motion is fitted over.
+priv const FLOW_RADIUS: u64 = 4
+/// How far away a neighbor's motion is tried.
+priv const FLOW_REACH: i64 = 3
+/// What fitting a motion adds up for each pixel.
+priv const TERMS: u64 = 5
+
+/// `a` and `b` mixed: `t` of the way from `a` to `b`.
+pub fn blend(a: Pixels, b: Pixels, t: f32) -> Pixels needs { std.tasks.Tasks } {
+    let part = clamp(t, 0.0, 1.0)
+    let out = Pixels.new(a.width, a.height)
+    let piece = 65536u64
+    std.tasks.par_for_chunks_mut(mut out.data, piece) { index, mut chunk =>
+        let from = index * piece
+        mix_bytes(a.data[from..from + chunk.len()], b.data[from..from + chunk.len()], part, mut chunk)
+    }
+    out
+}
+
+priv fn mix_bytes(a: [u8], b: [u8], t: f32, mut out: [u8]) {
+    for i in 0..out.len() { out[i] = nearest_byte(a[i].to_f32() * (1.0 - t) + b[i].to_f32() * t) }
+}
+
+/// A grey image as floats.
+priv struct Plane { width: u64, height: u64, data: Vec<f32> }
+
+priv fn plane_of(image: Pixels, width: u32, height: u32) -> Plane needs { std.tasks.Tasks } {
+    if image.width == width && image.height == height { return greys(image) }
+    greys(triangle(image, width, height))
+}
+
+priv fn greys(image: Pixels) -> Plane {
+    let count = image.width.to_u64() * image.height.to_u64()
+    let data: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = i * 4
+        data.push((image.data[at].to_f32() + image.data[at + 1].to_f32() * 2.0 + image.data[at + 2].to_f32()) / 1020.0)
+    }
+    Plane { width: image.width.to_u64(), height: image.height.to_u64(), data }
+}
+
+/// Where a bilinear sample falls: the four positions it mixes and how far between them it is.
+@derive(Copy)
+priv struct Spot { a: u64, b: u64, c: u64, d: u64, fx: f32, fy: f32 }
+
+/// The spot at a point of a `width` x `height` grid, clamped to its edges.
+@inline(always)
+priv fn spot(width: u64, height: u64, x: f32, y: f32) -> Spot {
+    let px = clamp(x, 0.0, (width - 1).to_f32())
+    let py = clamp(y, 0.0, (height - 1).to_f32())
+    let (x0, y0) = (px.to_u32().to_u64(), py.to_u32().to_u64())
+    let x1 = if x0 + 1 < width { x0 + 1 } else { width - 1 }
+    let y1 = if y0 + 1 < height { y0 + 1 } else { height - 1 }
+    Spot { a: y0 * width + x0, b: y0 * width + x1, c: y1 * width + x0, d: y1 * width + x1, fx: px - x0.to_f32(), fy: py - y0.to_f32() }
+}
+
+@inline(always)
+priv fn mixed(a: f32, b: f32, c: f32, d: f32, fx: f32, fy: f32) -> f32 {
+    let top = a * (1.0 - fx) + b * fx
+    let bottom = c * (1.0 - fx) + d * fx
+    top * (1.0 - fy) + bottom * fy
+}
+
+@inline(always)
+priv fn plane_sample(data: [f32], width: u64, height: u64, x: f32, y: f32) -> f32 {
+    let s = spot(width, height, x, y)
+    mixed(data[s.a], data[s.b], data[s.c], data[s.d], s.fx, s.fy)
+}
+
+/// Half the size, blurred first so fine detail cannot alias into false motion at the coarse
+/// levels.
+priv fn half(p: Plane) -> Plane {
+    let blurred = blur_pass(blur_pass(p, true), false)
+    let (width, height) = (std.num.max(p.width / 2, 1), std.num.max(p.height / 2, 1))
+    let data: Vec<f32> = Vec.with_capacity(width * height)
+    for y in 0..height {
+        for x in 0..width {
+            data.push(blurred.data[std.num.min(y * 2, p.height - 1) * p.width + std.num.min(x * 2, p.width - 1)])
+        }
+    }
+    Plane { width, height, data }
+}
+
+/// A 5-tap binomial blur, along the rows or down the columns.
+priv fn blur_pass(p: Plane, along_rows: bool) -> Plane {
+    let taps: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625]
+    let data: Vec<f32> = Vec.with_capacity(p.data.len())
+    for y in 0..p.height {
+        for x in 0..p.width {
+            let sum: f32 = 0.0
+            for i in 0..5u64 {
+                let at = if along_rows {
+                    y * p.width + shifted(x, i.to_i64() - 2, p.width)
+                } else {
+                    shifted(y, i.to_i64() - 2, p.height) * p.width + x
+                }
+                sum += p.data[at] * taps[i]
+            }
+            data.push(sum)
+        }
+    }
+    Plane { width: p.width, height: p.height, data }
+}
+
+/// `at` moved by `by`, kept from 0 to `size - 1`.
+@inline(always)
+priv fn shifted(at: u64, by: i64, size: u64) -> u64 {
+    std.num.clamp(at.to_i64() + by, 0, size.to_i64() - 1).to_u64()
+}
+
+/// Motion per pixel, in pixels of its plane: across and down, in turn.
+priv struct Field { width: u64, height: u64, data: Vec<f32> }
+
+priv fn still_field(width: u64, height: u64) -> Field { Field { width, height, data: Vec.filled(width * height * 2, 0.0f32) } }
+
+/// A field at twice the size, its motions doubled.
+priv fn doubled(f: Field, width: u64, height: u64) -> Field {
+    let out = still_field(width, height)
+    for y in 0..height {
+        for x in 0..width {
+            let from = (std.num.min(y / 2, f.height - 1) * f.width + std.num.min(x / 2, f.width - 1)) * 2
+            let to = (y * width + x) * 2
+            out.data[to] = f.data[from] * 2.0
+            out.data[to + 1] = f.data[from + 1] * 2.0
+        }
+    }
+    out
+}
+
+/// Bilinear sample of the motion at a point.
+@inline(always)
+priv fn field_sample(data: [f32], width: u64, height: u64, x: f32, y: f32) -> (f32, f32) {
+    let s = spot(width, height, x, y)
+    let (a, b, c, d) = (s.a * 2, s.b * 2, s.c * 2, s.d * 2)
+    (mixed(data[a], data[b], data[c], data[d], s.fx, s.fy), mixed(data[a + 1], data[b + 1], data[c + 1], data[d + 1], s.fx, s.fy))
+}
+
+/// Each motion replaced by the median of its 3x3 neighborhood, which keeps edges between moving
+/// things sharp and drops stray estimates.
+priv fn median(f: Field) -> Field needs { std.tasks.Tasks } {
+    let out = still_field(f.width, f.height)
+    let stride = f.width * 2
+    std.tasks.par_for_chunks_mut(mut out.data, stride) { y, mut row =>
+        for x in 0..f.width {
+            row[x * 2] = middle_near(f, x, y, 0)
+            row[x * 2 + 1] = middle_near(f, x, y, 1)
+        }
+    }
+    out
+}
+
+priv fn middle_near(f: Field, x: u64, y: u64, part: u64) -> f32 {
+    let near: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let n = 0u64
+    let (top, bottom) = (if y == 0 { 0 } else { y - 1 }, std.num.min(y + 1, f.height - 1))
+    let (left, right) = (if x == 0 { 0 } else { x - 1 }, std.num.min(x + 1, f.width - 1))
+    for yy in top..bottom + 1 {
+        for xx in left..right + 1 {
+            // Kept in order as they arrive.
+            let value = f.data[(yy * f.width + xx) * 2 + part]
+            let k = n
+            while k > 0 && near[k - 1] > value {
+                near[k] = near[k - 1]
+                k -= 1
+            }
+            near[k] = value
+            n += 1
+        }
+    }
+    near[n / 2]
+}
+
+/// Motion from `a` to `b`: where each pixel of `a` went in `b`.
+priv fn motion(a: Plane, b: Plane) -> Field needs { std.tasks.Tasks } {
+    let ones: Vec<Plane> = [Plane { width: a.width, height: a.height, data: a.data.clone() }]
+    let twos: Vec<Plane> = [Plane { width: b.width, height: b.height, data: b.data.clone() }]
+    while ones.len() < FLOW_LEVELS {
+        let last = ones.len() - 1
+        if ones[last].width < 24 || ones[last].height < 24 { break }
+        ones.push(half(ones[last]))
+        twos.push(half(twos[last]))
+    }
+    let level = ones.len() - 1
+    let field = still_field(ones[level].width, ones[level].height)
+    loop {
+        for _ in 0..FLOW_ITERATIONS { field = median(refine(ones[level], twos[level], field)) }
+        field = choose(ones[level], twos[level], field)
+        if level == 0 { return field }
+        level -= 1
+        field = doubled(field, ones[level].width, ones[level].height)
+    }
+}
+
+/// One Lucas-Kanade step: in a window around each pixel, the motion that best explains the
+/// difference between `a` and `b` moved by `field`.
+priv fn refine(a: Plane, b: Plane, field: Field) -> Field needs { std.tasks.Tasks } {
+    let (w, h) = (a.width, a.height)
+    // Per pixel: gradient products and the difference after moving.
+    let terms: Vec<f32> = Vec.filled(w * h * TERMS, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut terms, w * TERMS) { y, mut row => fit_terms(a, b, field, y, mut row) }
+    let sums = box_sums(terms, w, h)
+    let out = still_field(w, h)
+    std.tasks.par_for_chunks_mut(mut out.data, w * 2) { y, mut row =>
+        for x in 0..w {
+            let i = y * w + x
+            let at = i * TERMS
+            let (xx, xy, yy, xt, yt) = (sums[at], sums[at + 1], sums[at + 2], sums[at + 3], sums[at + 4])
+            let (u, v) = (field.data[i * 2], field.data[i * 2 + 1])
+            let det = xx * yy - xy * xy
+            // Flat or one-directional windows say little: keep what the coarser level found.
+            if std.f32.abs(det) >= 1e-6 {
+                u += clamp((-yy * xt + xy * yt) / det, -2.0, 2.0)
+                v += clamp((xy * xt - xx * yt) / det, -2.0, 2.0)
+            }
+            row[x * 2] = u
+            row[x * 2 + 1] = v
+        }
+    }
+    out
+}
+
+priv fn fit_terms(a: Plane, b: Plane, field: Field, y: u64, mut row: [f32]) {
+    let (w, h) = (a.width, a.height)
+    let moved: [f32] = b.data
+    for x in 0..w {
+        let i = y * w + x
+        let (bx, by) = (x.to_f32() + field.data[i * 2], y.to_f32() + field.data[i * 2 + 1])
+        let warped = plane_sample(moved, w, h, bx, by)
+        let gx = (plane_sample(moved, w, h, bx + 1.0, by) - plane_sample(moved, w, h, bx - 1.0, by)) / 2.0
+        let gy = (plane_sample(moved, w, h, bx, by + 1.0) - plane_sample(moved, w, h, bx, by - 1.0)) / 2.0
+        let gt = warped - a.data[i]
+        let to = x * TERMS
+        row[to] = gx * gx
+        row[to + 1] = gx * gy
+        row[to + 2] = gy * gy
+        row[to + 3] = gx * gt
+        row[to + 4] = gy * gt
+    }
+}
+
+/// Each pixel keeps whichever motion (its own, none, or a neighbor's a few pixels away) best
+/// matches its surroundings in the other frame. Window fitting smears a moving thing's motion onto
+/// the still background around it; this pulls each side's motion back to its side of the edge.
+priv fn choose(a: Plane, b: Plane, field: Field) -> Field needs { std.tasks.Tasks } {
+    let (w, h) = (a.width, a.height)
+    let out = still_field(w, h)
+    std.tasks.par_for_chunks_mut(mut out.data, w * 2) { y, mut row =>
+        for x in 0..w {
+            let i = (y * w + x) * 2
+            let (u, v) = (field.data[i], field.data[i + 1])
+            let least = mismatch(a, b, x, y, u, v)
+            let tries = [
+                still_try(), neighbor(field, x, y, -FLOW_REACH, 0), neighbor(field, x, y, FLOW_REACH, 0),
+                neighbor(field, x, y, 0, -FLOW_REACH), neighbor(field, x, y, 0, FLOW_REACH),
+            ]
+            for k in 0..5u64 {
+                let (tu, tv) = tries[k]
+                let cost = mismatch(a, b, x, y, tu, tv)
+                // A little reluctance to change keeps flat areas calm.
+                if cost < least * 0.95 {
+                    least = cost
+                    u = tu
+                    v = tv
+                }
+            }
+            row[x * 2] = u
+            row[x * 2 + 1] = v
+        }
+    }
+    out
+}
+
+@inline(always)
+priv fn still_try() -> (f32, f32) { (0.0, 0.0) }
+
+@inline(always)
+priv fn neighbor(field: Field, x: u64, y: u64, across: i64, down_by: i64) -> (f32, f32) {
+    let i = (shifted(y, down_by, field.height) * field.width + shifted(x, across, field.width)) * 2
+    (field.data[i], field.data[i + 1])
+}
+
+/// How much the 3x3 around a pixel of `a` differs from `b` moved by a motion.
+priv fn mismatch(a: Plane, b: Plane, x: u64, y: u64, u: f32, v: f32) -> f32 {
+    let (w, h) = (a.width, a.height)
+    let sum: f32 = 0.0
+    for j in -1..2i64 {
+        let yy = shifted(y, j, h)
+        for i in -1..2i64 {
+            let xx = shifted(x, i, w)
+            sum += std.f32.abs(a.data[yy * w + xx] - plane_sample(b.data, w, h, xx.to_f32() + u, yy.to_f32() + v))
+        }
+    }
+    sum
+}
+
+/// Sums of each term over a square window around every pixel.
+priv fn box_sums(terms: [f32], w: u64, h: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let stride = w * TERMS
+    // Along the rows, by running sums.
+    let prefix: Vec<f32> = Vec.filled(terms.len(), 0.0f32)
+    std.tasks.par_for_chunks_mut(mut prefix, stride) { y, mut row => run_along(terms[y * stride..(y + 1) * stride], mut row) }
+    // Down the columns by running sums: each row adds the one above.
+    for i in stride..prefix.len() { prefix[i] += prefix[i - stride] }
+    let out: Vec<f32> = Vec.filled(terms.len(), 0.0f32)
+    std.tasks.par_for_chunks_mut(mut out, stride) { y, mut row =>
+        let bottom = std.num.min(y + FLOW_RADIUS, h - 1) * stride
+        let whole = prefix[bottom..bottom + stride]
+        if y > FLOW_RADIUS {
+            let top = (y - FLOW_RADIUS - 1) * stride
+            let above = prefix[top..top + stride]
+            for i in 0..stride { row[i] = whole[i] - above[i] }
+        } else {
+            for i in 0..stride { row[i] = whole[i] }
+        }
+    }
+    out
+}
+
+priv fn run_along(line: [f32], mut row: [f32]) {
+    let w = line.len() / TERMS
+    let sum: [f32; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    for x in 0..std.num.min(FLOW_RADIUS, w - 1) + 1 {
+        for c in 0..TERMS { sum[c] += line[x * TERMS + c] }
+    }
+    for x in 0..w {
+        for c in 0..TERMS { row[x * TERMS + c] = sum[c] }
+        if x + FLOW_RADIUS + 1 < w {
+            for c in 0..TERMS { sum[c] += line[(x + FLOW_RADIUS + 1) * TERMS + c] }
+        }
+        if x >= FLOW_RADIUS {
+            for c in 0..TERMS { sum[c] -= line[(x - FLOW_RADIUS) * TERMS + c] }
+        }
+    }
+}
+
+/// Two frames and the motion between them, worked out once and then drawn at any moment between:
+/// slow motion asks for many moments of one pair.
+pub struct MotionPair { a: Pixels, b: Pixels, forward: Field, backward: Field, scale: f32 }
+
+pub fn MotionPair.new(move a: Pixels, move b: Pixels) -> MotionPair needs { std.tasks.Tasks } {
+    let scale = std.f32.min(FLOW_EDGE.to_f32() / std.num.max(a.width, a.height).to_f32(), 1.0)
+    let width = std.num.max(std.f32.round(a.width.to_f32() * scale).to_u32(), 8)
+    let height = std.num.max(std.f32.round(a.height.to_f32() * scale).to_u32(), 8)
+    let (one, two) = (plane_of(a, width, height), plane_of(b, width, height))
+    let (forward, backward) = scope {
+        let ahead = fork { motion(one, two) }
+        let back = motion(two, one)
+        (ahead.join_ok(), back)
+    }
+    let scale = width.to_f32() / a.width.to_f32()
+    MotionPair { a: move a, b: move b, forward, backward, scale }
+}
+
+/// The frame `t` of the way from the first frame to the second.
+pub fn MotionPair.at(p: MotionPair, t: f32) -> Pixels needs { std.tasks.Tasks } {
+    let part = clamp(t, 0.0, 1.0)
+    let out = Pixels.new(p.a.width, p.a.height)
+    std.tasks.par_for_chunks_mut(mut out.data, p.a.width.to_u64() * 4) { y, mut row => draw_between(p, part, y, mut row) }
+    out
+}
+
+priv fn draw_between(p: MotionPair, t: f32, y: u64, mut row: [u8]) {
+    let scale = p.scale
+    let (fw, fh) = (p.forward.width, p.forward.height)
+    let ahead: [f32] = p.forward.data
+    let back: [f32] = p.backward.data
+    let (width, height) = (p.a.width.to_u64(), p.a.height.to_u64())
+    for x in 0..width {
+        let (fx, fy) = (x.to_f32() * scale, y.to_f32() * scale)
+        // The point in each frame that moves onto this one at `t`, found by following the motion
+        // back a few times. A frame where no point lands here (it was hidden there) is not trusted
+        // for this pixel.
+        let (ax, ay, miss_a) = trace(ahead, fw, fh, fx, fy, t)
+        let (bx, by, miss_b) = trace(back, fw, fh, fx, fy, 1.0 - t)
+        let (u, v) = field_sample(ahead, fw, fh, ax, ay)
+        let (ru, rv) = field_sample(back, fw, fh, ax + u, ay + v)
+        let away_a = length(u + ru, v + rv)
+        let (bu, bv) = field_sample(back, fw, fh, bx, by)
+        let (su, sv) = field_sample(ahead, fw, fh, bx + bu, by + bv)
+        let away_b = length(bu + su, bv + sv)
+        let trust_a = (1.0 - t) / (1.0 + away_a + 4.0 * miss_a)
+        let trust_b = t / (1.0 + away_b + 4.0 * miss_b)
+        let total = std.f32.max(trust_a + trust_b, 1e-6)
+        let from_a = spot(width, height, ax / scale, ay / scale)
+        let from_b = spot(width, height, bx / scale, by / scale)
+        for c in 0..4u64 {
+            let mix = pixel_part(p.a.data, from_a, c) * trust_a + pixel_part(p.b.data, from_b, c) * trust_b
+            row[x * 4 + c] = nearest_byte(mix / total)
+        }
+    }
+}
+
+@inline(always)
+priv fn pixel_part(data: [u8], s: Spot, c: u64) -> f32 {
+    mixed(data[s.a * 4 + c].to_f32(), data[s.b * 4 + c].to_f32(), data[s.c * 4 + c].to_f32(), data[s.d * 4 + c].to_f32(), s.fx, s.fy)
+}
+
+@inline(always)
+priv fn length(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+/// The point whose motion carries it onto `(x, y)` after `t` of it, and how far it misses when none
+/// does.
+@inline(always)
+priv fn trace(field: [f32], width: u64, height: u64, x: f32, y: f32, t: f32) -> (f32, f32, f32) {
+    let (px, py) = (x, y)
+    for _ in 0..5u64 {
+        let (u, v) = field_sample(field, width, height, px, py)
+        px = x - t * u
+        py = y - t * v
+    }
+    let (u, v) = field_sample(field, width, height, px, py)
+    (px, py, length(px + t * u - x, py + t * v - y))
+}
