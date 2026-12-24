@@ -109,7 +109,7 @@ pub fn sync_layer_controls(mut a: App) needs { Outside } {
     if a.mode == .Color { load_layer_color(mut a) }
 }
 
-pub fn load_layer_color(mut a: App) needs { Outside } {}
+pub fn load_layer_color(mut a: App) needs { Outside } { show_layer_color(mut a) }
 
 pub fn set_canvas_background(mut a: App, background: sp.imaging.Rgba) needs { Outside } {
     let (width, height) = (a.canvas.doc.width, a.canvas.doc.height)
