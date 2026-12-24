@@ -95,7 +95,7 @@ pub enum ImageDone {
     Detail(DetailDone)
     Saved(Saved)
     Shared { image: sp.revisions.Id, wrong: str }
-    FullPreview { canvas: sp.revisions.Id, image: sp.revisions.Id, wrong: str }
+    FullPreview { canvas: sp.revisions.Id, image: sp.revisions.Id, wrong: str, ms: f64 }
 }
 
 @derive(Copy)
@@ -152,7 +152,10 @@ pub fn image_work(root: str, move w: ImageWork) -> ImageDone needs { Away } {
         .Detail(d) => .Detail(draw_detail(d))
         .Save { does, from } => .Saved(save_photo(root, does, from))
         .Shared { image, edits } => .Shared { image, wrong: save_everywhere(root, image, edits) }
-        .FullPreview { canvas, image } => .FullPreview { canvas, image, wrong: make_full_preview(root, image) }
+        .FullPreview { canvas, image } => {
+            let began = std.sys.Clock.now().to_i64()
+            .FullPreview { canvas, image, wrong: make_full_preview(root, image), ms: ms_since(began) }
+        }
     }
 }
 
@@ -164,7 +167,7 @@ pub fn image_done(mut a: App, move d: ImageDone) needs { Outside } {
         .Detail(d) => detail_drawn(mut a, d)
         .Saved(s) => photo_saved(mut a, s)
         .Shared { image, wrong } => saved_everywhere(mut a, image, wrong)
-        .FullPreview { canvas, image, wrong } => full_preview_made(mut a, canvas, image, wrong)
+        .FullPreview { canvas, image, wrong, ms } => { a.record_value("full_preview", ms); full_preview_made(mut a, canvas, image, wrong) }
     }
 }
 

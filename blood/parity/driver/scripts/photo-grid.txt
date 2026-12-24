@@ -1,0 +1,23 @@
+# Exporting from the grid's menu. Escape only: Enter would confirm and open the system's dialog.
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+wait 800
+click 1100 130 right
+wait 400
+click 1130 148
+wait 600
+shot from-grid
+click 790 348
+wait 300
+shot custom
+key escape
+wait 400
+shot closed
+click 640 130 right
+wait 400
+click 670 148
+wait 600
+shot video
+key escape
+wait 400
+shot video-closed
