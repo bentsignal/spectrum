@@ -1,0 +1,128 @@
+/// Where the app and the playback engine meet, once each pass of the loop: the engine does what
+/// was asked for, its newest frame goes to the window, and `App.playback` says how it all stands.
+namespace sp.app
+
+/// How soon the loop comes back while the engine works on something: a paused frame shows as soon
+/// as it is made, and progress is drawn ten times a second.
+priv const FRAME_DUE: u32 = 2
+priv const PROGRESS_DUE: u32 = 100
+
+/// Runs the engine one pass. The answer is how long the loop may wait for something to happen
+/// before the next, in milliseconds.
+priv fn run_stage(mut a: App, mut e: sp.program.Engine) -> u32 needs { sp.window.Native, std.sys.Clock } {
+    if !a.ui.win.minimized() && a.can_play() { e.player.set_size(a.player_size()) }
+    for ask in move std.mem.replace(mut a.playback.asks, []) { do_ask(mut a, mut e, move ask) }
+    e.player.measure = a.perf.on
+    let was = a.playback.speed
+    if e.step() || e.player.speed() != was { a.ui.stale = true }
+    show_frame(mut a, mut e)
+    let playing = e.player.playing()
+    a.playback.now = e.player.now()
+    a.playback.speed = e.player.speed()
+    a.playback.uses_copy = e.player.uses_copy()
+    a.playback.hardware = e.player.hardware()
+    a.playback.size = e.player.size()
+    a.playback.settled = e.player.settled()
+    a.playback.rendering = e.previews.progress()
+    a.playback.rendered = e.previews.count()
+    a.playback.exporting = e.exports.progress()
+    for event in move std.mem.replace(mut e.player.events, []) { note_event(mut a, event) }
+    a.raise(.HoldCopies, if playing { 1 } else { 0 })
+    take_answers(mut a, mut e)
+    settle_strip(mut a, e)
+    if playing { a.ui.moving = true; return 0 }
+    if e.player.busy() { return FRAME_DUE }
+    if a.playback.rendering.is_some() || a.playback.exporting.is_some() || a.playback.reading > 0 { PROGRESS_DUE } else { sp.window.FOREVER }
+}
+
+/// Keeps what the benchmark measures, under the Rust app's names.
+priv fn note_event(mut a: App, e: sp.program.Event) {
+    match e {
+        .FrameToScreen(ms) => a.record_value("player_frame_to_screen", ms)
+        .Sharp(ms) => a.record_value("player_sharp", ms)
+        .Behind(n) => a.record_value("player_frames_behind", n.to_f64())
+        .Skipped(n) => a.record_value("player_skipped_frames", n.to_f64())
+        .CaughtUp => a.record_value("player_catch_up", 1.0)
+    }
+}
+
+priv fn do_ask(mut a: App, mut e: sp.program.Engine, move ask: PlayAsk) needs { std.sys.Clock } {
+    match ask {
+        .Close => {
+            e.player.close_asset()
+            e.waveforms.forget()
+            a.playback.reading = 0
+            // What was rendered was for the video that closed.
+            e.previews.cancel()
+            e.previews.clear()
+        }
+        .OpenClip(clip) => e.player.open_clip(clip)
+        .OpenVideo { asset, video } => e.player.open_video(asset, video)
+        .UpdateVideo(video) => e.player.update_video(video)
+        .CopyReady(clip) => e.player.copy_ready(clip)
+        .Changed(asset) => e.player.asset_changed(asset)
+        .Seek(to) => e.player.seek(to)
+        .Play(speed) => e.player.play(speed)
+        .Track(track) => e.player.choose_track(track)
+        .Mute(muted) => e.player.set_muted(muted)
+        .Render { video, frames } => e.previews.render(video, e.player.size(), frames)
+        .StopRender => e.previews.cancel()
+        .Export(job) => { if (try e.exports.start(job)) is .Err(why) { a.say_error(why.message) } }
+        .Waveform(ask) => { a.playback.reading += 1; e.waveforms.want(ask) }
+    }
+}
+
+/// The longest edge frames are made at: the main area's, in device pixels.
+priv fn App.player_size(a: App) -> u32 {
+    let (w, h) = a.ui.win.size()
+    let long = std.num.max(w - SIDEBAR_WIDTH, h - HEADER_HEIGHT) * a.ui.win.scale()
+    std.num.clamp(long, 320.0f32, 8192.0f32).to_u32()
+}
+
+/// Gives the window the engine's newest frame.
+priv fn show_frame(mut a: App, mut e: sp.program.Engine) needs { sp.window.Native, std.sys.Clock } {
+    if e.player.open_asset() == "" {
+        // Nothing is open, so its last frame need not be kept.
+        if a.playback.picture is .Some(old) { a.ui.win.free_image(old.image); a.playback.picture = .None }
+        return
+    }
+    let .Some(frame) = e.player.take_frame() else { return }
+    let (w, h) = (frame.picture.width, frame.picture.height)
+    let image = if a.playback.picture is .Some(old) {
+        a.ui.win.replace_image(old.image, frame.picture.data.view_of(), w, h)
+        old.image
+    } else { a.ui.win.image(frame.picture.data.view_of(), w, h) }
+    a.playback.picture = .Some(PlayedFrame { image, w: w.to_f32(), h: h.to_f32(), index: frame.index, sharp: frame.sharp })
+    if a.edited_at is .Some(at) { a.record_since("video_edit_to_screen", at); a.edited_at = .None }
+    if a.opened_at is .Some(at) { a.record_since("player_open", at); a.opened_at = .None }
+    a.ui.stale = true
+}
+
+/// Takes what the engine finished beside playing, and says what went wrong.
+priv fn take_answers(mut a: App, mut e: sp.program.Engine) needs { sp.window.Native } {
+    if e.player.take_problem() is .Some(why) { a.say_error(why.message) }
+    if e.previews.problem() is .Some(why) { a.say_error(why.message) }
+    if e.exports.take_result() is .Some(how) { export_ended(mut a, how) }
+    if a.playback.reading == 0 { return }
+    while e.waveforms.take() is .Some(w) {
+        a.playback.reading -= 1
+        if a.player.is_some() { waveform_read(mut a, w) } else { a.playback.levels.insert(sound_key(w.asset, w.track), w.levels.clone()) }
+        a.ui.stale = true
+    }
+    for why in e.waveforms.take_problems() {
+        a.playback.reading -= 1
+        a.say_error(why.message)
+    }
+}
+
+/// Finds which stretches of the ruler are rendered.
+priv fn settle_strip(mut a: App, e: sp.program.Engine) {
+    if a.playback.rendered == 0 && (if a.video is .Some(v) { v.strip.runs.is_empty() } else { true }) { return }
+    let .Some(v) = std.mem.take(mut a.video) else { return }
+    let width = std.num.max(a.ui.at("timeline").w, 400.0f32)
+    let (size, rendered) = (a.playback.size, a.playback.rendered)
+    let strip = std.mem.replace(mut v.strip, RenderedStrip {})
+    strip.settle(v, width, size, rendered) { index => e.previews.has(v.doc, size, index) }
+    v.strip = strip
+    a.video = .Some(v)
+}

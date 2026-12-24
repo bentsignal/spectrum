@@ -1,0 +1,151 @@
+namespace sp.app
+
+/// Footage of ten seconds at 25 frames a second, with sound, as if opened.
+priv fn footage_app() -> App {
+    let a = widgets_screen()
+    a.playback.timing = sp.program.Timing { rate: sp.time.FrameRate.new(25, 1), frames: 250, duration: sp.time.Time.from_seconds(10.0), picture: true }
+    let id = sp.revisions.Id.parse("11111111-1111-4111-8111-111111111111") ?? return a
+    a.open = .Media(id)
+    a.player = .Some(Player { id, media: sp.media.Media { file: "", original_name: "Drift.MOV", bytes: 0, info: sp.media.MediaInfo { container: "", duration: a.playback.timing.duration, video: .None, audio: [] } } })
+    a
+}
+
+priv fn press_key(mut a: App, key: str) -> bool needs { Outside } { player_key(mut a, KeyIn { key: key.clone() }) }
+
+test "the player's keys play, shuttle, and jump to the ends" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = footage_app()
+        assert press_key(mut a, "space")
+        assert a.playback.speed == 1
+        assert press_key(mut a, "l")
+        assert press_key(mut a, "l")
+        assert a.playback.speed == 4
+        for _ in 0..4u64 { let _ = press_key(mut a, "l") }
+        assert a.playback.speed == 8
+        assert press_key(mut a, "j")
+        assert a.playback.speed == -1
+        assert press_key(mut a, "k")
+        assert !a.is_playing()
+        assert press_key(mut a, "end")
+        assert a.playhead() == a.playback.timing.rate.time_of(249)
+        assert step_frames(mut a, 10)
+        assert a.playhead() == a.playback.timing.rate.time_of(249)
+        assert step_frames(mut a, -10)
+        assert a.playhead() == a.playback.timing.rate.time_of(239)
+        assert press_key(mut a, "home")
+        assert a.playhead() == sp.time.Time.zero()
+        assert !press_key(mut a, "q")
+        assert !player_key(mut a, KeyIn { key: "space", mods: sp.window.Mods { ctrl: true } })
+        a.open = .Overview
+        assert !press_key(mut a, "space")
+    }
+}
+
+test "stopping a video returns to where play began, unless that is off" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let folder = std.r#test.TempDir.with_prefix("sp_app_playback")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let a = editor_app(folder.path())?
+        video_commands(mut a, [a_clip(0.0, 4.0)])
+        let one = sp.time.Time.from_seconds(1.0)
+        a.playback.seek(one)
+        assert press_key(mut a, "space")
+        a.playback.now = sp.time.Time.from_seconds(3.0)
+        assert press_key(mut a, "space")
+        assert a.playhead() == one
+        toggle_return_to_start(mut a)
+        assert press_key(mut a, "space")
+        a.playback.now = sp.time.Time.from_seconds(3.0)
+        assert press_key(mut a, "space")
+        assert a.playhead() == sp.time.Time.from_seconds(3.0)
+        assert !a.is_playing()
+    }
+}
+
+test "In and Out never cross, and Alt+X clears them" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let folder = std.r#test.TempDir.with_prefix("sp_app_playback")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let a = editor_app(folder.path())?
+        video_commands(mut a, [a_clip(0.0, 4.0)])
+        a.playback.seek(sp.time.Time.from_seconds(1.0))
+        assert press_key(mut a, "i")
+        a.playback.seek(sp.time.Time.from_seconds(2.0))
+        assert press_key(mut a, "o")
+        assert marks_of(a) == (.Some(1.0), .Some(2.0))
+        a.playback.seek(sp.time.Time.from_seconds(3.0))
+        assert press_key(mut a, "i")
+        assert marks_of(a) == (.Some(3.0), .None)
+        a.playback.seek(sp.time.Time.from_seconds(0.5))
+        assert press_key(mut a, "o")
+        assert marks_of(a) == (.None, .Some(0.5))
+        assert player_key(mut a, KeyIn { key: "x", mods: sp.window.Mods { alt: true } })
+        assert marks_of(a) == (.None, .None)
+    }
+}
+
+priv fn marks_of(a: App) -> (Option<f64>, Option<f64>) {
+    let .Some(v) = a.video else { return (.None, .None) }
+    (if v.in_point is .Some(t) { .Some(t.seconds()) } else { .None }, if v.out_point is .Some(t) { .Some(t.seconds()) } else { .None })
+}
+
+test "the timecode field follows the playhead, and goes where it is told" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = footage_app()
+        add_fields(mut a)
+        a.playback.seek(sp.time.Time.from_seconds(2.0))
+        follow_playhead(mut a)
+        assert a.ui.value(.Video(.Time)) == "00:00:02:00"
+        set_focus(mut a, .Field(.Video(.Time)))
+        a.playback.seek(sp.time.Time.from_seconds(3.0))
+        follow_playhead(mut a)
+        assert a.ui.value(.Video(.Time)) == "00:00:02:00"
+        a.ui.set_value(.Video(.Time), "0:05")
+        time_field(mut a, .Enter { secondary: false })
+        assert a.playhead() == sp.time.Time.from_seconds(5.0)
+        assert a.ui.focus == .Workspace
+        follow_playhead(mut a)
+        assert a.ui.value(.Video(.Time)) == "00:00:05:00"
+    }
+}
+
+test "rendered stretches join across the ruler" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let folder = std.r#test.TempDir.with_prefix("sp_app_playback")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let a = editor_app(folder.path())?
+        video_commands(mut a, [a_clip(0.0, 10.0)])
+        let .Some(v) = a.video else { assert false; return }
+        let strip = RenderedStrip {}
+        // Ninety points a second: frames 30 to 59 are one to two seconds in.
+        strip.settle(v, 976.0, 1280, 30) { index => index >= 30 && index < 60 }
+        assert strip.runs == [(166.0, 256.0)]
+        strip.settle(v, 976.0, 1280, 0) { _ => true }
+        assert strip.runs.is_empty()
+    }
+}
+
+test "files are described as people know them" {
+    assert codec_name("pcm_s24le") == "PCM 24-bit"
+    assert codec_name("pcm_f32le") == "PCM 32-bit float"
+    assert codec_name("av1") == "AV1"
+    assert format_name("Drift.mov", "mov,mp4") == "MOV"
+    assert format_name("Drift", "matroska,webm") == "MATROSKA"
+    assert chroma("yuv422p10le") == "4:2:2"
+    assert chroma("nv12") == "4:2:0"
+    assert size_text(700000) == "684 KB"
+    assert size_text(5242880) == "5 MB"
+    assert size_text(1610612736) == "1.5 GB"
+    assert thousands(44100) == "44.1"
+    assert thousands(48000) == "48"
+    assert thousands(11025) == "11.025"
+}
+
+test "a waveform draws a bar for each level" {
+    let picture = waveform_picture([0.0, 1.0])
+    assert (picture.width, picture.height) == (4, 320)
+    assert picture.pixel(0, 160) == [150, 150, 150, 255]
+    assert picture.pixel(0, 100) == [0, 0, 0, 255]
+    assert picture.pixel(3, 20) == [150, 150, 150, 255]
+    assert picture.pixel(3, 2) == [0, 0, 0, 255]
+}

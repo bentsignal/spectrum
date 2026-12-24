@@ -1,0 +1,142 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+# Speed: the line, its keyframes, and both views.
+click 480 630
+wait 400
+key ctrl-2
+wait 500
+shot speed-tab
+# A double-click on the line adds a keyframe.
+double 500 615
+wait 800
+shot key-added
+double 650 615
+wait 800
+shot second-key
+move 650 615
+down 650 615
+drag 652 613
+drag 655 602
+wait 400
+shot dragging-key
+up 655 602
+wait 800
+shot dragged-key
+click 655 602 right
+wait 500
+shot key-menu
+key escape
+wait 300
+click 655 602 right
+wait 400
+move 720 470
+wait 300
+shot key-menu-hover
+key escape
+wait 300
+click 500 620
+wait 400
+click 1000 760
+wait 600
+shot dim-line
+click 655 602
+wait 500
+shot picked-by-its-key
+click 655 602 right
+wait 400
+key down
+key down
+wait 200
+shot key-menu-keys
+key enter
+wait 800
+shot curve-set
+click 210 252
+wait 600
+shot remap
+move 500 612
+down 655 599
+drag 655 604
+drag 640 625
+wait 400
+shot remap-dragging
+up 640 625
+wait 800
+shot remap-dragged
+key ctrl-z
+wait 900
+click 75 252
+wait 500
+shot velocity-again
+# Typed values and times.
+click 655 602 right
+wait 400
+click 710 732
+wait 600
+shot typing-value
+key ctrl-a
+text 50%
+wait 300
+shot typed-value
+key enter
+wait 800
+shot value-set
+click 655 624 right
+wait 700
+move 712 758
+wait 200
+click 710 760
+wait 800
+shot typing-time
+key escape
+wait 400
+shot typing-dropped
+click 655 624 right
+wait 400
+click 710 794
+wait 800
+shot key-deleted
+key ctrl-1
+wait 400
+shot clip-tab
+# From the palette: freeze, reverse, reset.
+click 480 521
+wait 700
+key ctrl-p
+wait 300
+text freeze
+wait 300
+key enter
+wait 1000
+shot frozen
+key ctrl-p
+wait 300
+text reverse
+wait 300
+key enter
+wait 1000
+shot reversed
+key ctrl-2
+wait 400
+click 150 358
+wait 700
+shot blend
+click 30 410
+wait 700
+shot sound-stays
+key ctrl-p
+wait 300
+text reset
+wait 300
+key enter
+wait 1000
+shot reset
+key ctrl-p
+wait 300
+text add speed
+wait 300
+key enter
+wait 1000
+shot key-at-playhead

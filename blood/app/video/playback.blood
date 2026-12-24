@@ -1,0 +1,178 @@
+/// What plays: the open footage or audio, or the open video, whose playhead is the timeline's.
+///
+/// The playback engine belongs to the app's loop (`stage.blood`), so the rest of the app talks to
+/// it through `App.playback`: `play_at`, `seek`, and the others note what to do, and the loop does
+/// it before the next frame and writes down what came of it. What an ask changes at once, such as
+/// the playhead after a seek, is written down here too, so whoever asks can read it back.
+namespace sp.app
+
+/// Something for the engine to do.
+pub enum PlayAsk {
+    Close
+    OpenClip(sp.program.Clip)
+    OpenVideo { asset: str, video: sp.video.Video }
+    /// A newer version of the open video.
+    UpdateVideo(sp.video.Video)
+    /// A playback copy of the open footage, or of footage in the open video, is ready.
+    CopyReady(sp.program.Clip)
+    Changed(str)
+    Seek(sp.time.Time)
+    Play(i64)
+    Track(u64)
+    Mute(bool)
+    /// Renders these frames of the video ahead.
+    Render { video: sp.video.Video, frames: (i64, i64) }
+    StopRender
+    Export(sp.program.ExportJob)
+    Waveform(sp.program.WaveformAsk)
+}
+
+/// What the screen shows of what plays, as of this pass of the loop.
+pub struct Playback {
+    pub asks: Vec<PlayAsk> = []
+    /// Where the playhead is.
+    pub now: sp.time.Time = sp.time.Time { flicks: 0 }
+    pub timing: sp.program.Timing = sp.program.Timing { rate: sp.time.FrameRate { numerator: 30, denominator: 1 }, frames: 0, duration: sp.time.Time { flicks: 0 }, picture: false }
+    /// 0 paused; 1, 2, 4, 8 forward; negative backward.
+    pub speed: i64 = 0
+    pub muted: bool = false
+    pub sound: bool = false
+    /// The sound track that plays.
+    pub track: u64 = 0
+    pub uses_copy: bool = false
+    /// The hardware decoding the original, once a frame from it shows.
+    pub hardware: Option<str> = .None
+    /// The frame on screen.
+    pub picture: Option<PlayedFrame> = .None
+    /// The frame on screen is the one last asked for: a scrub has caught up.
+    pub settled: bool = false
+    /// The longest edge frames are made at, in device pixels.
+    pub size: u32 = 1280
+    /// How much of a preview render is done, while one runs, and how many frames are rendered.
+    pub rendering: Option<f32> = .None
+    pub rendered: u64 = 0
+    /// How much of an export is written, while one runs.
+    pub exporting: Option<f32> = .None
+    /// Sounds' levels, 50 a second, by `sound_key`: empty while they are being read.
+    pub levels: Map<str, Vec<f32>> = Map.new()
+    /// How many sounds are being read.
+    pub reading: u64 = 0
+}
+
+@derive(Copy)
+pub struct PlayedFrame { pub image: sp.window.ImageId, pub w: f32, pub h: f32, pub index: i64, pub sharp: bool }
+
+/// Whether footage, audio, or a video is open to play.
+pub fn App.can_play(a: App) -> bool { a.open is .Media(_) && a.player.is_some() || a.open is .Video(_) && a.video.is_some() }
+
+/// Paused, with the frame at the playhead on screen.
+pub fn App.play_settled(a: App) -> bool { a.playback.settled && a.playback.asks.is_empty() }
+
+pub fn App.is_playing(a: App) -> bool { a.playback.speed != 0 }
+
+/// The timeline's playhead.
+pub fn App.playhead(a: App) -> sp.time.Time { a.playback.now }
+
+/// The last place the playhead can rest.
+pub fn Playback.end(p: Playback) -> sp.time.Time {
+    if p.timing.picture { p.timing.rate.time_of(std.num.max(p.timing.frames, 1) - 1) } else { p.timing.duration }
+}
+
+priv fn sound_key(asset: str, track: u64) -> str { "$asset $track" }
+
+/// The levels of a clip's sound, 50 a second. They are read once asked for; the screen is drawn
+/// again when they are there.
+pub fn Playback.want_levels(mut p: Playback, asset: str, track: u64) {
+    let key = sound_key(asset, track)
+    if p.levels.contains(key) { return }
+    p.levels.insert(key, [])
+    p.ask(.Waveform(sp.program.WaveformAsk { asset: asset.clone(), track }))
+}
+
+/// Those levels, or an empty list while they are being read.
+pub fn Playback.levels_of(p: Playback, asset: str, track: u64) -> Option<view Vec<f32>> { p.levels.get_view(sound_key(asset, track)) }
+
+priv fn Playback.ask(mut p: Playback, move what: PlayAsk) { p.asks.push(what) }
+
+/// Shows `time`, pausing: from a scrub bar, the ruler, Home and End, or a typed time.
+pub fn Playback.seek(mut p: Playback, time: sp.time.Time) {
+    p.now = sp.time.Time.of(std.num.clamp(time.flicks, 0, p.end().flicks))
+    p.speed = 0
+    // A drag asks many times between frames; only where it is now matters.
+    if p.asks.len() > 0 && p.asks[p.asks.len() - 1] is .Seek(_) { let _ = p.asks.try_pop() }
+    let to = p.now
+    p.ask(.Seek(to))
+}
+
+/// Plays at a shuttle speed from the playhead, or pauses there when it is 0.
+pub fn Playback.play_at(mut p: Playback, speed: i64) {
+    p.speed = speed
+    p.ask(.Play(speed))
+}
+
+/// J and L: each press doubles the speed in that direction, up to 8 times; 0 (K) pauses.
+pub fn Playback.shuttle(mut p: Playback, direction: i64) {
+    let same = direction != 0 && p.speed != 0 && (p.speed > 0) == (direction > 0)
+    p.play_at(if same { std.num.clamp(p.speed * 2, -8, 8) } else { direction })
+}
+
+/// Steps frames from the playhead, pausing.
+pub fn Playback.step_by(mut p: Playback, frames: i64) {
+    let rate = p.timing.rate
+    let to = rate.time_of(rate.frame_at(p.now) + frames)
+    p.seek(to)
+}
+
+pub fn Playback.choose_track(mut p: Playback, track: u64) {
+    p.track = track
+    p.ask(.Track(track))
+}
+
+pub fn Playback.mute(mut p: Playback, muted: bool) {
+    p.muted = muted
+    p.ask(.Mute(muted))
+}
+
+/// Forgets what was open. Sound stays muted only for what it was muted for.
+priv fn Playback.begin(mut p: Playback, timing: sp.program.Timing, sound: bool) {
+    p.asks.retain({ k => !k.is_about_open() })
+    p.now = sp.time.Time.zero()
+    p.timing = timing
+    p.speed = 0
+    p.sound = sound
+    p.track = 0
+    p.uses_copy = false
+    p.hardware = .None
+    p.rendering = .None
+    p.mute(false)
+}
+
+/// Whether the ask only means something for what is open now.
+priv fn PlayAsk.is_about_open(k: PlayAsk) -> bool { !(k is .Export(_) | .StopRender) }
+
+pub fn Playback.open_clip(mut p: Playback, clip: sp.program.Clip) {
+    p.begin(sp.program.Timing.of_media(clip.info), clip.info.audio.len() > 0)
+    p.uses_copy = clip.copy.is_some()
+    p.ask(.OpenClip(clip.clone()))
+}
+
+pub fn Playback.open_video(mut p: Playback, asset: str, video: sp.video.Video) {
+    p.begin(sp.program.Timing.of_video(video), true)
+    p.ask(.OpenVideo { asset: asset.clone(), video: video.clone() })
+}
+
+/// Shows and plays a newer version of the open video, keeping the playhead.
+pub fn Playback.update_video(mut p: Playback, video: sp.video.Video) {
+    p.timing = sp.program.Timing.of_video(video)
+    p.now = sp.time.Time.of(std.num.min(p.now.flicks, p.end().flicks))
+    // While something is dragged only the newest version matters.
+    if p.asks.len() > 0 && p.asks[p.asks.len() - 1] is .UpdateVideo(_) { let _ = p.asks.try_pop() }
+    p.ask(.UpdateVideo(video.clone()))
+}
+
+pub fn Playback.close(mut p: Playback) {
+    p.begin(sp.program.Timing { rate: sp.time.FrameRate.new(30, 1), frames: 0, duration: sp.time.Time.zero(), picture: false }, false)
+    p.levels.clear()
+    p.reading = 0
+    p.ask(.Close)
+}

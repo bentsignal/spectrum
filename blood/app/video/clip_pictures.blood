@@ -1,0 +1,55 @@
+/// What clips look like: a picture clip shows its asset's picture at its head, and a sound clip its
+/// waveform. Pictures are the library's thumbnails; levels are worked out once for each sound
+/// track, in the background.
+namespace sp.app
+
+/// The asset a clip shows or plays.
+priv fn asset_of(s: sp.video.Source) -> Option<sp.revisions.Id> { sp.revisions.Id.parse(s.asset()) }
+
+/// Asks for the pictures and levels the open video's clips show, and the media lists' pictures.
+pub fn request_clip_visuals(mut a: App) needs { Outside } {
+    let missing: Vec<sp.revisions.Id> = []
+    let sounds: Vec<(str, u64)> = []
+    if a.video is .Some(v) && a.store is .Some(s) {
+        for t in v.doc.tracks {
+            for c in t.clips {
+                if c.source is .Sound { asset, track } {
+                    if !a.playback.levels.contains(sound_key(asset, track)) { sounds.push((asset.clone(), track)) }
+                } else if asset_of(c.source) is .Some(id) && !s.thumbs.contains(id) { missing.push(id) }
+            }
+        }
+        if a.mode == .Media || v.timeline.adding.is_some() {
+            for m in a.project_media() { if !s.thumbs.contains(m.id) { missing.push(m.id) } }
+        }
+    }
+    for x in sounds { a.playback.want_levels(x.0, x.1) }
+    if !missing.is_empty() { want_thumbnails(mut a, missing) } else { next_thumbnail(mut a) }
+}
+
+/// The picture a clip shows at its head, once it is ready.
+pub fn App.clip_picture(a: App, c: sp.video.Clip) -> Option<(sp.window.ImageId, f32, f32)> {
+    if c.source is .Sound { .. } { return .None }
+    let .Some(s) = a.store else { return .None }
+    let .Some(id) = asset_of(c.source) else { return .None }
+    if s.thumbs.get_cloned(id) is .Some(t) && t is .Ready { image, w, h, .. } { .Some((image, w, h)) } else { .None }
+}
+
+/// The project's assets a video can use, as its own list has them.
+pub fn App.project_media(a: App) -> Vec<sp.library.Asset> {
+    let out: Vec<sp.library.Asset> = []
+    if !(a.place is .Project(_)) { return out }
+    let .Some(s) = a.store else { return out }
+    for e in s.entries {
+        let k = e.asset.kind
+        if k == .Footage || k == .Audio || k == .Image || k == .Canvas { out.push(e.asset.clone()) }
+    }
+    out
+}
+
+/// Those with `typed` in their names.
+pub fn App.media_named(a: App, typed: str) -> Vec<sp.library.Asset> {
+    let query = typed.lower()
+    let all = a.project_media()
+    if query != "" { all.retain({ m => m.name.lower().contains(query) }) }
+    all
+}

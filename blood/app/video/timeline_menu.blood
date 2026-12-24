@@ -1,0 +1,155 @@
+/// The video editor's commands: what Ctrl+P lists beside the tools, and what a right-click on the
+/// timeline offers, each with its key. A clip's menu acts on the selection; a keyframe's sets its
+/// curve.
+namespace sp.app
+
+@derive(Copy, std.Eq)
+pub enum VideoAct {
+    AddMedia
+    Cut
+    Delete
+    RippleDelete
+    Link
+    Enable
+    Freeze
+    Reverse
+    ResetSpeed
+    AddKey
+    ShowVelocity
+    ShowRemap
+    AddVideoTrack
+    AddAudioTrack
+    Snapping
+    ReturnToStart
+    ZoomFit
+    Render
+    StopRendering
+    SetIn
+    SetOut
+    ClearInOut
+    NextCut
+    /// Only in the clip's menu: the Speed tab.
+    OpenSpeed
+}
+
+/// A command the palette lists.
+priv struct Listed {
+    act: VideoAct
+    name: str
+    /// What it does, in a line.
+    detail: str
+    key: str
+    /// What sort of command it is, shown beside its name.
+    kind: str
+}
+
+priv fn listed(act: VideoAct, name: str, kind: str, key: str, detail: str) -> Listed { Listed { act, name: name.clone(), detail: detail.clone(), key: key.clone(), kind: kind.clone() } }
+
+/// `mac` on a Mac, `other` elsewhere.
+priv fn key_for(mac: str, other: str) -> str { if std.os.target() is .MacOs { mac.clone() } else { other.clone() } }
+
+priv fn video_acts() -> Vec<Listed> {
+    [
+        listed(.AddMedia, "Add media…", "Media", "", "Search the project's media; Enter adds it at the playhead")
+        listed(.Cut, "Cut at playhead", "Edit", "S", "Cut the selected clips, or every clip, at the playhead")
+        listed(.Delete, "Delete", "Edit", "⌫", "Remove the selected clips, leaving a gap")
+        listed(.RippleDelete, "Ripple delete", "Edit", "⇧⌫", "Remove the selected clips and close the gap")
+        listed(.Link, "Link or unlink", "Edit", key_for("⌘L", "Ctrl+L"), "Picture and sound move together, or on their own")
+        listed(.Enable, "Enable or disable", "Edit", "⇧E", "A disabled clip stays on the timeline without showing")
+        listed(.Freeze, "Freeze frame", "Speed", "", "Hold the frame at the playhead for a second, then play on")
+        listed(.Reverse, "Reverse", "Speed", "", "Play the clip's frames backward, ramps and all")
+        listed(.ResetSpeed, "Reset speed", "Speed", "", "Back to the source's own speed")
+        listed(.AddKey, "Add speed keyframe", "Speed", "", "At the playhead, keeping the timing there")
+        listed(.ShowVelocity, "Show speed as velocity", "View", "", "How fast the source plays; the same timing")
+        listed(.ShowRemap, "Show speed as time remap", "View", "", "Which source moment shows when; the same timing")
+        listed(.AddVideoTrack, "Add video track", "Track", "", "A new track above the others")
+        listed(.AddAudioTrack, "Add audio track", "Track", "", "A new track below the others")
+        listed(.Snapping, "Snapping", "Setting", "", "Edges snap to the playhead and other clips")
+        listed(.ReturnToStart, "Return to start when stopping", "Setting", "", "Stopping playback goes back to where it began")
+        listed(.ZoomFit, "Zoom to fit", "View", key_for("⌘0", "Ctrl+0"), "The whole edit across the timeline")
+        listed(.Render, "Render preview", "Preview", "Enter", "Render In to Out (or the whole edit) ahead, so it plays perfectly")
+        listed(.StopRendering, "Stop rendering", "Preview", "", "Keep what is rendered so far")
+        listed(.SetIn, "Set In", "Preview", "I", "Where a preview render starts, at the playhead")
+        listed(.SetOut, "Set Out", "Preview", "O", "Where a preview render ends, at the playhead")
+        listed(.ClearInOut, "Clear In and Out", "Preview", key_for("⌥X", "Alt+X"), "Preview renders cover the whole edit again")
+        listed(.NextCut, "Go to the next cut", "Move", "↓", "Down goes to the next, Up to the one before")
+    ]
+}
+
+/// The palette's list of tools and commands with `typed` in them.
+pub fn video_choices(typed: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for t in VIDEO_TOOLS {
+        if !finds(typed, t.label()) { continue }
+        out.push(Choice { glyph: plain_glyph(.Menu), label: t.label(), detail: t.description(), key: t.key().upper(), tag: "Tool", msg: on_timeline(.Tool(t)) })
+    }
+    for l in video_acts() {
+        if !finds(typed, l.name) && !finds(typed, l.detail) { continue }
+        out.push(Choice { glyph: plain_glyph(.ChevronRight), label: l.name.clone(), detail: l.detail.clone(), key: l.key.clone(), tag: l.kind.clone(), msg: on_timeline(.Do(l.act)) })
+    }
+    out
+}
+
+pub fn do_video_act(mut a: App, what: VideoAct) needs { Outside } {
+    match what {
+        .AddMedia => open_adding(mut a)
+        .Cut => split_at_playhead(mut a)
+        .Delete => delete_video_clips(mut a, false)
+        .RippleDelete => delete_video_clips(mut a, true)
+        .Link => toggle_link(mut a)
+        .Enable => toggle_enabled(mut a)
+        .Freeze => freeze_frame(mut a)
+        .Reverse => reverse_clip(mut a)
+        .ResetSpeed => reset_speed(mut a)
+        .AddKey => add_speed_key(mut a)
+        .ShowVelocity => set_speed_view(mut a, .Velocity)
+        .ShowRemap => set_speed_view(mut a, .Remap)
+        .AddVideoTrack => video_commands(mut a, [.AddTrack(.Video)])
+        .AddAudioTrack => video_commands(mut a, [.AddTrack(.Audio)])
+        .Snapping => a.with_video() { mut v => v.snapping = !v.snapping }
+        .ReturnToStart => toggle_return_to_start(mut a)
+        .ZoomFit => zoom_timeline(mut a, 0)
+        .Render => render_video_preview(mut a)
+        .StopRendering => stop_preview(mut a)
+        .SetIn => set_in_point(mut a)
+        .SetOut => set_out_point(mut a)
+        .ClearInOut => clear_in_out(mut a)
+        .NextCut => jump_to_cut(mut a, true)
+        .OpenSpeed => set_mode(mut a, .Speed)
+    }
+}
+
+/// Opens the right-click menu for what the click was on.
+pub fn open_timeline_menu(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let m = menu().min_w(220.0)
+    m = match v.menu {
+        .Key { .. } => key_menu(m, v)
+        .Clip(_) => m.item("Cut at playhead", on_timeline(.Do(.Cut))).item("Delete", on_timeline(.Do(.Delete)))
+            .item("Ripple delete", on_timeline(.Do(.RippleDelete))).item("Link or unlink", on_timeline(.Do(.Link)))
+            .item("Enable or disable", on_timeline(.Do(.Enable))).separator()
+            .item("Freeze frame", on_timeline(.Do(.Freeze))).item("Reverse", on_timeline(.Do(.Reverse)))
+            .item("Reset speed", on_timeline(.Do(.ResetSpeed))).item("Speed…", on_timeline(.Do(.OpenSpeed)))
+        .Track(track) => track_items(m).item("Remove track", on_timeline(.Track(.RemoveTrack(track))))
+        .Timeline => {
+            let razor = v.tool == .Razor
+            track_items(m).item(if razor { "Select tool" } else { "Razor tool" }, on_timeline(.Tool(if razor { .Select } else { .Razor })))
+        }
+    }
+    open_menu(mut a, m, .Pointer)
+}
+
+priv fn track_items(move m: Menu) -> Menu {
+    m.item("Add video track", on_timeline(.Do(.AddVideoTrack))).item("Add audio track", on_timeline(.Do(.AddAudioTrack))).separator()
+}
+
+priv fn key_menu(move m: Menu, v: VideoEditor) -> Menu {
+    let now: Option<sp.video.Curve> = .None
+    if v.selected_key() is .Some((clip, index)) { now = .Some(speed_keys(clip.speed)[index].curve) }
+    // The curves a keyframe can take, as Vegas names them.
+    let curves: [(sp.video.Curve, str); 6] = [(.Smooth, "Smooth"), (.Linear, "Linear"), (.Fast, "Fast"), (.Slow, "Slow"), (.Sharp, "Sharp"), (.Hold, "Hold")]
+    let out = m
+    for c in curves { out = out.checked(c.1.clone(), now == .Some(c.0), on_timeline(.Curve(c.0))) }
+    out.separator().item("Set value…", on_timeline(.TypeKey(false))).item("Set time…", on_timeline(.TypeKey(true)))
+        .separator().item("Delete keyframe", on_timeline(.DeleteKey))
+}
