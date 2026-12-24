@@ -227,10 +227,32 @@ priv fn drop_preview(mut a: App) needs { sp.window.Native } {
     if p.other is .Some(o) { a.ui.win.free_image(o.shown.image) }
 }
 
-/// The graphics card started over and holds none of the photo's pictures: it is read again.
-pub fn forget_photo(mut a: App) {
-    a.image.preview = .None
+/// The graphics card started over and holds none of the photo's pictures: it gets them again, from
+/// memory, and the person's zoom and place stay.
+pub fn give_photo_again(mut a: App) needs { sp.window.Native } {
+    let held = std.mem.take(mut a.image.preview)
+    if move held is .Some(p) {
+        let shared = p.shares_picture()
+        if p.pixels is .Some(all) { p.picture = .Some(put_picture(mut a.ui, .None, all)) }
+        let other = std.mem.take(mut p.other)
+        if move other is .Some(o) {
+            o.shown = if shared && p.picture is .Some(s) { s } else { put_picture(mut a.ui, .None, o.pixels) }
+            p.other = .Some(o)
+        }
+        p.original = .None
+        a.image.preview = .Some(p)
+    }
+    // Drawn again rather than kept: it is only needed while zoomed in.
     a.image.view.detail = .None
+    detail_soon(mut a)
+}
+
+/// Gives the graphics card the photo without edits, for Compare, once its pixels are here.
+priv fn show_original(mut a: App) needs { sp.window.Native } {
+    let .Some(p) = a.image.preview else { return }
+    if p.original.is_some() || p.sources.is_empty() || p.sources[0].is_empty() { return }
+    let shown = put_picture(mut a.ui, .None, p.sources[0][0].source)
+    a.with_preview() { mut p => p.original = .Some(shown) }
 }
 
 priv fn photo_opened(mut a: App, move o: Opened) needs { Outside } {
@@ -241,12 +263,8 @@ priv fn photo_opened(mut a: App, move o: Opened) needs { Outside } {
         return
     }
     let sources = o.sources
-    let source = sources[0][0].source
-    let original = Shown { image: a.ui.win.image(source.data.view_of(), source.width, source.height), w: source.width, h: source.height }
-    a.with_preview() { mut p =>
-        p.original = .Some(original)
-        p.sources = std.mem.take(mut sources)
-    }
+    a.with_preview() { mut p => p.sources = std.mem.take(mut sources) }
+    show_original(mut a)
     render_preview(mut a)
 }
 
@@ -353,4 +371,4 @@ priv fn switch_picture(mut ui: Ui, mut p: Preview, wanted: sp.imaging.Adjustment
 }
 
 /// Whether the picture on screen is also the one kept for the other view.
-priv fn Preview.shares_picture(p: Preview) -> bool { if p.other is .Some(o) && p.picture is .Some(s) { o.shown.image == s.image } else { false } }
+pub fn Preview.shares_picture(p: Preview) -> bool { if p.other is .Some(o) && p.picture is .Some(s) { o.shown.image == s.image } else { false } }
