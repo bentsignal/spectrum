@@ -7,9 +7,9 @@ namespace sp.window
 @derive(Copy)
 priv struct Stamp { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0, tile: Tile = Tile {}, color: bool = false }
 
-/// Shapes of one kind on their way to the card. A key is the order, the texture, and the place in
-/// `data`, from high to low.
-priv struct Queue { keys: Vec<u64> = [], data: Vec<f32> = [], sorted: Vec<f32> = [], size: u64 }
+/// Shapes of one kind on their way to the card. A key is the order, the tile's id, and the place in
+/// `data`, from high to low. `textures` is by place.
+priv struct Queue { keys: Vec<u64> = [], textures: Vec<i32> = [], data: Vec<f32> = [], sorted: Vec<f32> = [], size: u64 }
 
 /// What `Window.present` works with, kept from frame to frame.
 pub struct Drawing {
@@ -29,18 +29,17 @@ pub struct Drawing {
     priv pixels: Vec<u8> = []
 }
 
-priv const PLACE_BITS: u32 = 24
-priv const TEXTURE_BITS: u32 = 14
+priv const PLACE_BITS: u32 = 20
+priv const ID_BITS: u32 = 24
 
-priv fn key_of(order: u32, texture: i32, place: u64) -> u64 {
-    (order.to_u64() << (PLACE_BITS + TEXTURE_BITS)) | ((texture.to_u64() & 0x3fff) << PLACE_BITS) | place
-}
+priv fn key_of(order: u32, id: u32, place: u64) -> u64 { (order.to_u64() << (PLACE_BITS + ID_BITS)) | (id.to_u64() << PLACE_BITS) | place }
 
-priv fn order_in(key: u64) -> u32 { (key >> (PLACE_BITS + TEXTURE_BITS)).to_u32() }
-priv fn texture_in(key: u64) -> i32 { ((key >> PLACE_BITS) & 0x3fff).to_i32() }
+priv fn order_in(key: u64) -> u32 { (key >> (PLACE_BITS + ID_BITS)).to_u32() }
+priv fn place_in(key: u64) -> u64 { key & 0xfffff }
 
 priv fn Queue.clear(mut q: Queue) {
     q.keys.truncate(0)
+    q.textures.truncate(0)
     q.data.truncate(0)
     q.sorted.truncate(0)
 }
@@ -51,7 +50,7 @@ priv fn Queue.sort(mut q: Queue, data: [f32]) {
     let n = q.size
     q.sorted.reserve(q.keys.len() * n)
     for key in q.keys {
-        let i = (key & 0xffffff) * n
+        let i = place_in(key) * n
         for v in data[i..i + n] { q.sorted.push(v) }
     }
 }
@@ -161,9 +160,9 @@ priv fn Drawing.draw_all(d: Drawing, s: Scene) needs { Native } {
 priv fn draw_sprites(what: i32, q: Queue, start: u64, to: u64) needs { Native } {
     let from = start
     while from < to {
-        let texture = texture_in(q.keys[from])
+        let texture = q.textures[place_in(q.keys[from])]
         let end = from + 1
-        while end < to && texture_in(q.keys[end]) == texture { end += 1 }
+        while end < to && q.textures[place_in(q.keys[end])] == texture { end += 1 }
         Native.draw(what, texture, (q.size * 4).to_u32(), q.sorted[from * q.size..end * q.size])
         from = end
     }
@@ -174,9 +173,9 @@ priv fn draw_paths(s: Scene, keys: [u64]) needs { Native } {
     let styles: Vec<f32> = Vec.with_capacity(keys.len() * PATH)
     let boxes: Vec<f32> = []
     let same = order_in(keys[0]) == order_in(keys[keys.len() - 1])
-    let whole = s.paths[keys[0] & 0xffffff].clip
+    let whole = s.paths[place_in(keys[0])].clip
     for i in 0..keys.len() {
-        let p = s.paths[keys[i] & 0xffffff]
+        let p = s.paths[place_in(keys[i])]
         points.reserve((p.to - p.from).to_u64())
         for q in s.points[p.from.to_u64()..p.to.to_u64()] { points.push(Point { x: q.x, y: q.y, path: i.to_u32() }) }
         put_fill(mut styles, p.fill)
@@ -264,7 +263,8 @@ priv fn Drawing.add_pictures(mut d: Drawing, s: Scene) {
 }
 
 priv fn put_letter(mut q: Queue, order: u32, at: Rect, clip: Rect, color: Hsla, t: Tile) {
-    q.keys.push(key_of(order, t.texture, q.keys.len()))
+    q.keys.push(key_of(order, t.id, q.keys.len()))
+    q.textures.push(t.texture)
     put_whole(mut q.data, order)
     put_whole(mut q.data, 0)
     put_rect(mut q.data, at)
@@ -278,7 +278,8 @@ priv fn put_letter(mut q: Queue, order: u32, at: Rect, clip: Rect, color: Hsla, 
 }
 
 priv fn put_picture(mut q: Queue, order: u32, at: Rect, clip: Rect, corners: Corners, opacity: f32, gray: bool, t: Tile) {
-    q.keys.push(key_of(order, t.texture, q.keys.len()))
+    q.keys.push(key_of(order, t.id, q.keys.len()))
+    q.textures.push(t.texture)
     put_whole(mut q.data, order)
     put_whole(mut q.data, 0)
     put_whole(mut q.data, if gray { 1 } else { 0 })

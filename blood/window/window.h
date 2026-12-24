@@ -82,6 +82,8 @@ void sp_window_caption(const int32_t *rects, size_t count);
 void sp_window_act(int32_t what);
 /// The numbers are those of Cursor in types.blood.
 void sp_window_cursor(int32_t kind);
+/// Puts a message in the window's own queue, as if the system had sent it. For checks.
+void sp_window_post(uint32_t message, uint64_t a, int64_t b);
 /// The caret, for the input method's own window. `on` is 0 when no field has the keyboard.
 void sp_window_ime(int32_t on, int32_t x, int32_t y, int32_t h);
 

@@ -37,4 +37,4 @@ looks it up. After a `Lost` event every image and mask has to be given again.
   cache and wrapping.
 - lyon, MIT or Apache-2.0: flattening of curves, stroke joins and caps.
 - etagere, MIT or Apache-2.0: places in a texture.
-- Windows Terminal, Copyright Microsoft, MIT: the gamma table in `gfx_win.cpp`'s text correction.
+- Windows Terminal, Copyright Microsoft, MIT: the gamma table in `text_win.cpp`.

@@ -3,9 +3,10 @@
 /// neighbors in the texture bleed into its edges when it is drawn between pixels.
 namespace sp.window
 
-/// A piece of a texture. `texture` is the graphics layer's number for it.
+/// A piece of a texture. `texture` is the graphics layer's number for it. Where glyphs of one line lie
+/// over each other the one with the higher `id` is on top, so ids are made as etagere makes them.
 @derive(Copy)
-pub struct Tile { sheet: u32 = 0, texture: i32 = 0, bucket: u32 = 0, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
+pub struct Tile { sheet: u32 = 0, texture: i32 = 0, id: u32 = 0, x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
 
 /// One texture and what is free in it. `tiles` counts the pieces in use.
 priv struct Sheet { texture: i32, spots: Buckets, tiles: u32 }
@@ -19,7 +20,7 @@ priv const RGBA: i32 = 1
 
 priv const SHEET: i32 = 1024
 priv const LARGEST: i32 = 16384
-/// A picture this wide or tall gets a texture of its own size, which is freed with it.
+/// A picture this wide or tall gets a texture of its own, which is freed with it.
 priv const ALONE: i32 = 512
 
 /// Room for `w` by `h` pixels, or none when the graphics card has no more.
@@ -34,8 +35,8 @@ pub fn Atlas.place(mut a: Atlas, w: i32, h: i32) -> Option<Tile> needs { Native 
             if a.place_in(i, w, h) is .Some(tile) { return .Some(tile) }
         }
     }
-    let wide = if alone { w } else { std.num.max(w, SHEET) }
-    let tall = if alone { h } else { std.num.max(h, SHEET) }
+    let wide = if alone { alone_side(w) } else { std.num.max(w, SHEET) }
+    let tall = if alone { alone_side(h) } else { std.num.max(h, SHEET) }
     let texture = Native.texture(a.kind, wide, tall)
     if texture < 0 { return .None }
     let sheet = Sheet { texture, spots: Buckets.new(wide, tall), tiles: 0 }
@@ -45,6 +46,10 @@ pub fn Atlas.place(mut a: Atlas, w: i32, h: i32) -> Option<Tile> needs { Native 
     a.place_in(at, w, h)
 }
 
+/// GPUI would make it as large as a sheet, and then the clear pixels next to a picture show in its
+/// edge when it is scaled. One of them is enough when the rest would be a waste.
+priv fn alone_side(n: i32) -> i32 { if n >= SHEET { n } else if n > SHEET * 3 / 4 { SHEET } else { n + 1 } }
+
 pub fn Atlas.place_in(mut a: Atlas, i: u64, w: i32, h: i32) -> Option<Tile> {
     let .Some(sheet) = std.mem.take(mut a.sheets[i]) else { return .None }
     let spot = sheet.spots.allocate(w, h)
@@ -52,7 +57,7 @@ pub fn Atlas.place_in(mut a: Atlas, i: u64, w: i32, h: i32) -> Option<Tile> {
     if spot.is_some() { sheet.tiles += 1 }
     a.sheets[i] = .Some(sheet)
     let .Some(s) = spot else { return .None }
-    .Some(Tile { sheet: i.to_u32(), texture, bucket: s.bucket, x: s.x, y: s.y, w, h })
+    .Some(Tile { sheet: i.to_u32(), texture, id: s.id, x: s.x, y: s.y, w, h })
 }
 
 /// Gives the place back, and the texture when nothing else is in it.
@@ -65,7 +70,7 @@ pub fn Atlas.free(mut a: Atlas, t: Tile) needs { Native } {
         return
     }
     sheet.tiles -= 1
-    sheet.spots.release(t.bucket)
+    sheet.spots.release(t.id)
     a.sheets[i] = .Some(sheet)
 }
 
@@ -73,21 +78,21 @@ pub fn Atlas.free(mut a: Atlas, t: Tile) needs { Native } {
 priv struct Shelf { y: u16, height: u16, bucket_width: u16, first: u16 }
 
 @derive(Copy)
-priv struct Bucket { x: u16, free: u16, next: u16, tiles: u16 = 0, shelf: u16 }
+priv struct Bucket { x: u16, free: u16, next: u16, tiles: u16 = 0, count: u16 = 0, shelf: u16 }
 
 @derive(Copy)
-priv struct Spot { bucket: u32, x: i32, y: i32 }
+priv struct Spot { id: u32, x: i32, y: i32 }
 
 /// etagere's BucketedAtlasAllocator with its default options. Shelves of buckets; a bucket fills
 /// from left to right and is free again once everything in it is.
-priv struct Buckets { shelves: Vec<Shelf> = [], buckets: Vec<Bucket> = [], room: u16, width: u16, height: u16, spare: u16 = NO_BUCKET }
+pub struct Buckets { shelves: Vec<Shelf> = [], buckets: Vec<Bucket> = [], room: u16, width: u16, height: u16, spare: u16 = NO_BUCKET }
 
 priv const NO_BUCKET: u16 = 0xffff
 priv const MOST_BUCKETS: u64 = 4095
 
-priv fn Buckets.new(w: i32, h: i32) -> Buckets { Buckets { room: h.to_u16(), width: w.to_u16(), height: h.to_u16() } }
+pub fn Buckets.new(w: i32, h: i32) -> Buckets { Buckets { room: h.to_u16(), width: w.to_u16(), height: h.to_u16() } }
 
-priv fn Buckets.allocate(mut b: Buckets, wide: i32, tall: i32) -> Option<Spot> {
+pub fn Buckets.allocate(mut b: Buckets, wide: i32, tall: i32) -> Option<Spot> {
     if wide > b.width.to_i32() || tall > b.height.to_i32() { return .None }
     let w = wide.to_u16()
     let h = tall.to_u16()
@@ -131,8 +136,8 @@ priv fn Buckets.allocate(mut b: Buckets, wide: i32, tall: i32) -> Option<Spot> {
     let s = b.shelves[shelf]
     let i = bucket.to_u64()
     let k = b.buckets[i]
-    b.buckets[i] = Bucket { free: k.free - w, tiles: k.tiles + 1, ..k }
-    .Some(Spot { bucket: bucket.to_u32(), x: (k.x + (s.bucket_width - k.free)).to_i32(), y: s.y.to_i32() })
+    b.buckets[i] = Bucket { free: k.free - w, tiles: k.tiles + 1, count: k.count.wrapping_add(1), ..k }
+    .Some(Spot { id: bucket.to_u32() | ((b.buckets[i].count & 0xfff).to_u32() << 12), x: (k.x + (s.bucket_width - k.free)).to_i32(), y: s.y.to_i32() })
 }
 
 priv fn Buckets.add_shelf(mut b: Buckets, w: u16, h: u16) {
@@ -191,8 +196,8 @@ priv fn Buckets.is_empty_shelf(b: Buckets, i: u64) -> bool {
     true
 }
 
-priv fn Buckets.release(mut b: Buckets, bucket: u32) {
-    let i = bucket.to_u64()
+pub fn Buckets.release(mut b: Buckets, id: u32) {
+    let i = (id & 0xfff).to_u64()
     let k = b.buckets[i]
     b.buckets[i].tiles = k.tiles - 1
     if k.tiles > 1 { return }

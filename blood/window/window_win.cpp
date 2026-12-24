@@ -496,3 +496,7 @@ extern "C" void sp_window_double_click(int32_t *out, size_t room) {
     out[1] = GetSystemMetrics(SM_CXDOUBLECLK);
     out[2] = GetSystemMetrics(SM_CYDOUBLECLK);
 }
+
+extern "C" void sp_window_post(uint32_t message, uint64_t a, int64_t b) {
+    if (sp_hwnd) PostMessageW(sp_hwnd, message, (WPARAM)a, (LPARAM)b);
+}

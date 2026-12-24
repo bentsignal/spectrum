@@ -56,6 +56,8 @@ pub shareable extern service Native {
     @target(os = "windows")
     priv fn cursor(kind: i32) = "sp_window_cursor"
     @target(os = "windows")
+    priv fn post(message: u32, a: u64, b: i64) = "sp_window_post"
+    @target(os = "windows")
     priv fn ime(on: i32, x: i32, y: i32, h: i32) = "sp_window_ime"
 
     @target(os = "windows")
