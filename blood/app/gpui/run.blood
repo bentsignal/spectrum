@@ -31,7 +31,7 @@ pub fn handle(mut a: App, move e: sp.window.Event) needs { Outside } {
         .Close => a.ui.closing = true
         .Lost => {
             forget_pictures(mut a)
-            forget_photo(mut a)
+            give_photo_again(mut a)
             a.ui.stale = true
         }
         .Left | .Resized | .Scale | .Redraw => a.ui.stale = true

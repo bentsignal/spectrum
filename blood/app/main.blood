@@ -167,12 +167,14 @@ pub fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Sc
     hand_out(mut a, works)
 }
 
-/// Saves a video's last edits before the app goes, waiting a little for a save under way.
+/// Saves the last edits before the app goes, waiting a little for a save under way.
 priv fn finish_saving(mut a: App, works: Works) needs { Outside } {
     let until = std.sys.Clock.now() + 3000000000
     let saving = if a.video is .Some(v) { v.saving } else { false }
+    save_now(mut a)
+    save_canvas_now(mut a)
     close_video(mut a)
-    while (saving || !a.parting.is_empty()) && std.sys.Clock.now() < until {
+    while (saving || !a.parting.is_empty() || !a.photos_saved() || !a.canvases_saved()) && std.sys.Clock.now() < until {
         hand_out(mut a, works)
         match works.done.try_recv() {
             .Ok(d) => {
