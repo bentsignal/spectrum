@@ -333,3 +333,19 @@ test "a tooltip goes after the pointer, or before it at the window's edge" {
     assert near(beside(980.0, 50.0, 1000.0), 929.0)
     assert near(beside(30.0, 50.0, 60.0), 0.0)
 }
+
+test "moving from one tooltip to the next element makes that one's wait at once" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+        let a = widgets_screen()
+        a.show(div().flex().child(button("one").label("One").tooltip("First").el().w(100.0)).child(button("two").label("Two").tooltip("Second").el().w(100.0)))
+        mouse_move(mut a, Ev { x: 50.0, y: 10.0 })
+        a.ui.now += 2000 * MS
+        let _ = run_timers(mut a)
+        assert a.ui.tip is .Showing { .. }
+        mouse_move(mut a, Ev { x: 150.0, y: 10.0 })
+        assert a.ui.tip is .Waiting { .. }
+        a.ui.now += 2000 * MS
+        let _ = run_timers(mut a)
+        assert if a.ui.tip is .Showing { text, .. } { text == "Second" } else { false }
+    }
+}
