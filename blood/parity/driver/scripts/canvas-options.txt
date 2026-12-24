@@ -1,0 +1,93 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key b
+wait 300
+move 60 278
+down 60 278
+drag 90 278
+up 90 278
+click 100 332
+click 150 386
+wait 300
+shot brush-options
+move 600 300
+wait 200
+shot brush-large
+down 600 300
+drag 700 420
+drag 720 500
+up 720 500
+wait 1300
+shot soft-stroke
+move 700 460
+down 700 460
+drag 800 300
+wait 1500
+up 800 300
+wait 1300
+shot soft-second
+key ctrl-z
+key ctrl-z
+wait 900
+key w
+wait 200
+move 60 278
+down 60 278
+drag 40 278
+up 40 278
+click 30 310
+wait 300
+shot wand-options
+click 600 600
+wait 1500
+shot wand-everywhere
+key ctrl-d
+key v
+click 783 319
+wait 300
+click 30 222
+wait 300
+shot auto-off
+move 600 200
+down 600 200
+drag 640 240
+drag 660 280
+up 660 280
+wait 1200
+shot moved-from-afar
+click 30 222
+key i
+wait 600
+move 783 319
+wait 300
+shot loupe
+key ctrl-c
+wait 300
+shot code-copied
+click 560 120
+wait 300
+click 900 700 alt
+wait 300
+shot both-picked
+key x
+wait 200
+shot swapped
+key v
+move 700 700
+down 700 700 middle
+drag 640 640 middle
+wait 200
+shot middle-panning
+up 640 640 middle
+wait 900
+shot middle-panned
+click 140 174
+wait 400
+text cir
+wait 300
+shot tools-filtered
+key enter
+wait 300
+shot circle-chosen
