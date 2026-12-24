@@ -8,6 +8,8 @@ pub struct Perf {
     /// When the next tick is due, while the benchmark runs.
     due: i64 = 0
     pub ticks: bool = false
+    /// When the last turn ended, for `lap`.
+    pub left: i64 = 0
 }
 
 /// How often the loop is timed.
@@ -21,6 +23,15 @@ pub fn App.tick(mut a: App) {
     if !a.perf.ticks || a.ui.now < a.perf.due { return }
     if a.perf.due > 0 { a.record_value("main_thread_lag", (a.ui.now - a.perf.due).to_f64() / MS.to_f64()) }
     a.perf.due = a.ui.now + TICK
+}
+
+/// Says which part of the loop's turn held the window up, while the benchmark runs. The answer is
+/// now, for the next part.
+pub fn Perf.lap(p: Perf, part: str, since: i64) -> i64 needs { std.sys.Clock, std.sys.Stdio } {
+    if !p.ticks || since == 0 { return std.sys.Clock.now().to_i64() }
+    let now = std.sys.Clock.now().to_i64()
+    if now - since > 40 * MS { std.sys.Stdio.eprintln("held up ${(now - since) / MS} ms: ${part}") }
+    now
 }
 
 /// Keeps one measurement that is not a time, such as a distance.
