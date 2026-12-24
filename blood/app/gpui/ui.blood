@@ -46,6 +46,8 @@ pub struct Ui {
     pub scrolls: Map<u64, Scroll> = Map.new()
     pub marks: Map<u64, sp.window.Rect> = Map.new()
     pub slides: Map<u64, (f32, f32)> = Map.new()
+    /// The wheel over whatever pans and zooms.
+    pub gestures: Gestures = Gestures {}
 
     pub timers: Vec<Timer> = []
     pub next_timer: u64 = 1
@@ -88,6 +90,10 @@ pub struct Ev {
     /// How far the wheel turned, in pixels.
     pub dx: f32 = 0.0
     pub dy: f32 = 0.0
+    /// How many lines a mouse wheel turned, or nothing for a touchpad, which moves by pixels.
+    pub lines: Option<(f32, f32)> = .None
+    /// The fingers were just put on the touchpad.
+    pub started: bool = false
     /// Where the element is.
     pub at: sp.window.Rect = NOWHERE
     /// Whether the pointer came, for `.Hover`.

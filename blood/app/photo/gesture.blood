@@ -1,0 +1,38 @@
+/// Two-finger scrolls on the canvas and the open image. A gesture that starts sideways (or with Ctrl
+/// held) pans for its whole length, in every direction; one that starts up or down zooms. Changing
+/// between them takes lifting the fingers and starting again. A mouse wheel decides each notch: up
+/// and down zoom, sideways or with Ctrl held it pans.
+namespace sp.app
+
+@derive(Copy, std.Eq)
+pub enum Gesture { Pan, Zoom }
+
+/// One turn of the wheel, read as part of its gesture.
+@derive(Copy)
+pub struct Scrolled {
+    pub gesture: Gesture
+    /// The movement in pixels, for panning.
+    pub dx: f32
+    pub dy: f32
+    /// How much to zoom by, for zooming.
+    pub factor: f32
+}
+
+/// A pause this long ends a gesture where the system does not report when fingers lift.
+priv const GESTURE_GAP: i64 = 300 * MS
+
+pub struct Gestures {
+    priv current: Option<Gesture> = .None
+    priv last: Option<i64> = .None
+}
+
+pub fn Gestures.read(mut g: Gestures, ev: Ev, now: i64) -> Option<Scrolled> {
+    let (dx, dy, factor) = if ev.lines is .Some((across, down)) { (across * 40.0, down * 40.0, std.f32.pow(1.1, down)) } else { (ev.dx, ev.dy, std.f32.exp(ev.dy * 0.004)) }
+    let paused = if g.last is .Some(at) { now - at > GESTURE_GAP } else { true }
+    g.last = .Some(now)
+    if ev.started || paused || ev.lines.is_some() { g.current = .None }
+    if dx == 0.0 && dy == 0.0 { return .None }
+    let gesture = g.current ?? if ev.mods.secondary() || std.f32.abs(dx) > std.f32.abs(dy) { Gesture.Pan } else { Gesture.Zoom }
+    g.current = .Some(gesture)
+    .Some(Scrolled { gesture, dx, dy, factor: sp.imaging.clamp(factor, 0.5, 2.0) })
+}

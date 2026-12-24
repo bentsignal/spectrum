@@ -19,8 +19,32 @@ pub fn App.record_value(mut a: App, kind: str, value: f64) {
 /// app's, which the budgets use: `image_edit_to_screen`, `canvas_edit_to_screen`, `image_save`, …
 /// Work on another thread sends its own time back with what it made.
 pub fn App.record_since(mut a: App, kind: str, started: i64) needs { std.sys.Clock } {
-    if a.perf.on { a.record_value(kind, (std.sys.Clock.now().to_i64() - started).to_f64() / 1000000.0) }
+    if a.perf.on { a.record_value(kind, ms_since(started)) }
 }
+
+/// The milliseconds since `started`, for work that sends its own time back.
+pub fn ms_since(started: i64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now().to_i64() - started).to_f64() / 1000000.0 }
 
 /// Takes every measurement kept so far, leaving none.
 pub fn App.drain(mut a: App) -> Map<str, Vec<f64>> { std.mem.take(mut a.perf.samples) }
+
+/// Writes a summary of what was kept as JSON, as the Rust app does with the same `SPECTRUM_PERF_LOG`.
+pub fn write_perf(a: App, path: str) needs { std.sys.Fs } {
+    let out = "{\n"
+    let kinds = a.perf.samples.keys()
+    kinds.sort()
+    for i in 0..kinds.len() {
+        let samples = a.perf.samples.get_cloned(kinds[i]) ?? Vec.new()
+        std.slice.sort_f64(mut samples)
+        if samples.is_empty() { continue }
+        out.push("  \"${kinds[i]}\": { \"count\": ${samples.len()}, \"p50\": ${at_share(samples, 0.5)}, \"p95\": ${at_share(samples, 0.95)}, \"p99\": ${at_share(samples, 0.99)}, \"max\": ${at_share(samples, 1.0)} }")
+        out.push(if i + 1 < kinds.len() { ",\n" } else { "\n" })
+    }
+    out.push("}\n")
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(out)
+    let _ = try std.sys.Fs.write(path, bytes)
+}
+
+/// The sample a share of the way through sorted ones.
+priv fn at_share(sorted: [f64], share: f64) -> f64 { sorted[((sorted.len() - 1).to_f64() * share).round().to_u64()] }

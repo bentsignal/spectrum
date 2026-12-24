@@ -1,7 +1,7 @@
 namespace sp.cli
 
 /// Runs a command on the library at `root` and returns its answer.
-priv fn ask(root: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+priv fn ask(root: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
     let line: Vec<str> = ["--library", root.clone()]
     for word in words { line.push(word.clone()) }
     let a = cli.parse<Arguments>(line) catch { _ => fail sp.base.Fault.new("usage") }
@@ -9,7 +9,7 @@ priv fn ask(root: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock
 }
 
 /// Runs an editor command on `asset`.
-priv fn ask_on(root: str, domain: str, asset: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+priv fn ask_on(root: str, domain: str, asset: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
     let line: Vec<str> = [domain.clone(), "--asset", asset.clone()]
     for word in words { line.push(word.clone()) }
     ask(root, line)?
@@ -171,7 +171,7 @@ test "deleted images wait in the trash, and canvases draw placeholders" {
 }
 
 /// Names, search, previews, and jumps on one asset of either kind, which has had two edits.
-priv fn check_history(root: str, domain: str, asset: str, edit: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+priv fn check_history(root: str, domain: str, asset: str, edit: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
     let history = ask_on(root, domain, asset, ["history"])?
     assert size_at(history, "revisions")? == 3 && size_at(history, "names")? == 0
     let first = at(history, "revisions.1.id")?

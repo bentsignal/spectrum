@@ -1,0 +1,44 @@
+# Watching an agent while it edits: DEMO=out/branched BESIDE=history_beside.py, and SPECTRUM=
+# the command line program. After each `beside`
+# picture, history_beside.py edits from the command line.
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image 9b10e54f-242f-4056-a216-0564843d9f66
+wait 1500
+key ctrl-4
+wait 2500
+# An agent works on its own: its branch grows, the person stays.
+shot beside-helper-1
+wait 6000
+shot grown
+click 252 671
+wait 3000
+shot watching
+shot beside-helper-2
+wait 6000
+shot followed
+# In the photo's editor too.
+key ctrl-1
+wait 1500
+shot beside-helper-3
+wait 6000
+shot followed-in-editor
+key ctrl-4
+wait 2500
+shot back-in-history
+# Another one to watch, then none.
+click 252 767
+wait 3000
+shot watching-other
+click 252 767
+wait 2000
+shot stopped
+shot beside-moody-1
+wait 6000
+shot stayed
+# Going somewhere ends the watching.
+click 252 671
+wait 3000
+click 696 436
+wait 3000
+shot left

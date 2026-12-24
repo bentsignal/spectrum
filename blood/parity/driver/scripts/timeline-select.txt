@@ -1,0 +1,124 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+# Selecting, moving, and trimming with Select, and snapping.
+move 480 625
+wait 300
+shot hover-clip
+click 480 630
+wait 500
+shot picture-and-sound
+click 600 575 shift
+wait 500
+shot two-more
+click 600 575 shift
+wait 400
+shot one-less
+click 1000 625
+wait 400
+shot other-clip
+click 1000 760
+wait 700
+shot nothing-selected
+# Hum moves alone, onto the second sound track.
+move 900 670
+down 900 670
+drag 903 672
+drag 940 700
+drag 945 702
+wait 300
+shot moving-sound
+up 945 702
+wait 700
+shot moved-sound
+key ctrl-z
+wait 900
+shot undone
+key ctrl-shift-z
+wait 900
+shot redone
+key ctrl-z
+wait 900
+# Poster to a place that snaps to the cut on V1.
+move 700 575
+down 700 575
+drag 710 575
+drag 746 577
+wait 300
+shot snapping
+drag 953 577
+wait 300
+shot snapped
+up 953 577
+wait 700
+shot moved-picture
+key ctrl-z
+wait 900
+# Across a neighbor: a crossfade.
+move 900 625
+down 900 625
+drag 890 625
+drag 830 625
+wait 400
+shot crossfading
+up 830 625
+wait 900
+shot crossfaded
+key ctrl-z
+wait 900
+# Trimming an end, and past a neighbor.
+move 1070 625
+wait 200
+down 1070 625
+drag 1050 625
+drag 980 625
+wait 400
+shot trimming
+up 980 625
+wait 700
+shot trimmed
+key ctrl-z
+wait 900
+move 750 670
+down 746 625
+drag 760 625
+drag 800 625
+wait 400
+shot trimming-across
+up 800 625
+wait 700
+shot trimmed-across
+key ctrl-z
+wait 900
+# Fades by their handles.
+click 480 630
+wait 400
+down 368 597
+drag 380 597
+drag 460 597
+wait 300
+shot fading
+up 460 597
+wait 700
+down 745 597
+drag 740 597
+drag 680 597
+up 680 597
+wait 700
+shot faded
+click 1000 760
+wait 700
+shot faded-not-selected
+key ctrl-z
+wait 800
+key ctrl-z
+wait 900
+shot not-faded
+# One of a selection, clicked alone.
+click 480 630
+click 600 575 shift
+wait 300
+click 600 575
+wait 400
+shot one-of-two

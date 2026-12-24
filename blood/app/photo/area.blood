@@ -1,56 +1,192 @@
 /// The photo editor: color, crop, and the open image. What the rest of the app asks of it.
+///
+/// On a canvas, the same Color controls edit the selected layer: see `on_canvas`, which also lists
+/// what the header's zoom asks of the canvas. `crop_tool`, `rotate`, and `stand_ins` are the canvas's
+/// own tools that go with it.
+///
+/// The interaction benchmark asks `App.image_idle`, `App.image_idle_view`, `App.detail_ready`,
+/// `App.photo_rect` (where the photo is and its zoom), `a.image.edits.revisions` (the revision shown),
+/// `a.image.adjust`, and `a.image.view.pan`. It edits with the messages below, which the controls
+/// send too, and finds `image_edit_to_screen`, `image_sharp`, `image_preview_render`,
+/// `image_draft_render`, `image_detail_render`, `image_save`, and `load_color_main_thread` in `a.perf`.
 namespace sp.app
 
-pub const COLOR_SECTIONS: u64 = 5
-
 pub struct ImageEditor {
-    /// Shows the photo without its edits.
+    /// Shows the photo beside itself without its edits.
     pub compare: bool = false
     /// The section of Color shown.
     pub section: u64 = 0
+    /// The edits the controls show: the open photo's, or on a canvas the selected layer's.
+    pub adjust: sp.imaging.Adjustments = sp.imaging.Adjustments {}
+    /// The open photo as the library has it.
+    pub photo: Option<sp.image.Image> = .None
+    /// The mixer's band and the grading's range.
+    pub band: u64 = 0
+    pub range: u64 = 0
+    /// The curve's channel, and the point being dragged.
+    pub channel: u64 = 0
+    pub curve_drag: Option<u64> = .None
+    /// The crop's shape and drag.
+    pub shape: u64 = 0
+    pub crop_drag: Option<CropDrag> = .None
+    pub preview: Option<Preview> = .None
+    /// Counts the photos opened.
+    pub turn: u64 = 0
+    pub edits: PhotoEdits = PhotoEdits {}
+    pub view: PhotoView = PhotoView {}
+    pub gestures: Gestures = Gestures {}
+    /// An image behind a canvas layer is being saved, and its edits changed again meanwhile.
+    pub shared_busy: bool = false
+    pub shared_waits: bool = false
+    /// The projects and canvases the image is in, as of a moment ago.
+    pub projects: Vec<str> = []
+    pub canvases: Vec<str> = []
+    pub uses_of: Option<sp.revisions.Id> = .None
+    pub uses_at: i64 = 0
+    /// Full pictures being made for a canvas, with the canvas.
+    pub making: Vec<(sp.revisions.Id, sp.revisions.Id)> = []
 }
 
-pub enum ImageMsg { Nothing, ToggleCompare }
-pub enum ImageWork { Nothing }
-pub enum ImageDone { Nothing }
+pub enum ImageMsg {
+    ToggleCompare
+    Section(u64)
+    /// The slider at this place in `COLOR_SLIDERS` moved.
+    Color(u64)
+    ResetSection
+    Band(u64)
+    Range(u64)
+    Channel(u64)
+    CurveDown(bool)
+    CurveMove
+    CurveUp
+    Everywhere(bool)
+    Shape(u64)
+    Turn(CropTurn)
+    Straighten
+    CropDown
+    CropMove
+    CropUp
+    Wheel
+    Grab
+    Drag
+    Release
+    ZoomBy(i32)
+    ZoomTo(Option<f32>)
+    /// Timers.
+    Sharpen
+    SaveDue
+    DetailDue
+}
+
+pub enum ImageWork {
+    Open { id: sp.revisions.Id, turn: u64 }
+    Draw(PhotoToDraw)
+    ReadFull { id: sp.revisions.Id, turn: u64 }
+    Detail(DetailWork)
+    Save { does: Durable, from: Option<sp.revisions.Id> }
+    Shared { image: sp.revisions.Id, edits: sp.imaging.Adjustments }
+    FullPreview { canvas: sp.revisions.Id, image: sp.revisions.Id }
+}
+
+pub enum ImageDone {
+    Opened(Opened)
+    Drawn(DrawnPhoto)
+    FullRead(FullPhoto)
+    Detail(DetailDone)
+    Saved(Saved)
+    Shared { image: sp.revisions.Id, wrong: str }
+    FullPreview { canvas: sp.revisions.Id, image: sp.revisions.Id, wrong: str }
+}
 
 @derive(Copy)
-pub enum ImagePaint { Nothing }
+pub enum ImagePaint { Histogram, Curve }
 
 @derive(Copy, std.Eq, std.Hash)
 pub enum GradientField { Hex }
 
-pub fn image_update(mut a: App, move m: ImageMsg, mut ev: Ev) needs { Outside } {}
-pub fn image_work(root: str, move w: ImageWork) -> ImageDone needs { Away } { .Nothing }
-pub fn image_done(mut a: App, move d: ImageDone) needs { Outside } {}
-pub fn image_frame(mut a: App) needs { Outside } {}
-pub fn paint_image(a: App, p: ImagePaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
+pub fn image_update(mut a: App, move m: ImageMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .ToggleCompare => a.image.compare = !a.image.compare
+        .Section(i) => a.image.section = i
+        .Color(i) => {
+            let (band, range) = (a.image.band, a.image.range)
+            set_color_value(mut a.image.adjust, COLOR_SLIDERS[i].key, band, range, ev.value)
+            color_edited(mut a)
+        }
+        .ResetSection => {
+            let (section, band, range) = (a.image.section, a.image.band, a.image.range)
+            reset_color_section(mut a.image.adjust, section, band, range)
+            settle_color_sliders(mut a)
+            color_edited(mut a)
+        }
+        .Band(i) => { a.image.band = i; settle_color_sliders(mut a) }
+        .Range(i) => { a.image.range = i; settle_color_sliders(mut a) }
+        .Channel(i) => a.image.channel = i
+        .CurveDown(right) => curve_down(mut a, right, ev)
+        .CurveMove => curve_move(mut a, ev)
+        .CurveUp => a.image.curve_drag = .None
+        .Everywhere(yes) => { set_color_everywhere(mut a, yes); show_layer_color(mut a) }
+        .Shape(i) => set_shape(mut a, i)
+        .Turn(how) => turn_photo(mut a, how)
+        .Straighten => { a.image.adjust.straighten = ev.value; reshaped(mut a) }
+        .CropDown => crop_down(mut a, ev)
+        .CropMove => crop_move(mut a, ev)
+        .CropUp => crop_up(mut a)
+        .Wheel => photo_wheel(mut a, mut ev)
+        .Grab => grab_photo(mut a, ev)
+        .Drag => drag_photo(mut a, ev)
+        .Release => a.image.view.grabbed = .None
+        .ZoomBy(steps) => zoom_by(mut a, steps)
+        .ZoomTo(scale) => zoom_any(mut a, scale)
+        .Sharpen => sharpen(mut a)
+        .SaveDue => save_due(mut a)
+        .DetailDue => detail_due(mut a)
+    }
+}
 
-/// Opens a photo for editing.
-pub fn load_color(mut a: App, id: sp.revisions.Id) needs { Outside } {}
-/// Shows a photo again after its edits changed elsewhere.
-pub fn refresh_open_image(mut a: App, id: sp.revisions.Id) needs { Outside } {}
-/// Saves waiting edits at once.
-pub fn save_now(mut a: App) needs { Outside } {}
-/// The open image and the revision shown, unless something is waiting to save.
-pub fn App.image_settled(a: App) -> Option<(sp.revisions.Id, Option<sp.revisions.Id>)> { .None }
-/// Crop shows the whole frame; other modes show the crop.
-pub fn switch_image_view(mut a: App) needs { Outside } {}
-pub fn step_image_history(mut a: App, forward: bool) needs { Outside } {}
+pub fn image_work(root: str, move w: ImageWork) -> ImageDone needs { Away } {
+    match w {
+        .Open { id, turn } => .Opened(open_photo(root, id, turn))
+        .Draw(d) => .Drawn(draw_photo(d))
+        .ReadFull { id, turn } => .FullRead(read_full(root, id, turn))
+        .Detail(d) => .Detail(draw_detail(d))
+        .Save { does, from } => .Saved(save_photo(root, does, from))
+        .Shared { image, edits } => .Shared { image, wrong: save_everywhere(root, image, edits) }
+        .FullPreview { canvas, image } => .FullPreview { canvas, image, wrong: make_full_preview(root, image) }
+    }
+}
 
-pub fn image_view(a: App) -> El { div().size_full() }
-pub fn crop_view(a: App) -> El { div().size_full() }
-pub fn color_sidebar(a: App) -> El { div() }
-pub fn crop_sidebar(a: App) -> El { div() }
-pub fn info_sidebar(a: App) -> El { div() }
+pub fn image_done(mut a: App, move d: ImageDone) needs { Outside } {
+    match d {
+        .Opened(o) => photo_opened(mut a, o)
+        .Drawn(d) => photo_drawn(mut a, d)
+        .FullRead(f) => full_read(mut a, f)
+        .Detail(d) => detail_drawn(mut a, d)
+        .Saved(s) => photo_saved(mut a, s)
+        .Shared { image, wrong } => saved_everywhere(mut a, image, wrong)
+        .FullPreview { canvas, image, wrong } => full_preview_made(mut a, canvas, image, wrong)
+    }
+}
 
-/// Whether the main area shows something the header's zoom is for.
-pub fn App.image_zooms(a: App) -> bool { false }
-/// The header's zoom for the open canvas or image.
-pub fn zoom_control(a: App) -> El { div() }
-pub fn zoom_by(mut a: App, steps: i32) needs { Outside } {}
-/// Zooms what is open to `scale`, or to fit.
-pub fn zoom_any(mut a: App, scale: Option<f32>) needs { Outside } {}
+pub fn image_frame(mut a: App) needs { Outside } {
+    ensure_preview(mut a)
+    step_photo_zoom(mut a)
+    look_up_uses(mut a)
+}
+
+/// Whether the open photo shows its edits at full size and has saved them.
+pub fn App.image_idle(a: App) -> bool { a.image_idle_view() && a.image.edits.idle() }
+
+/// Whether the open photo shows its edits at full size, saved or not. `App.detail_ready` says
+/// whether the part zoomed in on is sharp too, and `App.photo_rect` where the photo is.
+pub fn App.image_idle_view(a: App) -> bool { if a.image.preview is .Some(p) { p.settled(a.view_edits()) } else { false } }
+
+pub fn paint_image(a: App, p: ImagePaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {
+    match p {
+        .Histogram => { if a.image.preview is .Some(v) && v.histogram is .Some(h) { paint_histogram(h, at, mut pen) } }
+        .Curve => paint_curve(a.image, at, mut pen)
+    }
+}
 
 pub fn gradient_field(mut a: App, f: GradientField, what: FieldEvent) needs { Outside } {}
 /// A picker asked for a color from the canvas: the next click takes it, whatever the tool.

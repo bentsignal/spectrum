@@ -26,7 +26,7 @@ priv fn chosen_export(a: App, v: VideoEditor, destination: str) -> sp.program.Ex
 }
 
 /// Asks where to save, unless an export is already being written.
-priv fn choose_export(mut a: App) needs { Outside } {
+priv fn choose_video_export(mut a: App) needs { Outside } {
     let .Some(v) = a.video else { return }
     if a.playback.exporting.is_some() { return }
     let extension = chosen_export(a, v, "").settings.codec.extension()

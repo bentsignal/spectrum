@@ -112,6 +112,8 @@ pub fn paint_field(ui: Ui, key: FieldKey, s: Spot, mut pen: Pen) needs { sp.wind
 /// Draws a shaped line in a row `tall` high whose top left corner is `x`, `y`.
 pub fn Pen.letters(mut p: Pen, line: sp.window.TextLine, x: f32, y: f32, tall: f32, c: sp.window.Color) {
     let color = p.shade(c)
+    // Emoji have colors of their own, which only the opacity fades.
+    p.scene.emoji_opacity = p.opacity
     p.scene.glyphs(line, x, y, tall, p.clip, color)
 }
 

@@ -1,0 +1,53 @@
+/// Rotating the canvas's selected layer by its handle above the top edge. The angle snaps to
+/// multiples of 45 degrees nearby, or goes in steps of 15 with Shift, as in Photoshop. Release sends
+/// one `SetTransform`.
+namespace sp.app
+
+/// The handle's distance above the layer, and how close a press must be.
+priv const ROTATE_LIFT: f32 = 26.0
+priv const ROTATE_REACH: f32 = 9.0
+priv const ROTATE_SNAP: f32 = 3.0
+
+/// The top center of a layer on screen, which its handle hangs from. `board` is where the canvas is
+/// on screen, at `scale`.
+pub fn rotate_top(b: sp.canvas.Box, board: sp.window.Rect, scale: f32) -> (f32, f32) {
+    (board.x + (b.min.x + b.max.x) / 2.0 * scale, board.y + b.min.y * scale)
+}
+
+/// Whether a press at `x`, `y` takes the handle hanging from `top`.
+pub fn on_rotate_handle(top: (f32, f32), x: f32, y: f32) -> bool {
+    let (dx, dy) = (x - top.0, y - top.1 + ROTATE_LIFT)
+    std.f32.sqrt(dx * dx + dy * dy) <= ROTATE_REACH
+}
+
+/// The angle a layer at `before` degrees gets when its handle is dragged from `from` to `to`, places
+/// on the canvas. `b` is where the layer was when the drag began.
+pub fn rotated(before: f32, b: sp.canvas.Box, from: (f32, f32), to: (f32, f32), steps: bool) -> f32 {
+    let (cx, cy) = ((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0)
+    let a = std.f32.atan2(to.1 - cy, to.0 - cx) - std.f32.atan2(from.1 - cy, from.0 - cx)
+    let now = std.f32.rem_euclid(before + a * 57.29578, 360.0)
+    if steps { return std.f32.rem_euclid((now / 15.0).round() * 15.0, 360.0) }
+    let near = (now / 45.0).round() * 45.0
+    if std.f32.abs(now - near) <= ROTATE_SNAP { std.f32.rem_euclid(near, 360.0) } else { now }
+}
+
+/// The handle: a dot above the top edge on a short stem.
+pub fn paint_rotate_handle(top: (f32, f32), mut pen: Pen) {
+    let (x, y) = (top.0, top.1 - ROTATE_LIFT)
+    let stem = sp.window.PathBuilder.stroke(1.0)
+    stem.move_to(x, y)
+    stem.line_to(top.0, top.1)
+    pen.path(stem.build(), white(0.9))
+    pen.quad(rect(x - 5.0, y - 5.0, 10.0, 10.0), round(5.0), .Solid(rgb(0xf4f4f4)), sp.window.Sides { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 }, rgb(0x2a2a2a))
+}
+
+/// How far a layer has turned and the angle it is at, beside a pointer at `x`, `y`.
+pub fn rotate_readout(before: f32, after: f32, x: f32, y: f32) -> El {
+    div().absolute().left(x + 18.0).top(y + 18.0).px(u(2.0)).py(u(1.0)).rounded_md().bg(rgb(0x1a1a1a)).border_1()
+        .border_color(rgb(BORDER)).text_xs().say(turned_words(before, after))
+}
+
+priv fn turned_words(before: f32, after: f32) -> str {
+    let turned = std.f32.rem_euclid(after - before + 540.0, 360.0) - 180.0
+    "${if turned < 0.0 { "" } else { "+" }}${fixed(turned, 0)}° · ${fixed(after, 0)}°"
+}
