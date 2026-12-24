@@ -92,6 +92,8 @@ pub linear struct Player {
     priv sharp: bool
     /// When to draw the paused frame again with care, and for which request.
     priv sharp_due: Option<(u64, u64)>
+    /// The request whose careful frame is being made.
+    priv sharpening: Option<u64>
     priv copied: bool
     /// Paused frames show quickly first, then again made with care once the playhead rests (an
     /// edit's slow motion follows its motion).
@@ -122,7 +124,7 @@ pub fn Player.new(move pictures: Desk<PictureDesk>, move originals: Desk<Picture
         pictures: move pictures, originals: move originals, sound: move sound
         asset: "", timing: Timing { rate: sp.time.FrameRate.new(30, 1), frames: 0, duration: sp.time.Time.zero(), picture: false }
         anchor: sp.time.Time.zero(), speed: 0, started_ns: 0, generation: 0, shown: .None, shown_generation: 0
-        sharp: false, sharp_due: .None, copied: false, refines: false, sounds: false, track: 0, muted: false, volume: 1.0
+        sharp: false, sharp_due: .None, sharpening: .None, copied: false, refines: false, sounds: false, track: 0, muted: false, volume: 1.0
         size: 1280, hardware: .None, arrived: .None, fresh: .None, problem: .None, asked: []
         looping: false, in_point: .None, out_point: .None, measure: false, events: []
     }
@@ -273,7 +275,7 @@ pub fn Player.settled(p: Player) -> bool { p.speed == 0 && p.shown_generation ==
 /// Whether the app's loop should come back soon rather than wait for input: it plays, or a frame
 /// is on its way.
 pub fn Player.busy(p: Player) -> bool {
-    p.speed != 0 || p.sharp_due is .Some(_) || p.fresh is .Some(_) || (p.timing.picture && p.shown_generation != p.generation && p.problem is .None)
+    p.speed != 0 || p.sharp_due is .Some(_) || p.sharpening == .Some(p.generation) || p.fresh is .Some(_) || (p.timing.picture && p.shown_generation != p.generation && p.problem is .None)
 }
 
 /// Why the picture is missing something, said once.
@@ -480,12 +482,14 @@ priv fn Player.take_stills(mut p: Player) needs { std.sys.Clock } {
     }
     if problem is .Some(e) {
         p.problem = .Some(e.clone())
+        p.sharpening = .None
         // Nothing more comes for it.
         if made is .None && p.speed == 0 { p.shown_generation = p.generation }
     }
     let .Some(still) = move made else { return }
     if still.fine && p.refines {
         // The careful version of the frame on screen.
+        p.sharpening = .None
         if still.generation == p.generation && p.speed == 0 { p.replace(move still, true) }
         return
     }
@@ -502,10 +506,15 @@ priv fn Player.take_stills(mut p: Player) needs { std.sys.Clock } {
 /// Takes a paused frame drawn again from the original.
 priv fn Player.take_original(mut p: Player) needs { std.sys.Clock } {
     if !p.copied { return }
-    let made = Desk.look(p.originals) { mut d => d.frames.try_pop() }
+    let (made, problem) = Desk.look(p.originals) { mut d => (d.frames.try_pop(), std.mem.take(mut d.problem)) }
+    if problem is .Some(e) {
+        p.problem = .Some(e.clone())
+        p.sharpening = .None
+    }
     let .Some(still) = move made else { return }
     if still.generation != p.generation || p.speed != 0 { return }
     if p.measure && p.waited(still.generation) is .Some(ms) { p.events.push(.Sharp(ms)) }
+    p.sharpening = .None
     p.hardware = still.hardware.clone()
     p.replace(move still, true)
 }
@@ -519,6 +528,7 @@ priv fn Player.ask_for_sharp(mut p: Player) needs { std.sys.Clock } {
     // Playing to the end leaves a video's last frame on screen, with the playhead just past it.
     let from = p.anchor
     if p.shown is .Some(shown) && shown != p.timing.rate.frame_at(from) { from = p.timing.rate.time_of(shown) }
+    p.sharpening = .Some(generation)
     let ask = Ask { from, step: 0, size: p.size, generation, fine: true }
     if p.copied { Desk.ask(p.originals) { mut d => d.ask = .Some(ask) } } else { Desk.ask(p.pictures) { mut d => d.ask = .Some(ask) } }
 }

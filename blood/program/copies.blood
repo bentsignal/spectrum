@@ -89,7 +89,7 @@ pub fn Copies.close(move c: Copies) {
 }
 
 /// Makes the copies asked for at `desk` until nobody will ring `bell` again.
-priv fn make_copies(desk: std.sync.Shared<std.sync.Mutex<CopyDesk>>, bell: std.sync.Channel<u8>) needs { sp.media.Native, std.sys.Fs, Files } {
+priv fn make_copies(desk: std.sync.Shared<std.sync.Mutex<CopyDesk>>, bell: std.sync.Channel<u8>) needs { sp.media.Native, std.sys.Fs, Files, std.tasks.Tasks } {
     while wait_for_bell(bell, .None) != .Closed {
         loop {
             let next = std.sync.Shared.with_mutex(desk) { mut d =>
@@ -113,7 +113,7 @@ priv fn make_copies(desk: std.sync.Shared<std.sync.Mutex<CopyDesk>>, bell: std.s
 }
 
 /// Makes one asset's copy. False when it needs none.
-priv fn make_copy(desk: std.sync.Shared<std.sync.Mutex<CopyDesk>>, bell: std.sync.Channel<u8>, asset: str) -> bool needs { sp.media.Native, std.sys.Fs, Files } fails { sp.base.Fault } {
+priv fn make_copy(desk: std.sync.Shared<std.sync.Mutex<CopyDesk>>, bell: std.sync.Channel<u8>, asset: str) -> bool needs { sp.media.Native, std.sys.Fs, Files, std.tasks.Tasks } fails { sp.base.Fault } {
     let .Some(plan) = Files.copy_to_make(asset)? else { return false }
     sp.media.make_playback_copy(plan.source, plan.destination) { share =>
         may_go_on(desk, bell, share)

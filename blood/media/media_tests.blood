@@ -56,7 +56,7 @@ test "probing reads streams and exact rates" {
 }
 
 test "every frame is found exactly in any order" {
-    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let folder = std.r#test.TempDir.with_prefix("sp_frames")?
         defer std.r#test.TempDir.close_quiet(move folder)
         // Matroska rounds timestamps to milliseconds; MP4 keeps them exact.
@@ -84,7 +84,7 @@ test "every frame is found exactly in any order" {
 }
 
 test "frames before one come from its keyframe on, oldest first" {
-    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let folder = std.r#test.TempDir.with_prefix("sp_before")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = folder.join("counting.mp4")?
@@ -115,7 +115,7 @@ priv fn count_samples(mut reader: AudioReader) -> i64 needs { Native } fails { s
 }
 
 test "sound decodes, resamples, and seeks" {
-    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let folder = std.r#test.TempDir.with_prefix("sp_sound")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = folder.join("tone.wav")?
@@ -140,7 +140,7 @@ test "sound decodes, resamples, and seeks" {
 }
 
 test "sound starts at once after a jump, and lines up with playing straight through" {
-    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let folder = std.r#test.TempDir.with_prefix("sp_jump")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = folder.join("counting.mp4")?
@@ -162,7 +162,7 @@ test "sound starts at once after a jump, and lines up with playing straight thro
 }
 
 test "playback copies keep every frame at its time" {
-    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let folder = std.r#test.TempDir.with_prefix("sp_copy")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let source = folder.join("counting.mkv")?
@@ -191,7 +191,7 @@ test "playback copies keep every frame at its time" {
 }
 
 /// A second of frames, each a little brighter, and quiet sound.
-priv fn write_shades(mut writer: Writer) needs { Native } fails { sp.base.Fault } {
+priv fn write_shades(mut writer: Writer) needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let quiet: Vec<f32> = Vec.filled(1600 * CHANNELS, 0.1f32)
     for index in 0..30u8 {
         let shade = 40 + index * 6
@@ -201,7 +201,7 @@ priv fn write_shades(mut writer: Writer) needs { Native } fails { sp.base.Fault 
 }
 
 test "exports write every frame and the sound" {
-    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let folder = std.r#test.TempDir.with_prefix("sp_export")?
         defer std.r#test.TempDir.close_quiet(move folder)
         for codec in [VideoCodec.H264, VideoCodec.ProRes] {

@@ -113,18 +113,17 @@ pub fn Writer.create(path: str, settings: ExportSettings) -> Writer needs { Nati
 pub fn Writer.encoder(w: Writer) -> str { w.encoder.clone() }
 
 /// Adds the next frame, straight RGBA.
-pub fn Writer.push_frame(mut w: Writer, image: sp.imaging.Pixels) needs { Native } fails { sp.base.Fault } {
+pub fn Writer.push_frame(mut w: Writer, image: sp.imaging.Pixels) needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let (width, height) = (image.width.to_i32(), image.height.to_i32())
     let key = ScalerKey {
         format: FORMAT_RGBA, width, height, out_width: w.width, out_height: w.height
         space: SPACE_RGB, range: RANGE_FULL, output: w.format
     }
-    let scaler = scaler_for(mut w.scaler, key)?
     let picture = picture_frame(FORMAT_RGBA, width, height)?
     Native.image_from_rows(
         peek_address(picture + FRAME_DATA), peek_i32(picture + FRAME_STRIDES), image.data, width * 4, width * 4, height,
     )
-    let converted = scale(scaler, picture) catch {
+    let converted = scale(mut w.scaler, key, picture) catch {
         e => {
             Native.frame_free(mut picture)
             fail e
@@ -212,7 +211,7 @@ priv fn Writer.flush(mut w: Writer) needs { Native } fails { sp.base.Fault } {
 
 priv fn release(move w: Writer) needs { Native } fails { sp.base.Fault } {
     let Writer { output, video, sound, scaler, .. } = move w
-    if scaler is .Some(s) { Native.scaler_free(s.context) }
+    free_scaler(mut scaler)
     Native.codec_free(mut video)
     if sound != 0 { Native.codec_free(mut sound) }
     close_output(move output)?
