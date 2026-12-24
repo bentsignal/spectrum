@@ -94,7 +94,10 @@ pub fn App.asset_name(a: App, id: sp.revisions.Id) -> str {
 }
 
 /// Says what went wrong in a notice.
-pub fn App.say_error(mut a: App, wrong: str) { a.ui.notify(notice(.Error, wrong.clone())) }
+pub fn App.say_error(mut a: App, wrong: str) {
+    a.record_value("error_shown", 0.0)
+    a.ui.notify(notice(.Error, wrong.clone()))
+}
 
 /// Runs a change to the library, then reads the view again or says what went wrong.
 pub fn change<T>(mut a: App, does: (mut Store) -> std.Result<T, sp.base.Fault>) needs { Outside } {
