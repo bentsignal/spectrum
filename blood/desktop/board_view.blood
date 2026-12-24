@@ -2,7 +2,7 @@
 namespace sp.desktop
 
 priv const CORNER: f32 = 9.0
-priv const SELECT_INK: u32 = 0x4c9dff
+pub const SELECT_INK: u32 = 0x4c9dff
 priv const SNAP_INK: u32 = 0xff4f8b
 
 pub fn board_view(s: App, b: Board, mut v: ui.View<Msg>) {
@@ -19,7 +19,7 @@ pub fn board_view(s: App, b: Board, mut v: ui.View<Msg>) {
     v.on_input { move e =>
         match e.kind {
             .Down { button: .Left, .. } => .Send(.Board(.Press { x: e.x, y: e.y, add: e.mods.shift, cut: e.mods.opt }))
-            .Move => if b.hold.is_some() { .Send(.Board(.Drag { x: e.x, y: e.y })) } else { .Pass }
+            .Move => if b.hold.is_some() || b.pen.len() > 0 { .Send(.Board(.Drag { x: e.x, y: e.y, square: e.mods.shift })) } else { .Pass }
             .Up { .. } | .Cancel => .Send(.Board(.Release))
             .Wheel { dx, dy, .. } => if e.mods.cmd { .Send(.Board(.Zoom { times: std.f32.exp(-dy * 0.002), x: e.x, y: e.y })) } else { .Send(.Board(.Pan { dx, dy })) }
             _ => .Pass
@@ -27,7 +27,7 @@ pub fn board_view(s: App, b: Board, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn at(lens: Lens, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(lens.x + x * lens.scale, lens.y + y * lens.scale) }
+pub fn at(lens: Lens, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(lens.x + x * lens.scale, lens.y + y * lens.scale) }
 
 /// Everything drawn over the canvas with lines.
 priv fn marks(b: Board, lens: Lens, mut c: ui.canvas.Ctx) {
@@ -49,10 +49,13 @@ priv fn marks(b: Board, lens: Lens, mut c: ui.canvas.Ctx) {
     let snap = ui.canvas.StrokeStyle { width: 1.0, ink: color(SNAP_INK) }
     if b.snap_x is .Some(x) { c.line(at(lens, x, 0.0), at(lens, x, b.doc.height.to_f32()), snap) }
     if b.snap_y is .Some(y) { c.line(at(lens, 0.0, y), at(lens, b.doc.width.to_f32(), y), snap) }
+    pen_marks(b, lens, mut c)
     if b.hold is .Some(hold) {
         match hold {
             .Draw { x, y, to_x, to_y } => {
-                if b.tool == .Circle {
+                if b.tool == .Gradient {
+                    c.line(at(lens, x, y), at(lens, to_x, to_y), edge)
+                } else if b.tool == .Circle || b.tool == .Oval {
                     let mid_x = (x + to_x) / 2.0
                     let mid_y = (y + to_y) / 2.0
                     let last = at(lens, to_x, mid_y)

@@ -13,6 +13,8 @@ pub struct Desk {
     pub pictures: std.Map<str, ui.ImageId> = std.Map.new()
     /// Assets whose thumbnail was already asked for.
     pub tried: std.Map<str, bool> = std.Map.new()
+    /// Kept from one video to the next, with the sound already read.
+    pub lanes: Option<Lanes> = .None
     /// Screen images to draw over: thumbnails now out of date, and the last editor's.
     pub spare: Vec<ui.ImageId> = []
     pub shown: ui.ImageId = ui.ImageId.none()
@@ -23,6 +25,8 @@ pub struct Desk {
 priv const IMAGES: str = "Images|*.jpg;*.jpeg;*.png;*.webp|"
 priv const ASSETS: str = "Images, footage, and audio|*.jpg;*.jpeg;*.png;*.webp;*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.mts;*.m2ts;*.mxf;*.mpg;*.mpeg;*.ts;*.flv;*.wmv;*.3gp;*.mp3;*.wav;*.flac;*.aac;*.m4a;*.ogg;*.oga;*.opus;*.aif;*.aiff;*.wma;*.alac|"
 priv const EXPORTS: str = "JPEG|*.jpg|PNG|*.png|WebP|*.webp|TIFF|*.tif|"
+priv const CANVAS_EXPORTS: str = "JPEG|*.jpg|PNG|*.png|"
+priv const VIDEO_EXPORTS: str = "MP4|*.mp4|QuickTime, ProRes|*.mov|"
 
 /// Does the work updates asked for. Draws in a row are one draw, since only the last is seen.
 pub fn run_jobs(mut s: App, mut desk: Desk, mut p: Player, mut sh: ui.Window) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
@@ -114,7 +118,8 @@ priv fn run(mut s: App, mut desk: Desk, mut p: Player, mut sh: ui.Window, job: J
         }
         .Export => {
             let (id, name) = if s.editor is .Some(e) { (e.id.clone(), e.name.clone()) } else if s.board is .Some(b) { (b.id.clone(), b.name.clone()) } else if s.cut is .Some(c) { (c.id.clone(), c.name.clone()) } else { return false }
-            if pick_destination("Export", EXPORTS, name, "jpg") is .Some(path) {
+            let video = s.cut.is_some()
+            if pick_destination("Export", if video { VIDEO_EXPORTS } else if s.board.is_some() { CANVAS_EXPORTS } else { EXPORTS }, name, if video { "mp4" } else { "jpg" }) is .Some(path) {
                 desk.service.export(id_of(id)?, path)?
                 s.notice = "Exported to $path"
             }
@@ -208,11 +213,7 @@ priv fn forget_picture(mut desk: Desk, id: str) {
 pub fn save_typing(mut s: App, mut desk: Desk) needs { std.sys.Clock } {
     if desk.typed == 0 || std.sys.Clock.now() - desk.typed < 600000000 { return }
     desk.typed = 0
-    let held = std.mem.take(mut s.board)
-    if move held is .Some(b) {
-        b.save_text(mut s.jobs)
-        s.board = .Some(move b)
-    }
+    finish_typing(mut s)
 }
 
 /// Draws the open image with its current edits.

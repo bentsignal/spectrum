@@ -1,0 +1,145 @@
+/// The tools that make something of a drag or of clicks: the pen, the gradient, the crop, and the
+/// oval selection.
+namespace sp.desktop
+
+/// How near the first point a click must come to close the pen's shape, in points.
+priv const CLOSE_REACH: f32 = 8.0
+
+/// A point the pen placed and how far its outgoing handle reaches; the incoming one mirrors it.
+@derive(Copy, std.Eq)
+pub struct PenPoint { pub x: f32, pub y: f32, pub out_x: f32 = 0.0, pub out_y: f32 = 0.0 }
+
+/// `to` on the nearest line at a multiple of 45 degrees through `from`.
+pub fn squared(from_x: f32, from_y: f32, x: f32, y: f32) -> (f32, f32) {
+    let step = std.f32.PI / 4.0
+    let angle = std.f32.round(std.f32.atan2(y - from_y, x - from_x) / step) * step
+    let (sin, cos) = std.f32.sin_cos(angle)
+    let far = (x - from_x) * cos + (y - from_y) * sin
+    (from_x + far * cos, from_y + far * sin)
+}
+
+/// A press with the pen places a point, or on the first point closes the shape.
+pub fn pen_press(mut b: Board, x: f32, y: f32, square: bool, mut jobs: Vec<Job>) {
+    let reach = CLOSE_REACH / b.lens().scale
+    if b.pen.len() >= 2 && std.f32.hypot(b.pen[0].x - x, b.pen[0].y - y) <= reach { pen_finish(mut b, mut jobs); return }
+    let spot = (x, y)
+    if square && b.pen.len() > 0 { let last = b.pen[b.pen.len() - 1]; spot = squared(last.x, last.y, x, y) }
+    b.pen.push(PenPoint { x: spot.0, y: spot.1 })
+    b.hold = .Some(.Pull)
+}
+
+/// Dragging after a press pulls out the new point's handles.
+pub fn pen_pull(mut b: Board, x: f32, y: f32, square: bool) {
+    if b.pen.is_empty() { return }
+    let i = b.pen.len() - 1
+    let p = b.pen[i]
+    let to = if square { squared(p.x, p.y, x, y) } else { (x, y) }
+    b.pen[i].out_x = to.0 - p.x
+    b.pen[i].out_y = to.1 - p.y
+}
+
+/// The pen's points become a filled shape in the pickers' color.
+pub fn pen_finish(mut b: Board, mut jobs: Vec<Job>) {
+    let points = std.mem.take(mut b.pen)
+    b.hold = .None
+    b.over = .None
+    if points.len() < 3 { return }
+    // The shape's box must hold every point and handle.
+    let left = points[0].x
+    let top = points[0].y
+    let right = left
+    let bottom = top
+    for p in points {
+        left = std.f32.min(left, p.x - std.f32.abs(p.out_x))
+        right = std.f32.max(right, p.x + std.f32.abs(p.out_x))
+        top = std.f32.min(top, p.y - std.f32.abs(p.out_y))
+        bottom = std.f32.max(bottom, p.y + std.f32.abs(p.out_y))
+    }
+    let anchors: Vec<sp.canvas.PathAnchor> = []
+    for p in points { anchors.push(sp.canvas.PathAnchor { point: sp.imaging.Point.new(p.x - left, p.y - top), handle_in: sp.imaging.Point.new(-p.out_x, -p.out_y), handle_out: sp.imaging.Point.new(p.out_x, p.out_y) }) }
+    let width = std.f32.max(std.f32.ceil(right - left), 1.0).to_u32()
+    let height = std.f32.max(std.f32.ceil(bottom - top), 1.0).to_u32()
+    try {
+        let geometry = sp.canvas.PathGeometry.new(width, height, true, move anchors)?
+        b.commit(mut jobs, [.AddPath { name: .Some("Shape"), geometry: move geometry, color: b.ink.rgba(), x: left, y: top }])
+    } catch { _ => {} }
+}
+
+/// A new layer over the whole canvas, from the pickers' color to the other one along the drag.
+pub fn lay_gradient(mut b: Board, x: f32, y: f32, to_x: f32, to_y: f32, mut jobs: Vec<Job>) {
+    let w = b.doc.width.to_f32()
+    let h = b.doc.height.to_f32()
+    // Gradients run in the layer's box, from 0 to 1 each way.
+    let dx = (to_x - x) / w
+    let dy = (to_y - y) / h
+    let far = std.f32.hypot(dx, dy)
+    let g = sp.imaging.Gradient { stops: [sp.imaging.GradientStop { position: 0.0, color: b.ink.rgba() }, sp.imaging.GradientStop { position: 1.0, color: b.other.rgba() }] }
+    if far >= 0.01 {
+        g.angle = std.f32.rem_euclid(std.f32.atan2(dy / far, dx / far) * 180.0 / std.f32.PI, 360.0)
+        g.offset = (x / w - 0.5) * dx / far + (y / h - 0.5) * dy / far + 0.5
+        g.extent = far
+    }
+    let id = b.doc.next_id
+    b.commit(mut jobs, [
+        .AddRectangle { name: .Some("Gradient"), width: b.doc.width, height: b.doc.height, color: b.ink.rgba(), corner_radius: 0.0, x: 0.0, y: 0.0 }
+        .SetShapeFill { id, fill: .Some(.Gradient(move g)) }
+    ])
+}
+
+/// Crops the canvas to a dragged box.
+pub fn crop_to(mut b: Board, x: f32, y: f32, to_x: f32, to_y: f32, mut jobs: Vec<Job>) {
+    let (left, top, right, bottom) = kept_box(b, x, y, to_x, to_y)
+    if right - left < 2.0 || bottom - top < 2.0 { return }
+    b.commit(mut jobs, [.CropCanvas { x: left.to_u32(), y: top.to_u32(), width: (right - left).to_u32(), height: (bottom - top).to_u32() }])
+}
+
+/// A dragged box in whole pixels, as much of it as is on the canvas: left, top, right, and bottom.
+pub fn kept_box(b: Board, x: f32, y: f32, to_x: f32, to_y: f32) -> (f32, f32, f32, f32) {
+    let wide = b.doc.width.to_f32()
+    let tall = b.doc.height.to_f32()
+    (whole(std.f32.min(x, to_x), wide), whole(std.f32.min(y, to_y), tall), whole(std.f32.max(x, to_x), wide), whole(std.f32.max(y, to_y), tall))
+}
+
+/// The nearest whole number from 0 to `most`.
+priv fn whole(v: f32, most: f32) -> f32 { std.f32.round(std.f32.clamp(v, 0.0, most)) }
+
+/// The pen's shape so far: its curves, a line on to the pointer, its points, and their handles.
+pub fn pen_marks(b: Board, lens: Lens, mut c: ui.canvas.Ctx) {
+    if b.pen.is_empty() { return }
+    let line = ui.canvas.StrokeStyle { width: 1.5, ink: color(SELECT_INK) }
+    let arm = ui.canvas.StrokeStyle { width: 1.0, ink: faded(SELECT_INK, 0.7) }
+    let ends = b.pen.clone()
+    if b.over is .Some(p) && !(b.hold is .Some(_)) { ends.push(PenPoint { x: p.0, y: p.1 }) }
+    for i in 1..ends.len() {
+        let last = at(lens, ends[i - 1].x, ends[i - 1].y)
+        for n in 1..13u32 {
+            let (x, y) = between(ends[i - 1], ends[i], n.to_f32() / 12.0)
+            let next = at(lens, x, y)
+            c.line(last, next, line)
+            last = next
+        }
+    }
+    for p in b.pen {
+        if p.out_x != 0.0 || p.out_y != 0.0 {
+            c.line(at(lens, p.x - p.out_x, p.y - p.out_y), at(lens, p.x + p.out_x, p.y + p.out_y), arm)
+            for side in [-1.0f32, 1.0f32] { spot(at(lens, p.x + p.out_x * side, p.y + p.out_y * side), 6.0, SELECT_INK, mut c) }
+        }
+        spot(at(lens, p.x, p.y), 9.0, SELECT_INK, mut c)
+        spot(at(lens, p.x, p.y), 6.0, 0xffffff, mut c)
+    }
+}
+
+/// Where the curve from one pen point to the next is, a share of the way along.
+pub fn between(a: PenPoint, z: PenPoint, share: f32) -> (f32, f32) {
+    let rest = 1.0 - share
+    let w0 = rest * rest * rest
+    let w1 = 3.0 * rest * rest * share
+    let w2 = 3.0 * rest * share * share
+    let w3 = share * share * share
+    (w0 * a.x + w1 * (a.x + a.out_x) + w2 * (z.x - z.out_x) + w3 * z.x, w0 * a.y + w1 * (a.y + a.out_y) + w2 * (z.y - z.out_y) + w3 * z.y)
+}
+
+/// A dot.
+priv fn spot(p: ui.canvas.Pt, size: f32, rgb: u32, mut c: ui.canvas.Ctx) {
+    c.line(p, ui.canvas.Pt.new(p.x + 0.01, p.y), ui.canvas.StrokeStyle { width: size, ink: color(rgb), caps: ui.CAP_ROUND })
+}

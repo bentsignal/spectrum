@@ -85,9 +85,9 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Export => { s.jobs.push(.Export) }
         .Trash => { s.jobs.push(.Trash) }
         .Restore => { s.jobs.push(.Restore) }
-        .Undo => { s.jobs.push(.Undo) }
-        .Redo => { s.jobs.push(.Redo) }
-        .Jump(id) => { s.jobs.push(.Jump(move id)) }
+        .Undo => { finish_typing(mut s); s.jobs.push(.Undo) }
+        .Redo => { finish_typing(mut s); s.jobs.push(.Redo) }
+        .Jump(id) => { finish_typing(mut s); s.jobs.push(.Jump(move id)) }
         .NewCanvas => { s.jobs.push(.NewCanvas) }
         .NewVideo => { s.jobs.push(.NewVideo) }
         .Cut(m) => {
@@ -127,6 +127,15 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
     }
     move cmds
+}
+
+/// Saves text still being typed on the open canvas.
+pub fn finish_typing(mut s: App) {
+    let held = std.mem.take(mut s.board)
+    if move held is .Some(b) {
+        b.save_text(mut s.jobs)
+        s.board = .Some(move b)
+    }
 }
 
 /// Edits the open image, if there is one.

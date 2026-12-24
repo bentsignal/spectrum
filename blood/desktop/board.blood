@@ -3,23 +3,33 @@ namespace sp.desktop
 
 /// What the pointer does on the canvas.
 @derive(Copy, std.Eq)
-pub enum Tool { Move, Marquee, Lasso, Wand, Text, Box, Circle, Brush, Eraser, Eyedropper }
+pub enum Tool { Move, Marquee, Oval, Lasso, Wand, Brush, Eraser, Text, Box, Circle, Gradient, Pen, Crop, Eyedropper }
 
-pub const TOOLS: [Tool; 10] = [.Move, .Marquee, .Lasso, .Wand, .Text, .Box, .Circle, .Brush, .Eraser, .Eyedropper]
+pub const TOOLS: [Tool; 14] = [.Move, .Marquee, .Oval, .Lasso, .Wand, .Brush, .Eraser, .Text, .Box, .Circle, .Gradient, .Pen, .Crop, .Eyedropper]
 
 pub fn Tool.label(t: Tool) -> str {
-    match t { .Move => "Move", .Marquee => "Marquee", .Lasso => "Lasso", .Wand => "Magic wand", .Eyedropper => "Eyedropper", .Text => "Text", .Box => "Box", .Circle => "Circle", .Brush => "Brush", .Eraser => "Eraser" }
+    match t {
+        .Move => "Move", .Marquee => "Marquee", .Oval => "Ellipse select", .Lasso => "Lasso", .Wand => "Magic wand", .Eyedropper => "Eyedropper", .Text => "Text"
+        .Box => "Box", .Circle => "Circle", .Brush => "Brush", .Eraser => "Eraser", .Gradient => "Gradient", .Pen => "Pen", .Crop => "Crop"
+    }
 }
 
-pub fn Tool.selects(t: Tool) -> bool { t == .Marquee || t == .Lasso || t == .Wand }
+pub fn Tool.selects(t: Tool) -> bool { t == .Marquee || t == .Oval || t == .Lasso || t == .Wand }
 
 pub fn Tool.icon(t: Tool) -> Icon {
-    match t { .Move => .Pointer, .Marquee => .Marquee, .Lasso => .Lasso, .Wand => .Wand, .Eyedropper => .Pipette, .Text => .Text, .Box => .Box, .Circle => .Circle, .Brush => .Brush, .Eraser => .Eraser }
+    match t {
+        .Move => .Pointer, .Marquee => .Marquee, .Oval => .Oval, .Lasso => .Lasso, .Wand => .Wand, .Eyedropper => .Pipette, .Text => .Text, .Box => .Box
+        .Circle => .Circle, .Brush => .Brush, .Eraser => .Eraser, .Gradient => .Gradient, .Pen => .Pen, .Crop => .Crop
+    }
 }
 
-/// The key that picks a tool, as in Photoshop.
-pub fn Tool.letter(t: Tool) -> u32 {
-    match t { .Move => 'v', .Marquee => 'm', .Lasso => 'l', .Wand => 'w', .Eyedropper => 'i', .Text => 't', .Box => 'u', .Circle => 'o', .Brush => 'b', .Eraser => 'e' }
+/// The key that picks a tool, as in Photoshop, and whether it is held with Shift.
+pub fn Tool.letter(t: Tool) -> (u32, bool) {
+    match t {
+        .Move => ('v', false), .Marquee => ('m', false), .Oval => ('m', true), .Lasso => ('l', false), .Wand => ('w', false), .Eyedropper => ('i', false)
+        .Text => ('t', false), .Box => ('u', false), .Circle => ('u', true), .Brush => ('b', false), .Eraser => ('e', false), .Gradient => ('g', false)
+        .Pen => ('p', false), .Crop => ('c', false)
+    }
 }
 
 /// A layer's content before it is scaled and turned, which only files and fonts know. Kept from the
@@ -33,6 +43,8 @@ pub enum Hold {
     Resize { id: u64, corner: u64 }
     Draw { x: f32, y: f32, to_x: f32, to_y: f32 }
     Stroke(Vec<sp.canvas.BrushSample>)
+    /// Handles out of the pen's last point.
+    Pull
 }
 
 pub struct Board {
@@ -59,6 +71,11 @@ pub struct Board {
     pub pan_y: f32 = 0.0
     /// The color new text, shapes, and strokes take, as hue, saturation, and brightness.
     pub ink: Hsv = Hsv { h: 0.0, s: 0.0, v: 1.0 }
+    /// Where a gradient ends.
+    pub other: Hsv = Hsv { h: 0.0, s: 0.0, v: 0.0 }
+    /// The pen's shape so far, and where the pointer is over the canvas.
+    pub pen: Vec<PenPoint> = []
+    pub over: Option<(f32, f32)> = .None
     pub brush: f32 = 48.0
     pub hardness: f32 = 0.8
     /// How far a color can be from the one clicked and still be picked by the wand.

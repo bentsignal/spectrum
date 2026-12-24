@@ -26,6 +26,8 @@ priv fn transport(s: App, c: Cut, mut v: ui.View<Msg>) {
         v.text("now", c.clock(c.at), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MONO), color: .Some(color(TEXT)) }))
         v.text("length", c.clock(c.doc.duration()), v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MONO), color: .Some(color(FAINT)) }))
         v.space()
+        for t in CUT_TOOLS { quiet(mut v, t.label(), t.label(), t == c.tool, .Cut(.Tool(t))) }
+        v.space()
         quiet(mut v, "split", "Split", false, .Cut(.Split))
         if c.picked.len() > 0 {
             quiet(mut v, "delete", "Delete", false, .Cut(.Remove { ripple: false }))
@@ -63,6 +65,7 @@ priv fn timeline(c: Cut, tall: f32, mut v: ui.View<Msg>) {
             place(mut v, "lane$i", 0.0, top, wide, 1.0, v.style(filled(BORDER, 0.0)))
             for clip in c.doc.tracks[i].clips { clip_box(c, c.doc.tracks[i], clip, top, wide, tall, mut v) }
         }
+        if !c.lanes.image.is_none() { v.col("insides", offset(0.0, RULER)) { mut v => v.image("picture", ui.Size { w: wide, h: tall - RULER }, c.lanes.image) } }
         let x = c.x_of(c.at)
         if x >= 0.0 && x < wide {
             place(mut v, "playhead", x, 0.0, 1.5, tall, v.style(filled(PLAYHEAD, 0.0)))
@@ -127,9 +130,10 @@ priv fn clip_box(c: Cut, t: sp.video.Track, clip: sp.video.Clip, top: f32, wide:
     let to = std.f32.min(c.x_of(clip.end()), wide)
     if to <= from { return }
     let on = c.is_picked(clip.id)
+    let slip = picture_asset(clip.source) != "" && c.x_of(clip.end()) - c.x_of(clip.start) > SLIP_ROOM && c.x_of(clip.start) >= 0.0
     let rgb = if t.kind == .Video { VIDEO_CLIP } else { SOUND_CLIP }
     let look = ui.Style {
-        bg: .Some(faded(rgb, if clip.enabled && !t.muted { 1.0 } else { 0.4 })), radius: 6.0, clip_children: true, pad: ui.Insets.xy(8.0, 5.0)
+        bg: .Some(faded(rgb, if clip.enabled && !t.muted { 1.0 } else { 0.4 })), radius: 6.0, clip_children: true, pad: ui.Insets { left: if slip { SLIP_WIDE.to_f32() + 12.0 } else { 8.0 }, top: 5.0, right: 8.0, bottom: 5.0 }
         border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { color(0xf4f4f4) } else { faded(0x000000, 0.35) })
     }
     v.col_at("clip", clip.id, offset(from, top + 3.0)) { mut v =>
@@ -137,7 +141,7 @@ priv fn clip_box(c: Cut, t: sp.video.Track, clip: sp.video.Clip, top: f32, wide:
             if to - from > 36.0 {
                 v.text("name", clip.name, v.style(small(0xf0f0f0)))
                 let more = notes(clip)
-                if more != "" { v.text("notes", more, v.style(small(0xa8bccb))) }
+                if more != "" && !(clip.source is .Sound { .. }) { v.text("notes", more, v.style(small(0xa8bccb))) }
             }
         }
     }

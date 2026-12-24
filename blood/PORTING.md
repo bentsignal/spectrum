@@ -65,6 +65,10 @@ Packages over FFmpeg link with `LINK="/LIBPATH:$FFMPEG_DIR\lib"`. The app draws 
 without a window for checks: `spectrum-desktop --headless-daemon --library <throwaway dir>
 --screenshot out.png [--open ASSET] [--mode MODE] [--section SECTION]`.
 
+`spectrum-desktop --headless-daemon --tour <new dir>` makes a library of its own there and drives
+every editor through the app's own messages: each edit must be saved, undo, and redo. It prints
+how long each took. New controls join it, in `desktop/tour.blood`.
+
 When several people work at once, each adds `--db .blood/<name>` so their
 builds do not wait on each other.
 

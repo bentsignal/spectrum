@@ -13,12 +13,14 @@ rules, the package list, and what Blood taught us.
 ## Left to port
 
 - Images: Camera RAW and TIFF decoding.
-- Canvas screen: marquee, lasso, wand, gradient, pen, crop, and eyedropper
-  tools; layer adjustments and layer styles. The engine has these; only their
-  controls are missing.
-- Timeline screen: waveforms, clip thumbnails, playback copies, and an editor
-  for speed curves.
-- Music documents, Settings, and updates.
+- Canvas screen: masks, clipping, guides, the font browser, copy and paste, and
+  editing a gradient's stops. The engine has these; only their controls are
+  missing.
+- Timeline screen: an editor for speed curves, in and out points, moving
+  tracks, making playback copies, and exporting without stopping the window.
+- History drawn as a tree, edits by several people and agents at once in the
+  app, and dragging files into the window.
+- Music documents, zoom in the image editor, and updates.
 - Mac and Linux: file dialogs and sound output call Windows directly.
 
 ## Done when

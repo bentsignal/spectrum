@@ -26,7 +26,7 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
         v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
         v.key(ui.KeyIn.Char { ch: 'e' }, ctrl, .Export)
-        v.key(ui.KeyIn.Escape, ui.Mods {}, if s.menu { .Menu } else { .Back })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, if s.menu { .Menu } else if s.board is .Some(b) && b.pen.len() > 0 { .Board(.PenDrop) } else { .Back })
     } else {
         v.key(ui.KeyIn.Char { ch: 'i' }, ctrl, .Import)
         v.key(ui.KeyIn.Escape, ui.Mods {}, .PickNone)
@@ -36,7 +36,9 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
 /// Letters pick tools as in Photoshop; arrows move the selected layer.
 priv fn board_keys(b: Board, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
-    for t in TOOLS { v.key(ui.KeyIn.Char { ch: t.letter() }, none, .Board(.Tool(t))) }
+    for t in TOOLS { v.key(ui.KeyIn.Char { ch: t.letter().0 }, ui.Mods { shift: t.letter().1 }, .Board(.Tool(t))) }
+    v.key(ui.KeyIn.Char { ch: 'x' }, none, .Board(.SwapInk))
+    if b.pen.len() > 0 { v.key(ui.KeyIn.Enter, none, .Board(.PenDone)) }
     v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods { cmd: true }, .Board(.Fit))
     v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true }, .Board(.SelectNothing))
     if b.selected.is_none() { return }
@@ -55,6 +57,7 @@ priv fn board_keys(b: Board, mut v: ui.View<Msg>) {
 /// Space plays; the arrows step a frame, or ten with Shift.
 priv fn cut_keys(mut v: ui.View<Msg>) {
     let none = ui.Mods {}
+    for t in CUT_TOOLS { v.key(ui.KeyIn.Char { ch: t.letter() }, none, .Cut(.Tool(t))) }
     v.key(ui.KeyIn.Space, none, .Cut(.Play))
     v.key(ui.KeyIn.Char { ch: 's' }, none, .Cut(.Split))
     v.key(ui.KeyIn.Delete, none, .Cut(.Remove { ripple: false }))

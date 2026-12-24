@@ -27,27 +27,27 @@ priv fn home_app() -> App {
 }
 
 /// The app in a scene with no window, ready to be clicked.
-priv struct Bench { app: App, scene: ui.Scene<Msg>, shell: ui.FakeShell }
+pub struct Bench { app: App, scene: ui.Scene<Msg>, shell: ui.FakeShell }
 
-priv fn bench(move app: App) -> Bench {
+pub fn bench(move app: App) -> Bench {
     let b = Bench { app: move app, scene: ui.Scene.open<Msg>(64, W, H), shell: ui.FakeShell {} }
     b.settle()
     b
 }
 
-priv fn Bench.settle(mut b: Bench) {
+pub fn Bench.settle(mut b: Bench) {
     for _ in 0..2u32 { let _ = b.scene.step_with(b.app, mut b.shell, ui.OutlineText {}, draw) }
 }
 
-priv fn Bench.send(mut b: Bench, ev: ui.Input) {
+pub fn Bench.send(mut b: Bench, ev: ui.Input) {
     b.scene.input_with(mut b.app, ev, draw, on)
     b.settle()
 }
 
 /// The middle of the control at `path`, or a corner that hits nothing.
-priv fn Bench.at(b: Bench, id: ui.Id) -> ui.Rect { b.scene.rect_of(id) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+pub fn Bench.at(b: Bench, id: ui.Id) -> ui.Rect { b.scene.rect_of(id) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
 
-priv fn Bench.click(mut b: Bench, id: ui.Id) {
+pub fn Bench.click(mut b: Bench, id: ui.Id) {
     let r = b.at(id)
     let x = r.x + r.w / 2.0
     let y = r.y + r.h / 2.0
@@ -159,7 +159,7 @@ test "times read as how long ago they were" {
     assert ago(100000, 0) == "1 day ago"
 }
 
-priv fn board_app() -> App {
+pub fn board_app() -> App {
     let doc = sp.canvas.Document.new("Poster", 1000, 500)
     let id = doc.add_layer(sp.canvas.Layer { name: "Box", transform: sp.canvas.Transform { x: 100.0, y: 100.0 } })
     let zero = sp.imaging.Point.new(0.0, 0.0)
@@ -175,13 +175,13 @@ priv fn board_app() -> App {
 }
 
 /// The window point of a canvas point.
-priv fn Bench.on_canvas(b: Bench, x: f32, y: f32) -> (f32, f32) {
+pub fn Bench.on_canvas(b: Bench, x: f32, y: f32) -> (f32, f32) {
     let .Some(board) = b.app.board else { return (0.0, 0.0) }
     let lens = board.lens()
     (SIDEBAR_WIDTH + lens.x + x * lens.scale, HEADER_HEIGHT + lens.y + y * lens.scale)
 }
 
-priv fn Bench.drag(mut b: Bench, from_x: f32, from_y: f32, to_x: f32, to_y: f32) {
+pub fn Bench.drag(mut b: Bench, from_x: f32, from_y: f32, to_x: f32, to_y: f32) {
     let (x, y) = b.on_canvas(from_x, from_y)
     let (end_x, end_y) = b.on_canvas(to_x, to_y)
     b.send(.Move { x, y })
@@ -280,10 +280,10 @@ test "a lifted layer lands between what is under and over it" {
     assert laid_over(l, 9, 9).pixel(0, 0) == [0, 0, 0, 255]
 }
 
-priv fn at_second(s: f64) -> sp.time.Time { sp.time.Time.from_seconds(s) }
+pub fn at_second(s: f64) -> sp.time.Time { sp.time.Time.from_seconds(s) }
 
 /// Two five second images on V1, one after the other.
-priv fn cut_app() -> App {
+pub fn cut_app() -> App {
     let v = sp.video.Video.new("Trip", 1920, 1080, sp.time.FrameRate.new(30, 1))
     try {
         for n in 0..2u64 { let _ = sp.video.apply(mut v, .AddClip { source: .Image { asset: "0199aaaa-0000-7000-8000-00000000000a" }, at: at_second(n.to_f64() * 5.0), duration: at_second(5.0), name: "Clip $n" })? }
@@ -293,13 +293,13 @@ priv fn cut_app() -> App {
 }
 
 /// The window point of a time on a track, counted from the bottom.
-priv fn Bench.on_track(b: Bench, seconds: f32, track: u64) -> (f32, f32) {
+pub fn Bench.on_track(b: Bench, seconds: f32, track: u64) -> (f32, f32) {
     let .Some(c) = b.app.cut else { return (0.0, 0.0) }
     let lane = (c.doc.tracks.len() - 1 - track).to_f32()
     (SIDEBAR_WIDTH + NAMES + seconds * c.zoom, H - c.tall() + RULER + (lane + 0.5) * LANE)
 }
 
-priv fn Bench.pull(mut b: Bench, from: (f32, f32), to: (f32, f32)) {
+pub fn Bench.pull(mut b: Bench, from: (f32, f32), to: (f32, f32)) {
     b.send(.Move { x: from.0, y: from.1 })
     b.send(.Down { x: from.0, y: from.1 })
     b.send(.Move { x: (from.0 + to.0) / 2.0, y: (from.1 + to.1) / 2.0 })
@@ -307,7 +307,7 @@ priv fn Bench.pull(mut b: Bench, from: (f32, f32), to: (f32, f32)) {
     b.send(.Up { x: to.0, y: to.1 })
 }
 
-priv fn cuts_sent(jobs: Vec<Job>) -> Vec<sp.video.Command> {
+pub fn cuts_sent(jobs: Vec<Job>) -> Vec<sp.video.Command> {
     let out: Vec<sp.video.Command> = []
     for j in jobs { if j is .Cut { commands, .. } { for c in commands { out.push(c.clone()) } } }
     out

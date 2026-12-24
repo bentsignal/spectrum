@@ -11,11 +11,24 @@ pub const TRANSPORT: f32 = 48.0
 priv const EDGE_REACH: f32 = 7.0
 priv const TIME_SNAP: f32 = 8.0
 
+/// What the pointer does on the timeline.
+@derive(Copy, std.Eq)
+pub enum CutTool { Select, Razor, Ripple, Roll, Slip, Slide }
+
+pub const CUT_TOOLS: [CutTool; 6] = [.Select, .Razor, .Ripple, .Roll, .Slip, .Slide]
+
+pub fn CutTool.label(t: CutTool) -> str { match t { .Select => "Select", .Razor => "Razor", .Ripple => "Ripple", .Roll => "Roll", .Slip => "Slip", .Slide => "Slide" } }
+
+/// The key that picks a tool, as in Premiere.
+pub fn CutTool.letter(t: CutTool) -> u32 { match t { .Select => 'v', .Razor => 'c', .Ripple => 'b', .Roll => 'n', .Slip => 'y', .Slide => 'u' } }
+
 pub enum CutHold {
     Scrub
     /// Clips under the pointer since `x`; `pressed` was already picked, so a plain click leaves only it.
     Clips { ids: Vec<u64>, pressed: u64, x: f32, lane: i64 }
-    Edge { clip: u64, edge: sp.video.Edge, x: f32 }
+    Edge { clip: u64, edge: sp.video.Edge, x: f32, ripple: bool }
+    /// Roll, Slip, or Slide.
+    Work { clip: u64, tool: CutTool, x: f32 }
 }
 
 pub struct Cut {
@@ -25,6 +38,7 @@ pub struct Cut {
     pub saved: sp.video.Video
     pub picked: Vec<u64> = []
     pub at: sp.time.Time = sp.time.Time { flicks: 0 }
+    pub tool: CutTool = .Select
     pub playing: bool = false
     /// Points a second of timeline takes, and seconds scrolled past.
     pub zoom: f32 = 40.0
@@ -35,11 +49,14 @@ pub struct Cut {
     pub pending: Option<sp.video.Command> = .None
     pub held: Option<Key> = .None
     pub shown: Drawn
+    /// The sound and pictures inside the clips.
+    pub lanes: Drawn = Drawn { image: ui.ImageId.none() }
     pub steps: Vec<Step> = []
     pub projects: Vec<str> = []
 }
 
 pub enum CutMsg {
+    Tool(CutTool)
     /// Points in the timeline, from its corner at the ruler and the track names' right edge.
     Press { x: f32, y: f32, add: bool }
     Drag { x: f32, y: f32 }
@@ -110,6 +127,7 @@ pub fn Cut.follow(mut c: Cut) {
 
 pub fn on_cut(mut c: Cut, move msg: CutMsg, cards: Vec<Card>, mut jobs: Vec<Job>) {
     match move msg {
+        .Tool(t) => { c.tool = t }
         .Press { x, y, add } => press_cut(mut c, x, y, add, mut jobs)
         .Drag { x, y } => drag_cut(mut c, x, y, mut jobs)
         .Release => {
@@ -144,7 +162,12 @@ pub fn on_cut(mut c: Cut, move msg: CutMsg, cards: Vec<Card>, mut jobs: Vec<Job>
         }
         .Start => { c.seek(sp.time.Time.zero()); c.follow(); jobs.push(.Transport); jobs.push(.Draw) }
         .End => { c.seek(c.doc.duration()); c.follow(); jobs.push(.Transport); jobs.push(.Draw) }
-        .Split => { c.send(mut jobs, [.Split { at: c.at, clips: c.picked.clone() }]) }
+        .Split => {
+            // Picked clips away from the playhead do not stop it from cutting what is there.
+            let under: Vec<u64> = []
+            for id in c.picked { if c.doc.find(id) is .Some(p) && c.doc.clip(p).covers(c.at) { under.push(id) } }
+            c.send(mut jobs, [.Split { at: c.at, clips: move under }])
+        }
         .Remove { ripple } => { if c.picked.len() > 0 { c.send(mut jobs, [.Delete { clips: c.picked.clone(), ripple }]) } }
         .Mute(i) => { c.send(mut jobs, [.SetTrack { track: c.doc.tracks[i].id, muted: .Some(!c.doc.tracks[i].muted) }]) }
         .Lock(i) => { c.send(mut jobs, [.SetTrack { track: c.doc.tracks[i].id, locked: .Some(!c.doc.tracks[i].locked) }]) }
@@ -161,6 +184,7 @@ priv fn press_cut(mut c: Cut, x: f32, y: f32, add: bool, mut jobs: Vec<Job>) {
     let hit = c.clip_at(x, y)
     if hit is .Some(p) && !c.doc.tracks[p.track].locked {
         let clip = c.doc.tracks[p.track].clips[p.clip].clone()
+        if c.tool == .Razor { c.send(mut jobs, [.Split { at: c.doc.snap(c.time_at(x)), clips: [clip.id] }]); return }
         let all = c.doc.linked(clip.id)
         if add {
             if c.is_picked(clip.id) { c.picked.retain { id => !all.contains(id) } } else { for id in all { c.picked.push(id) } }
@@ -174,10 +198,17 @@ priv fn press_cut(mut c: Cut, x: f32, y: f32, add: bool, mut jobs: Vec<Job>) {
         let from = c.x_of(clip.start)
         let to = c.x_of(clip.end())
         let reach = std.f32.min(EDGE_REACH, (to - from) / 4.0)
-        if x - from <= reach {
-            c.hold = .Some(.Edge { clip: clip.id, edge: .Start, x })
+        if c.tool == .Slip || c.tool == .Slide {
+            c.hold = .Some(.Work { clip: clip.id, tool: c.tool, x })
+        } else if c.tool == .Roll && (x - from <= reach || to - x <= reach) {
+            // The cut before a clip belongs to the clip before it.
+            let owner: Option<u64> = if to - x <= reach { .Some(clip.id) } else { .None }
+            if owner.is_none() { for o in c.doc.tracks[p.track].clips { if o.end() == clip.start { owner = .Some(o.id) } } }
+            if owner is .Some(id) { c.hold = .Some(.Work { clip: id, tool: .Roll, x }) }
+        } else if x - from <= reach {
+            c.hold = .Some(.Edge { clip: clip.id, edge: .Start, x, ripple: c.tool == .Ripple })
         } else if to - x <= reach {
-            c.hold = .Some(.Edge { clip: clip.id, edge: .End, x })
+            c.hold = .Some(.Edge { clip: clip.id, edge: .End, x, ripple: c.tool == .Ripple })
         } else {
             c.hold = .Some(.Clips { ids: c.picked.clone(), pressed: clip.id, x, lane: p.track.to_i64() })
         }
@@ -220,12 +251,25 @@ priv fn drag_cut(mut c: Cut, x: f32, y: f32, mut jobs: Vec<Job>) {
             let tracks = if c.track_of(y) is .Some(over) { (over.to_i64() - lane).to_i32() } else { 0 }
             if by.flicks != 0 || tracks != 0 { command = .Some(.Move { clips: ids.clone(), by: if far < 0.0 { by.negated() } else { by }, tracks }) }
         }
-        .Edge { clip, edge, x: start } => {
+        .Work { clip, tool, x: start } => {
+            if c.saved.find(clip) is .Some(p) {
+                let far = x - start
+                let end = c.x_of(c.saved.clip(p).end()) + far
+                let others = c.cuts(c.saved.linked(clip))
+                if tool == .Roll { far += nearest_cut([end], others) }
+                if tool == .Slide { far += nearest_cut([c.x_of(c.saved.clip(p).start) + far, end], others) }
+                let by = c.doc.snap(sp.time.Time.from_seconds(std.f32.abs(far / c.zoom).to_f64()))
+                let on = if far < 0.0 { by.negated() } else { by }
+                // Dragging right moves a slipped clip's picture right: an earlier part of its source.
+                if by.flicks != 0 { command = .Some(match tool { .Roll => sp.video.Command.Roll { clip, by: on }, .Slip => sp.video.Command.Slip { clip, by: on.negated() }, _ => sp.video.Command.Slide { clip, by: on } }) }
+            }
+        }
+        .Edge { clip, edge, x: start, ripple } => {
             if c.saved.find(clip) is .Some(p) {
                 let was = c.x_of(if edge == .Start { c.saved.clip(p).start } else { c.saved.clip(p).end() })
                 let far = x - start + nearest_cut([was + x - start], c.cuts(c.saved.linked(clip)))
                 let by = c.doc.snap(sp.time.Time.from_seconds(std.f32.abs(far / c.zoom).to_f64()))
-                if by.flicks != 0 { command = .Some(.Trim { clip, edge, by: if far < 0.0 { by.negated() } else { by } }) }
+                if by.flicks != 0 { command = .Some(.Trim { clip, edge, by: if far < 0.0 { by.negated() } else { by }, ripple }) }
             }
         }
     }

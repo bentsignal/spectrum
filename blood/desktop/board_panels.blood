@@ -102,6 +102,19 @@ pub fn style_panel(s: App, b: Board, mut v: ui.View<Msg>) {
                 }
             }
             color_picker(b, mut v)
+        } else if b.tool == .Gradient || b.tool == .Pen || b.tool == .Crop {
+            v.col("draw", ui.Box { gap: 14.0 }) { mut v =>
+                heading(mut v, "heading", b.tool.label(), if b.tool == .Gradient { "Swap colors" } else { "" }, .Board(.SwapInk))
+                v.text("hint", if b.tool == .Gradient { "Drag on the canvas from where the first color ends to where the other begins." }
+                    else if b.tool == .Pen { "Click for corners, or drag for curves. Click the first point or press Enter to close the shape." }
+                    else { "Drag over the part of the canvas to keep." }, v.style(small(FAINT)))
+                if b.tool == .Gradient {
+                    v.row("ends", ui.Box { gap: 6.0 }) { mut v =>
+                        for (key, ink) in [("first", b.ink), ("other", b.other)] { v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, style: v.style(ui.Style { bg: .Some(ink_color(ink.rgba())), radius: 6.0, border_w: 1.0, border: .Some(color(0x3a3a3a)) }) }) }
+                    }
+                }
+            }
+            if b.tool != .Crop { color_picker(b, mut v) }
         } else if b.tool == .Eyedropper {
             color_picker(b, mut v)
         } else if b.chosen() is .Some(i) {
