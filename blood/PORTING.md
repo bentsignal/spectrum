@@ -233,3 +233,8 @@ and checked against the running Rust app. A file not listed is not done.
 | image_zoom.rs, gesture.rs | photo/zoom, zoom_control, zoom_anim, detail, gesture | photo-zoom; two-finger scrolls only by tests |
 | info.rs | photo/info | photo-more, photo-small, photo-large |
 | export.rs | export/area | photo-export, photo-grid; not the system's save dialog |
+| color_picker.rs, color_text.rs, colors.rs | colors/color_picker, colors/color_text, colors/area | side-picker, side-typed, side-gradient; not Copy and Paste, which would take the person's clipboard |
+| gradient_editor.rs | colors/gradient_editor | side-gradient, side-effects |
+| canvas_layers.rs | canvas/layer_list, canvas/side | side-layers, side-edit, side-small, side-large |
+| canvas_style.rs, layer_styles.rs | canvas/style, canvas/effects | side-look, side-effects, side-drag |
+| font_browser.rs, font_lists.rs | canvas/font_browser, canvas/font_lists | side-fonts. After a weight is picked, Rust's canvas keeps the old face; this one shows the new |

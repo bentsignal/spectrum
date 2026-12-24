@@ -13,6 +13,8 @@ priv fn App.show(mut a: App, move e: El) needs { Outside } {
     roots.push(root)
     focus_rings(a.ui, mut roots)
     a.ui.lay_out(move roots, 1000.0, 800.0)
+    // A field hears no keys until it was drawn.
+    settle_fields(mut a)
 }
 
 priv fn App.press(mut a: App, b: sp.window.Button, x: f32, y: f32) needs { Outside } { mouse_down(mut a, b, Ev { x, y }) }
