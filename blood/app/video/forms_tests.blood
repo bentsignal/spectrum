@@ -1,7 +1,7 @@
 namespace sp.app
 
 test "a size typed with its shape kept sets the other side" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_forms")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
@@ -24,7 +24,7 @@ test "a size typed with its shape kept sets the other side" {
 }
 
 test "an export takes what is typed over the lists, and the marked range" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_forms")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?

@@ -13,7 +13,7 @@ priv fn footage_app() -> App {
 priv fn press_key(mut a: App, key: str) -> bool needs { Outside } { player_key(mut a, KeyIn { key: key.clone() }) }
 
 test "the player's keys play, shuttle, and jump to the ends" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = footage_app()
         assert press_key(mut a, "space")
         assert a.playback.speed == 1
@@ -42,7 +42,7 @@ test "the player's keys play, shuttle, and jump to the ends" {
 }
 
 test "stopping a video returns to where play began, unless that is off" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_playback")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
@@ -63,7 +63,7 @@ test "stopping a video returns to where play began, unless that is off" {
 }
 
 test "In and Out never cross, and Alt+X clears them" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_playback")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
@@ -90,7 +90,7 @@ priv fn marks_of(a: App) -> (Option<f64>, Option<f64>) {
 }
 
 test "the timecode field follows the playhead, and goes where it is told" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = footage_app()
         add_fields(mut a)
         a.playback.seek(sp.time.Time.from_seconds(2.0))
@@ -110,7 +110,7 @@ test "the timecode field follows the playhead, and goes where it is told" {
 }
 
 test "rendered stretches join across the ruler" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_playback")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?

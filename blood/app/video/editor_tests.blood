@@ -37,7 +37,8 @@ priv fn App.later(mut a: App, ms: i64) needs { Outside } {
 }
 
 priv fn saved_video(a: App) -> sp.video.Video needs { Outside } fails { sp.base.Fault } {
-    let (.Some(v), .Some(s)) = (a.video, a.store) else { fail sp.base.Fault.new("nothing is open") }
+    let .Some(v) = a.video else { fail sp.base.Fault.new("nothing is open") }
+    let .Some(s) = a.store else { fail sp.base.Fault.new("nothing is open") }
     s.service.video(v.id)?
 }
 
@@ -48,7 +49,7 @@ priv fn a_clip(at: f64, seconds: f64) -> sp.video.Command {
 }
 
 test "edits show at once and save together after a pause, as one step to undo" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_video")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
@@ -77,7 +78,7 @@ test "edits show at once and save together after a pause, as one step to undo" {
 }
 
 test "what is edited while an undo saves stays on top of it" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_video")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
@@ -96,7 +97,7 @@ test "what is edited while an undo saves stays on top of it" {
 }
 
 test "a refused edit changes nothing and says why" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_video")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
@@ -109,7 +110,7 @@ test "a refused edit changes nothing and says why" {
 }
 
 test "a drag shows its edit without saving, and letting go keeps it" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_video")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
@@ -119,7 +120,7 @@ test "a drag shows its edit without saving, and letting go keeps it" {
         let base = doc_of(a)
         let track = base.at(sp.time.Time.zero(), .Video)[0].track
         let clip = base.tracks[track].clips[0].id
-        for second in [1.0, 2.0, 3.0] {
+        for second in [1.0f64, 2.0, 3.0] {
             a.with_video() { mut v => v.drag = .Some(TimelineDrag { base, kind: .Move, from: (0.0, 0.0), started: 0, command: .Some(.Move { clips: [clip], by: sp.time.Time.from_seconds(second) }) }) }
             preview_drag(mut a)
         }
@@ -137,7 +138,7 @@ test "a drag shows its edit without saving, and letting go keeps it" {
 }
 
 test "closing a video saves what waits, even behind a save under way" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let folder = std.r#test.TempDir.with_prefix("sp_app_video")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
