@@ -257,7 +257,7 @@ priv fn on_footage(s: sp.assets.Service, command: Footage) -> str needs { std.sy
             if s.open_media(id)?.media.info.video is .Some(video) { rate = .Some(video.rate) }
             let frame = s.footage_frame(id, sp.time.Time.parse(at, rate)?, max_size)?
             save_frame(frame.image, path)?
-            done(answer().with("exported", path).with("frame", frame.index).with("time_seconds", frame.time.seconds()).with("decoded_by", "software"))
+            done(answer().with("exported", path).with("frame", frame.index).with("time_seconds", frame.time.seconds()).with("decoded_by", frame.hardware ?? "software"))
         }
     }
 }
