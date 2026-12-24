@@ -1,0 +1,229 @@
+/// The timeline's view controls and speed's two views, each checked: a video row grows from its top edge
+/// and an audio row from its bottom, the divider and the grip resize the panes and the timeline,
+/// switching speed views changes nothing, a double-click on the speed line in the other view adds a
+/// keyframe that drags at once (saved, undone, redone), fades and crossfades are made by dragging, and
+/// stopping returns to where play began.
+namespace sp.app
+
+priv fn timeline_problems(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Vec<str> needs { Outside } {
+    let before = a.edit_now()
+    let out: Vec<str> = []
+    for p in row_problems(mut a, mut e, w, before) { out.push(p.clone()) }
+    for p in order_problems(mut a, mut e, w, f.video, before) { out.push(p.clone()) }
+    for p in keyboard_problems(mut a, mut e, w, f.video, before) { out.push(p.clone()) }
+    for p in fade_problems(mut a, mut e, w, f.video, before) { out.push(p.clone()) }
+    for p in speed_problems(mut a, mut e, w, f.video, before) { out.push(p.clone()) }
+    for p in return_problems(mut a, mut e, w) { out.push(p.clone()) }
+    out
+}
+
+/// A press, moves, and a release, the moves reaching wherever they go (the window follows a drag
+/// anywhere).
+priv fn long_drag(mut a: App, mut e: sp.program.Engine, w: Works, from: (f32, f32), by: (f32, f32), steps: u32) needs { Outside } {
+    press_at(mut a, from)
+    pause(mut a, mut e, w, 16)
+    for step in 1..steps + 1 {
+        let share = step.to_f32() / steps.to_f32()
+        move_to(mut a, (from.0 + by.0 * share, from.1 + by.1 * share), true)
+        pause(mut a, mut e, w, 16)
+    }
+    release_at(mut a, (from.0 + by.0, from.1 + by.1))
+    pause(mut a, mut e, w, 16)
+}
+
+pub fn App.line_view(a: App) -> LineView { if a.video is .Some(v) { v.view() } else { LineView {} } }
+pub fn App.line_rows(a: App) -> Vec<LineRow> { if a.video is .Some(v) { v.lines(v.view()).rows.clone() } else { [] } }
+
+priv fn row_problems(mut a: App, mut e: sp.program.Engine, w: Works, before: sp.video.Video) -> Vec<str> needs { Outside } {
+    let out: Vec<str> = []
+    // A track grows from its top edge, which follows the pointer.
+    for kind in [sp.video.TrackKind.Video, sp.video.TrackKind.Audio] {
+        let row: Option<LineRow> = .None
+        for r in a.line_rows() { if row.is_none() && r.kind == kind && r.top > LINE_TOP { row = .Some(r) } }
+        let .Some(r) = row else { out.push("Row height: no row to drag"); continue }
+        let at = a.line_view().at
+        long_drag(mut a, mut e, w, (at.x + TIMELINE_HEADER / 2.0, at.y + r.top), (0.0, -40.0), 8)
+        let grown = a.line_view().heights.get_cloned(r.track) ?? r.height
+        if std.f32.abs(grown - r.height - 40.0) > 1.0 { out.push("Row height: a row went from ${r.height} to $grown, not 40 taller") }
+    }
+    // The grip: pulled far up, past where the timeline was, it keeps following until the monitor is a
+    // sliver; a double-click puts it back.
+    let at = a.line_view().at
+    let grip = (at.x + TIMELINE_HEADER + 200.0, at.y + LINE_GRIP / 2.0)
+    long_drag(mut a, mut e, w, grip, (0.0, -grip.1), 30)
+    pause(mut a, mut e, w, 100)
+    let (tallest, tall) = (panel_most(a.ui.height), a.line_view().at.h)
+    if std.f32.abs(a.panel_height() - tallest) > 2.0 || std.f32.abs(tall - tallest) > 2.0 { out.push("Grip: pulled to the top, the timeline is $tall, not $tallest") }
+    let top = (grip.0, a.line_view().at.y + LINE_GRIP / 2.0)
+    for clicks in 1..3u32 {
+        press_at(mut a, top, clicks)
+        release_at(mut a, top, clicks)
+        pause(mut a, mut e, w, 16)
+    }
+    pause(mut a, mut e, w, 100)
+    if a.panel_height() != TIMELINE_PANEL { out.push("Grip: a double-click left it at ${a.panel_height()}, not $TIMELINE_PANEL") }
+    if a.edit_now().tracks != before.tracks { out.push("Rows and grip: changed the edit") }
+    a.with_video() { mut v =>
+        v.heights = Map.new()
+        v.scroll_y = 0.0
+        v.panel = TIMELINE_PANEL
+    }
+    pause(mut a, mut e, w, 100)
+    out
+}
+
+pub fn App.panel_height(a: App) -> f32 { if a.video is .Some(v) { v.panel } else { 0.0 } }
+
+/// A track dragged by its name to the top: saved, undone, redone.
+priv fn order_problems(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.revisions.Id, before: sp.video.Video) -> Vec<str> needs { Outside } {
+    let row: Option<LineRow> = .None
+    for r in a.line_rows() { if row.is_none() && r.kind == .Audio { row = .Some(r) } }
+    let .Some(r) = row else { return ["Track order: no audio track"] }
+    let at = a.line_view().at
+    let from = r.top + r.height / 2.0
+    long_drag(mut a, mut e, w, (at.x + 12.0, at.y + from), (0.0, LINE_TOP + 2.0 - from), 10)
+    let out: Vec<str> = []
+    if check_edit(mut a, mut e, w, video, before, clock_now()) is .Some(p) { out.push("Track order: $p") } else {
+        let tracks = a.edit_now().tracks
+        if tracks[tracks.len() - 1].kind != .Audio { out.push("Track order: the audio track did not go to the top") }
+    }
+    restore_edit(mut a, mut e, w, before)
+    out
+}
+
+/// The keyboard paths: Ctrl+P, Escape, and Ctrl+P again; "Add media" with Enter; and a background picked
+/// in the Video tab.
+priv fn keyboard_problems(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.revisions.Id, before: sp.video.Video) -> Vec<str> needs { Outside } {
+    let out: Vec<str> = []
+    set_focus(mut a, .Workspace)
+    for k in ["ctrl-p", "escape", "ctrl-p"] {
+        strike(mut a, k)
+        pause(mut a, mut e, w, 50)
+    }
+    if !a.palette.open { out.push("Ctrl+P after Escape: the palette did not open again") }
+    strike(mut a, "escape")
+    pause(mut a, mut e, w, 50)
+    // Add media from the grid: Tab into it, an arrow, Enter. Then without: the first match goes in at the
+    // playhead.
+    for in_grid in [true, false] {
+        let _ = seek(mut a, sp.time.Time.from_seconds(1.0))
+        open_adding(mut a)
+        pause(mut a, mut e, w, 100)
+        if in_grid {
+            strike(mut a, "tab")
+            pause(mut a, mut e, w, 30)
+            strike(mut a, "right")
+            pause(mut a, mut e, w, 30)
+            if a.chosen_tile() != 1 { out.push("Add media grid: the arrow did not choose the second") }
+        }
+        let began = clock_now()
+        strike(mut a, "enter")
+        if check_edit(mut a, mut e, w, video, before, began) is .Some(p) { out.push("${if in_grid { "Add media grid" } else { "Add media" }}: $p") }
+        restore_edit(mut a, mut e, w, before)
+    }
+    set_mode(mut a, .Format)
+    pause(mut a, mut e, w, 100)
+    let began = clock_now()
+    video_commands(mut a, [.SetBackground { color: sp.video.Color { red: 0x20, green: 0x30, blue: 0x40 } }])
+    if check_edit(mut a, mut e, w, video, before, began) is .Some(p) { out.push("Background: $p") } else {
+        let b = a.edit_now().background
+        if b.red != 0x20 || b.green != 0x30 || b.blue != 0x40 { out.push("Background: the color did not take") }
+    }
+    restore_edit(mut a, mut e, w, before)
+    set_mode(mut a, .Edit)
+    set_focus(mut a, .Workspace)
+    out
+}
+
+pub fn App.chosen_tile(a: App) -> u64 { if a.adding_now() is .Some(n) { n.index } else { 0 } }
+
+/// A fade dragged from a clip's top corner, a crossfade made by dragging a clip across its neighbor, and
+/// In dragged on the ruler.
+priv fn fade_problems(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.revisions.Id, before: sp.video.Video) -> Vec<str> needs { Outside } {
+    let out: Vec<str> = []
+    set_video_tool(mut a, .Select)
+    let view = a.line_view()
+    if first_track_clip(before, 0) is .Some((track, clip)) && a.row_of(track) is .Some(row) {
+        long_drag(mut a, mut e, w, (view.at.x + view.x_of(clip.start) + 5.0, view.at.y + row.top + 7.0), (40.0, 0.0), 8)
+        if check_edit(mut a, mut e, w, video, before, clock_now()) is .Some(p) { out.push("Fade in: $p") } else {
+            if clip_of(a.edit_now(), clip.id) is .Some(c) && c.fade_in.flicks == 0 { out.push("Fade in: the clip did not fade") }
+        }
+        restore_edit(mut a, mut e, w, before)
+    } else { out.push("Fade in: no clip on V1") }
+    // The second clip dragged across the first's end.
+    if first_track_clip(before, 1) is .Some((track, clip)) && a.row_of(track) is .Some(row) {
+        let middle = clip.start.plus(sp.time.Time { flicks: clip.duration.flicks / 2 })
+        a.with_video() { mut v => v.selected = v.doc.linked(clip.id) }
+        long_drag(mut a, mut e, w, (view.at.x + view.x_of(middle), view.at.y + row.top + row.height - 8.0), (-30.0, 0.0), 8)
+        if check_edit(mut a, mut e, w, video, before, clock_now()) is .Some(p) { out.push("Crossfade: $p") } else {
+            if clip_of(a.edit_now(), clip.id) is .Some(c) && !c.crossfade { out.push("Crossfade: crossing the neighbor did not crossfade") }
+        }
+        restore_edit(mut a, mut e, w, before)
+    }
+    // In, marked and dragged on the ruler.
+    let at = sp.time.Time.from_seconds(1.0)
+    a.with_video() { mut v =>
+        v.in_point = .Some(at)
+        v.out_point = .None
+    }
+    pause(mut a, mut e, w, 50)
+    let view = a.line_view()
+    long_drag(mut a, mut e, w, (view.at.x + view.x_of(at), view.at.y + LINE_GRIP + 10.0), (60.0, 0.0), 8)
+    let moved = if a.video is .Some(v) && v.in_point is .Some(t) { t > at } else { false }
+    if !moved { out.push("In: dragging it left it where it was") }
+    clear_in_out(mut a)
+    out
+}
+
+pub fn App.row_of(a: App, track: u64) -> Option<LineRow> { if a.video is .Some(v) { v.lines(v.view()).row(track) } else { .None } }
+
+priv fn speed_problems(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.revisions.Id, before: sp.video.Video) -> Vec<str> needs { Outside } {
+    let out: Vec<str> = []
+    // The ramped clip, selected. Switching views changes nothing.
+    let .Some(i) = before.track_named("V1") else { return ["Speed views: no V1"] }
+    let cuts = before.tracks[i].clips
+    let ramp = cuts[cuts.len() - 1].clone()
+    a.with_video() { mut v =>
+        v.selected = v.doc.linked(ramp.id)
+        v.key = .None
+    }
+    set_speed_view(mut a, .Remap)
+    pause(mut a, mut e, w, 50)
+    if a.edit_now().tracks != before.tracks { out.push("Speed views: switching changed the edit") }
+    // A double-click on the remap line adds a keyframe and drags it.
+    let .Some(spot) = a.on_line_of(ramp) else { out.push("Speed views: the ramp is not on the timeline"); return out }
+    press_at(mut a, spot, 2)
+    move_to(mut a, (spot.0, spot.1 - 8.0), true)
+    release_at(mut a, (spot.0, spot.1 - 8.0), 2)
+    if check_edit(mut a, mut e, w, video, before, clock_now()) is .Some(p) { out.push("Speed line double-click: $p") } else {
+        if clip_of(a.edit_now(), ramp.id) is .Some(c) && !(c.speed is .Remap { .. }) { out.push("Speed line double-click: the clip did not become remap keyframes") }
+    }
+    restore_edit(mut a, mut e, w, before)
+    set_speed_view(mut a, .Velocity)
+    let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
+    out
+}
+
+/// A window point a third of the way along a clip, on its speed line.
+pub fn App.on_line_of(a: App, clip: sp.video.Clip) -> Option<(f32, f32)> {
+    let .Some(v) = a.video else { return .None }
+    let view = v.view()
+    let .Some(b) = v.box_of(view, clip) else { return .None }
+    let x = view.x_of(clip.start.plus(sp.time.Time { flicks: clip.duration.flicks / 3 }))
+    let best: Option<(f32, f32)> = .None
+    for p in view.speed_points(clip, b, v.speed_view) {
+        if best is .None || (if best is .Some(n) { std.f32.abs(p.0 - x) < std.f32.abs(n.0 - x) } else { true }) { best = .Some(p) }
+    }
+    if best is .Some(p) { .Some((view.at.x + x, view.at.y + p.1)) } else { .None }
+}
+
+priv fn return_problems(mut a: App, mut e: sp.program.Engine, w: Works) -> Vec<str> needs { Outside } {
+    let from = sp.time.Time.from_seconds(1.0)
+    a.with_video() { mut v => v.return_to_start = true }
+    let _ = seek(mut a, from)
+    let _ = toggle_play(mut a)
+    pause(mut a, mut e, w, 400)
+    let _ = toggle_play(mut a)
+    spin(mut a, mut e, w, 0)
+    if a.playhead() == from { [] } else { ["Return to start: stopped at ${a.playhead().seconds()} s, not 1 s"] }
+}

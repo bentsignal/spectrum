@@ -1,0 +1,92 @@
+/// What the menus, keys, and sidebars do to clips and tracks.
+namespace sp.app
+
+pub fn set_video_tool(mut a: App, to: VideoTool) { a.with_video() { mut v => v.tool = to } }
+
+pub fn toggle_link(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let clips = v.selected.clone()
+    if clips.is_empty() { return }
+    // Linked clips unlink; anything else links.
+    let linked = clips.any({ id => if clip_of(v.doc, id) is .Some(c) { c.link.is_some() } else { false } })
+    video_commands(mut a, [if linked { sp.video.Command.Unlink { clips } } else { .Link { clips } }])
+}
+
+pub fn toggle_enabled(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let off = v.selected.any({ id => if clip_of(v.doc, id) is .Some(c) { !c.enabled } else { true } })
+    change_selected_clips(mut a, .None, { clip => sp.video.Command.SetClip { clip, enabled: .Some(off) } })
+}
+
+/// Cuts the selected clips at the playhead, or every clip there when none is selected.
+pub fn split_at_playhead(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let at = v.doc.snap(a.playhead())
+    let clips = v.selected.clone()
+    let cuts = v.doc.tracks.any({ t => t.clips.any({ c => c.start < at && at < c.end() && (clips.is_empty() || clips.contains(c.id)) }) })
+    if cuts { video_commands(mut a, [.Split { at, clips }]) }
+}
+
+pub fn delete_video_clips(mut a: App, close_gap: bool) needs { Outside } {
+    let clips: Vec<u64> = []
+    a.with_video() { mut v => clips = std.mem.take(mut v.selected) }
+    if !clips.is_empty() { video_commands(mut a, [.Delete { clips, ripple: close_gap }]) }
+}
+
+/// Adds media dropped on the timeline where it was dropped: at that time, on that track when it is
+/// the right kind.
+pub fn drop_media(mut a: App, id: sp.revisions.Id, px: f32, py: f32) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let view = v.view()
+    let (x, y) = v.local(px, py)
+    let at = v.doc.snap(view.time_at(x))
+    let kind: sp.video.TrackKind = .Video
+    if a.store is .Some(s) { if (try s.service.asset(id)).ok() is .Some(m) { if m.kind == .Audio { kind = .Audio } } }
+    let track: Option<u64> = .None
+    if y >= LINE_TOP && v.lines(view).row_at(y) is .Some(row) { if row.kind == kind { track = .Some(row.track) } }
+    add_clip(mut a, id, at, track, .Overwrite)
+}
+
+/// Adds an asset at the playhead.
+pub fn add_to_timeline(mut a: App, id: sp.revisions.Id, placement: sp.video.Placement) needs { Outside } {
+    let at = a.playhead()
+    add_clip(mut a, id, at, .None, placement)
+}
+
+priv fn add_clip(mut a: App, id: sp.revisions.Id, at: sp.time.Time, track: Option<u64>, placement: sp.video.Placement) needs { Outside } {
+    let command = try {
+        let .Some(s) = a.store else { return }
+        s.service.clip_command(id, at, track, placement)?
+    } catch { e => { a.say_error(e.message); return } }
+    video_commands(mut a, [command])
+}
+
+/// , and .: the chosen media at the playhead, inserted or overwriting. Says whether any is chosen.
+priv fn add_chosen_media(mut a: App, placement: sp.video.Placement) -> bool needs { Outside } {
+    let .Some(v) = a.video else { return false }
+    let .Some(id) = v.media else { return false }
+    add_to_timeline(mut a, id, placement)
+    true
+}
+
+/// The one-key shortcuts of the timeline: tools, cutting, adding, linking, and enabling. Says
+/// whether the key was one. In and Out, playing, and preview renders are the player's.
+pub fn timeline_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
+    if k.mods.secondary() && !k.mods.shift && k.key == "l" { toggle_link(mut a); return true }
+    if k.mods.ctrl || k.mods.alt || k.mods.meta { return false }
+    if k.mods.shift && k.key == "e" { toggle_enabled(mut a); return true }
+    for t in VIDEO_TOOLS { if t.key() == k.key { set_video_tool(mut a, t); return true } }
+    match k.key {
+        "s" => { split_at_playhead(mut a); true }
+        "," => add_chosen_media(mut a, .Insert)
+        "." => add_chosen_media(mut a, .Overwrite)
+        _ => false
+    }
+}
+
+/// Puts the Clip tab's sliders at the selected clips' values. While one is dragged, its thumb stays
+/// under the pointer.
+pub fn settle_clip_sliders(mut a: App) {
+    a.ui.settle_slider("clip-opacity", 0)
+    a.ui.settle_slider("clip-volume", 0)
+}

@@ -1,0 +1,77 @@
+/// The open video as the timeline needs it: its view, its layout, and which clips are meant.
+namespace sp.app
+
+/// What part of the edit the timeline shows, for the arithmetic.
+pub fn VideoEditor.view(v: VideoEditor) -> LineView {
+    LineView { zoom: v.zoom, scroll: v.scroll, scroll_y: v.scroll_y, heights: v.heights.clone(), at: v.timeline.at }
+}
+
+/// Takes over a zoom or a scroll in time.
+pub fn VideoEditor.take_view(mut v: VideoEditor, to: LineView) {
+    v.zoom = to.zoom
+    v.scroll = to.scroll
+}
+
+/// A window point in points of the timeline.
+pub fn VideoEditor.local(v: VideoEditor, x: f32, y: f32) -> (f32, f32) { (x - v.timeline.at.x, y - v.timeline.at.y) }
+
+/// The layout of the edit as it is drawn now.
+pub fn VideoEditor.lines(v: VideoEditor, view: LineView) -> LineLayout {
+    let moving: Option<(u64, f32)> = .None
+    if v.drag is .Some(d) && d.kind is .TrackOrder(track) && v.track_drop is .Some(y) { moving = .Some((track, y)) }
+    view.layout(v.doc, moving)
+}
+
+pub fn VideoEditor.marks(v: VideoEditor) -> (Option<sp.time.Time>, Option<sp.time.Time>) { (v.in_point, v.out_point) }
+
+/// What is under a window point.
+pub fn VideoEditor.hit(v: VideoEditor, x: f32, y: f32) -> LineHit {
+    let view = v.view()
+    let (lx, ly) = v.local(x, y)
+    view.hit(v.doc, v.lines(view), v.marks(), lx, ly)
+}
+
+/// A clip by its id.
+pub fn clip_of(doc: sp.video.Video, id: u64) -> Option<sp.video.Clip> {
+    let .Some(p) = doc.find(id) else { return .None }
+    .Some(doc.clip(p).to_owned())
+}
+
+/// The kind of the track a clip is on.
+pub fn kind_of(doc: sp.video.Video, id: u64) -> Option<sp.video.TrackKind> {
+    let .Some(p) = doc.find(id) else { return .None }
+    .Some(doc.tracks[p.track].kind)
+}
+
+/// The clip whose timing the line and the Speed tab show: the one selected picture, or the one
+/// selected sound clip with no picture.
+pub fn VideoEditor.speed_clip_id(v: VideoEditor) -> Option<u64> {
+    let picture: Option<u64> = .None
+    let pictures = 0u32
+    let count = 0u32
+    let one = 0u64
+    for id in v.selected {
+        let .Some(kind) = kind_of(v.doc, id) else { continue }
+        count += 1
+        one = id
+        if kind == .Video { pictures += 1; picture = .Some(id) }
+    }
+    if pictures == 1 { return picture }
+    if pictures == 0 && count == 1 { .Some(one) } else { .None }
+}
+
+pub fn VideoEditor.speed_clip(v: VideoEditor) -> Option<sp.video.Clip> { if v.speed_clip_id() is .Some(id) { clip_of(v.doc, id) } else { .None } }
+
+/// A clip's box on the timeline, as drawn.
+pub fn VideoEditor.box_of(v: VideoEditor, view: LineView, clip: sp.video.Clip) -> Option<ClipBox> {
+    let .Some(p) = v.doc.find(clip.id) else { return .None }
+    let .Some(row) = v.lines(view).row(v.doc.tracks[p.track].id) else { return .None }
+    .Some(view.box_of(row, clip))
+}
+
+/// The chosen keyframe's clip and place in its list.
+pub fn VideoEditor.selected_key(v: VideoEditor) -> Option<(sp.video.Clip, u64)> {
+    let .Some((id, index)) = v.key else { return .None }
+    let .Some(clip) = clip_of(v.doc, id) else { return .None }
+    if index < speed_keys(clip.speed).len() { .Some((clip, index)) } else { .None }
+}

@@ -266,10 +266,6 @@ pub fn jpeg_samples(src: [u8]) -> Vec<u16> fails { sp.base.Fault } {
     move out
 }
 
-pub fn jxl_samples(src: [u8], bits: u32, width: u64, rows: u64) -> Vec<u16> fails { sp.base.Fault } {
-    fail unknown_packing()
-}
-
 /// The tables a frame of an AVI video leaves out because every decoder knows them.
 pub fn Jpeg.usual_tables(mut j: Jpeg) fails { sp.base.Fault } {
     for i in 0..2u64 {

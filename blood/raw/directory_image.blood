@@ -171,7 +171,7 @@ priv fn plain_row(src: [u8], p: Pieces, row: u64, mut to: [u16]) {
 }
 
 /// All samples of one strip or tile.
-priv fn whole_piece(d: [u8], p: Pieces, at: (u64, u64)) -> Vec<u16> fails { sp.base.Fault } {
+priv fn whole_piece(d: [u8], p: Pieces, at: (u64, u64)) -> Vec<u16> needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let src: [u8] = d[at.0..at.0 + at.1]
     match p.coder {
         .Lossless => LJpeg.open(src, false, false)?.all(src)?

@@ -1,0 +1,164 @@
+/// The photo editor's scenarios.
+namespace sp.app
+
+priv fn photo_open(mut a: App, mut e: sp.program.Engine, w: Works, name: str, project: sp.revisions.Id, photo: sp.revisions.Id) -> Outcome needs { Outside } {
+    enter_project(mut a, project)
+    open_item(mut a, .Image(photo))
+    match until(mut a, mut e, w, 20000, { a => a.image_idle() }) {
+        .Some(took) => outcome(mut a, name, [("elapsed", took)])
+        .None => outcome(mut a, name, [], .Some("the photo never showed"))
+    }
+}
+
+/// Moves a color slider, as dragging its handle does.
+priv fn set_color(mut a: App, i: u64, value: f32) needs { Outside } {
+    let ev = Ev { value }
+    update(mut a, .Image(.Color(i)), mut ev)
+}
+
+/// Drags the Exposure slider back and forth, pausing so each round saves, then sits idle while Spectrum
+/// checks for agents' work.
+priv fn photo_scrub(mut a: App, mut e: sp.program.Engine, w: Works, name: str) -> Outcome needs { Outside } {
+    let start = a.image.adjust.exposure
+    // Exposure, back and forth at 60 changes a second, as a drag sends them.
+    for drag in 0..4u32 {
+        for step in 0..90u32 {
+            let value = 1.5 * std.f32.sin(step.to_f32() / 90.0 * 2.0 * std.f32.PI * 1.5)
+            set_color(mut a, 0, start + value + drag.to_f32() * 0.01)
+            pause(mut a, mut e, w, 16)
+        }
+        pause(mut a, mut e, w, if drag < 3 { 700 } else { 3000 })
+    }
+    let settled = until(mut a, mut e, w, 10000, { a => a.image_idle() })
+    let problem: Option<str> = if settled.is_none() {
+        .Some("the photo never caught up with the edits")
+    } else if a.image.adjust.exposure == start {
+        .Some("dragging the Exposure slider did not change the photo")
+    } else { .None }
+    outcome(mut a, name, [], problem)
+}
+
+/// Every slider: each changes the photo, is saved, and undoes.
+priv fn photo_sliders(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    enter_project(mut a, f.project)
+    open_item(mut a, .Image(f.photo))
+    let _ = until(mut a, mut e, w, 20000, { a => a.image_idle() })
+    let _ = a.drain()
+    let problems: Vec<str> = []
+    for i in 0..COLOR_SLIDERS.len() {
+        let wrong = check_slider(mut a, mut e, w, f.photo, i)
+        for p in wrong { problems.push("${COLOR_SLIDERS[i].label}: $p") }
+    }
+    outcome(mut a, "image_sliders", [], all_problems(problems))
+}
+
+priv fn check_slider(mut a: App, mut e: sp.program.Engine, w: Works, photo: sp.revisions.Id, i: u64) -> Vec<str> needs { Outside } {
+    let before = a.image.adjust.clone()
+    let s = COLOR_SLIDERS[i]
+    let value = if color_value(before, s.key, 0, 0) < (s.min + s.max) / 2.0 { s.max * 0.6 + s.min * 0.4 } else { s.min * 0.6 + s.max * 0.4 }
+    let began = clock_now()
+    set_color(mut a, i, value)
+    if until(mut a, mut e, w, 20000, { a => a.image_idle_view() }).is_none() { return ["never drawn"] }
+    a.record_value("feature_shown", ms_since(began))
+    if until(mut a, mut e, w, 20000, { a => a.image_idle() }).is_none() { return ["never saved"] }
+    a.record_value("feature_saved", ms_since(began))
+    let after = a.image.adjust.clone()
+    if after == before { return ["did not change the image"] }
+    let wrong: Vec<str> = []
+    if (try saved_edits(a.root, photo)).ok() != .Some(after.clone()) { wrong.push("what was saved differs") }
+    strike(mut a, "ctrl-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.image_idle() })
+    if a.image.adjust != before { wrong.push("undo did not restore it") }
+    strike(mut a, "ctrl-shift-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.image_idle() })
+    if a.image.adjust != after { wrong.push("redo did not bring it back") }
+    wrong
+}
+
+priv fn saved_edits(root: str, photo: sp.revisions.Id) -> sp.imaging.Adjustments needs { Outside } fails { sp.base.Fault } { sp.assets.Service.open(root)?.image(photo)?.adjustments }
+
+/// To 100% and a two-finger pan, waiting each time for the part on screen to show sharp.
+priv fn photo_zoom(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    enter_project(mut a, f.project)
+    open_item(mut a, .Image(f.photo))
+    let _ = until(mut a, mut e, w, 20000, { a => a.image_idle() })
+    let _ = a.drain()
+    let settles: Vec<(str, f64)> = []
+    let problem: Option<str> = .None
+    for _ in 0..3 {
+        zoom_any(mut a, .Some(1.0))
+        match until(mut a, mut e, w, 20000, { a => a.photo_sharp() }) {
+            .Some(took) => settles.push(("settle", took))
+            .None => problem = .Some("the image never showed sharp at 100%")
+        }
+        let before = a.image.view.pan
+        for step in 0..12u32 {
+            fingers(mut a, middle_of(a.photo_box()), -30.0, if step % 3 == 0 { 6.0 } else { 0.0 }, step == 0)
+            pause(mut a, mut e, w, 16)
+        }
+        if a.image.view.pan == before { problem = .Some("a two-finger swipe did not pan the zoomed image") }
+        match until(mut a, mut e, w, 20000, { a => a.photo_sharp() }) {
+            .Some(took) => settles.push(("settle", took))
+            .None => problem = .Some("the image never showed sharp after panning")
+        }
+        zoom_any(mut a, .None)
+        let _ = until(mut a, mut e, w, 20000, { a => a.photo_sharp() })
+    }
+    outcome(mut a, "image_zoom", settles, problem)
+}
+
+/// Whether the photo shows sharp everywhere on screen.
+pub fn App.photo_sharp(a: App) -> bool { a.image_idle() && a.detail_ready() }
+
+/// Whether the picture on screen was drawn for what the view shows now: in Crop, the whole frame (or the
+/// cropped one placed where it sits); elsewhere, the edits as they are.
+pub fn App.shows_right_frame(a: App) -> bool {
+    let .Some(p) = a.image.preview else { return false }
+    let .Some(shown) = p.displayed else { return false }
+    if a.mode != .Crop { return shown == a.view_edits() }
+    let whole = shown.clone()
+    whole.crop = .None
+    whole == a.view_edits()
+}
+
+/// Where the picture sits on screen: the whole frame in Crop, the photo elsewhere.
+pub fn App.photo_place(a: App) -> Option<sp.window.Rect> { if a.mode == .Crop { .Some(a.frame_rect()) } else if a.photo_rect() is .Some((r, _)) { .Some(r) } else { .None } }
+
+priv fn is_far(a: Option<sp.window.Rect>, b: Option<sp.window.Rect>) -> bool {
+    let .Some(a) = a else { return true }
+    let .Some(b) = b else { return true }
+    std.f32.abs(a.x - b.x) > 1.0 || std.f32.abs(a.y - b.y) > 1.0 || std.f32.abs(a.w - b.w) > 1.0 || std.f32.abs(a.h - b.h) > 1.0
+}
+
+/// Switches between Crop and Color: the screen never shows a frame drawn for the other view, so nothing
+/// stretches or jumps.
+priv fn crop_switch(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    enter_project(mut a, f.project)
+    open_item(mut a, .Image(f.edited_photo))
+    let _ = until(mut a, mut e, w, 30000, { a => a.image_idle() })
+    let _ = a.drain()
+    let settles: Vec<(str, f64)> = []
+    let problems: Vec<str> = []
+    for round in 0..3u32 {
+        for mode in [Mode.Crop, Mode.Color] {
+            let began = clock_now()
+            if mode == .Color {
+                // A new crop made in Crop, as a drag of its corner does.
+                let crop = a.image.adjust.crop ?? sp.imaging.CropRect {}
+                crop.width = std.f32.max(crop.width - 0.02 * (round + 1).to_f32(), 0.2)
+                a.image.adjust.crop = .Some(crop)
+                schedule_save(mut a)
+            }
+            set_mode(mut a, mode)
+            let placed = a.photo_place()
+            if !a.shows_right_frame() { say_once(mut problems, "switching to ${mode.label()} showed a frame drawn for the other view") }
+            if until(mut a, mut e, w, 20000, { a => a.image_idle() }).is_some() { settles.push(("settle", ms_since(began))) } else { say_once(mut problems, "${mode.label()} never showed sharp") }
+            // Drawn where it ends up from the first frame: nothing shifts.
+            pause(mut a, mut e, w, 50)
+            if is_far(placed, a.photo_place()) { say_once(mut problems, "switching to ${mode.label()} moved the picture after placing it") }
+        }
+    }
+    outcome(mut a, "crop_switch", settles, all_problems(problems))
+}
+
+priv fn say_once(mut problems: Vec<str>, p: str) { if !problems.contains(p) { problems.push(p.clone()) } }

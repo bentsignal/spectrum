@@ -14,8 +14,6 @@ Package {
         Dep { name: "sp.net", allow_ffi: true }, Dep { name: "sp.velopack", allow_ffi: true }
         Dep { name: "svg", source: .Blood }, Dep { name: "semver", source: .Blood }
     ]
-    ffi: Ffi {
-        symbols: ["waveOut*"]
-        windows: Link { libs: ["winmm"] }
-    }
+    // Its layers wake the window, though it calls nothing in C itself.
+    ffi: Ffi { symbols: [] }
 }

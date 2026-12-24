@@ -1,74 +1,113 @@
-/// The video editor and the player for footage and audio. What the rest of the app asks of them.
+/// The player for footage and audio, and the video editor. `editor.blood` holds the open video and
+/// runs its edits, `playback.blood` is what plays, and `timeline_area.blood` is everything below
+/// the monitor. This file is where the rest of the app reaches them.
+///
+/// The benchmark asks: `App.play_settled` (the frame at the playhead shows), `App.video_idle`
+/// (saved and at rest too), `App.videos_saved`, `App.playback.picture` (the frame on screen: its
+/// `index`, and whether it is `sharp`), `App.playback.rendering`, and `App.playhead`. It acts through
+/// `open_item`, `seek`, `toggle_play`, `step_frames`, and `video_commands`.
 namespace sp.app
 
-pub struct Player { pub id: sp.revisions.Id }
-pub struct VideoEditor { pub id: sp.revisions.Id }
+pub enum VideoMsg {
+    Timeline(TimelineMsg)
+    TogglePlay
+    ToggleMute
+    ToggleReturn
+    ChooseTrack(u64)
+    /// The scrub bar was pressed, and the pointer moved or was let go over the transport.
+    ScrubDown
+    ScrubMove
+    ScrubUp
+    StopPreview
+    Format(FormatMsg)
+    /// Asks where to write the video; then `ExportTo` hears the path.
+    ChooseExport
+    ExportTo
+    /// The pause in editing is over.
+    SaveNow
+}
 
-pub enum VideoMsg { Nothing }
-pub enum VideoWork { Nothing }
-pub enum VideoDone { Nothing }
+pub enum VideoWork {
+    Save { id: sp.revisions.Id, from: sp.revisions.Id, commands: Vec<sp.video.Command>, reload: bool }
+}
+
+pub enum VideoDone {
+    Saved { id: sp.revisions.Id, saved: Option<VideoSaved>, wrong: str }
+}
 
 @derive(Copy)
-pub enum VideoPaint { Nothing }
+pub enum VideoPaint { Timeline(TimelinePaint) }
 
 @derive(Copy, std.Eq, std.Hash)
-pub enum VideoField { Time }
-
-/// Media being dragged onto the timeline.
-pub struct DraggedMedia { pub id: sp.revisions.Id }
-
-/// What follows the pointer while it is dragged.
-pub fn media_ghost(a: App, m: DraggedMedia) -> El { div() }
+pub enum VideoField { Time, Format(FormatField), Timeline(TimelineField) }
 
 pub enum VideoDialog { Nothing }
 
-pub fn video_update(mut a: App, move m: VideoMsg, mut ev: Ev) needs { Outside } {}
-pub fn video_work(root: str, move w: VideoWork) -> VideoDone needs { Away } { .Nothing }
-pub fn video_done(mut a: App, move d: VideoDone) needs { Outside } {}
-pub fn video_frame(mut a: App) needs { Outside } {}
-pub fn paint_video(a: App, p: VideoPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
+pub fn video_update(mut a: App, move m: VideoMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Timeline(m) => timeline_update(mut a, m, mut ev)
+        .TogglePlay => { let _ = toggle_play(mut a) }
+        .ToggleMute => { let muted = !a.playback.muted; a.playback.mute(muted) }
+        .ToggleReturn => toggle_return_to_start(mut a)
+        .ChooseTrack(track) => a.playback.choose_track(track)
+        .ScrubDown => {
+            a.scrubbing = true
+            scrub_to(mut a, ev.x)
+        }
+        .ScrubMove => scrub_move(mut a, ev)
+        .ScrubUp => a.scrubbing = false
+        .StopPreview => stop_preview(mut a)
+        .Format(m) => format_update(mut a, m, ev)
+        .ChooseExport => choose_video_export(mut a)
+        .ExportTo => { if ev.paths.len() > 0 { export_video_to(mut a, ev.paths[0]) } }
+        .SaveNow => end_pause(mut a)
+    }
+}
+
+pub fn video_work(root: str, move w: VideoWork) -> VideoDone needs { Away } {
+    match w {
+        .Save { id, from, commands, reload } => match try save_batch(root, id, from, commands, reload) {
+            .Ok(saved) => .Saved { id, saved: .Some(saved.clone()), wrong: "" }
+            .Err(e) => .Saved { id, saved: .None, wrong: e.message.clone() }
+        }
+    }
+}
+
+pub fn video_done(mut a: App, move d: VideoDone) needs { Outside } {
+    match d { .Saved { id, saved, wrong } => video_saved(mut a, id, saved, wrong) }
+}
+
+pub fn video_frame(mut a: App) needs { Outside } {
+    follow_playhead(mut a)
+    if a.video.is_some() { timeline_frame(mut a) }
+}
+
+pub fn paint_video(a: App, p: VideoPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {
+    match p { .Timeline(p) => paint_timeline(a, p, at, mut pen) }
+}
+
+/// The editor's switch, kept between launches.
+pub fn toggle_return_to_start(mut a: App) needs { std.sys.Fs } {
+    let on = false
+    a.with_video() { mut v =>
+        v.return_to_start = !v.return_to_start
+        on = v.return_to_start
+    }
+    a.set_pref("return_to_start", .Bool(on))
+}
+
 pub fn video_dialog_body(a: App, d: VideoDialog) -> El { div() }
 
-pub fn load_video(mut a: App, id: sp.revisions.Id) needs { Outside } {}
-pub fn close_video(mut a: App) needs { Outside } {}
-pub fn load_player(mut a: App, id: sp.revisions.Id) needs { Outside } {}
-pub fn close_player(mut a: App) needs { Outside } {}
-/// Footage that is open: in the player, then in the open video.
-pub fn App.open_footage(a: App) -> Vec<sp.revisions.Id> { [] }
-/// A playback copy of `id` is ready.
-pub fn copy_ready(mut a: App, id: sp.revisions.Id) {}
-pub fn App.is_playing(a: App) -> bool { false }
-pub fn step_video_history(mut a: App, forward: bool) needs { Outside } {}
+pub fn add_video_fields(mut a: App) {
+    a.ui.add_field(.Video(.Time), "00:00:00:00")
+    add_format_fields(mut a)
+    add_timeline_fields(mut a)
+}
 
-pub fn video_main(a: App) -> El { div().size_full() }
-pub fn player_main(a: App) -> El { div().size_full() }
-pub fn media_info_sidebar(a: App) -> El { div() }
-pub fn video_edit_sidebar(a: App) -> El { div() }
-pub fn video_speed_sidebar(a: App) -> El { div() }
-pub fn video_media_sidebar(a: App) -> El { div() }
-pub fn video_format_sidebar(a: App) -> El { div() }
-pub fn video_export_sidebar(a: App) -> El { div() }
-pub fn video_tool_button(a: App) -> El { div() }
-/// The header's line about the open footage or video.
-pub fn media_detail(a: App) -> str { "" }
-pub fn video_detail(a: App) -> str { "" }
-
-/// The palette's list of tools and commands with `typed` in them.
-pub fn video_choices(typed: str) -> Vec<Choice> { [] }
-/// Keys the open player or video takes. Says whether it did.
-pub fn player_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
-/// Keys its lists take before the shortcuts, such as the arrows in the media search.
-pub fn video_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
-/// Moves the playhead by frames. Says whether something is open to step.
-pub fn step_frames(mut a: App, by: i32) -> bool needs { Outside } { false }
-pub fn jump_to_cut(mut a: App, forward: bool) needs { Outside } {}
-pub fn delete_video_clips(mut a: App, close_gap: bool) needs { Outside } {}
-pub fn sync_video_settings(mut a: App) needs { Outside } {}
-pub fn zoom_timeline(mut a: App, steps: i32) needs { Outside } {}
-/// Closes the search for media to add, and the field a speed key is typed into. Each says whether
-/// it was open.
-pub fn close_adding(mut a: App) -> bool needs { Outside } { false }
-pub fn close_key_field(mut a: App) -> bool needs { Outside } { false }
-
-pub fn add_video_fields(mut a: App) {}
-pub fn video_field(mut a: App, f: VideoField, what: FieldEvent) needs { Outside } {}
+pub fn video_field(mut a: App, f: VideoField, what: FieldEvent) needs { Outside } {
+    match f {
+        .Timeline(f) => timeline_field(mut a, f, what)
+        .Time => time_field(mut a, what)
+        .Format(f) => format_field(mut a, f, what)
+    }
+}

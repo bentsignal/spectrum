@@ -1,0 +1,37 @@
+/// The video editor's main area: the picture at the playhead, the transport, and the timeline.
+namespace sp.app
+
+pub fn video_main(a: App) -> El {
+    let .Some(v) = a.video else { return div() }
+    let empty = v.doc.duration() == sp.time.Time.zero()
+    let screen = div().flex_1().min_h(0.0).bg(rgb(0x000000)).p(u(2.0)).flex().items_center().justify_center().relative()
+    screen = if empty { screen.text_sm().text_color(rgb(FAINT)).say("Add footage, audio, images, or canvases from Media (or drop files here).") } else { screen.maybe(played_picture(a)) }
+    if monitor_note(a, v) is .Some(text) {
+        screen = screen.child(div().absolute().left(12.0).bottom(12.0).max_w(420.0).px(u(3.0)).py(u(1.5)).rounded_md()
+            .bg(black(0.7)).text_xs().text_color(rgb(MUTED)).say(text))
+    }
+    div().size_full().relative().flex().flex_col()
+        .child(screen)
+        .child(transport(a, false))
+        .child(div().flex_shrink_0().border_t(1.0).border_color(rgb(BORDER)).child(timeline(a)))
+        .maybe(adding_overlay(a))
+}
+
+/// What the picture waits for. Footage still getting its playback copy plays slowly until then.
+priv fn monitor_note(a: App, v: VideoEditor) -> Option<str> {
+    if a.playback.rendering is .Some(share) { return .Some("Rendering a preview: ${fixed(share * 100.0, 0)}%. It plays perfectly once rendered.") }
+    let .Some(s) = a.store else { return .None }
+    let .Some(making) = s.copies.making else { return .None }
+    let id = "$making"
+    for t in v.doc.tracks {
+        for c in t.clips {
+            if c.source.asset() == id {
+                return .Some("Making a smooth-playback copy of ${c.name}: ${fixed(s.copies.share * 100.0, 0)}%. Until it is ready, playing and jumping may be slow.")
+            }
+        }
+    }
+    .None
+}
+
+/// The header's line about the open video.
+pub fn video_detail(a: App) -> str { if a.video is .Some(v) { "Video · ${v.doc.width} × ${v.doc.height} · ${v.doc.rate}" } else { "" } }

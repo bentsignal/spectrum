@@ -1,0 +1,207 @@
+/// Where everything on the timeline is, from the top: a grip that sets how tall the timeline is, the
+/// ruler, and the tracks, top to bottom in one list that scrolls as one, as in Vegas. Any track can
+/// go anywhere (drag its name); video tracks higher in the list are in front. A track grows from
+/// its top edge, which follows the pointer.
+namespace sp.app
+
+/// The strip above the ruler that drags the timeline taller or shorter.
+pub const LINE_GRIP: f32 = 10.0
+pub const LINE_RULER: f32 = 26.0
+/// Where the tracks start.
+pub const LINE_TOP: f32 = LINE_GRIP + LINE_RULER
+priv const VIDEO_ROW: f32 = 54.0
+priv const AUDIO_ROW: f32 = 42.0
+/// How short and tall a dragged row can be.
+pub const ROW_LEAST: f32 = 30.0
+pub const ROW_MOST: f32 = 240.0
+/// How near an edge, in points, counts as grabbing it.
+priv const EDGE_REACH: f32 = 6.0
+/// How short the timeline can get.
+pub const PANEL_MIN: f32 = LINE_TOP + AUDIO_ROW
+/// What the monitor keeps however tall the timeline grows: the header, the transport, and a sliver
+/// of picture.
+priv const MONITOR_MIN: f32 = HEADER_HEIGHT + 56.0 + 48.0
+/// How far in and out the timeline zooms, in points a second.
+pub const LINE_ZOOM_LEAST: f32 = 2.0
+pub const LINE_ZOOM_MOST: f32 = 2000.0
+
+/// The tallest the timeline can be in a window this tall.
+pub fn panel_most(window: f32) -> f32 { std.f32.max(window - MONITOR_MIN, PANEL_MIN) }
+
+pub fn held(n: f32, low: f32, high: f32) -> f32 { std.f32.min(std.f32.max(n, low), high) }
+
+/// What part of the edit the timeline shows, and how big.
+pub struct LineView {
+    /// Points a second.
+    pub zoom: f32 = 90.0
+    /// The seconds at the left edge of the tracks.
+    pub scroll: f64 = 0.0
+    /// How far the tracks are scrolled up under the ruler.
+    pub scroll_y: f32 = 0.0
+    /// Rows dragged taller or shorter, by track.
+    pub heights: Map<u64, f32> = Map.new()
+    /// The timeline's place in the window.
+    pub at: sp.window.Rect = NOWHERE
+}
+
+/// Where `time` is across the timeline.
+pub fn LineView.x_of(v: LineView, time: sp.time.Time) -> f32 { TIMELINE_HEADER + (time.seconds() - v.scroll).to_f32() * v.zoom }
+
+/// The time at `x` across the timeline.
+pub fn LineView.time_at(v: LineView, x: f32) -> sp.time.Time {
+    sp.time.Time.from_seconds(std.f64.max(((x - TIMELINE_HEADER) / v.zoom).to_f64() + v.scroll, 0.0))
+}
+
+/// Zooms to `zoom`, keeping what is at `seconds` where it is.
+pub fn LineView.zoom_around(mut v: LineView, seconds: f64, zoom: f32) {
+    let x = (seconds - v.scroll).to_f32() * v.zoom
+    v.zoom = held(zoom, LINE_ZOOM_LEAST, LINE_ZOOM_MOST)
+    v.scroll = std.f64.max(seconds - (x / v.zoom).to_f64(), 0.0)
+}
+
+@derive(Copy)
+pub struct LineRow { pub track: u64, pub kind: sp.video.TrackKind, pub top: f32, pub height: f32 }
+
+/// A clip's box inside its row: left, top, right, and height, in points of the timeline.
+@derive(Copy)
+pub struct ClipBox { pub left: f32, pub top: f32, pub right: f32, pub height: f32 }
+
+pub fn LineView.box_of(v: LineView, row: LineRow, clip: sp.video.Clip) -> ClipBox {
+    ClipBox { left: v.x_of(clip.start), top: row.top + 3.0, right: v.x_of(clip.end()), height: row.height - 6.0 }
+}
+
+/// The timeline's rows, in points from its top.
+pub struct LineLayout {
+    pub height: f32
+    /// Each track's row, top to bottom. Rows may reach past the tracks' area, which cuts them off.
+    pub rows: Vec<LineRow>
+    /// How far the tracks can scroll.
+    pub room: f32
+}
+
+pub fn LineLayout.row(l: LineLayout, track: u64) -> Option<LineRow> {
+    for r in l.rows { if r.track == track { return .Some(r) } }
+    .None
+}
+
+/// The row at height `y`.
+pub fn LineLayout.row_at(l: LineLayout, y: f32) -> Option<LineRow> {
+    for r in l.rows { if y >= r.top && y < r.top + r.height { return .Some(r) } }
+    .None
+}
+
+/// The place a track let go at height `y` takes, counted from the bottom track as the document keeps
+/// them.
+pub fn LineLayout.place_at(l: LineLayout, y: f32) -> u64 {
+    let above = 1u64
+    for r in l.rows { if r.top + r.height / 2.0 < y { above += 1 } }
+    if l.rows.len() > above { l.rows.len() - above } else { 0 }
+}
+
+priv fn LineView.row_height(v: LineView, t: sp.video.Track) -> f32 {
+    v.heights.get_cloned(t.id) ?? match t.kind { .Video => VIDEO_ROW, .Audio => AUDIO_ROW }
+}
+
+/// Lays out `doc`'s tracks. While one is dragged by its name (`moving`: the track, and how high the
+/// pointer is), they show in the order they would take if it were let go there.
+pub fn LineView.layout(v: LineView, doc: sp.video.Video, moving: Option<(u64, f32)>) -> LineLayout {
+    // The document keeps tracks from the bottom up.
+    let order = [doc.tracks.len() - 1 - i for i in 0..doc.tracks.len()]
+    let laid = v.lay_rows(doc, order)
+    let .Some((track, y)) = moving else { return laid }
+    let .Some(from) = doc.track_index(track) else { return laid }
+    let to = laid.place_at(y)
+    if to == from { return laid }
+    let last = doc.tracks.len() - 1
+    order.retain({ i => i != from })
+    let _ = try order.insert(last - to, from)
+    v.lay_rows(doc, order)
+}
+
+priv fn LineView.lay_rows(v: LineView, doc: sp.video.Video, order: Vec<u64>) -> LineLayout {
+    let content: f32 = 0.0
+    for t in doc.tracks { content += v.row_height(t) }
+    // A little room below the last track, to drop onto.
+    let room = std.f32.max(content + 24.0 - (v.at.h - LINE_TOP), 0.0)
+    let top = LINE_TOP - held(v.scroll_y, 0.0, room)
+    let rows: Vec<LineRow> = Vec.with_capacity(order.len())
+    for i in order {
+        let height = v.row_height(doc.tracks[i])
+        rows.push(LineRow { track: doc.tracks[i].id, kind: doc.tracks[i].kind, top, height })
+        top += height
+    }
+    LineLayout { height: v.at.h, rows, room }
+}
+
+/// What is under a point of the timeline.
+@derive(Copy)
+pub enum LineHit {
+    /// The strip above the ruler.
+    Grip
+    Ruler
+    /// In or Out on the ruler, which drags.
+    Mark { out: bool }
+    /// A track's name: dragging it moves the track.
+    Header { track: u64 }
+    /// The top edge that drags a row taller or shorter.
+    RowEdge { track: u64, height: f32 }
+    Clip { clip: u64, edge: Option<sp.video.Edge> }
+    /// A clip's fade handle at its top corner (or where its fade ends).
+    Fade { clip: u64, out: bool }
+    /// Track space with no clip, or no track.
+    Empty { track: Option<u64> }
+}
+
+/// `marks` are In and Out.
+pub fn LineView.hit(v: LineView, doc: sp.video.Video, l: LineLayout, marks: (Option<sp.time.Time>, Option<sp.time.Time>), x: f32, y: f32) -> LineHit {
+    // The grip reaches a little into the ruler, so it is easy to catch.
+    if y < LINE_GRIP + 3.0 { return .Grip }
+    if y < LINE_TOP {
+        if v.near(marks.1, x) { return .Mark { out: true } }
+        if v.near(marks.0, x) { return .Mark { out: false } }
+        return .Ruler
+    }
+    let row = l.row_at(y)
+    if x < TIMELINE_HEADER {
+        for r in l.rows { if r.top > LINE_TOP - 4.0 && std.f32.abs(y - r.top) <= 4.0 { return .RowEdge { track: r.track, height: r.height } } }
+        return if row is .Some(r) { .Header { track: r.track } } else { .Empty { track: .None } }
+    }
+    let .Some(r) = row else { return .Empty { track: .None } }
+    let .Some(index) = doc.track_index(r.track) else { return .Empty { track: .None } }
+    for c in doc.tracks[index].clips {
+        let b = v.box_of(r, c)
+        // Clips are in order: none after this one is any nearer.
+        if b.left - EDGE_REACH > x { break }
+        if v.fade_at(c, b, r.top, x, y) is .Some(out) { return .Fade { clip: c.id, out } }
+        if x < b.left - EDGE_REACH || x > b.right + EDGE_REACH { continue }
+        if std.f32.abs(x - b.left) <= EDGE_REACH { return .Clip { clip: c.id, edge: .Some(.Start) } }
+        if std.f32.abs(x - b.right) <= EDGE_REACH { return .Clip { clip: c.id, edge: .Some(.End) } }
+        return .Clip { clip: c.id, edge: .None }
+    }
+    .Empty { track: .Some(r.track) }
+}
+
+priv fn LineView.near(v: LineView, mark: Option<sp.time.Time>, x: f32) -> bool {
+    if mark is .Some(t) { std.f32.abs(v.x_of(t) - x) <= 5.0 } else { false }
+}
+
+/// The fade handle under a point, along the clip's top: `true` for the one of the fade out.
+priv fn LineView.fade_at(v: LineView, c: sp.video.Clip, b: ClipBox, top: f32, x: f32, y: f32) -> Option<bool> {
+    if x < b.left || x > b.right || y < top + 2.0 || y >= top + 14.0 { return .None }
+    let in_x = v.x_of(c.start.plus(c.fade_in))
+    let out_x = v.x_of(c.end().minus(c.fade_out))
+    let near_in = std.f32.abs(x - in_x) <= 6.0 || c.fade_in.flicks == 0 && x <= b.left + 12.0
+    let near_out = std.f32.abs(x - out_x) <= 6.0 || c.fade_out.flicks == 0 && x >= b.right - 12.0
+    if near_in && (!near_out || std.f32.abs(x - in_x) <= std.f32.abs(x - out_x)) { return .Some(false) }
+    if near_out { .Some(true) } else { .None }
+}
+
+/// The ruler's labels: how many frames are between them, a round number of seconds at least 80
+/// points apart.
+pub fn ruler_step(zoom: f32, rate: sp.time.FrameRate) -> i64 {
+    let steps: [f64; 13] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0]
+    let step: f64 = 1200.0
+    for s in steps { if s * zoom.to_f64() >= 80.0 { step = s; break } }
+    // Whole timecode frames, so 59.94 fps labels read 00:00:01:00 rather than 00:00:00:59.
+    std.num.max(std.f64.round(step * rate.nominal().to_f64()).to_i64(), 1)
+}

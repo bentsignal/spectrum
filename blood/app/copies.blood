@@ -56,7 +56,7 @@ pub fn copy_step(mut a: App, id: sp.revisions.Id, share: f32) {
     a.with_store() { mut s => if s.copies.making == .Some(id) { s.copies.share = share } }
 }
 
-pub fn copied(mut a: App, id: sp.revisions.Id, made: bool, wrong: str) needs { std.sys.Stdio } {
+pub fn copied(mut a: App, id: sp.revisions.Id, made: bool, wrong: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     a.with_store() { mut s => s.copies.making = .None }
     if made { copy_ready(mut a, id) }
     if wrong != "" { std.sys.Stdio.eprintln("spectrum: playback copy: $wrong") }

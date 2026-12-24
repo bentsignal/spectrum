@@ -1,0 +1,122 @@
+/// Where drags land: edges and moves snap to the playhead and other clips' edges, and a moved
+/// selection goes to the track nearest the pointer.
+namespace sp.app
+
+/// How near, in points, an edge snaps.
+priv const SNAP_REACH: f32 = 8.0
+
+priv const LINE_START: sp.time.Time = sp.time.Time { flicks: 0 }
+
+/// `time` moved to the nearest clip edge, In, or Out within a few points.
+pub fn LineView.snapped_time(v: LineView, doc: sp.video.Video, marks: (Option<sp.time.Time>, Option<sp.time.Time>), time: sp.time.Time) -> sp.time.Time {
+    let reach = (SNAP_REACH / v.zoom).to_f64()
+    let best: Option<sp.time.Time> = .None
+    for t in doc.tracks { for c in t.clips { nearer(mut best, time, c.start, reach); nearer(mut best, time, c.end(), reach) } }
+    if marks.0 is .Some(t) { nearer(mut best, time, t, reach) }
+    if marks.1 is .Some(t) { nearer(mut best, time, t, reach) }
+    best ?? time
+}
+
+priv fn nearer(mut best: Option<sp.time.Time>, to: sp.time.Time, t: sp.time.Time, reach: f64) {
+    if std.f64.abs(t.seconds() - to.seconds()) > reach { return }
+    let gap = std.i64.abs(t.flicks - to.flicks)
+    if best is .Some(b) && std.i64.abs(b.flicks - to.flicks) <= gap { return }
+    best = .Some(t)
+}
+
+/// `by`, moved so the edges the drag moves land on the playhead or another clip's edge when they
+/// come near.
+pub fn LineView.snapped_by(v: LineView, doc: sp.video.Video, selected: Vec<u64>, now: sp.time.Time, by: sp.time.Time, kind: TimelineDragKind) -> sp.time.Time {
+    let moving: Vec<u64> = match kind {
+        .Move => selected.clone()
+        .Trim { clip, .. } => doc.linked(clip)
+        .Roll(clip) => doc.linked(clip)
+        .Slide(clip) => doc.linked(clip)
+        // A slip moves no edge.
+        _ => { return by }
+    }
+    let edges: Vec<sp.time.Time> = []
+    for t in doc.tracks {
+        for c in t.clips {
+            if !moving.contains(c.id) { continue }
+            let (start, end) = match kind {
+                .Trim { edge, .. } => (edge == .Start, edge == .End)
+                .Roll(_) => (false, true)
+                _ => (true, true)
+            }
+            if start { edges.push(c.start) }
+            if end { edges.push(c.end()) }
+        }
+    }
+    let snap = Snap { reach: (SNAP_REACH / v.zoom).to_f64(), by }
+    for edge in edges {
+        snap.look(edge, LINE_START)
+        snap.look(edge, now)
+        for t in doc.tracks { for c in t.clips { if !moving.contains(c.id) { snap.look(edge, c.start); snap.look(edge, c.end()) } } }
+    }
+    snap.to ?? by
+}
+
+priv struct Snap { reach: f64, by: sp.time.Time, gap: f64 = 0.0, to: Option<sp.time.Time> = .None }
+
+priv fn Snap.look(mut s: Snap, edge: sp.time.Time, target: sp.time.Time) {
+    let gap = std.f64.abs(target.minus(edge.plus(s.by)).seconds())
+    if gap > s.reach || s.to.is_some() && gap >= s.gap { return }
+    s.gap = gap
+    s.to = .Some(target.minus(edge))
+}
+
+/// How many tracks of its kind a moved selection goes: to the track of that kind nearest height
+/// `y`, counting up. Pictures lead; sound on its own moves among sound tracks. `doc` is the edit
+/// from before the drag, laid out as `l`.
+pub fn track_shift(doc: sp.video.Video, l: LineLayout, selected: Vec<u64>, clicked: Option<u64>, y: f32) -> i32 {
+    let kind: sp.video.TrackKind = .Audio
+    for id in selected { if doc.find(id) is .Some(p) && doc.tracks[p.track].kind == .Video { kind = .Video } }
+    // The pressed clip's track, or the first of the kind that leads.
+    let source: Option<u64> = .None
+    if clicked is .Some(id) && doc.find(id) is .Some(p) && doc.tracks[p.track].kind == kind { source = .Some(doc.tracks[p.track].id) }
+    for id in selected { if source.is_none() && doc.find(id) is .Some(p) && doc.tracks[p.track].kind == kind { source = .Some(doc.tracks[p.track].id) } }
+    let .Some(from) = source else { return 0 }
+    let nearest: Option<(u64, f32)> = .None
+    for r in l.rows {
+        if r.kind != kind { continue }
+        let far = std.f32.abs(r.top + r.height / 2.0 - y)
+        if nearest is .Some(n) && n.1 <= far { continue }
+        nearest = .Some((r.track, far))
+    }
+    let .Some(to) = nearest else { return 0 }
+    rank(doc, kind, to.0) - rank(doc, kind, from)
+}
+
+/// A track's place among those of its kind, counting up.
+priv fn rank(doc: sp.video.Video, kind: sp.video.TrackKind, track: u64) -> i32 {
+    let n = 0i32
+    for t in doc.tracks { if t.id == track { return n }; if t.kind == kind { n += 1 } }
+    0
+}
+
+/// What the pointer shows over `hit`: an edge to extend, In or Out to drag, a track's name to move.
+pub fn cursor_over(hit: LineHit, tool: VideoTool) -> Option<sp.window.Cursor> {
+    match hit {
+        .Mark { .. } => .Some(.ResizeColumn)
+        .Fade { .. } => .Some(.Pointer)
+        .Header { .. } => .Some(.Grab)
+        .Clip { edge, .. } => if edge.is_some() && (tool == .Roll || tool == .Select || tool == .Ripple) { .Some(.ResizeEw) } else { .None }
+        _ => .None
+    }
+}
+
+/// The next cut on any track after `now`, or the last before it.
+pub fn next_cut(doc: sp.video.Video, now: sp.time.Time, forward: bool) -> Option<sp.time.Time> {
+    let best: Option<sp.time.Time> = .None
+    for t in doc.tracks {
+        for c in t.clips {
+            for at in [c.start, c.end()] {
+                if forward && at <= now || !forward && at >= now { continue }
+                if best is .Some(b) && (forward && b <= at || !forward && b >= at) { continue }
+                best = .Some(at)
+            }
+        }
+    }
+    best
+}
