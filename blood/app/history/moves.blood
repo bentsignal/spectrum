@@ -105,33 +105,64 @@ priv fn move_in_history(mut a: App, id: sp.revisions.Id) needs { Outside } {
     a.ui.set_value(.HistoryName, name)
     request_large_preview(mut a)
     a.ui.stale = true
-    if a.history.moving.is_some() { a.history.next = .Some((asset, id)); return }
-    a.history.moving = .Some((asset, id))
-    a.send(.Now, .History(.Move { asset, to: id }))
+    // One at a time, a move along with an agent included, so that the last one is where they stay.
+    if a.history.moving.is_some() || a.history.watch_busy { a.history.next = .Some((asset, id)); return }
+    save_move(mut a, asset, id)
+}
+
+/// Saves the move the person asked for while another was being saved, if they did.
+priv fn move_on(mut a: App) -> bool {
+    let .Some((asset, to)) = std.mem.take(mut a.history.next) else { return false }
+    save_move(mut a, asset, to)
+    true
+}
+
+priv fn save_move(mut a: App, asset: sp.revisions.Id, to: sp.revisions.Id) {
+    a.history.moving = .Some((asset, to))
+    let over = a.photo_revision(asset)
+    a.send(.Now, .History(.Move { asset, to, over }))
 }
 
 /// The move was saved: the editor shows it, unless the person is already on the way elsewhere.
-pub fn person_moved(mut a: App, asset: sp.revisions.Id, wrong: str) needs { Outside } {
+pub fn person_moved(mut a: App, asset: sp.revisions.Id, to: sp.revisions.Id, wrong: str) needs { Outside } {
     a.history.moving = .None
-    if std.mem.take(mut a.history.next) is .Some((next, to)) {
-        a.history.moving = .Some((next, to))
-        a.send(.Now, .History(.Move { asset: next, to }))
-        return
-    }
-    if wrong != "" { a.say_error(wrong) } else { show_moved_asset(mut a, asset) }
-    // Also after a failure, as the person is still where they were.
+    if move_on(mut a) { return }
+    if wrong != "" { a.say_error(wrong) }
+    // After a failure the person is still where they were.
+    show_moved_asset(mut a, asset, if wrong == "" { .Some(to) } else { .None })
     load_history(mut a)
+    // An agent they chose to watch meanwhile.
+    check_watching(mut a)
 }
 
-pub fn move_person(root: str, asset: sp.revisions.Id, to: sp.revisions.Id) needs { Away } fails { sp.base.Fault } {
-    sp.assets.Service.open(root)?.move_to(asset, to)?
+/// The revision the photo editor shows of an asset, if that is a photo.
+pub fn App.photo_revision(a: App, asset: sp.revisions.Id) -> Option<sp.revisions.Id> { a.image.edits.revisions.get_cloned(asset) }
+
+pub fn move_person(root: str, asset: sp.revisions.Id, to: sp.revisions.Id, over: Option<sp.revisions.Id>) needs { Away } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root)?
+    let from = service.session_place(asset, service.person_session())?
+    let _ = show_and_move(service, asset, from, to, over)?
 }
 
-/// Shows the open asset again after the person moved in its history.
-pub fn show_moved_asset(mut a: App, asset: sp.revisions.Id) needs { Outside } {
+/// Moves the person, who is at `from`. Saving that rewrites the document, which takes a while with a
+/// long history, so a photo shows what it looks like there first. Says whether the person moved: once
+/// they see it they may edit it, which already puts them past it.
+pub fn show_and_move(s: sp.assets.Service, asset: sp.revisions.Id, from: sp.revisions.Id, to: sp.revisions.Id, over: Option<sp.revisions.Id>) -> bool needs { Away } fails { sp.base.Fault } {
+    if s.asset(asset)?.kind == .Image {
+        Desk.tell(.History(.Arriving { asset, to, image: s.image_at(asset, to)?, over }))
+        if s.session_place(asset, s.person_session())? != from { return false }
+    }
+    s.move_to(asset, to)?
+    true
+}
+
+/// Shows the open asset again after the person moved in its history to `to`, or with none, wherever
+/// they are now.
+pub fn show_moved_asset(mut a: App, asset: sp.revisions.Id, to: Option<sp.revisions.Id>) needs { Outside } {
     match a.open {
         .Canvas(id) => { if id == asset { show_saved_canvas(mut a) } }
-        .Image(id) => { if id == asset { refresh_open_image(mut a, id) } }
+        // It shows already unless it changed meanwhile.
+        .Image(id) => { if id == asset && (to.is_none() || a.photo_revision(id) != to) { refresh_open_image(mut a, id) } }
         // The next edit is made from the revision the editor knows, which must be this one.
         .Video(id) => { if id == asset && a.video is .Some(v) && v.idle() { show_saved_video(mut a) } }
         _ => {}

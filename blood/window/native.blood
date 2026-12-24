@@ -38,6 +38,8 @@ pub shareable extern service Native {
     @target(os = "windows")
     priv fn close() = "sp_window_close"
     @target(os = "windows")
+    priv fn full_speed() = "sp_window_full_speed"
+    @target(os = "windows")
     priv fn state(mut out: State) = "sp_window_state"
     @target(os = "windows")
     priv fn poll(wait_ms: u32, drawing: i32) -> i32 = "sp_window_poll"

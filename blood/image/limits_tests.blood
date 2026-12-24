@@ -1,0 +1,52 @@
+namespace sp.image
+
+/// The start of a PNG file: its size, bits a sample, and kind of color.
+priv fn png_start(width: u32, height: u32, depth: u32, color: u32) -> Vec<u8> {
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    number(mut out, 13, 4, true)
+    out.push_bytes(std.bytes.of_str("IHDR"))
+    number(mut out, width, 4, true)
+    number(mut out, height, 4, true)
+    number(mut out, depth, 1, true)
+    number(mut out, color, 1, true)
+    for _ in 0..3 { out.push(0) }
+    let sum = std.hash.crc32(out[12..29])
+    number(mut out, sum, 4, true)
+    // Samples of no length: a size is only believed once they begin.
+    number(mut out, 0, 4, true)
+    out.push_bytes(std.bytes.of_str("IDAT"))
+    number(mut out, std.hash.crc32(std.bytes.of_str("IDAT")), 4, true)
+    move out
+}
+
+priv fn fits(bytes: [u8], limits: Limits) -> bool { (try check_size(bytes, limits)).is_ok() }
+
+test "a photo may take 512 MiB as its file has it" {
+    // Red, green, blue, and alpha, then without alpha, then gray, then 16 bits.
+    assert fits(png_start(16384, 8192, 8, 6), PHOTO_LIMITS) && !fits(png_start(16384, 8193, 8, 6), PHOTO_LIMITS)
+    assert fits(png_start(16384, 10922, 8, 2), PHOTO_LIMITS) && !fits(png_start(16384, 10923, 8, 2), PHOTO_LIMITS)
+    assert fits(png_start(16384, 32768, 8, 0), PHOTO_LIMITS) && !fits(png_start(16384, 32769, 8, 0), PHOTO_LIMITS)
+    assert !fits(png_start(16384, 8192, 16, 6), PHOTO_LIMITS)
+    // No side is too long by itself.
+    assert fits(png_start(100_000, 100, 8, 6), PHOTO_LIMITS)
+}
+
+test "a canvas image may be as large as a canvas" {
+    assert fits(png_start(16384, 16384, 8, 6), CANVAS_LIMITS) && fits(png_start(16384, 16384, 16, 6), CANVAS_LIMITS)
+    assert !fits(png_start(16385, 10, 8, 6), CANVAS_LIMITS) && !fits(png_start(10, 16385, 8, 0), CANVAS_LIMITS)
+}
+
+test "part of a photo is that part of all of it" {
+    let samples: Vec<u8> = []
+    for i in 0..13u64 * 9 * 8 { samples.push((i * 37 % 251).to_u8()) }
+    let area = sp.imaging.PixelRegion { x: 3, y: 2, width: 7, height: 5 }
+    for channels in 1..5u64 {
+        for depth in [Depth.Eight, Depth.Sixteen] {
+            let data: Vec<u8> = []
+            data.push_bytes(samples[0..13 * 9 * channels * depth.size()])
+            let photo = Photo { width: 13, height: 9, channels, depth, data: move data }
+            let part = photo.part(area)
+            assert part == photo.pixels().cropped(area)
+        }
+    }
+}

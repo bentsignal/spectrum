@@ -166,12 +166,19 @@ pub fn document_at_with<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storabl
     } }?
 }
 
-/// Where `session` is in a document.
-pub fn cursor_of<M: Model<D, C, O>, D, C, O>(model: M, path: str, session: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+/// Where each of `sessions` is in a document, all at one moment.
+pub fn cursors_of<M: Model<D, C, O>, D, C, O>(model: M, path: str, sessions: [sp.revisions.Id]) -> Vec<sp.revisions.Id> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     sp.revisions.read(path) { mut s => try {
         let info = checked_info(model, mut s, path)?
-        cursor(mut s, info, session)?
+        let out: Vec<sp.revisions.Id> = []
+        for session in sessions { out.push(cursor(mut s, info, session)?) }
+        out
     } }?
+}
+
+/// Where `session` is in a document.
+pub fn cursor_of<M: Model<D, C, O>, D, C, O>(model: M, path: str, session: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    cursors_of(model, path, [session])?[0]
 }
 
 /// The whole history, with `session`'s place as the current one.

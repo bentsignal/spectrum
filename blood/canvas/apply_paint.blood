@@ -6,9 +6,25 @@ pub fn paints_directly(layer: Layer) -> bool {
     a.rotation % 360 == 0 && !a.flip_horizontal && !a.flip_vertical && std.f32.abs(a.straighten) <= 0.01 && a.crop.is_none()
 }
 
-/// A stroke ready to be kept: its Clone Stamp source settled, and clipped to the selection.
+/// The canvas with one more stroke, for drawing while the pointer is down. Commit the same command
+/// with `apply` once it lets go. The file a Clone Stamp source came from is not read here, as it is
+/// checked whenever it is drawn.
+pub fn preview_paint_command(d: Document, command: Command) -> Document needs { std.sys.Fs } fails { sp.base.Fault } {
+    let preview = d.clone()
+    let _ = match command {
+        .AddBrushStroke { id, stroke, selection } => add_brush_stroke(mut preview, id, stroke, selection, true)?
+        .AddPaintLayerWithStroke { name, width, height, stroke, selection } => {
+            add_paint_layer_with_stroke(mut preview, name, width, height, stroke, selection, true)?
+        }
+        _ => { fail fault("Paint preview accepts only completed Paint gesture commands") }
+    }
+    preview
+}
+
+/// A stroke ready to be kept: its Clone Stamp source settled, and clipped to the selection. With
+/// `draft`, the file of that source is taken on trust.
 priv fn settled_stroke(
-    d: Document, stroke: BrushStroke, selection: PaintSelection, size: (u32, u32), t: Transform,
+    d: Document, stroke: BrushStroke, selection: PaintSelection, size: (u32, u32), t: Transform, draft: bool,
 ) -> BrushStroke needs { std.sys.Fs } fails { sp.base.Fault } {
     let within: Option<Selection> = match selection {
         .Current => d.selection.clone()
@@ -18,7 +34,7 @@ priv fn settled_stroke(
     let out = stroke.resolved(d, size, t)?
     if out.source_id() is .Some(id) {
         let .Some(source) = d.sampled_sources.get_view(id) else { fail fault("sampled source $id is not in this document") }
-        source.validate_file()?
+        if !draft { source.validate_file()? }
     }
     out.validate_in(size.0, size.1)?
     out.clip = capture_clip(within, out, size, t)?
@@ -29,9 +45,9 @@ priv fn settled_stroke(
 }
 
 priv fn add_paint_layer_with_stroke(
-    mut d: Document, name: Option<str>, width: u32, height: u32, stroke: BrushStroke, selection: PaintSelection,
+    mut d: Document, name: Option<str>, width: u32, height: u32, stroke: BrushStroke, selection: PaintSelection, draft: bool = false,
 ) -> CommandOutput needs { std.sys.Fs } fails { sp.base.Fault } {
-    let program = BrushProgram.new(width, height)?.append(settled_stroke(d, stroke, selection, (width, height), Transform {})?)?
+    let program = BrushProgram.new(width, height)?.append(settled_stroke(d, stroke, selection, (width, height), Transform {}, draft)?)?
     d.validate_paint_budget(.None, .Some(program.clone()))?
     let id = add_at(mut d, name, "Paint", LayerKind.Paint { program: move program }, 0.0, 0.0)?
     d.validate_mask_budget(d.selection, 0)?
@@ -39,7 +55,7 @@ priv fn add_paint_layer_with_stroke(
 }
 
 priv fn add_brush_stroke(
-    mut d: Document, id: u64, stroke: BrushStroke, selection: PaintSelection,
+    mut d: Document, id: u64, stroke: BrushStroke, selection: PaintSelection, draft: bool = false,
 ) -> CommandOutput needs { std.sys.Fs } fails { sp.base.Fault } {
     let i = d.layer_index(id)?
     let .Paint { program } = d.layers[i].kind.clone() else { fail fault("layer $id is not a Paint layer") }
@@ -47,7 +63,7 @@ priv fn add_brush_stroke(
     if !paints_directly(d.layers[i]) {
         fail fault("Paint layer $id has geometric adjustments; reset them before Brush/Eraser strokes and reapply them afterward")
     }
-    let settled = settled_stroke(d, stroke, selection, (program.width, program.height), d.layers[i].transform)?
+    let settled = settled_stroke(d, stroke, selection, (program.width, program.height), d.layers[i].transform, draft)?
     let longer = program.append(move settled)?
     d.validate_paint_budget(.Some(id), .Some(longer.clone()))?
     d.layers[i].kind = .Paint { program: move longer }

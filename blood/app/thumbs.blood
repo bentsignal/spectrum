@@ -49,7 +49,10 @@ pub fn next_thumbnail(mut a: App) {
 
 pub fn thumb_done(mut a: App, id: sp.revisions.Id, move picture: Option<sp.imaging.Pixels>) needs { sp.window.Native } {
     let thumb = Thumb.Failed
-    if picture is .Some(p) { thumb = .Ready { image: a.ui.win.image(p.data.view_of(), p.width, p.height), w: p.width.to_f32(), h: p.height.to_f32(), since: a.ui.now } }
+    if picture is .Some(p) {
+        thumb = .Ready { image: a.ui.win.image(p.data.view_of(), p.width, p.height), w: p.width.to_f32(), h: p.height.to_f32(), since: a.ui.now }
+        a.faded = a.ui.now + FADE
+    }
     a.drop_thumb(id)
     a.with_store() { mut s =>
         s.thumbs.insert(id, thumb)

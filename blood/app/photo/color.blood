@@ -13,12 +13,16 @@ pub fn load_color(mut a: App, id: sp.revisions.Id) needs { Outside } {
     }
     a.record_since("load_color_main_thread", began)
     let .Some(v) = move got else { a.say_error(wrong); return }
-    let sp.assets.ImageView { image, revision, .. } = move v
+    show_read_image(mut a, id, v.image, v.revision)
+}
+
+/// Puts edits read from the library into the controls.
+priv fn show_read_image(mut a: App, id: sp.revisions.Id, image: sp.image.Image, revision: sp.revisions.Id) {
     a.image.adjust = image.adjustments.clone()
     a.image.edits.revisions.insert(id, revision)
     if a.open == .Image(id) {
         a.image.edits.reset(image.adjustments)
-        a.image.photo = .Some(image)
+        a.image.photo = .Some(image.clone())
     }
     settle_color_sliders(mut a)
     a.ui.stale = true
@@ -27,6 +31,14 @@ pub fn load_color(mut a: App, id: sp.revisions.Id) needs { Outside } {
 /// Shows a photo again after its edits changed elsewhere.
 pub fn refresh_open_image(mut a: App, id: sp.revisions.Id) needs { Outside } {
     load_color(mut a, id)
+    forget_thumbnail(mut a, id)
+    render_preview(mut a)
+}
+
+/// The same with edits another thread has read, unless the photo changed here since it showed `over`.
+pub fn show_moved_image(mut a: App, id: sp.revisions.Id, image: sp.image.Image, revision: sp.revisions.Id, over: Option<sp.revisions.Id>) needs { Outside } {
+    if a.image_settled() != .Some((id, over)) { return }
+    show_read_image(mut a, id, image, revision)
     forget_thumbnail(mut a, id)
     render_preview(mut a)
 }

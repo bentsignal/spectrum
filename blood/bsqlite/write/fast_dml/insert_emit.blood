@@ -322,7 +322,7 @@ priv fn fast_wr_insert(mut s: Session, fast: FastWrInsert, plan: InsertProgram, 
         let snodes = [node; 4]
         let stickets = [ticket; 4]
         // Preflight every secondary probe before mutating any page so a
-        // ResourceLimit (>64 MiB existing entry) or duplicate-index Corrupt
+        // ResourceLimit (oversized existing entry) or duplicate-index Corrupt
         // leaves the pager unpoisoned, matching ordinary DML's statement mark.
         for i in 0..n_sec {
             let ix = cat.trees[fast.secondaries[i].raw]

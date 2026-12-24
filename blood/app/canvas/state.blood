@@ -104,6 +104,8 @@ pub struct CanvasState {
     pub wand_busy: bool = false
     /// The document with the stroke being painted.
     pub live: Option<sp.canvas.Document> = .None
+    /// The stroke shows as a patch over a picture.
+    pub patching: bool = false
     /// The stroke being erased from a layer that is not a Paint layer.
     pub erasing: Option<sp.canvas.Command> = .None
     /// The layer the Eraser started on.

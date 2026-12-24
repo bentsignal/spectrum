@@ -3,11 +3,12 @@ namespace sp.canvas
 /// The pixels of a Paint layer's `area`, before the layer is scaled and placed.
 priv fn render_paint_region(
     program: BrushProgram, mask: Option<PixelMask>, area: sp.imaging.PixelRegion, sources: Map<str, SampledSource>,
+    mut drawing: Drawing,
 ) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let out = sp.imaging.Pixels.new(area.width, area.height)
     for stroke in program.strokes {
-        let stamped = stage_stamp(stroke, area, sources)?
         let reached = stroke_area(stroke, area)
+        let stamped = stage_stamp(stroke, reached, sources, mut drawing)?
         if reached.width == 0 || reached.height == 0 { continue }
         paint_stroke(mut out, area, stroke, reached, stroke_dabs(stroke, reached), stamped)
     }
@@ -24,6 +25,15 @@ priv fn render_paint_region(
 pub fn render_paint_layer_region(
     d: Document, id: u64, area: sp.imaging.PixelRegion,
 ) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let pictures = Pictures.new()
+    defer pictures.release()
+    render_paint_layer_region_with(d, id, area, pictures)?
+}
+
+/// `render_paint_layer_region` with what earlier renders kept.
+pub fn render_paint_layer_region_with(
+    d: Document, id: u64, area: sp.imaging.PixelRegion, pictures: Pictures,
+) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let layer = d.layers[d.layer_index(id)?]
     let .Paint { program } = layer.kind else { fail fault("layer $id is not a Paint layer") }
     if area.width == 0 || area.height == 0 { fail fault("Paint render area is empty") }
@@ -31,7 +41,9 @@ pub fn render_paint_layer_region(
         || area.y.to_u64() + area.height.to_u64() > program.height.to_u64() {
         fail fault("Paint render area exceeds the Paint viewport")
     }
-    render_paint_region(program, layer.pixel_mask, area, d.sampled_sources)?
+    let drawing = Drawing.new(pictures)
+    defer drawing.close()
+    render_paint_region(program, layer.pixel_mask, area, d.sampled_sources, mut drawing)?
 }
 
 // Clear pixels lose their color, so blending them later adds nothing.
@@ -227,7 +239,7 @@ pub fn Stamp.pixel(s: Stamp, x: u32, y: u32) -> [u8; 4] {
 }
 
 priv fn stage_stamp(
-    stroke: BrushStroke, area: sp.imaging.PixelRegion, sources: Map<str, SampledSource>,
+    stroke: BrushStroke, area: sp.imaging.PixelRegion, sources: Map<str, SampledSource>, mut drawing: Drawing,
 ) -> Option<Stamp> needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     if !(stroke.style.mode is .CloneStamp) { return .None }
     let .Some(.CloneStamp { source_id, mapping }) = stroke.source else {
@@ -237,6 +249,7 @@ priv fn stage_stamp(
         fail fault("Clone Stamp stroke references a missing sampled source")
     }
     mapping.validate()?
+    if area.width == 0 || area.height == 0 { return .None }
     let left = area.x.to_f32() + 0.5
     let top = area.y.to_f32() + 0.5
     let right = (area.x + area.width).to_f32() - 0.5
@@ -257,22 +270,30 @@ priv fn stage_stamp(
         return .Some(Stamp { mapping, part, image: sp.imaging.Pixels.new(0, 0) })
     }
     let part = sp.imaging.PixelRegion { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
-    .Some(Stamp { mapping, part, image: source.pixels(part)? })
+    drawing.largest.stamp = std.num.max(drawing.largest.stamp, part.width.to_u64() * part.height.to_u64())
+    .Some(Stamp { mapping, part, image: source.pixels(part, mut drawing)? })
 }
 
 /// Part of the picked image as it looked when it was picked.
 pub fn SampledSource.pixels(
-    s: SampledSource, part: sp.imaging.PixelRegion,
+    s: SampledSource, part: sp.imaging.PixelRegion, mut drawing: Drawing,
 ) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     s.validate()?
-    let bytes = read_raster_file(s.path) catch { e => fail e.because("could not render Clone Stamp source ${s.path}") }
-    s.validate_bytes(bytes)?
-    let image = sp.image.decode(bytes)?
-    if !s.adjustments.is_identity() { image = sp.imaging.render(image, s.adjustments, 0) }
-    if s.pixel_mask is .Some(mask) {
-        for i in 0..mask.alpha.bytes.len() { image.data[i * 4 + 3] = multiply_alpha(image.data[i * 4 + 3], mask.alpha.bytes[i]) }
+    let at = drawing.open_sampled(s)?
+    let out = if s.adjustments.is_identity() {
+        drawing.pixels(at, part)
+    } else {
+        let from = sp.imaging.region_needed(s.width, s.height, s.adjustments, part)
+        sp.imaging.render_held(drawing.pixels(at, from), from, (s.width, s.height), s.adjustments, part)
     }
-    let out = image.cropped(part)
+    if s.pixel_mask is .Some(mask) {
+        for y in 0..part.height {
+            for x in 0..part.width {
+                let i = out.at(x, y) + 3
+                out.data[i] = multiply_alpha(out.data[i], mask.at(part.x + x, part.y + y))
+            }
+        }
+    }
     if s.vector_mask is .Some(mask) { apply_vector_mask(mut out, mask, (s.width, s.height), part)? }
     out
 }

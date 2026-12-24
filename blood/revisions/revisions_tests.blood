@@ -200,6 +200,26 @@ test "files are kept once, by content" {
     }
 }
 
+test "files of any size a document embeds are kept" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        // Past the 64 MiB and 128 MiB the database package first allowed.
+        let part: Vec<u8> = []
+        for i in 0..1_000_003u64 { part.push((i * 7 % 251).to_u8()) }
+        let data = std.bytes.Bytes.new()
+        for _ in 0..140 { data.push_bytes(part.view_of()) }
+        let file = File.new("image/tiff", data.view_of().to_vec())
+        let next = step(f, f.session, f.info.root_revision, "with a large file")
+        next.files = [file.clone()]
+        let at = edit(f.path) { mut s => try s.append(next) }?.id
+        let _ = add(f, f.session, at, "after it")?
+        let found = read(f.path) { mut s => try { s.file(file.sha256)? } }?
+        assert found is .Some(kept) && kept.bytes.view_of() == data.view_of() && kept.media_type == "image/tiff"
+    }
+}
+
 test "a working copy left newer than its document is published by the next read" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("sp-rev")?

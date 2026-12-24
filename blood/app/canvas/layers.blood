@@ -43,9 +43,6 @@ priv fn refresh_layer(mut a: App, i: u64, seen: Option<sp.canvas.Box>, dragged: 
     let members = unit_members(a.canvas.shown(), i)
     let id = members[0]
     let current = a.canvas.art.layers.get_cloned(id)
-    // A hidden layer keeps the picture it had, ready to show again. One is drawn at first even so, to
-    // know where the layer is.
-    if !a.canvas.shown().layers[i].visible && current.is_some() { return }
     let reach = sp.canvas.style_reach(a.canvas.shown().layers[i].style)
     let bounds = a.canvas.bounds.get_cloned(id)
     // One off screen keeps its picture until it comes into view, so zooming draws only what shows.
@@ -63,6 +60,9 @@ priv fn refresh_layer(mut a: App, i: u64, seen: Option<sp.canvas.Box>, dragged: 
         moved = .Some(d.to)
         by = d.by
     }
+    // A hidden layer is drawn too, as where it lies shows while it is selected, but not again only for
+    // another size on screen.
+    if !a.canvas.shown().layers[i].visible && current is .Some(s) && s.key == a.canvas.unit_key(i, s.density, moved) { return }
     let density = a.canvas.density
     let base = whole_density(bounds, reach, density)
     let full = a.canvas.unit_key(i, base, moved)
@@ -92,7 +92,8 @@ priv fn refresh_layer(mut a: App, i: u64, seen: Option<sp.canvas.Box>, dragged: 
     if a.canvas.font_preview is .Some((of, path)) && members.contains(of) { font = .Some((of, path.clone())) }
     let stroke: Option<sp.canvas.Command> = .None
     if a.canvas.erase_target is .Some(of) && members.contains(of) { stroke = a.canvas.erasing.clone() }
-    let ask = LayerAsk { id, key, draft: rapid, changed, x: t.x, y: t.y, drag: by, points: if stroke.is_some() { .Some(a.canvas.points.len()) } else { .None } }
+    let tried: Option<str> = if font is .Some(f) { .Some(f.1.clone()) } else { .None }
+    let ask = LayerAsk { id, key, draft: rapid, changed, x: t.x, y: t.y, drag: by, points: if stroke.is_some() { .Some(a.canvas.points.len()) } else { .None }, font: tried }
     ask_piece(mut a, .Layer(ask), CanvasScene { doc, density: scale, font, stroke }, .None)
 }
 
@@ -113,7 +114,7 @@ priv fn layer_drawn(mut a: App, ask: LayerAsk, move made: std.Result<LayerPictur
             a.canvas.art.failed.insert(ask.id, mixed(ask.key, if ask.draft { 1 } else { 0 }))
             // The Eraser may pass over nothing of the layer, and a font that cannot be embedded is
             // marked in the list of fonts instead of interrupting.
-            if ask.points.is_some() {} else if a.canvas.font_preview is .Some((id, path)) && holder_of(a.canvas.doc, id) == .Some(ask.id) { refuse_font(mut a, path.clone()) } else { a.say_error(e.message) }
+            if ask.points.is_some() {} else if ask.font is .Some(path) { refuse_font(mut a, path) } else { a.say_error(e.message) }
         }
         .Ok(p) => {
             a.record_value("canvas_layer_render", p.ms)

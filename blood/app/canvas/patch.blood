@@ -15,6 +15,8 @@ pub struct StrokePatch {
     /// The stroke is part of the document, which had this many edits then. The patch stays until the
     /// layer's picture has the stroke as well.
     pub committed: bool = false
+    /// The layer is new, so the patch is all there is of it.
+    pub fresh: bool = false
     pub edits: u64 = 0
 }
 
@@ -26,23 +28,38 @@ pub fn drop_patch(mut a: App) needs { sp.window.Native } {
     a.canvas.art.patch = .None
 }
 
+/// Whether the stroke that starts now can show as a patch. On a canvas drawn as one picture it goes over
+/// that when its layer is new, and else over the layer in the split around it. Without a split the whole
+/// is drawn again as the stroke grows.
+pub fn CanvasState.can_patch(c: CanvasState) -> bool {
+    if stackable(c.doc) { return true }
+    // The last stroke's layer is new too and not in the picture yet.
+    let unseen = c.art.patch is .Some(p) && p.fresh
+    let .Some(id) = c.paint_target() else { return !unseen }
+    if unseen { return c.goes_on(id) }
+    c.art.split is .Some(s) && s.layer == id && s.ready() && !s.busy
+}
+
+/// Whether nothing happened since the last stroke, which was on this layer too: its patch goes on.
+priv fn CanvasState.goes_on(c: CanvasState, id: u64) -> bool { c.art.patch is .Some(p) && p.layer == id && (!p.committed || p.edits == c.edits) }
+
 /// Keeps the patch once its stroke is in the document, or drops it when it did not get there.
 priv fn keep_patch(mut a: App, saved: bool) needs { sp.window.Native } {
-    if !saved { drop_patch(mut a); return }
+    if !saved { drop_patch(mut a); a.canvas.version += 1; return }
     if a.canvas.art.patch is .Some(p) { a.canvas.art.patch = .Some(StrokePatch { committed: true, edits: a.canvas.edits, ..p }) }
 }
 
 /// Draws what the last points of the stroke changed, and what the box around the stroke newly takes in.
-priv fn paint_patch(mut a: App, id: u64) needs { Outside } {
+priv fn paint_patch(mut a: App, id: u64, fresh: bool) needs { Outside } {
     let .Some(((wide, tall), box)) = a.canvas.fresh_paint(id, a.canvas_ui.brush_size) else { return }
     if a.canvas.art.patch is .Some(p) {
         // The last stroke's patch goes on when nothing happened since: its layer's picture may not have
         // that stroke yet.
-        let keeps = p.layer == id && p.wide == wide && p.tall == tall && (!p.committed || p.edits == a.canvas.edits)
+        let keeps = p.wide == wide && p.tall == tall && a.canvas.goes_on(id)
         if !keeps { drop_patch(mut a) }
     }
     let parts: Vec<sp.imaging.PixelRegion> = [box]
-    let p = StrokePatch { layer: id, image: sp.window.ImageId { n: 0 }, wide, tall, held: box }
+    let p = StrokePatch { layer: id, image: sp.window.ImageId { n: 0 }, wide, tall, held: box, fresh }
     if a.canvas.art.patch is .Some(old) {
         let all = region_around(old.held, box)
         parts.append_move(region_added(old.held, all))
@@ -141,4 +158,22 @@ test "a point draws again only what is near the end of the stroke" {
     let samples: Vec<sp.canvas.BrushSample> = []
     for i in 0..10 { samples.push(sp.canvas.BrushSample { x: i.to_f32() * 100.0, y: 50.0, pressure: 1.0 }) }
     assert touched_by(samples, 20.0, 2000, 60) == .Some(sp.imaging.PixelRegion { x: 686, y: 36, width: 228, height: 24 })
+}
+
+test "on a canvas drawn as one picture a stroke is a patch when its layer is new or split off" {
+    let c = CanvasState { loaded: true, tool: .Brush }
+    let program = sp.canvas.BrushProgram { version: 1, width: 10, height: 10, strokes: [] }
+    c.doc.layers = [sp.canvas.Layer { id: 1, blend_mode: .Multiply }, sp.canvas.Layer { id: 2, kind: .Paint { program } }]
+    assert c.can_patch()
+    c.selected = .Some(2)
+    assert !c.can_patch()
+    let hung = Hung { image: sp.window.ImageId { n: 1 }, wide: 1.0, tall: 1.0, x: 0.0, y: 0.0, w: 1.0, h: 1.0, density: 1.0, bounds: box_of(0.0, 0.0, 1.0, 1.0) }
+    c.art.split = .Some(Split { layer: 2, density: 1.0, below: .Some(hung), alone: .Some(hung), above: .Some(hung) })
+    assert c.can_patch()
+    // Until the picture has a new layer, only strokes on that layer go on in its patch.
+    let held = sp.imaging.PixelRegion { x: 0, y: 0, width: 1, height: 1 }
+    c.art.patch = .Some(StrokePatch { layer: 2, image: sp.window.ImageId { n: 2 }, wide: 10, tall: 10, held, committed: true, fresh: true })
+    assert c.can_patch()
+    c.selected = .None
+    assert !c.can_patch()
 }

@@ -6,7 +6,7 @@ namespace bsqlite;
 // instead of hanging, recursing without end, or reading out of bounds.
 
 /// Buffered records and the schema each have a byte budget. Bare columns stream.
-priv const MAX_BUFFERED_RECORD: u64 = 67_108_864
+priv const MAX_BUFFERED_RECORD: u64 = 1_000_000_000
 
 priv const PAGE_INTERIOR_INDEX: u8 = 0x02
 priv const PAGE_INTERIOR_TABLE: u8 = 0x05

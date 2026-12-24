@@ -105,7 +105,12 @@ priv fn video_trim(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome ne
 /// Whether two edits look the same: tracks, background, size, and rate.
 priv fn same_edit(a: sp.video.Video, b: sp.video.Video) -> bool { a.tracks == b.tracks && a.background == b.background && a.width == b.width && a.height == b.height && a.rate == b.rate }
 
-priv fn read_edit(root: str, video: sp.revisions.Id) -> sp.video.Video needs { Outside } fails { sp.base.Fault } { sp.assets.Service.open(root)?.video(video)? }
+/// The edit as it is saved, read through the library the app has open: opening it anew on the main
+/// thread would count as the app's own lateness.
+priv fn App.saved_edit(a: App, video: sp.revisions.Id) -> sp.video.Video needs { Outside } fails { sp.base.Fault } {
+    let .Some(s) = a.store else { fail sp.base.Fault.new("the library closed") }
+    s.service.video(video)?
+}
 
 /// Waits for an edit made at `began` to show and save, then checks that it changed the video, matches
 /// what was saved, and undoes and redoes.
@@ -116,7 +121,7 @@ priv fn check_edit(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.rev
     a.record_value("feature_saved", ms_since(began))
     let after = a.edit_now()
     if same_edit(after, before) { return .Some("changed nothing") }
-    match try read_edit(a.root, video) {
+    match try a.saved_edit(video) {
         .Ok(saved) => if saved != after { return .Some("what was saved differs from what is shown") }
         .Err(f) => return .Some("the saved video could not be read: ${f.message}")
     }

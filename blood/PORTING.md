@@ -17,8 +17,8 @@ one does everything it does. What Spectrum should be is unchanged; see
   set `SPECTRUM_LIBRARY`. This version's own default library is separate.
 - Leave out what only existed to work around Rust or GPUI. Port behavior and
   looks, not structure: Rust types, builders, and trait layers need no counterpart.
-- C is allowed only in FFmpeg and in the small window layer (`window/`), because
-  Blood's own UI library is built on C there. Everything else is Blood.
+- C is allowed only in FFmpeg and in the small window layer (`window/`, C++ on
+  Windows, whose DirectWrite has no C interface). Everything else is Blood.
 - What is not ported fails with a message saying so. Nothing is quietly wrong.
 
 ## Packages
@@ -32,6 +32,7 @@ Package `sp.<name>` lives in `<name>/`. Dependencies point down this list.
 | `imaging` | spectrum-imaging | pixels, adjustments, the develop pipeline |
 | `fonts` | spectrum-fonts, harfbuzz | font files, shaping, glyph outlines |
 | `raw` | rawler, jxl-oxide | Camera RAW: every format rawler reads, its camera tables, and developing |
+| `codecs` | the image crate | our copy of Blood's image package, without its limit of 67 million pixels |
 | `image` | spectrum-image | codecs (TIFF is `tiff*.blood` and `fax.blood`), the image document, its commands |
 | `canvas` | spectrum-canvas | the canvas document, commands, and renderer |
 | `media` | spectrum-media | footage and audio through FFmpeg's C API |
@@ -45,8 +46,10 @@ Package `sp.<name>` lives in `<name>/`. Dependencies point down this list.
 | `net` | ureq | reading from the web through the operating system |
 | `velopack` | the velopack crate | installs, their startup hooks, and applying a release |
 | `cli` | apps/spectrum | the `spectrum` command |
-| `desktop` | apps/spectrum-desktop | the app |
-| `parity` | | compares this version's pixels with Rust's |
+| `flex` | taffy | the layout GPUI uses |
+| `window` | GPUI's Windows platform | the window, input, text, and drawing; the only C++ |
+| `app` | apps/spectrum-desktop, gpui-component | the app: [app/README.md](app/README.md) |
+| `parity` | | compares this version's pixels with Rust's, and both apps' pictures (`parity/driver`) |
 
 ## Style
 
@@ -67,13 +70,17 @@ blood build sp.parity.main --release --lto thin -o out/parity.exe   # never --lt
 bash build.sh                                   # both programs, ready to run, in out/spectrum
 ```
 
-Packages over FFmpeg link with `LINK="/LIBPATH:$FFMPEG_DIR\lib"`. The app draws itself
-without a window for checks: `spectrum-desktop --headless-daemon --library <throwaway dir>
---screenshot out.png [--open ASSET] [--mode MODE] [--section SECTION]`.
+Packages over FFmpeg link with `LINK="/LIBPATH:$FFMPEG_DIR\lib"`.
 
-`spectrum-desktop --headless-daemon --tour <new dir>` makes a library of its own there and drives
-every editor through the app's own messages: each edit must be saved, undo, and redo. It prints
-how long each took. New controls join it, in `desktop/tour.blood`.
+The app is checked in three ways, none of which shows a window or takes real input
+([app/README.md](app/README.md)):
+
+- `bash parity/driver/compare.sh NAME` runs one script in the Rust app and this one and
+  compares their pictures; `all.sh LIBRARIES` runs every script.
+- `spectrum-desktop --benchmark --hidden --strict --report OUT.json [--only a,b]` runs the Rust
+  app's interaction benchmark: every scenario, feature check, and budget. It makes its own library.
+  A line `held up N ms: PART` names what kept the window from answering.
+- `blood test app`, `blood test window`.
 
 When several people work at once, each adds `--db .blood/<name>` so their
 builds do not wait on each other.
@@ -81,6 +88,17 @@ builds do not wait on each other.
 The Rust reference CLI is `target/fast/spectrum.exe`
 (`cargo build --profile fast -p spectrum --bin spectrum`); FFmpeg's `bin` must
 be on `PATH`.
+
+## Drawing a canvas
+
+`render_document_region_with` and the other `_with` functions keep decoded photos, layers, and text
+in the `sp.canvas.Pictures` they are given, and drop what has not been used lately. An open canvas
+holds one `Pictures.interactive()` for as long as it is open. The functions without `_with` start
+afresh each time. While a stroke is being drawn, `preview_paint_command` gives the canvas to show.
+
+`document/files.blood` checks an unpacked file against its hash once, then writes what the file
+was (length, times, and number on disk) beside it in `.<hash>.<ext>.checked`. The file is read
+again only when that no longer matches. Rust remembers the same in memory, for as long as it runs.
 
 ## Language notes
 
@@ -121,12 +139,6 @@ Learned porting to 0.0.22. The compiler's hints are good: read them.
   local first (`let at = c.at; c.seek(at)`).
 - FFI structs are `@repr(C) @derive(Copy)`; `mut s: S` passes `S*`. There is no
   pointer to a Blood buffer, so C that keeps memory needs memory from C.
-- `ui.desktop` does not build on Windows in 0.0.22 (`__asm__ is not allowed on
-  MSVC x86 targets`, from `windows.h`); file dialogs here call comdlg32 instead.
-- Uncaptured `Move` events reach `on_input` while the pointer only hovers, so
-  drags need their own held state.
-- The app takes `--headless-daemon --screenshot OUT.png`; see
-  `desktop/main.blood`.
 - A `priv` method can only be called in its own file, and `x.method()` never
   reaches a method on a `priv` type from another file: write `Type.method(x)`
   or make it a function.
@@ -221,3 +233,8 @@ and checked against the running Rust app. A file not listed is not done.
 | image_zoom.rs, gesture.rs | photo/zoom, zoom_control, zoom_anim, detail, gesture | photo-zoom; two-finger scrolls only by tests |
 | info.rs | photo/info | photo-more, photo-small, photo-large |
 | export.rs | export/area | photo-export, photo-grid; not the system's save dialog |
+| color_picker.rs, color_text.rs, colors.rs | colors/color_picker, colors/color_text, colors/area | side-picker, side-typed, side-gradient; not Copy and Paste, which would take the person's clipboard |
+| gradient_editor.rs | colors/gradient_editor | side-gradient, side-effects |
+| canvas_layers.rs | canvas/layer_list, canvas/side | side-layers, side-edit, side-small, side-large |
+| canvas_style.rs, layer_styles.rs | canvas/style, canvas/effects | side-look, side-effects, side-drag |
+| font_browser.rs, font_lists.rs | canvas/font_browser, canvas/font_lists | side-fonts. After a weight is picked, Rust's canvas keeps the old face; this one shows the new |

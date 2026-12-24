@@ -57,8 +57,9 @@ pub fn place_picture(s: Hung, now: sp.canvas.Box, scale: f32, pixel: f32) -> sp.
     let device = scale * pixel
     let factor = box_width(now) / std.f32.max(box_width(s.bounds), 0.001)
     if std.f32.abs(factor - 1.0) < 0.001 && std.f32.abs(s.density - device) <= device * 0.002 {
-        let x = s.x + std.f32.round((now.min.x - s.bounds.min.x) * s.density)
-        let y = s.y + std.f32.round((now.min.y - s.bounds.min.y) * s.density)
+        // A layer that moved and moved back is a hair off a whole pixel.
+        let x = std.f32.round(s.x + (now.min.x - s.bounds.min.x) * s.density)
+        let y = std.f32.round(s.y + (now.min.y - s.bounds.min.y) * s.density)
         return rect(x / pixel, y / pixel, s.wide / pixel, s.tall / pixel)
     }
     let x = now.min.x + (s.x / s.density - s.bounds.min.x) * factor
@@ -145,6 +146,8 @@ test "a picture for the scale on screen moves by whole pixels and another stretc
     let s = Hung { image: sp.window.ImageId { n: 1 }, wide: 40.0, tall: 20.0, x: 20.0, y: 10.0, w: 20.0, h: 10.0, density: 2.0, bounds: box_of(10.0, 5.0, 30.0, 15.0) }
     assert place_picture(s, box_of(10.6, 5.0, 30.6, 15.0), 1.0, 2.0) == rect(10.5, 5.0, 20.0, 10.0)
     assert place_picture(s, box_of(10.0, 5.0, 50.0, 25.0), 1.0, 2.0) == rect(10.0, 5.0, 40.0, 20.0)
+    let back = s.moved(33.35, 7.77).moved(-33.35, -7.76)
+    assert place_picture(back, back.bounds, 1.0, 2.0) == rect(10.0, 5.0, 20.0, 10.0)
     assert place_picture(s, box_of(10.0, 5.0, 30.0, 15.0), 3.0, 2.0) == rect(30.0, 15.0, 60.0, 30.0)
 }
 

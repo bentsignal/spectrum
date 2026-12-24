@@ -1,0 +1,130 @@
+namespace sp.canvas
+
+/// A photo with a photo of its own size and one scaled and turned, on a canvas.
+priv fn two_photos(path: str) -> Document {
+    let d = clear_document(120, 90)
+    d.layers.push(Layer { id: 1, kind: .Raster { path: path.clone() } })
+    d.layers.push(Layer {
+        id: 2, kind: .Raster { path: path.clone() }, opacity: 0.8
+        transform: Transform { x: 30.0, y: 12.0, scale_x: 1.4, scale_y: 0.8, rotation: 14.0 }
+        adjustments: sp.imaging.Adjustments { exposure: 0.3, sharpening: 20.0, straighten: 4.0, rotation: 90 }
+    })
+    d
+}
+
+test "drawing with kept pictures gives the pixels drawing without them does" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = two_photos(save_picture(tmp.path(), "photo.png", busy_picture(70, 50, true))?)
+        let pictures = Pictures.interactive()
+        defer pictures.release()
+        // Turning, moving, and fading reuse the resized picture; the last looks make another.
+        let looks = [(0.0f32, 14.0f32, 0.8f32), (9.0, 14.0, 0.5), (9.0, -40.0, 0.5), (9.0, -40.0, 0.5), (3.0, 0.0, 1.0)]
+        for scale in [1.0f32, 2.5, 1.0] {
+            for (x, rotation, opacity) in looks {
+                d.layers[1].transform.x = 30.0 + x
+                d.layers[1].transform.rotation = rotation
+                d.layers[1].opacity = opacity
+                assert render_document_scaled_with(d, scale, pictures)?.data == render_document_scaled(d, scale)?.data
+            }
+        }
+        let (files, parts) = pictures.count()
+        assert files == 1 && parts > 1
+        d.layers[1].adjustments.exposure = -0.4
+        assert render_document_scaled_with(d, 1.0, pictures)?.data == whole(d)?.data
+    }
+}
+
+test "a kept picture whose file changes is read again" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = two_photos(save_picture(tmp.path(), "photo.png", busy_picture(70, 50, false))?)
+        let pictures = Pictures.interactive()
+        defer pictures.release()
+        let before = render_document_scaled_with(d, 1.0, pictures)?
+        let _ = save_picture(tmp.path(), "photo.png", busy_picture(64, 58, true))?
+        let after = render_document_scaled_with(d, 1.0, pictures)?
+        assert after.data != before.data && after.data == whole(d)?.data
+        assert pictures.count().0 == 1
+        std.sys.Fs.remove("${tmp.path()}/photo.png")?
+        assert (try render_document_scaled_with(d, 1.0, pictures)).is_err()
+    }
+}
+
+test "only the pixels a window shows are drawn" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Wide", 16000, 16000)
+        d.layers.push(Layer {
+            id: 1, kind: .Ellipse { width: 16000, height: 16000, color: sp.imaging.Rgba { r: 40, g: 90, b: 200, a: 220 } }
+            transform: Transform { rotation: 21.0 }
+            adjustments: sp.imaging.Adjustments { contrast: 12.0, noise_reduction: 10.0, sharpening: 10.0, straighten: 3.0 }
+        })
+        let pictures = Pictures.new()
+        defer pictures.release()
+        let _ = render_document_region_with(d, 1.0, sp.imaging.PixelRegion { x: 7000, y: 6000, width: 200, height: 100 }, pictures)?
+        let most = pictures.largest().source
+        assert most > 200 * 100 && most < 300 * 250
+    }
+}
+
+test "a stroke shown while it is drawn is the one that is kept" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Draft", 40, 30)
+        let _ = run(mut d, r#"{"command":"add_paint_layer","name":null,"width":40,"height":30}"#)?
+        let stroke = Command.AddBrushStroke {
+            id: 1, selection: .None
+            stroke: BrushStroke {
+                style: BrushStyle { size: 9.0, color: sp.imaging.Rgba { r: 200, g: 60, b: 20, a: 230 } }
+                samples: [BrushSample { x: 6.0, y: 8.0, pressure: 1.0 }, BrushSample { x: 30.0, y: 21.0, pressure: 0.6 }]
+            }
+        }
+        let before = d.clone()
+        let preview = preview_paint_command(d, stroke)?
+        assert d == before
+        let _ = apply(mut d, stroke)?
+        assert preview == d && whole(preview)?.data == whole(d)?.data
+        assert (try preview_paint_command(d, .Undo)).is_err()
+    }
+}
+
+test "text on screen is worked out again only when it changes" {
+    let kept = TextPreviews.new<u32>()
+    let text = Layer { id: 7, kind: .Text { text: "Long", font_size: 20.0, color: sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 255 }, typography: TextTypography {} } }
+    let shape = Layer { id: 7, kind: .Ellipse { width: 4, height: 4, color: sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 255 } } }
+    assert kept.schedule(text, true, true, false) { 1u32 } is .Resolve(1)
+    kept.put(7, 3)
+    assert kept.schedule(text, true, true, false) { 1u32 } is .ReuseText
+    assert kept.schedule(text, false, true, false) { 1u32 } is .Resolve(_)
+    assert kept.schedule(text, true, false, false) { 1u32 } is .Resolve(_)
+    assert kept.schedule(text, true, true, true) { 1u32 } is .Resolve(_)
+    assert kept.schedule(shape, true, true, false) { 1u32 } is .Resolve(_)
+    kept.drop(7)
+    assert !kept.has(7) && kept.schedule(text, true, true, false) { 1u32 } is .Resolve(_)
+}
+
+test "threads that draw at once share one picture of a file" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let one = save_picture(tmp.path(), "photo.png", busy_picture(300, 200, true))?
+        let two = save_picture(tmp.path(), "other.png", busy_picture(120, 210, false))?
+        let expected = whole(two_photos(one))?
+        let other = whole(two_photos(two))?
+        let pictures = Pictures.interactive()
+        defer pictures.release()
+        let same: Vec<bool> = Vec.filled(24, false)
+        std.tasks.par_for_chunks_mut(mut same, 1) { index, mut mine =>
+            let first = index % 2 == 0
+            let d = two_photos(if first { one.clone() } else { two.clone() })
+            let drawn = try render_document_scaled_with(d, 1.0, pictures)
+            if drawn is .Ok(p) { mine[0] = p.data == (if first { expected.data } else { other.data }) }
+        }
+        for s in same { assert s }
+        assert pictures.count().0 == 2 && pictures.reads() == 2
+        pictures.clear()
+        assert pictures.count() == (0, 0)
+        assert render_document_scaled_with(two_photos(one), 1.0, pictures)?.data == expected.data && pictures.reads() == 3
+    }
+}
