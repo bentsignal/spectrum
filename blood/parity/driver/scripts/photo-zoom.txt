@@ -1,0 +1,62 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image 341c7ea3-e7c4-4690-9750-c1bfeb030ca3
+wait 1500
+shot fit
+move 957 27
+shot plus-hover
+click 957 27
+wait 1500
+shot in-1
+click 957 27
+wait 1500
+shot in-2
+click 880 27
+wait 1500
+shot out-1
+key ctrl-0
+wait 1500
+shot fit-again
+move 700 400
+wheel 700 400 0 3
+wait 1500
+shot wheel-3
+wheel 500 300 0 4
+wait 1500
+shot wheel-7
+down 700 400
+drag 675 390
+drag 650 380
+drag 560 330
+wait 100
+shot panning
+up 560 330
+wait 1500
+shot panned
+hold ctrl
+wheel 700 400 0 2 ctrl
+wait 100
+hold
+wait 1500
+shot ctrl-wheel
+wheel 700 400 2 0
+wait 1500
+shot across
+click 918 27
+wait 1500
+shot number-pressed
+key ctrl-=
+wait 1500
+shot key-in
+key ctrl-=
+wait 1500
+shot key-in-2
+key ctrl--
+wait 1500
+shot key-out
+wheel 700 400 0 -30
+wait 1500
+shot all-out
+wheel 700 400 0 30
+wait 1500
+shot all-in

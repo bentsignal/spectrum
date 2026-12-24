@@ -1,0 +1,46 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image ea61a468-343c-47ef-af0c-eda31822776c
+wait 1500
+click 149 262
+wait 200
+move 143 500
+down 143 500
+drag 143 485
+drag 143 470
+drag 150 460
+wait 900
+shot held
+up 150 460
+wait 900
+shot one-point
+click 80 600
+wait 900
+shot two-points
+double 80 600
+wait 900
+shot removed
+down 150 460 right
+up 150 460 right
+wait 900
+shot removed-right
+click 107 370
+wait 200
+shot red
+down 143 500
+drag 143 520
+drag 143 540
+drag 143 540
+up 143 540
+wait 900
+shot red-point
+down 24 635
+drag 42 617
+drag 60 600
+drag 60 600
+up 60 600
+wait 900
+shot red-end
+click 255 340
+wait 900
+shot reset

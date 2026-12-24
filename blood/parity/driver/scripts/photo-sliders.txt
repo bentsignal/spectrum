@@ -1,0 +1,57 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image ea61a468-343c-47ef-af0c-eda31822776c
+wait 1500
+shot start
+move 143 398
+down 143 398
+drag 146 398
+drag 150 399
+drag 170 410
+drag 190 440
+wait 900
+shot exposure-held
+up 190 440
+wait 900
+shot exposure
+down 60 457
+wait 900
+up 60 457
+wait 900
+shot contrast-jump
+move 143 515
+down 143 515
+drag 121 515
+drag 100 515
+drag 40 515
+drag -60 515
+wait 900
+up -60 515
+wait 600
+shot highlights-least
+double 143 573
+wait 900
+shot shadows-double
+key ctrl-z
+wait 900
+shot undo-1
+key ctrl-z
+wait 900
+shot undo-2
+key ctrl-shift-z
+wait 900
+shot redo
+click 90 262
+wait 100
+down 143 398
+drag 171 398
+drag 200 398
+drag 200 398
+wait 100
+up 200 398
+wait 900
+shot temperature
+click 208 262
+wait 100
+move 60 350
+shot band-hover
