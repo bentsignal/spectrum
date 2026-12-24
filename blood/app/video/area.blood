@@ -57,7 +57,7 @@ pub fn video_update(mut a: App, move m: VideoMsg, mut ev: Ev) needs { Outside } 
         .ScrubMove => scrub_move(mut a, ev)
         .ScrubUp => a.scrubbing = false
         .StopPreview => stop_preview(mut a)
-        .Format(m) => format_update(mut a, m)
+        .Format(m) => format_update(mut a, m, ev)
         .ChooseExport => choose_video_export(mut a)
         .ExportTo => { if ev.paths.len() > 0 { export_video_to(mut a, ev.paths[0]) } }
         .SaveNow => end_pause(mut a)

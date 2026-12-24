@@ -102,13 +102,7 @@ pub enum ImageDone {
 pub enum ImagePaint { Histogram, Curve }
 
 @derive(Copy, std.Eq, std.Hash)
-pub enum ColorField { Hex }
-
-@derive(Copy, std.Eq, std.Hash)
 pub enum GradientField { Hex }
-
-/// The color pickers, wherever they are.
-pub struct Colors { pub n: u8 = 0 }
 
 pub fn image_update(mut a: App, move m: ImageMsg, mut ev: Ev) needs { Outside } {
     match m {
@@ -194,10 +188,6 @@ pub fn paint_image(a: App, p: ImagePaint, at: sp.window.Rect, mut pen: Pen) need
     }
 }
 
-pub fn add_color_fields(mut a: App) {}
-pub fn color_field(mut a: App, f: ColorField, what: FieldEvent) needs { Outside } {}
 pub fn gradient_field(mut a: App, f: GradientField, what: FieldEvent) needs { Outside } {}
-/// Takes a color from the screen for the picker that asked.
+/// A picker asked for a color from the canvas: the next click takes it, whatever the tool.
 pub fn start_sampling(mut a: App) needs { Outside } {}
-/// Says whether a color was being taken.
-pub fn stop_sampling(mut a: App) -> bool needs { Outside } { false }

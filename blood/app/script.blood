@@ -15,12 +15,16 @@ pub struct Script {
     /// Events to come before the next line, and when.
     priv coming: Vec<(i64, sp.window.Event)> = []
     priv shot: str = ""
+    /// Where the last `down` was, which of quick presses in one place it was, and when.
+    priv last_press: ScriptPress = ScriptPress {}
     priv started: bool = false
     /// Where to write how long things took, from `SPECTRUM_PERF_LOG`.
     priv timings: str = ""
     /// When the last turn of the loop was.
     priv turned: i64 = 0
 }
+
+priv struct ScriptPress { x: f32 = 0.0, y: f32 = 0.0, count: u32 = 0, at: i64 = 0 }
 
 pub fn Script.read(path: str) -> Script needs { std.sys.Fs, std.sys.Env } fails { sp.base.Fault } {
     let text = std.sys.Fs.read_text(path) catch { _ => fail sp.base.Fault.new("could not read $path") }
@@ -92,8 +96,14 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
         }
         "move" => { handle(mut a, .Move { x, y, mods, pressed: .None }); 0 }
         "drag" => { handle(mut a, .Move { x, y, mods, pressed: .Some(button) }); 0 }
-        "down" => { handle(mut a, .Down { button, x, y, mods, clicks: 1 }); 0 }
-        "up" => { handle(mut a, .Up { button, x, y, mods, clicks: 1 }); 0 }
+        "down" => {
+            // A second press soon and in the same place is a double-click, as Windows counts them.
+            let again = s.last_press.count > 0 && a.ui.now - s.last_press.at < 500 * MS && std.f32.abs(x - s.last_press.x) <= 4.0 && std.f32.abs(y - s.last_press.y) <= 4.0
+            s.last_press = ScriptPress { x, y, count: if again { s.last_press.count + 1 } else { 1 }, at: a.ui.now }
+            handle(mut a, .Down { button, x, y, mods, clicks: s.last_press.count })
+            0
+        }
+        "up" => { handle(mut a, .Up { button, x, y, mods, clicks: std.num.max(s.last_press.count, 1) }); 0 }
         "click" | "double" => {
             handle(mut a, .Move { x, y, mods, pressed: .None })
             let at = a.ui.now + 30 * MS
