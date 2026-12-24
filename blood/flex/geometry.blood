@@ -1,0 +1,130 @@
+namespace sp.flex
+
+// Inside the layout, a length that isn't known is NaN: it stays so through sums, and as a limit no
+// comparison picks it. Room without a size is an infinity. Both save a branch at almost every step.
+
+const UNKNOWN: f32 = std.f32.NAN
+const MIN_CONTENT: f32 = -std.f32.INFINITY
+const MAX_CONTENT: f32 = std.f32.INFINITY
+
+/// A width and a height, or an x and a y.
+@derive(Copy)
+struct Pair { w: f32, h: f32 }
+
+/// The same along and across the main axis of a flex node.
+@derive(Copy)
+struct Axes { main: f32, cross: f32 }
+
+/// Lengths for each side.
+@derive(Copy)
+struct Sides { left: f32 = 0.0, right: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0 }
+
+/// The same along and across the main axis.
+@derive(Copy)
+struct Ends { main_start: f32, main_end: f32, cross_start: f32, cross_end: f32 }
+
+@inline
+priv fn is_known(v: f32) -> bool { v == v }
+
+@inline
+priv fn is_definite(room: f32) -> bool { room > MIN_CONTENT && room < MAX_CONTENT }
+
+@inline
+priv fn at_least(v: f32, low: f32) -> f32 { if low > v { low } else { v } }
+
+@inline
+priv fn at_most(v: f32, high: f32) -> f32 { if high < v { high } else { v } }
+
+/// `v` between two limits, where the lower one wins.
+@inline
+priv fn within(v: f32, low: f32, high: f32) -> f32 { at_least(at_most(v, high), low) }
+
+/// The same for room, if it has a size.
+@inline
+priv fn room_within(room: f32, low: f32, high: f32) -> f32 { if is_definite(room) { within(room, low, high) } else { room } }
+
+@inline
+priv fn or_else(v: f32, other: f32) -> f32 { if v == v { v } else { other } }
+
+@inline
+priv fn or_zero(v: f32) -> f32 { if v == v { v } else { 0.0 } }
+
+/// The size that a minimum at or over the maximum leaves no choice about.
+@inline
+priv fn forced(low: f32, high: f32) -> f32 { if high <= low { low } else { UNKNOWN } }
+
+/// The room's size, if it has one.
+@inline
+priv fn definite(room: f32) -> f32 { if is_definite(room) { room } else { UNKNOWN } }
+
+@inline
+priv fn eithers(a: Pair, b: Pair) -> Pair { Pair { w: or_else(a.w, b.w), h: or_else(a.h, b.h) } }
+
+@inline
+priv fn withins(v: Pair, low: Pair, high: Pair) -> Pair { Pair { w: within(v.w, low.w, high.w), h: within(v.h, low.h, high.h) } }
+
+@inline
+priv fn at_leasts(v: Pair, low: Pair) -> Pair { Pair { w: at_least(v.w, low.w), h: at_least(v.h, low.h) } }
+
+@inline
+priv fn plus(a: Sides, b: Sides) -> Sides {
+    Sides { left: a.left + b.left, right: a.right + b.right, top: a.top + b.top, bottom: a.bottom + b.bottom }
+}
+
+@inline
+priv fn sums(s: Sides) -> Pair { Pair { w: s.left + s.right, h: s.top + s.bottom } }
+
+@inline
+priv fn axes(p: Pair, row: bool) -> Axes { if row { Axes { main: p.w, cross: p.h } } else { Axes { main: p.h, cross: p.w } } }
+
+@inline
+priv fn pair(row: bool, main: f32, cross: f32) -> Pair { if row { Pair { w: main, h: cross } } else { Pair { w: cross, h: main } } }
+
+@inline
+priv fn ends(s: Sides, row: bool) -> Ends {
+    if row { Ends { main_start: s.left, main_end: s.right, cross_start: s.top, cross_end: s.bottom } }
+    else { Ends { main_start: s.top, main_end: s.bottom, cross_start: s.left, cross_end: s.right } }
+}
+
+/// Fills in the side that is missing from the one that is known.
+@inline
+priv fn proportioned(p: Pair, aspect: f32) -> Pair { Pair { w: or_else(p.w, p.h * aspect), h: or_else(p.h, p.w / aspect) } }
+
+@inline
+priv fn room_of(a: Avail) -> f32 {
+    match a {
+        .Definite(v) => v,
+        .MinContent => MIN_CONTENT,
+        .MaxContent => MAX_CONTENT,
+    }
+}
+
+@inline
+priv fn resolve(len: Len, parent: f32) -> f32 {
+    match len {
+        .Px(v) => v,
+        .Part(f) => parent * f,
+        .Auto => UNKNOWN,
+    }
+}
+
+/// Every side against the parent's width, as CSS asks for margins, padding and borders.
+@inline
+priv fn sides(e: Edges, width: f32) -> Sides {
+    Sides { left: or_zero(resolve(e.left, width)), right: or_zero(resolve(e.right, width)), top: or_zero(resolve(e.top, width)), bottom: or_zero(resolve(e.bottom, width)) }
+}
+
+/// Margins that collapse into one: the largest, less the most negative.
+@derive(Copy)
+struct Margins { up: f32 = 0.0, down: f32 = 0.0 }
+
+@inline
+priv fn with_margin(m: Margins, margin: f32) -> Margins {
+    if margin >= 0.0 { Margins { up: at_least(m.up, margin), down: m.down } } else { Margins { up: m.up, down: at_most(m.down, margin) } }
+}
+
+@inline
+priv fn join(a: Margins, b: Margins) -> Margins { Margins { up: at_least(a.up, b.up), down: at_most(a.down, b.down) } }
+
+@inline
+priv fn collapsed(m: Margins) -> f32 { m.up + m.down }

@@ -1,0 +1,4 @@
+/// GPUI's layout: a port of taffy 0.9.0's flexbox and block layout, and of GPUI 0.2.2's line wrapping.
+Package {
+    name: "sp.flex"
+}

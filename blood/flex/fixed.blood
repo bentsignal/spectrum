@@ -1,0 +1,177 @@
+namespace sp.flex
+
+/// A node's styles as lengths, against the size of its parent.
+@derive(Copy)
+struct Fixed {
+    /// The parent they were worked out against.
+    parent: Pair = Pair { w: 0.0, h: 0.0 },
+    /// Whether any is a percentage of the parent's width, or of its height.
+    relative_w: bool = false,
+    relative_h: bool = false,
+    absolute: bool = false,
+    hidden: bool = false,
+    /// Whether it hides or scrolls what doesn't fit, along x and y.
+    scrolls_x: bool = false,
+    scrolls_y: bool = false,
+    auto_left: bool = false,
+    auto_right: bool = false,
+    auto_top: bool = false,
+    auto_bottom: bool = false,
+    auto_width: bool = false,
+    auto_height: bool = false,
+    /// Whether nothing holds the margin above, or below, away from the children's.
+    bare_top: bool = false,
+    bare_bottom: bool = false,
+    /// Whether something keeps the margins above and below from meeting through the node.
+    solid: bool = false,
+    align: Option<Align> = .None,
+    grow: f32 = 0.0,
+    shrink: f32 = 0.0,
+    basis: Len = .Auto,
+    aspect: f32 = 0.0,
+    size: Pair = Pair { w: 0.0, h: 0.0 },
+    low: Pair = Pair { w: 0.0, h: 0.0 },
+    high: Pair = Pair { w: 0.0, h: 0.0 },
+    /// The maximum without the aspect ratio's part in it.
+    plain_high: Pair = Pair { w: 0.0, h: 0.0 },
+    margin: Sides = Sides { },
+    padding: Pair = Pair { w: 0.0, h: 0.0 },
+    border: Pair = Pair { w: 0.0, h: 0.0 },
+    /// Padding and border together, for each side.
+    edges: Sides = Sides { },
+    /// The room kept for scrollbars.
+    gutter: Pair = Pair { w: 0.0, h: 0.0 },
+    /// How far the node's inset moves it, if it stays in the flow.
+    shift: Pair = Pair { w: 0.0, h: 0.0 },
+}
+
+/// `edges` and the room kept for scrollbars.
+@inline
+priv fn inset_of(edges: Sides, gutter: Pair) -> Sides {
+    Sides { left: edges.left, right: edges.right + gutter.w, top: edges.top, bottom: edges.bottom + gutter.h }
+}
+
+@inline
+priv fn is_part(len: Len) -> bool { len is .Part(_) }
+
+@inline
+priv fn has_part(e: Edges) -> bool { is_part(e.left) || is_part(e.right) || is_part(e.top) || is_part(e.bottom) }
+
+@inline
+priv fn moved(start: f32, end: f32) -> f32 { or_else(start, 0.0 - or_zero(end)) }
+
+@inline
+priv fn holds(x: Fixed, parent: Pair) -> bool {
+    (!x.relative_w || x.parent.w.to_bits() == parent.w.to_bits()) && (!x.relative_h || x.parent.h.to_bits() == parent.h.to_bits())
+}
+
+/// Where `Tree.fixed` holds the styles of `node` against `parent`. It keeps two for each node,
+/// since layout tends to ask about the same two parents in turn.
+@inline
+fn Tree.fix(mut t: Tree, node: u32, parent: Pair) -> u64 {
+    let id = node.to_u64()
+    let at = id * 2 + t.nodes[id].side.to_u64()
+    if t.nodes[id].fixes > 0 && holds(t.fixed[at], parent) { return at }
+    t.fix_other(id, parent)
+}
+
+@inline(never)
+priv fn Tree.fix_other(mut t: Tree, id: u64, parent: Pair) -> u64 {
+    if t.nodes[id].fixes > 0 { t.nodes[id].side = 1 - t.nodes[id].side }
+    let at = id * 2 + t.nodes[id].side.to_u64()
+    if t.nodes[id].fixes > 1 && holds(t.fixed[at], parent) { return at }
+    t.fixed[at] = fixed(t.styles[id], parent)
+    if t.nodes[id].fixes < 2 { t.nodes[id].fixes += 1 }
+    at
+}
+
+priv fn fixed(s: Style, parent: Pair) -> Fixed {
+    let aspect = s.aspect ?? UNKNOWN
+    let padding = sides(s.padding, parent.w)
+    let border = sides(s.border, parent.w)
+    let plain_high = Pair { w: resolve(s.max_width, parent.w), h: resolve(s.max_height, parent.h) }
+    let scrolls_x = s.overflow_x.scrolls()
+    let scrolls_y = s.overflow_y.scrolls()
+    Fixed {
+        parent,
+        relative_w: is_part(s.width) || is_part(s.min_width) || is_part(s.max_width) || is_part(s.inset.left) || is_part(s.inset.right)
+            || has_part(s.margin) || has_part(s.padding) || has_part(s.border),
+        relative_h: is_part(s.height) || is_part(s.min_height) || is_part(s.max_height) || is_part(s.inset.top) || is_part(s.inset.bottom),
+        absolute: s.position is .Absolute,
+        hidden: s.display is .None,
+        scrolls_x,
+        scrolls_y,
+        auto_left: s.margin.left is .Auto,
+        auto_right: s.margin.right is .Auto,
+        auto_top: s.margin.top is .Auto,
+        auto_bottom: s.margin.bottom is .Auto,
+        auto_width: s.width is .Auto,
+        auto_height: s.height is .Auto,
+        bare_top: padding.top == 0.0 && border.top == 0.0,
+        bare_bottom: padding.bottom == 0.0 && border.bottom == 0.0,
+        solid: scrolls_x || scrolls_y || s.position is .Absolute || padding.top > 0.0 || padding.bottom > 0.0 || border.top > 0.0 || border.bottom > 0.0,
+        align: s.align_self,
+        grow: s.grow,
+        shrink: s.shrink,
+        basis: s.basis,
+        aspect,
+        size: proportioned(Pair { w: resolve(s.width, parent.w), h: resolve(s.height, parent.h) }, aspect),
+        low: proportioned(Pair { w: resolve(s.min_width, parent.w), h: resolve(s.min_height, parent.h) }, aspect),
+        high: proportioned(plain_high, aspect),
+        plain_high,
+        margin: sides(s.margin, parent.w),
+        padding: sums(padding),
+        border: sums(border),
+        edges: plus(padding, border),
+        // A scrollbar that goes down takes width, and the other way around.
+        gutter: Pair { w: if s.overflow_y is .Scroll { s.scrollbar } else { 0.0 }, h: if s.overflow_x is .Scroll { s.scrollbar } else { 0.0 } },
+        shift: Pair {
+            w: moved(resolve(s.inset.left, parent.w), resolve(s.inset.right, parent.w)),
+            h: moved(resolve(s.inset.top, parent.h), resolve(s.inset.bottom, parent.h)),
+        },
+    }
+}
+
+/// An absolute child's styles against the area it sits in.
+@derive(Copy)
+struct Pinned {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    margin_left: f32,
+    margin_right: f32,
+    margin_top: f32,
+    margin_bottom: f32,
+    size: Pair,
+    low: Pair,
+    high: Pair,
+    /// The size its styles and pins settle on their own.
+    known: Pair,
+}
+
+priv fn pinned(s: Style, area: Pair) -> Pinned {
+    let aspect = s.aspect ?? UNKNOWN
+    let edges = sums(plus(sides(s.padding, area.w), sides(s.border, area.w)))
+    let size = proportioned(Pair { w: resolve(s.width, area.w), h: resolve(s.height, area.h) }, aspect)
+    let low = at_leasts(eithers(proportioned(Pair { w: resolve(s.min_width, area.w), h: resolve(s.min_height, area.h) }, aspect), edges), edges)
+    let high = proportioned(Pair { w: resolve(s.max_width, area.w), h: resolve(s.max_height, area.h) }, aspect)
+    let left = resolve(s.inset.left, area.w)
+    let right = resolve(s.inset.right, area.w)
+    let top = resolve(s.inset.top, area.h)
+    let bottom = resolve(s.inset.bottom, area.h)
+    let margin_left = resolve(s.margin.left, area.w)
+    let margin_right = resolve(s.margin.right, area.w)
+    let margin_top = resolve(s.margin.top, area.w)
+    let margin_bottom = resolve(s.margin.bottom, area.w)
+    let known = withins(size, low, high)
+    if !is_known(known.w) && is_known(left) && is_known(right) {
+        let wide = area.w - or_zero(margin_left) - or_zero(margin_right) - left - right
+        known = withins(proportioned(Pair { w: at_least(wide, 0.0), h: known.h }, aspect), low, high)
+    }
+    if !is_known(known.h) && is_known(top) && is_known(bottom) {
+        let tall = area.h - or_zero(margin_top) - or_zero(margin_bottom) - top - bottom
+        known = withins(proportioned(Pair { w: known.w, h: at_least(tall, 0.0) }, aspect), low, high)
+    }
+    Pinned { left, right, top, bottom, margin_left, margin_right, margin_top, margin_bottom, size, low, high, known }
+}

@@ -1,0 +1,278 @@
+namespace sp.flex
+
+/// How many sizes taffy keeps for a node: one asked with both sides known, two with the width, two
+/// with the height, and four with neither.
+priv const SLOTS: u64 = 9
+priv const WITH_WIDTH: u32 = 0b0_0000_0111
+priv const WITH_HEIGHT: u32 = 0b0_0001_1001
+
+/// What a node without children holds.
+@derive(Copy)
+enum Content { Nothing, Sized(f32, f32), Text(u32) }
+
+@derive(Copy)
+struct Node {
+    /// Where its children start in `Tree.kids`.
+    first: u32 = 0,
+    count: u32 = 0,
+    content: Content = .Nothing,
+    /// Which of its slots in `Tree.sizes` are filled, as bits.
+    filled: u32 = 0,
+    /// How many of its two places in `Tree.fixed` are filled, and which was used last.
+    fixes: u8 = 0,
+    side: u8 = 0,
+    display: Display = .Block,
+    /// Whether `Tree.finals` holds its full layout.
+    laid: bool = false,
+}
+
+/// A size measured before, and what it was asked with: for each side its length if that was known,
+/// or else the room for it.
+@derive(Copy)
+struct Measured { asked: Pair, size: Pair }
+
+@derive(Copy)
+struct Final { known: Pair, avail: Pair, answer: Answer }
+
+/// What a parent asks of a node.
+@derive(Copy)
+struct Ask {
+    known: Pair,
+    parent: Pair,
+    avail: Pair,
+    /// Place the children too, rather than only finding the size.
+    full: bool,
+    /// Use the node's own size styles; a flex parent has applied them already.
+    styled: bool,
+    /// Whether the node's margins may join its children's.
+    collapse: bool = false,
+}
+
+@derive(Copy)
+struct Answer {
+    size: Pair,
+    baseline: f32 = std.f32.NAN,
+    top: Margins = Margins { },
+    bottom: Margins = Margins { },
+    /// Whether the margins above and below meet through this node.
+    through: bool = false,
+}
+
+/// Nodes to lay out. Clear it and build it again each frame: it keeps its memory.
+pub struct Tree {
+    priv nodes: Vec<Node> = [],
+    priv styles: Vec<Style> = [],
+    priv fixed: Vec<Fixed> = [],
+    priv kids: Vec<u32> = [],
+    priv sizes: Vec<Measured> = [],
+    priv finals: Vec<Final> = [],
+    /// Places relative to the parent, before rounding.
+    priv places: Vec<Box> = [],
+    priv boxes: Vec<Box> = [],
+    priv texts: Vec<Text> = [],
+    priv lines: Vec<Line> = [],
+    // Working memory, used as stacks by nested nodes.
+    priv items: Vec<Item> = [],
+    priv rows: Vec<Row> = [],
+    priv blocks: Vec<BlockItem> = [],
+}
+
+pub fn Tree.new() -> Tree { Tree { } }
+
+/// Forgets every node.
+pub fn Tree.clear(mut t: Tree) {
+    t.nodes.clear()
+    t.styles.clear()
+    t.kids.clear()
+    t.places.clear()
+    t.boxes.clear()
+    t.texts.clear()
+    t.lines.clear()
+    t.items.clear()
+    t.rows.clear()
+    t.blocks.clear()
+}
+
+/// How many nodes there are.
+pub fn Tree.len(t: Tree) -> u64 { t.nodes.len() }
+
+fn Tree.add(mut t: Tree, style: Style, node: Node) -> u32 {
+    let id = t.nodes.len().to_u32()
+    t.nodes.push(node)
+    t.nodes[id.to_u64()].display = style.display
+    t.styles.push(style)
+    t.places.push(Box { })
+    t.boxes.push(Box { })
+    if t.finals.len() < t.nodes.len() {
+        let zero = Pair { w: 0.0, h: 0.0 }
+        t.finals.push(Final { known: zero, avail: zero, answer: Answer { size: zero } })
+        for _ in 0..2 { t.fixed.push(Fixed { }) }
+        for _ in 0..SLOTS { t.sizes.push(Measured { asked: zero, size: zero }) }
+    }
+    id
+}
+
+/// A node with nothing in it.
+pub fn Tree.leaf(mut t: Tree, style: Style) -> u32 { t.add(style, Node { }) }
+
+/// A node whose content has a size of its own, such as an image.
+pub fn Tree.sized(mut t: Tree, style: Style, w: f32, h: f32) -> u32 { t.add(style, Node { content: .Sized(w, h) }) }
+
+/// A node of text, which wraps to the width it gets.
+pub fn Tree.text(mut t: Tree, style: Style, move leaf: TextLeaf) -> u32 {
+    let index = t.texts.len().to_u32()
+    t.texts.push(Text { leaf })
+    t.add(style, Node { content: .Text(index) })
+}
+
+/// A node holding `children`, in order.
+pub fn Tree.with_children(mut t: Tree, style: Style, children: [u32]) -> u32 {
+    let first = t.kids.len().to_u32()
+    for child in children { t.kids.push(child) }
+    t.add(style, Node { first, count: children.len().to_u32() })
+}
+
+/// Lays out `root` and everything in it.
+pub fn Tree.compute(mut t: Tree, root: u32, avail_w: Avail, avail_h: Avail) {
+    let avail = Pair { w: room_of(avail_w), h: room_of(avail_h) }
+    let parent = Pair { w: definite(avail.w), h: definite(avail.h) }
+    let known = Pair { w: UNKNOWN, h: UNKNOWN }
+    // A block fills the width it is given.
+    if t.styles[root.to_u64()].display is .Block {
+        let x = t.fixed[t.fix(root, parent)]
+        let own = withins(x.size, x.low, x.high)
+        known = eithers(Pair { w: forced(x.low.w, x.high.w), h: forced(x.low.h, x.high.h) }, own)
+        known.w = or_else(known.w, parent.w - (x.margin.left + x.margin.right))
+        known = at_leasts(known, sums(x.edges))
+    }
+    let answer = t.lay(root, Ask { known, parent, avail, full: true, styled: true })
+    t.places[root.to_u64()] = Box { w: answer.size.w, h: answer.size.h }
+    t.settle(root, 0.0, 0.0, 0.0, 0.0)
+}
+
+/// Where `node` is, from the root's corner.
+pub fn Tree.at(t: Tree, node: u32) -> Box { t.boxes[node.to_u64()] }
+
+/// The size of `node`'s children together, as GPUI's scrolling counts it. It scrolls by what this
+/// and its padding have over its own size.
+pub fn Tree.content_size(t: Tree, node: u32) -> (f32, f32) {
+    let n = t.nodes[node.to_u64()]
+    let own = t.boxes[node.to_u64()]
+    if n.count == 0 { return (own.w, own.h) }
+    let left = std.f32.INFINITY
+    let top = std.f32.INFINITY
+    let right: f32 = 0.0
+    let bottom: f32 = 0.0
+    for kid in t.kids[n.first.to_u64()..(n.first + n.count).to_u64()] {
+        let b = t.boxes[kid.to_u64()]
+        left = at_most(left, b.x)
+        top = at_most(top, b.y)
+        right = at_least(right, b.x + b.w)
+        bottom = at_least(bottom, b.y + b.h)
+    }
+    (right - left, bottom - top)
+}
+
+/// Rounds places to whole pixels so that neighbors still touch, and adds them up from the root.
+fn Tree.settle(mut t: Tree, node: u32, x: f32, y: f32, left: f32, top: f32) {
+    let id = node.to_u64()
+    let p = t.places[id]
+    let x = x + p.x
+    let y = y + p.y
+    let left = left + std.f32.round(p.x)
+    let top = top + std.f32.round(p.y)
+    let w = std.f32.round(x + p.w) - std.f32.round(x)
+    t.boxes[id] = Box { x: left, y: top, w, h: std.f32.round(y + p.h) - std.f32.round(y) }
+    if t.nodes[id].content is .Text(text) { t.align_text(text, w) }
+    let first = t.nodes[id].first
+    for i in first..first + t.nodes[id].count { t.settle(t.kids[i.to_u64()], x, y, left, top) }
+}
+
+/// The size `node` would take.
+fn Tree.measure(mut t: Tree, node: u32, known: Pair, parent: Pair, avail: Pair, styled: bool) -> Pair {
+    let first = node.to_u64() * SLOTS
+    let has_w = is_known(known.w)
+    let has_h = is_known(known.h)
+    // A side that isn't known only matches where it wasn't before either.
+    let left = t.nodes[node.to_u64()].filled
+    if !has_w { left &= ~WITH_WIDTH }
+    if !has_h { left &= ~WITH_HEIGHT }
+    while left != 0 {
+        let slot = left.trailing_zeros()
+        let e = t.sizes[first + slot.to_u64()]
+        let fits_w = if has_w { known.w == e.size.w || (known.w == e.asked.w && (WITH_WIDTH >> slot) & 1 == 1) } else { same_room(avail.w, e.asked.w) }
+        let fits_h = if has_h { known.h == e.size.h || (known.h == e.asked.h && (WITH_HEIGHT >> slot) & 1 == 1) } else { same_room(avail.h, e.asked.h) }
+        if fits_w && fits_h { return e.size }
+        left &= left - 1
+    }
+    let size = t.solve(node, Ask { known, parent, avail, full: false, styled }).size
+    let slot = slot_of(known, avail)
+    t.sizes[first + slot.to_u64()] = Measured { asked: eithers(known, avail), size }
+    t.nodes[node.to_u64()].filled |= 1u32 << slot
+    size
+}
+
+/// Lays out `node` and what is in it.
+fn Tree.lay(mut t: Tree, node: u32, ask: Ask) -> Answer {
+    let id = node.to_u64()
+    if t.nodes[id].laid {
+        let f = t.finals[id]
+        let size = f.answer.size
+        if fits(ask.known.w, ask.avail.w, f.known.w, f.avail.w, size.w) && fits(ask.known.h, ask.avail.h, f.known.h, f.avail.h, size.h) { return f.answer }
+    }
+    let answer = t.solve(node, ask)
+    t.finals[id] = Final { known: ask.known, avail: ask.avail, answer }
+    t.nodes[id].laid = true
+    answer
+}
+
+/// Whether what was found for one question also answers another, along one axis.
+@inline
+priv fn fits(known: f32, avail: f32, was_known: f32, was_avail: f32, size: f32) -> bool {
+    if is_known(known) { return known == was_known || known == size }
+    !is_known(was_known) && same_room(avail, was_avail)
+}
+
+@inline
+priv fn same_room(a: f32, b: f32) -> bool { a == b || std.f32.abs(b - a) < std.f32.EPSILON }
+
+/// Which of taffy's nine places in a node's cache a question goes in.
+@inline
+priv fn slot_of(known: Pair, avail: Pair) -> u32 {
+    let least_w: u32 = if avail.w == MIN_CONTENT { 1 } else { 0 }
+    let least_h: u32 = if avail.h == MIN_CONTENT { 1 } else { 0 }
+    if is_known(known.w) { return if is_known(known.h) { 0 } else { 1 + least_h } }
+    if is_known(known.h) { return 3 + least_w }
+    5 + least_w * 2 + least_h
+}
+
+priv fn Tree.solve(mut t: Tree, node: u32, ask: Ask) -> Answer {
+    let id = node.to_u64()
+    let display = t.nodes[id].display
+    if display is .None {
+        t.hide(node)
+        return Answer { size: Pair { w: 0.0, h: 0.0 } }
+    }
+    let at = t.fix(node, ask.parent)
+    if t.nodes[id].count == 0 { return t.solve_leaf(node, at, ask) }
+    if display is .Flex { t.solve_flex(node, at, ask) } else { t.solve_block(node, at, ask) }
+}
+
+/// Gives a node that isn't shown, and everything in it, no place and no size.
+fn Tree.hide(mut t: Tree, node: u32) {
+    let id = node.to_u64()
+    t.nodes[id].filled = 0
+    t.nodes[id].laid = false
+    t.places[id] = Box { }
+    let first = t.nodes[id].first
+    for i in first..first + t.nodes[id].count { t.hide(t.kids[i.to_u64()]) }
+}
+
+/// Hides the children of `node` that are not shown.
+fn Tree.hide_children(mut t: Tree, node: u32) {
+    let first = t.nodes[node.to_u64()].first
+    for i in first..first + t.nodes[node.to_u64()].count {
+        let child = t.kids[i.to_u64()]
+        if t.nodes[child.to_u64()].display is .None { t.hide(child) }
+    }
+}

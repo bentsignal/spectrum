@@ -1,0 +1,79 @@
+namespace sp.flex
+
+const NARROW: Style = Style { width: .Px(100.0), height: .Px(20.0) }
+
+/// Text whose characters are all ten wide.
+priv fn words(text: str) -> TextLeaf {
+    let leaf = TextLeaf { text: text.clone(), line_height: 16.0 }
+    for i in 0..text.len() { leaf.glyphs.push(Glyph { at: i.to_u32(), x: i.to_f32() * 10.0 }) }
+    let count = text.len().to_u32()
+    leaf.lines.push(HardLine { start: 0, end: count, first: 0, last: count, width: count.to_f32() * 10.0 })
+    leaf
+}
+
+test "a growing child takes the room its siblings leave" {
+    let t = Tree.new()
+    let left = t.leaf(NARROW)
+    let middle = t.leaf(Style { grow: 1.0 })
+    let right = t.leaf(NARROW)
+    let row = t.with_children(Style { display: .Flex, gap_x: .Px(10.0), width: .Px(500.0) }, [left, middle, right])
+    let root = t.with_children(Style { padding: Edges.all(.Px(5.0)) }, [row])
+    t.compute(root, .Definite(800.0), .Definite(600.0))
+    assert t.at(root) == Box { x: 0.0, y: 0.0, w: 800.0, h: 30.0 }
+    assert t.at(left) == Box { x: 5.0, y: 5.0, w: 100.0, h: 20.0 }
+    assert t.at(middle) == Box { x: 115.0, y: 5.0, w: 280.0, h: 20.0 }
+    assert t.at(right) == Box { x: 405.0, y: 5.0, w: 100.0, h: 20.0 }
+}
+
+test "content that overflows counts toward the size to scroll" {
+    let t = Tree.new()
+    let rows: Vec<u32> = []
+    for _ in 0..10 { rows.push(t.leaf(Style { height: .Px(20.0), shrink: 0.0 })) }
+    let list = t.with_children(Style { display: .Flex, direction: .Column, overflow_y: .Scroll, width: .Px(300.0), height: .Px(50.0) }, rows)
+    t.compute(list, .Definite(300.0), .Definite(600.0))
+    assert t.at(list).h == 50.0
+    assert t.content_size(list) == (300.0f32, 200.0f32)
+}
+
+test "text wraps between words, and lines follow its alignment" {
+    let t = Tree.new()
+    let leaf = words("one two three")
+    leaf.align = .Right
+    let text = t.text(Style { }, move leaf)
+    let root = t.with_children(Style { width: .Px(90.0) }, [text])
+    t.compute(root, .MaxContent, .MaxContent)
+    assert t.at(text) == Box { x: 0.0, y: 0.0, w: 90.0, h: 32.0 }
+    let lines = t.lines(text)
+    assert lines.len() == 2
+    assert (lines[0].start, lines[0].end, lines[0].width, lines[0].x) == (0u32, 8u32, 80.0f32, 10.0f32)
+    assert (lines[1].start, lines[1].end, lines[1].y, lines[1].from) == (8u32, 13u32, 16.0f32, 80.0f32)
+}
+
+test "text that doesn't fit is cut short" {
+    let t = Tree.new()
+    let leaf = words("a long title")
+    leaf.wrap = false
+    leaf.ellipsis = .Some(10.0)
+    let text = t.text(Style { }, move leaf)
+    let root = t.with_children(Style { width: .Px(65.0) }, [text])
+    t.compute(root, .MaxContent, .MaxContent)
+    let lines = t.lines(text)
+    assert lines.len() == 1
+    assert lines[0].ellipsis && lines[0].end == 5 && lines[0].width == 60.0
+}
+
+test "building the same tree again allocates nothing" {
+    let t = Tree.new()
+    let used: u64 = 0
+    for _ in 0..3 {
+        let before = std.perf.heap_allocs()
+        t.clear()
+        let a = t.leaf(NARROW)
+        let b = t.sized(Style { }, 30.0, 40.0)
+        let root = t.with_children(Style { display: .Flex, wrap: .Wrap }, [a, b])
+        t.compute(root, .Definite(120.0), .MaxContent)
+        assert t.at(b) == Box { x: 0.0, y: 20.0, w: 30.0, h: 40.0 }
+        used = std.perf.heap_allocs() - before
+    }
+    assert used == 0
+}

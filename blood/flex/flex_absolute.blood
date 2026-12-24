@@ -1,0 +1,93 @@
+namespace sp.flex
+
+/// Places the children of a flex node that are out of the flow.
+fn Tree.flex_absolutes(mut t: Tree, node: u32, x: Fixed, f: Frame, whole: Pair) {
+    let id = node.to_u64()
+    let n = t.nodes[id]
+    let row = f.row
+    let sides_of_border = sides(t.styles[id].border, x.parent.w)
+    let around = sums(sides_of_border)
+    let border = ends(sides_of_border, row)
+    let area = Pair { w: whole.w - around.w - x.gutter.w, h: whole.h - around.h - x.gutter.h }
+    let justify = t.styles[id].justify_content ?? Justify.Start
+    for i in n.first.to_u64()..(n.first + n.count).to_u64() {
+        let child = t.kids[i]
+        if t.fixed[child.to_u64() * 2].hidden || !t.fixed[child.to_u64() * 2].absolute { continue }
+        let align = t.styles[child.to_u64()].align_self ?? f.align
+        let a = pinned(t.styles[child.to_u64()], area)
+        let answer = t.lay(child, Ask { known: a.known, parent: f.parent, avail: withins(whole, a.low, a.high), full: true, styled: true })
+        let size = withins(eithers(a.known, answer.size), a.low, a.high)
+        let share_w = shared(a.margin_left, a.margin_right, whole.w - size.w - (or_zero(a.margin_left) + or_zero(a.margin_right)))
+        let share_h = shared(a.margin_top, a.margin_bottom, whole.h - size.h - (or_zero(a.margin_top) + or_zero(a.margin_bottom)))
+        let margin = ends(Sides {
+            left: or_else(a.margin_left, share_w),
+            right: or_else(a.margin_right, share_w),
+            top: or_else(a.margin_top, share_h),
+            bottom: or_else(a.margin_bottom, share_h),
+        }, row)
+        let pins = ends(Sides { left: a.left, right: a.right, top: a.top, bottom: a.bottom }, row)
+        let main = Axis {
+            size: axes(size, row).main, whole: f.size.main, gutter: f.gutter.main,
+            start: pins.main_start, end: pins.main_end,
+            margin_start: margin.main_start, margin_end: margin.main_end,
+            border_start: border.main_start, border_end: border.main_end,
+            inset_start: f.inset.main_start, inset_end: f.inset.main_end,
+        }
+        let cross = Axis {
+            size: axes(size, row).cross, whole: f.size.cross, gutter: f.gutter.cross,
+            start: pins.cross_start, end: pins.cross_end,
+            margin_start: margin.cross_start, margin_end: margin.cross_end,
+            border_start: border.cross_start, border_end: border.cross_end,
+            inset_start: f.inset.cross_start, inset_end: f.inset.cross_end,
+        }
+        let side: Justify = match align {
+            .Start => .Start,
+            .End => .End,
+            .Center => .Center,
+            .FlexEnd => .FlexEnd,
+            .FlexStart | .Baseline | .Stretch => .FlexStart,
+        }
+        let at = pair(row, place(main, justify, f.wraps_up), place(cross, side, f.wraps_up))
+        t.places[child.to_u64()] = Box { x: at.w, y: at.h, w: size.w, h: size.h }
+    }
+}
+
+/// An absolute child and its container along one axis.
+@derive(Copy)
+struct Axis {
+    size: f32,
+    whole: f32,
+    gutter: f32,
+    start: f32,
+    end: f32,
+    margin_start: f32,
+    margin_end: f32,
+    border_start: f32,
+    border_end: f32,
+    inset_start: f32,
+    inset_end: f32,
+}
+
+/// Where the child goes: against the side it is pinned to, or else by the alignment.
+priv fn place(a: Axis, mode: Justify, flipped: bool) -> f32 {
+    if is_known(a.start) { return a.start + a.border_start + a.margin_start }
+    if is_known(a.end) { return a.whole - a.border_end - a.gutter - a.size - a.end - a.margin_end }
+    let at_start = match mode {
+        .Start | .SpaceBetween => true,
+        .End => false,
+        .FlexStart | .Stretch => !flipped,
+        .FlexEnd => flipped,
+        .Center | .SpaceEvenly | .SpaceAround => {
+            return (a.whole + a.inset_start - a.inset_end - a.size + a.margin_start - a.margin_end) / 2.0
+        }
+    }
+    if at_start { a.inset_start + a.margin_start } else { a.whole - a.inset_end - a.size - a.margin_end }
+}
+
+/// What each auto margin of an absolute child of a flex node gets.
+@inline
+priv fn shared(start: f32, end: f32, free: f32) -> f32 {
+    let autos: f32 = if is_known(start) { 0.0 } else { 1.0 }
+    if !is_known(end) { autos += 1.0 }
+    if autos > 0.0 { at_least(free, 0.0) / autos } else { 0.0 }
+}

@@ -1,0 +1,85 @@
+namespace sp.flex
+
+/// A length in device pixels, a fraction of the parent, or whatever fits.
+@derive(Copy, Eq)
+pub enum Len { Auto, Px(f32), Part(f32) }
+
+/// A length for each side of a box.
+@derive(Copy, Eq)
+pub struct Edges { top: Len = .Auto, right: Len = .Auto, bottom: Len = .Auto, left: Len = .Auto }
+
+/// The same length on every side.
+pub fn Edges.all(len: Len) -> Edges { Edges { top: len, right: len, bottom: len, left: len } }
+
+/// No space on any side.
+pub fn Edges.zero() -> Edges { Edges.all(.Px(0.0)) }
+
+@derive(Copy, Eq)
+pub enum Display { Block, Flex, None }
+
+@derive(Copy, Eq)
+pub enum Position { Relative, Absolute }
+
+@derive(Copy, Eq)
+pub enum Overflow { Visible, Clip, Hidden, Scroll }
+
+@derive(Copy, Eq)
+pub enum Direction { Row, Column, RowReverse, ColumnReverse }
+
+@derive(Copy, Eq)
+pub enum Wrap { NoWrap, Wrap, WrapReverse }
+
+/// Where children sit across the main axis.
+@derive(Copy, Eq)
+pub enum Align { Start, End, FlexStart, FlexEnd, Center, Baseline, Stretch }
+
+/// Where children sit along the main axis, or lines across it.
+@derive(Copy, Eq)
+pub enum Justify { Start, End, FlexStart, FlexEnd, Center, Stretch, SpaceBetween, SpaceEvenly, SpaceAround }
+
+/// How a node is laid out, in device pixels. The defaults are those of GPUI's `Style`.
+/// `Auto` padding, border and gap count as nothing.
+@derive(Copy)
+pub struct Style {
+    display: Display = .Block,
+    position: Position = .Relative,
+    overflow_x: Overflow = .Visible,
+    overflow_y: Overflow = .Visible,
+    scrollbar: f32 = 0.0,
+    width: Len = .Auto,
+    height: Len = .Auto,
+    min_width: Len = .Auto,
+    min_height: Len = .Auto,
+    max_width: Len = .Auto,
+    max_height: Len = .Auto,
+    /// Width over height.
+    aspect: Option<f32> = .None,
+    inset: Edges = Edges { },
+    margin: Edges = Edges { top: .Px(0.0), right: .Px(0.0), bottom: .Px(0.0), left: .Px(0.0) },
+    padding: Edges = Edges { top: .Px(0.0), right: .Px(0.0), bottom: .Px(0.0), left: .Px(0.0) },
+    border: Edges = Edges { top: .Px(0.0), right: .Px(0.0), bottom: .Px(0.0), left: .Px(0.0) },
+    /// Between columns.
+    gap_x: Len = .Px(0.0),
+    /// Between rows.
+    gap_y: Len = .Px(0.0),
+    direction: Direction = .Row,
+    wrap: Wrap = .NoWrap,
+    align_items: Option<Align> = .None,
+    align_self: Option<Align> = .None,
+    align_content: Option<Justify> = .None,
+    justify_content: Option<Justify> = .None,
+    grow: f32 = 0.0,
+    shrink: f32 = 1.0,
+    basis: Len = .Auto,
+}
+
+/// The room a tree or child is laid out in.
+@derive(Copy, Eq)
+pub enum Avail { Definite(f32), MinContent, MaxContent }
+
+/// A node's place in the window, in whole device pixels.
+@derive(Copy, Eq)
+pub struct Box { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+@inline
+fn Overflow.scrolls(o: Overflow) -> bool { o is .Hidden | .Scroll }

@@ -1,0 +1,212 @@
+namespace sp.flex
+
+/// A child of a block, as its layout goes along.
+@derive(Copy)
+struct BlockItem {
+    node: u32,
+    absolute: bool,
+    size: Pair,
+    low: Pair,
+    high: Pair,
+    /// Padding and border across.
+    edges: f32,
+    /// Where it would be if it weren't absolute.
+    resting: Pair = Pair { w: 0.0, h: 0.0 },
+}
+
+/// What the children in the flow came to.
+@derive(Copy)
+struct Flow { height: f32, top: Margins, bottom: Margins, through: bool }
+
+/// Taffy's `compute_block_layout`: children one under another.
+fn Tree.solve_block(mut t: Tree, node: u32, at: u64, ask: Ask) -> Answer {
+    let x = t.fixed[at]
+    let id = node.to_u64()
+    let least = sums(x.edges)
+    let known = eithers(ask.known, Pair { w: forced(x.low.w, x.high.w), h: forced(x.low.h, x.high.h) })
+    if ask.styled { known = eithers(known, withins(x.size, x.low, x.high)) }
+    known = at_leasts(known, least)
+    if !ask.full && is_known(known.w) && is_known(known.h) { return Answer { size: known } }
+
+    let inset = inset_of(x.edges, x.gutter)
+    let inset_sums = sums(inset)
+    let joins = ask.collapse && !x.scrolls_x && !x.scrolls_y && !x.absolute
+    let joins_top = joins && x.bare_top
+    let joins_bottom = joins && x.bare_bottom && !is_known(x.size.h)
+    let solid = x.solid || x.size.h > 0.0 || x.low.h > 0.0
+
+    let from = t.blocks.len()
+    let extras = t.block_items(node, Pair { w: known.w - inset_sums.w, h: known.h - inset_sums.h })
+    let to = t.blocks.len()
+    let outer_w = known.w
+    if !is_known(outer_w) {
+        let content = t.block_width(from, to, ask.avail.w - inset_sums.w) + inset_sums.w
+        outer_w = at_least(within(content, x.low.w, x.high.w), least.w)
+    }
+    if !ask.full && is_known(known.h) {
+        t.blocks.truncate(from)
+        return Answer { size: Pair { w: outer_w, h: known.h } }
+    }
+
+    // Percentages are of the width that came out.
+    if x.relative_w {
+        inset = inset_of(plus(sides(t.styles[id].padding, outer_w), sides(t.styles[id].border, outer_w)), x.gutter)
+    }
+    let flow = t.flow(from, to, outer_w, inset_sums.w, inset, joins_top, joins_bottom)
+    let size = Pair { w: outer_w, h: at_least(or_else(known.h, within(flow.height, x.low.h, x.high.h)), least.h) }
+    if !ask.full {
+        t.blocks.truncate(from)
+        return Answer { size }
+    }
+
+    if extras {
+        let border = sides(t.styles[id].border, outer_w)
+        let around = Pair { w: border.left + (border.right + x.gutter.w), h: border.top + (border.bottom + x.gutter.h) }
+        t.block_absolutes(from, to, Pair { w: outer_w - around.w, h: size.h - around.h }, Pair { w: border.left, h: border.top })
+        t.hide_children(node)
+    }
+    t.blocks.truncate(from)
+    let none = Margins { }
+    Answer {
+        size,
+        top: if joins_top { flow.top } else { with_margin(none, x.margin.top) },
+        bottom: if joins_bottom { flow.bottom } else { with_margin(none, x.margin.bottom) },
+        through: !solid && flow.through,
+    }
+}
+
+/// Pushes the shown children of `node`, and answers whether any is absolute or not shown.
+priv fn Tree.block_items(mut t: Tree, node: u32, inner: Pair) -> bool {
+    let n = t.nodes[node.to_u64()]
+    let extras = false
+    for i in n.first.to_u64()..(n.first + n.count).to_u64() {
+        let child = t.kids[i]
+        let x = t.fixed[t.fix(child, inner)]
+        extras = extras || x.hidden || x.absolute
+        if x.hidden { continue }
+        t.blocks.push(BlockItem { node: child, absolute: x.absolute, size: x.size, low: x.low, high: x.high, edges: x.edges.left + x.edges.right })
+    }
+    extras
+}
+
+/// The margins of `node` against `width`, with nothing for auto.
+@inline
+priv fn Tree.margins(t: Tree, node: u32, width: f32) -> Sides {
+    if t.fixed[node.to_u64() * 2].relative_w { sides(t.styles[node.to_u64()].margin, width) } else { t.fixed[node.to_u64() * 2].margin }
+}
+
+/// The width the children ask for.
+priv fn Tree.block_width(mut t: Tree, from: u64, to: u64, room: f32) -> f32 {
+    let widest: f32 = 0.0
+    for i in from..to {
+        let item = t.blocks[i]
+        if item.absolute { continue }
+        let known = withins(item.size, item.low, item.high)
+        let width = known.w
+        if !is_known(width) {
+            let margin = t.margins(item.node, definite(room))
+            let sum = margin.left + margin.right
+            let nothing = Pair { w: UNKNOWN, h: UNKNOWN }
+            let avail = Pair { w: room - sum, h: MIN_CONTENT }
+            let answer = t.lay(item.node, Ask { known, parent: nothing, avail, full: true, styled: true, collapse: true })
+            width = answer.size.w + sum
+        }
+        widest = at_least(widest, at_least(width, item.edges))
+    }
+    widest
+}
+
+/// Places the children in the flow, letting margins that touch collapse.
+priv fn Tree.flow(mut t: Tree, from: u64, to: u64, outer_w: f32, inset_w: f32, inset: Sides, joins_top: bool, joins_bottom: bool) -> Flow {
+    let inner_w = outer_w - inset_w
+    let done = inset.top
+    let resting = inset.top
+    let first = Margins { }
+    let open = Margins { }
+    let at_first = true
+    let through = true
+    for i in from..to {
+        let item = t.blocks[i]
+        if item.absolute {
+            t.blocks[i].resting = Pair { w: inset.left, h: resting }
+            continue
+        }
+        let id = item.node.to_u64()
+        let margin = t.margins(item.node, outer_w)
+        let margins = margin.left + margin.right
+        let known = withins(Pair { w: within(or_else(item.size.w, inner_w - margins), item.low.w, item.high.w), h: item.size.h }, item.low, item.high)
+        let avail = Pair { w: inner_w - margins, h: MIN_CONTENT }
+        let answer = t.lay(item.node, Ask { known, parent: Pair { w: outer_w, h: UNKNOWN }, avail, full: true, styled: true, collapse: true })
+        let size = answer.size
+        let above = with_margin(answer.top, margin.top)
+        let below = with_margin(answer.bottom, margin.bottom)
+
+        // Auto margins to the sides share what is left. Above and below they are nothing.
+        let left = margin.left
+        if t.fixed[id * 2].auto_left {
+            let free = at_least(0.0, inner_w - size.w - margins)
+            left = if t.fixed[id * 2].auto_right { free / 2.0 } else { free }
+        }
+        let shift = t.fixed[id * 2].shift
+        if t.fixed[id * 2].relative_w || t.fixed[id * 2].relative_h {
+            let s = t.styles[id].inset
+            shift = Pair { w: moved(resolve(s.left, inner_w), resolve(s.right, inner_w)), h: moved(resolve(s.top, 0.0), resolve(s.bottom, 0.0)) }
+        }
+        let gap = if at_first && joins_top { 0.0 } else { collapsed(with_margin(open, collapsed(above))) }
+        t.places[id] = Box { x: inset.left + shift.w + left, y: done + shift.h + gap, w: size.w, h: size.h }
+
+        if at_first {
+            first = join(first, above)
+            if answer.through { first = join(first, below) } else { at_first = false }
+        }
+        if answer.through {
+            open = join(join(open, above), below)
+            resting = done + size.h + gap
+        } else {
+            through = false
+            done += size.h + gap
+            open = below
+            resting = done + collapsed(open)
+        }
+    }
+    done += inset.bottom + if joins_bottom { 0.0 } else { collapsed(open) }
+    Flow { height: at_least(done, 0.0), top: first, bottom: open, through }
+}
+
+/// Places the children that are out of the flow, against the area inside the border.
+priv fn Tree.block_absolutes(mut t: Tree, from: u64, to: u64, area: Pair, corner: Pair) {
+    for i in from..to {
+        let item = t.blocks[i]
+        if !item.absolute { continue }
+        let a = pinned(t.styles[item.node.to_u64()], area)
+        let avail = withins(area, a.low, a.high)
+        let answer = t.lay(item.node, Ask { known: a.known, parent: area, avail, full: true, styled: false })
+        let size = withins(eithers(a.known, answer.size), a.low, a.high)
+
+        // Margins only count on a side that is pinned. The last one is taffy's own slip: it reads
+        // the left margin for the bottom.
+        let fixed_w = (if is_known(a.left) { or_zero(a.margin_left) } else { 0.0 }) + if is_known(a.right) { or_zero(a.margin_right) } else { 0.0 }
+        let fixed_h = (if is_known(a.top) { or_zero(a.margin_top) } else { 0.0 }) + if is_known(a.bottom) { or_zero(a.margin_left) } else { 0.0 }
+        let room_w = if is_known(a.right) { area.w - a.right - or_zero(a.left) } else { size.w }
+        let room_h = if is_known(a.bottom) { area.h - a.bottom - or_zero(a.top) } else { size.h }
+        let share_w = auto_share(a.margin_left, a.margin_right, a.size.w, room_w - size.w - fixed_w)
+        let share_h = auto_share(a.margin_top, a.margin_bottom, a.size.h, room_h - size.h - fixed_h)
+
+        let left = or_else(a.margin_left, share_w)
+        let top = or_else(a.margin_top, share_h)
+        let x = if is_known(a.left) { a.left + left + corner.w }
+            else if is_known(a.right) { area.w - size.w - a.right - or_else(a.margin_right, share_w) + corner.w }
+            else { item.resting.w + left }
+        let y = if is_known(a.top) { a.top + top + corner.h }
+            else if is_known(a.bottom) { area.h - size.h - a.bottom - or_else(a.margin_bottom, share_h) + corner.h }
+            else { item.resting.h + top }
+        t.places[item.node.to_u64()] = Box { x, y, w: size.w, h: size.h }
+    }
+}
+
+/// What each auto margin of an absolute child of a block gets.
+@inline
+priv fn auto_share(start: f32, end: f32, size: f32, free: f32) -> f32 {
+    if !is_known(start) && !is_known(end) { return if size < free { free / 2.0 } else { 0.0 } }
+    if is_known(start) && is_known(end) { 0.0 } else { free }
+}
