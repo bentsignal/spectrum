@@ -1,0 +1,120 @@
+namespace sp.canvas
+
+/// A character followed by a selector that picks one of its variants.
+@derive(Copy, std.Eq, std.Json)
+pub struct VariationSequence { pub base_codepoint: u32, pub selector_codepoint: u32 }
+
+/// The characters a document asks of one of its fonts. The whole font is still embedded, so later
+/// edits can use characters that are not here.
+@derive(std.Eq, std.Json)
+pub struct FontUsage {
+    pub font_id: u64
+    pub layer_ids: Vec<u64>
+    pub codepoints: Vec<u32>
+    pub variation_sequences: Vec<VariationSequence>
+    /// Selectors with no character right before them.
+    pub unpaired_variation_selectors: Vec<u32>
+}
+
+/// What a document uses of a font, what the font lacks, and what its embedding metadata allows.
+/// The metadata is not legal advice.
+@derive(std.Eq, std.Json)
+pub struct FontUsageAnalysis {
+    pub usage: FontUsage
+    pub family: str
+    pub style: str
+    pub content_hash: str
+    pub source_name: str
+    pub embedding_permission: sp.fonts.Embedding
+    pub embedding_advisory: Option<str>
+    pub embedding_metadata_allows_subsetting: bool
+    pub source_bytes: u64
+    pub missing_codepoints: Vec<u32>
+    pub missing_variation_sequences: Vec<VariationSequence>
+}
+
+/// Which characters the text layers ask of a font.
+pub fn font_usage(d: Document, font_id: u64) -> FontUsage fails { sp.base.Fault } {
+    let _ = d.font_index(font_id)?
+    let usage = FontUsage { font_id, layer_ids: [], codepoints: [], variation_sequences: [], unpaired_variation_selectors: [] }
+    let pairs: Vec<u64> = []
+    for layer in d.layers {
+        let .Text { text, typography, .. } = layer.kind else { continue }
+        if typography.font_id != .Some(font_id) { continue }
+        usage.layer_ids.push(layer.id)
+        collect_characters(text, mut usage.codepoints, mut pairs, mut usage.unpaired_variation_selectors)
+    }
+    usage.layer_ids.sort()
+    sort_once(mut usage.codepoints)
+    sort_once(mut usage.unpaired_variation_selectors)
+    pairs.sort()
+    for i in 0..pairs.len() {
+        if i > 0 && pairs[i] == pairs[i - 1] { continue }
+        usage.variation_sequences.push(VariationSequence {
+            base_codepoint: (pairs[i] >> 32).to_u32(), selector_codepoint: (pairs[i] & 0xffffffff).to_u32()
+        })
+    }
+    usage
+}
+
+priv fn sort_once(mut values: Vec<u32>) {
+    values.sort()
+    let kept: Vec<u32> = []
+    for v in values { if kept.len() == 0 || kept[kept.len() - 1] != v { kept.push(v) } }
+    values = move kept
+}
+
+/// Sorts text into characters, pairs of a character and its selector, and selectors on their own.
+priv fn collect_characters(text: str, mut characters: Vec<u32>, mut pairs: Vec<u64>, mut alone: Vec<u32>) {
+    let before: Option<u32> = .None
+    for c in text.chars() {
+        let v: u32 = c
+        if v == 10 {
+            before = .None
+        } else if (v >= 0xfe00 && v <= 0xfe0f) || (v >= 0xe0100 && v <= 0xe01ef) {
+            if before is .Some(base) { pairs.push((base.to_u64() << 32) | v.to_u64()) } else { alone.push(v) }
+            before = .None
+        } else {
+            characters.push(v)
+            before = .Some(v)
+        }
+    }
+}
+
+/// What the document uses of a font, and what of that the font lacks.
+pub fn analyze_font_usage(d: Document, font_id: u64) -> FontUsageAnalysis needs { std.sys.Fs } fails { sp.base.Fault } {
+    let font = d.font_assets[d.font_index(font_id)?].clone()
+    let source = font.source()?
+    let size = source.bytes.len()
+    let face = sp.fonts.Face.parse(source.bytes.clone(), 0)?
+    let usage = font_usage(d, font_id)?
+    let missing: Vec<u32> = []
+    for c in usage.codepoints { if face.glyph(c) is .None { missing.push(c) } }
+    let missing_pairs: Vec<VariationSequence> = []
+    for v in usage.variation_sequences {
+        if face.variation_glyph(v.base_codepoint, v.selector_codepoint) is .None { missing_pairs.push(v) }
+    }
+    FontUsageAnalysis {
+        usage: move usage
+        family: font.family.clone()
+        style: font.style.clone()
+        content_hash: font.content_hash.clone()
+        source_name: font.source_name.clone()
+        embedding_permission: font.embedding_permission
+        embedding_advisory: font.embedding_permission.advisory()
+        embedding_metadata_allows_subsetting: font.subset_allowed
+        source_bytes: size
+        missing_codepoints: move missing
+        missing_variation_sequences: move missing_pairs
+    }
+}
+
+/// [`analyze_font_usage`] for every font in the document, by id.
+pub fn analyze_all_font_usage(d: Document) -> Vec<FontUsageAnalysis> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let ids: Vec<u64> = []
+    for font in d.font_assets { ids.push(font.id) }
+    ids.sort()
+    let out: Vec<FontUsageAnalysis> = []
+    for id in ids { out.push(analyze_font_usage(d, id)?) }
+    out
+}

@@ -1,0 +1,70 @@
+namespace sp.canvas
+
+/// Whether strokes can be painted straight onto a layer: its adjustments do not turn or crop it.
+pub fn paints_directly(layer: Layer) -> bool {
+    let a = layer.adjustments
+    a.rotation % 360 == 0 && !a.flip_horizontal && !a.flip_vertical && std.f32.abs(a.straighten) <= 0.01 && a.crop.is_none()
+}
+
+/// A stroke ready to be kept: its Clone Stamp source settled, and clipped to the selection.
+priv fn settled_stroke(
+    d: Document, stroke: BrushStroke, selection: PaintSelection, size: (u32, u32), t: Transform,
+) -> BrushStroke needs { std.sys.Fs } fails { sp.base.Fault } {
+    let within: Option<Selection> = match selection {
+        .Current => d.selection.clone()
+        .None => .None
+        .Snapshot { selection: s } => .Some(s.validated(d.width, d.height)?)
+    }
+    let out = stroke.resolved(d, size, t)?
+    if out.source_id() is .Some(id) {
+        let .Some(source) = d.sampled_sources.get_view(id) else { fail fault("sampled source $id is not in this document") }
+        source.validate_file()?
+    }
+    out.validate_in(size.0, size.1)?
+    out.clip = capture_clip(within, out, size, t)?
+    out.validate_in(size.0, size.1)?
+    let extra: u64 = if out.clip is .Some(clip) { clip.alpha_len() } else { 0 }
+    d.validate_mask_budget(d.selection, extra)?
+    out
+}
+
+priv fn add_paint_layer_with_stroke(
+    mut d: Document, name: Option<str>, width: u32, height: u32, stroke: BrushStroke, selection: PaintSelection,
+) -> CommandOutput needs { std.sys.Fs } fails { sp.base.Fault } {
+    let program = BrushProgram.new(width, height)?.append(settled_stroke(d, stroke, selection, (width, height), Transform {})?)?
+    d.validate_paint_budget(.None, .Some(program.clone()))?
+    let id = add_at(mut d, name, "Paint", LayerKind.Paint { program: move program }, 0.0, 0.0)?
+    d.validate_mask_budget(d.selection, 0)?
+    done_to("add_paint_layer_with_stroke", "created Paint layer and painted one stroke", id)
+}
+
+priv fn add_brush_stroke(
+    mut d: Document, id: u64, stroke: BrushStroke, selection: PaintSelection,
+) -> CommandOutput needs { std.sys.Fs } fails { sp.base.Fault } {
+    let i = d.layer_index(id)?
+    let .Paint { program } = d.layers[i].kind.clone() else { fail fault("layer $id is not a Paint layer") }
+    if d.layers[i].locked { fail fault("layer $id is locked") }
+    if !paints_directly(d.layers[i]) {
+        fail fault("Paint layer $id has geometric adjustments; reset them before Brush/Eraser strokes and reapply them afterward")
+    }
+    let settled = settled_stroke(d, stroke, selection, (program.width, program.height), d.layers[i].transform)?
+    let longer = program.append(move settled)?
+    d.validate_paint_budget(.Some(id), .Some(longer.clone()))?
+    d.layers[i].kind = .Paint { program: move longer }
+    d.validate_mask_budget(d.selection, 0)?
+    done_to("add_brush_stroke", "painted one stroke", id)
+}
+
+priv fn set_clone_source(
+    mut d: Document, id: u64, point: sp.imaging.Point, resolved: Option<SampledSource>,
+) -> CommandOutput needs { std.sys.Fs } fails { sp.base.Fault } {
+    let source = if resolved is .Some(s) {
+        s.validate_file()?
+        s.clone()
+    } else {
+        SampledSource.capture(d.layers[d.layer_index(id)?], point)?
+    }
+    if source.source_layer_id != id { fail fault("resolved Clone Stamp source does not match requested layer $id") }
+    d.clone_source = .Some(d.add_sampled_source(move source)?)
+    done_to("set_clone_source", "captured immutable Clone Stamp source", id)
+}

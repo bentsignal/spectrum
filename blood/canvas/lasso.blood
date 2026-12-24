@@ -1,0 +1,367 @@
+namespace sp.canvas
+
+/// Lasso points count in these parts of a pixel.
+pub const LASSO_SUBPIXEL_SCALE: i64 = 256
+pub const MAX_LASSO_INPUT_POINTS: u64 = 8192
+pub const MAX_LASSO_VERTICES: u64 = 1024
+pub const MAX_LASSO_RASTER_EDGE_TESTS: u64 = 256 * 1024 * 1024
+priv const SIMPLIFY_EPSILON: i64 = LASSO_SUBPIXEL_SCALE / 4
+priv const SIMPLIFY_WORK_BUDGET: u64 = MAX_LASSO_INPUT_POINTS * 64
+
+/// A point on the canvas in 1/256 pixels.
+@derive(Copy, std.Eq, std.Json)
+pub struct LassoPoint { pub x: i64, pub y: i64 }
+
+pub fn LassoPoint.from_canvas(x: f32, y: f32) -> LassoPoint fails { sp.base.Fault } {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { fail fault("lasso coordinates must be finite") }
+    if std.f32.abs(x) > 3.6e16 || std.f32.abs(y) > 3.6e16 { fail fault("lasso coordinate exceeds the fixed-point range") }
+    LassoPoint { x: std.f64.round(x.to_f64() * 256.0).to_i64(), y: std.f64.round(y.to_f64() * 256.0).to_i64() }
+}
+
+/// What a lasso was drawn around, at most `MAX_LASSO_INPUT_POINTS` points.
+@derive(std.Eq)
+pub struct LassoPath { pub points: Vec<LassoPoint> }
+
+pub fn LassoPath.new(move points: Vec<LassoPoint>) -> LassoPath fails { sp.base.Fault } {
+    if points.len() > MAX_LASSO_INPUT_POINTS { fail fault("lasso path exceeds the $MAX_LASSO_INPUT_POINTS-point limit") }
+    LassoPath { points: move points }
+}
+
+impl std.Json for LassoPath {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.points, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> LassoPath fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> LassoPath fails { std.json.Bad } {
+        let start = at
+        let points: Vec<LassoPoint> = std.Json.from_json_at(bytes, mut at, depth)?
+        LassoPath.new(move points) catch { e => fail bad(start, e.message) }
+    }
+    fn absent() -> LassoPath fails { std.json.Bad } { fail missing("lasso points") }
+}
+
+/// An ellipse filling the box between two corners, as a lasso.
+pub fn ellipse_lasso(start: sp.imaging.Point, end: sp.imaging.Point) -> LassoPath fails { sp.base.Fault } {
+    let cx = (start.x + end.x) / 2.0
+    let cy = (start.y + end.y) / 2.0
+    let rx = std.f32.abs(end.x - start.x) / 2.0
+    let ry = std.f32.abs(end.y - start.y) / 2.0
+    let steps = sp.imaging.clamp((rx + ry) * 0.75, 24.0, 256.0).to_u64()
+    let points: Vec<LassoPoint> = []
+    for i in 0..steps {
+        let t = i.to_f32() / steps.to_f32() * (2.0 * std.f32.PI)
+        points.push(LassoPoint.from_canvas(cx + rx * std.f32.cos(t), cy + ry * std.f32.sin(t))?)
+    }
+    LassoPath.new(move points)?
+}
+
+/// The box between two corners as a lasso, so it joins the current selection like any other.
+pub fn rectangle_lasso(start: sp.imaging.Point, end: sp.imaging.Point) -> LassoPath fails { sp.base.Fault } {
+    let x0 = std.f32.min(start.x, end.x)
+    let x1 = std.f32.max(start.x, end.x)
+    let y0 = std.f32.min(start.y, end.y)
+    let y1 = std.f32.max(start.y, end.y)
+    LassoPath.new([
+        LassoPoint.from_canvas(x0, y0)?, LassoPoint.from_canvas(x1, y0)?,
+        LassoPoint.from_canvas(x1, y1)?, LassoPoint.from_canvas(x0, y1)?,
+    ])?
+}
+
+/// The canvas pixels inside a lasso, counting crossings so overlapping loops leave holes.
+pub fn lasso_selection(width: u32, height: u32, path: LassoPath, antialias: bool) -> Selection needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if width == 0 || height == 0 { fail fault("lasso requires a nonempty canvas") }
+    let ring = simplify_closed_ring(path, width, height)?
+    let min = ring[0]
+    let max = ring[0]
+    for p in ring {
+        min = LassoPoint { x: std.num.min(min.x, p.x), y: std.num.min(min.y, p.y) }
+        max = LassoPoint { x: std.num.max(max.x, p.x), y: std.num.max(max.y, p.y) }
+    }
+    let left = (min.x / 256).to_u32()
+    let top = (min.y / 256).to_u32()
+    let right = std.num.min(((max.x + 255) / 256).to_u32(), width)
+    let bottom = std.num.min(((max.y + 255) / 256).to_u32(), height)
+    if right <= left || bottom <= top { fail fault("lasso path does not cover a document pixel") }
+    let area = sp.imaging.PixelRegion { x: left, y: top, width: right - left, height: bottom - top }
+    check_mask_pixels(area)?
+    let offsets: Vec<i64> = if antialias { [32, 96, 160, 224] } else { [128] }
+    let samples = offsets.len() * offsets.len()
+    let work = area.width.to_u64() * area.height.to_u64() * samples * ring.len()
+    if work > MAX_LASSO_RASTER_EDGE_TESTS {
+        fail fault("lasso raster requires $work edge tests; simplify or tighten the path below the $MAX_LASSO_RASTER_EDGE_TESTS-test limit")
+    }
+    let w = area.width.to_u64()
+    let covered: Vec<u8> = Vec.filled(w * area.height.to_u64(), 0u8)
+    std.tasks.par_for_chunks_mut(mut covered, w) { row, mut line =>
+        for dy in offsets {
+            let y = (area.y.to_u64() + row).to_i64() * 256 + dy
+            let crossing = edges_across(ring, y)
+            for column in 0..w {
+                for dx in offsets {
+                    let x = (area.x.to_u64() + column).to_i64() * 256 + dx
+                    if is_inside(crossing, x, y) { line[column] += 1 }
+                }
+            }
+        }
+        for column in 0..w { line[column] = ((line[column].to_u64() * 255 + samples / 2) / samples).to_u8() }
+    }
+    let .Some(selection) = canonical_selection(area, move covered)? else { fail fault("lasso path produced an empty pixel selection") }
+    selection
+}
+
+@derive(Copy)
+priv struct LassoEdge { from: LassoPoint, to: LassoPoint }
+
+priv fn edges_across(ring: [LassoPoint], y: i64) -> Vec<LassoEdge> {
+    let out: Vec<LassoEdge> = []
+    for i in 0..ring.len {
+        let from = ring[i]
+        let to = ring[(i + 1) % ring.len]
+        if (from.y > y) != (to.y > y) { out.push(LassoEdge { from, to }) }
+    }
+    out
+}
+
+@inline
+priv fn is_inside(crossing: [LassoEdge], x: i64, y: i64) -> bool {
+    let inside = false
+    for e in crossing {
+        let dy = e.to.y - e.from.y
+        let along = (x - e.from.x) * dy
+        let across = (y - e.from.y) * (e.to.x - e.from.x)
+        if (dy > 0 && along < across) || (dy < 0 && along > across) { inside = !inside }
+    }
+    inside
+}
+
+/// `current` with a lasso added, taken away, or intersected; nothing when nothing is left.
+pub fn apply_lasso(
+    current: Option<Selection>, width: u32, height: u32, path: LassoPath, mode: SelectionCombineMode, antialias: bool,
+) -> Option<Selection> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    combine_selections(current, lasso_selection(width, height, path, antialias)?, mode)?
+}
+
+/// Two selections joined; nothing when nothing is left.
+pub fn combine_selections(current: Option<Selection>, incoming: Selection, mode: SelectionCombineMode) -> Option<Selection> fails { sp.base.Fault } {
+    if mode is .Replace { return .Some(incoming.clone()) }
+    let .Some(held) = current else {
+        return if mode is .Add { .Some(incoming.clone()) } else { .None }
+    }
+    // Rectangles stay rectangles where they can: they cost nothing to keep, at any size.
+    let a = held.bounds()
+    let b = incoming.bounds()
+    let a_solid = held is .Rectangle { .. }
+    let b_solid = incoming is .Rectangle { .. }
+    let shared = overlap(a, b)
+    let area = match mode {
+        .Replace | .Add => {
+            if a_solid && holds(a, b) { return .Some(held.clone()) }
+            if b_solid && holds(b, a) { return .Some(incoming.clone()) }
+            let whole = around(a, b)
+            if a_solid && b_solid {
+                let twice = if shared is .Some(s) { pixels_in(s) } else { 0 }
+                if pixels_in(whole) == pixels_in(a) + pixels_in(b) - twice { return .Some(rectangle(whole)) }
+            }
+            whole
+        }
+        .Subtract => {
+            let .Some(s) = shared else { return .Some(held.clone()) }
+            if b_solid && holds(b, a) { return .None }
+            if a_solid && b_solid && straight_remainder(a, s) is .Some(rest) { return .Some(rectangle(rest)) }
+            a
+        }
+        .Intersect => {
+            let .Some(s) = shared else { return .None }
+            if a_solid && b_solid { return .Some(rectangle(s)) }
+            if a_solid && holds(a, b) { return .Some(incoming.clone()) }
+            if b_solid && holds(b, a) { return .Some(held.clone()) }
+            s
+        }
+    }
+    check_mask_pixels(area)?
+    let alpha: Vec<u8> = Vec.with_capacity<u8>(pixels_in(area))
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let left = held.alpha_at(x, y)
+            let right = incoming.alpha_at(x, y)
+            alpha.push(match mode {
+                .Replace | .Add => (left.to_u32() + right.to_u32() - multiply_alpha(left, right).to_u32()).to_u8()
+                .Subtract => multiply_alpha(left, 255 - right)
+                .Intersect => multiply_alpha(left, right)
+            })
+        }
+    }
+    canonical_selection(area, move alpha)?
+}
+
+priv fn rectangle(r: sp.imaging.PixelRegion) -> Selection { .Rectangle { x: r.x, y: r.y, width: r.width, height: r.height } }
+
+priv fn pixels_in(r: sp.imaging.PixelRegion) -> u64 { r.width.to_u64() * r.height.to_u64() }
+
+priv fn holds(outer: sp.imaging.PixelRegion, inner: sp.imaging.PixelRegion) -> bool {
+    inner.x >= outer.x && inner.y >= outer.y
+        && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height
+}
+
+/// The pixels two regions share.
+priv fn overlap(a: sp.imaging.PixelRegion, b: sp.imaging.PixelRegion) -> Option<sp.imaging.PixelRegion> {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let right = std.num.min(a.x + a.width, b.x + b.width)
+    let bottom = std.num.min(a.y + a.height, b.y + b.height)
+    if right <= x || bottom <= y { return .None }
+    .Some(sp.imaging.PixelRegion { x, y, width: right - x, height: bottom - y })
+}
+
+/// The smallest region around two.
+priv fn around(a: sp.imaging.PixelRegion, b: sp.imaging.PixelRegion) -> sp.imaging.PixelRegion {
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    let right = std.num.max(a.x + a.width, b.x + b.width)
+    let bottom = std.num.max(a.y + a.height, b.y + b.height)
+    sp.imaging.PixelRegion { x, y, width: right - x, height: bottom - y }
+}
+
+// What is left of `a` without `cut`, a part of it, when that is still one rectangle.
+priv fn straight_remainder(a: sp.imaging.PixelRegion, cut: sp.imaging.PixelRegion) -> Option<sp.imaging.PixelRegion> {
+    let right = a.x + a.width
+    let bottom = a.y + a.height
+    let cut_right = cut.x + cut.width
+    let cut_bottom = cut.y + cut.height
+    if cut.width == a.width {
+        if cut.y == a.y { return .Some(sp.imaging.PixelRegion { x: a.x, y: cut_bottom, width: a.width, height: bottom - cut_bottom }) }
+        if cut_bottom == bottom { return .Some(sp.imaging.PixelRegion { x: a.x, y: a.y, width: a.width, height: cut.y - a.y }) }
+    }
+    if cut.height == a.height {
+        if cut.x == a.x { return .Some(sp.imaging.PixelRegion { x: cut_right, y: a.y, width: right - cut_right, height: a.height }) }
+        if cut_right == right { return .Some(sp.imaging.PixelRegion { x: a.x, y: a.y, width: cut.x - a.x, height: a.height }) }
+    }
+    .None
+}
+
+priv fn check_mask_pixels(area: sp.imaging.PixelRegion) fails { sp.base.Fault } {
+    if pixels_in(area) > MAX_COLOR_SELECTION_PIXELS {
+        fail fault("lasso selection exceeds the $MAX_COLOR_SELECTION_PIXELS-pixel mask limit")
+    }
+}
+
+/// The tidiest selection with this alpha, or nothing when none of it is selected.
+priv fn canonical_selection(area: sp.imaging.PixelRegion, move alpha: Vec<u8>) -> Option<Selection> fails { sp.base.Fault } {
+    for a in alpha {
+        if a != 0 { return .Some(trim_mask(area.x, area.y, area.width, area.height, move alpha)?) }
+    }
+    .None
+}
+
+priv fn simplify_closed_ring(path: LassoPath, width: u32, height: u32) -> Vec<LassoPoint> fails { sp.base.Fault } {
+    if path.points.len() < 3 { fail fault("lasso path requires at least three points") }
+    let ring: Vec<LassoPoint> = []
+    for p in path.points {
+        let held = LassoPoint {
+            x: std.num.clamp(p.x, 0, width.to_i64() * 256)
+            y: std.num.clamp(p.y, 0, height.to_i64() * 256)
+        }
+        if ring.is_empty() || ring[ring.len() - 1] != held { ring.push(held) }
+    }
+    if ring.len() > 1 && ring[0] == ring[ring.len() - 1] { ring.truncate(ring.len() - 1) }
+    if ring.len() < 3 { fail fault("lasso path requires three distinct consecutive points") }
+
+    // The two halves between the leftmost point and the one farthest from it are simplified alone.
+    let anchor: u64 = 0
+    for i in 1..ring.len() {
+        if ring[i].x < ring[anchor].x || (ring[i].x == ring[anchor].x && ring[i].y < ring[anchor].y) { anchor = i }
+    }
+    let opposite = anchor
+    let farthest: i64 = -1
+    for i in 0..ring.len() {
+        let d = distance_squared(ring[anchor], ring[i])
+        if i != anchor && d > farthest {
+            farthest = d
+            opposite = i
+        }
+    }
+    let work: u64 = 0
+    let .Some(out) = simplify_open_chain(ring_chain(ring, anchor, opposite), mut work) else {
+        return evenly_sampled(ring, MAX_LASSO_VERTICES)
+    }
+    let .Some(back) = simplify_open_chain(ring_chain(ring, opposite, anchor), mut work) else {
+        return evenly_sampled(ring, MAX_LASSO_VERTICES)
+    }
+    for i in 1..back.len() - 1 {
+        if out[out.len() - 1] != back[i] { out.push(back[i]) }
+    }
+    if out.len() > MAX_LASSO_VERTICES { out = evenly_sampled(out, MAX_LASSO_VERTICES) }
+    if out.len() < 3 { fail fault("lasso simplification produced fewer than three vertices") }
+    out
+}
+
+priv fn ring_chain(ring: [LassoPoint], start: u64, end: u64) -> Vec<LassoPoint> {
+    let chain: Vec<LassoPoint> = [ring[start]]
+    let i = start
+    while i != end {
+        i = (i + 1) % ring.len
+        chain.push(ring[i])
+    }
+    chain
+}
+
+// Ramer, Douglas, and Peucker; nothing when that takes too long.
+priv fn simplify_open_chain(points: [LassoPoint], mut work: u64) -> Option<Vec<LassoPoint>> {
+    let keep: Vec<bool> = Vec.filled(points.len, false)
+    keep[0] = true
+    keep[points.len - 1] = true
+    let stack: Vec<(u64, u64)> = [(0, points.len - 1)]
+    while !stack.is_empty() {
+        let (start, end) = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let farthest = start
+        let largest: i64 = 0
+        for i in start + 1..std.num.max(end, start + 1) {
+            work += 1
+            if work > SIMPLIFY_WORK_BUDGET { return .None }
+            let d = segment_distance(points[i], points[start], points[end])
+            if d > largest {
+                largest = d
+                farthest = i
+            }
+        }
+        if largest > SIMPLIFY_EPSILON {
+            keep[farthest] = true
+            stack.push((farthest, end))
+            stack.push((start, farthest))
+        }
+    }
+    let out: Vec<LassoPoint> = []
+    for i in 0..points.len {
+        if keep[i] { out.push(points[i]) }
+    }
+    .Some(out)
+}
+
+// Points are held to the canvas, so nothing here comes near overflowing 64 bits.
+priv fn segment_distance(p: LassoPoint, start: LassoPoint, end: LassoPoint) -> i64 {
+    let dx = end.x - start.x
+    let dy = end.y - start.y
+    let px = p.x - start.x
+    let py = p.y - start.y
+    let length_squared = dx * dx + dy * dy
+    let dot = px * dx + py * dy
+    if length_squared == 0 || dot <= 0 { return integer_sqrt(distance_squared(p, start)) }
+    if dot >= length_squared { return integer_sqrt(distance_squared(p, end)) }
+    let cross = px * dy - py * dx
+    (if cross < 0 { -cross } else { cross }) / std.num.max(integer_sqrt(length_squared), 1)
+}
+
+priv fn distance_squared(a: LassoPoint, b: LassoPoint) -> i64 { (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) }
+
+priv fn integer_sqrt(value: i64) -> i64 {
+    let root = std.f64.sqrt(value.to_f64()).to_i64()
+    while root * root > value { root -= 1 }
+    while (root + 1) * (root + 1) <= value { root += 1 }
+    root
+}
+
+priv fn evenly_sampled(points: [LassoPoint], limit: u64) -> Vec<LassoPoint> {
+    let count = std.num.min(points.len, limit)
+    let out: Vec<LassoPoint> = []
+    for i in 0..count { out.push(points[i * points.len / count]) }
+    out
+}

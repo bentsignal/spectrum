@@ -1,0 +1,47 @@
+namespace sp.canvas
+
+priv fn validate_adjustments(a: sp.imaging.Adjustments) fails { sp.base.Fault } {
+    for (label, value) in [
+        ("exposure", a.exposure), ("temperature", a.temperature), ("tint", a.tint), ("contrast", a.contrast),
+        ("highlights", a.highlights), ("shadows", a.shadows), ("whites", a.whites), ("blacks", a.blacks),
+        ("texture", a.texture), ("clarity", a.clarity), ("dehaze", a.dehaze), ("vibrance", a.vibrance),
+        ("saturation", a.saturation), ("vignette", a.vignette), ("sharpening", a.sharpening),
+        ("noise reduction", a.noise_reduction), ("straighten", a.straighten),
+        ("color balance", a.color_grading.balance),
+    ] {
+        require_finite(label, value)?
+    }
+    if a.crop is .Some(crop) {
+        require_finite("crop x", crop.x)?
+        require_finite("crop y", crop.y)?
+        require_finite("crop width", crop.width)?
+        require_finite("crop height", crop.height)?
+    }
+    for band in a.hsl.bands() {
+        require_finite("HSL hue", band.hue)?
+        require_finite("HSL saturation", band.saturation)?
+        require_finite("HSL luminance", band.luminance)?
+    }
+    validate_curve(a.curves.master)?
+    validate_curve(a.curves.red)?
+    validate_curve(a.curves.green)?
+    validate_curve(a.curves.blue)?
+    for grade in [a.color_grading.shadows, a.color_grading.midtones, a.color_grading.highlights] {
+        require_finite("grade hue", grade.hue)?
+        require_finite("grade saturation", grade.saturation)?
+        require_finite("grade luminance", grade.luminance)?
+    }
+    for spot in a.spots {
+        require_finite("spot x", spot.x)?
+        require_finite("spot y", spot.y)?
+        require_finite("spot radius", spot.radius)?
+        require_finite("spot opacity", spot.opacity)?
+    }
+}
+
+priv fn validate_curve(curve: sp.imaging.ToneCurve) fails { sp.base.Fault } {
+    for p in curve.points {
+        require_finite("curve x", p.x)?
+        require_finite("curve y", p.y)?
+    }
+}

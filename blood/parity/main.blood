@@ -63,15 +63,18 @@ priv fn differ(a: str, b: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
-    provide { std.tasks.Tasks = std.tasks.PoolTasks } { run(std.os.args()) }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } { run(std.os.args()) }
 }
 
-priv fn run(a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+priv fn run(a: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } {
     try {
         if a.len() == 3 && a[0] == "diff" { return if differ(a[1], a[2])? { 1 } else { 0 } }
         if a.len() == 2 && a[0] == "sample" { sample(a[1], 6000, 4000)?; return 0 }
         if a.len() == 5 && a[0] == "render" { render(a[1], a[2], a[3], std.num.parse_u32(a[4]) ?? 0)?; return 0 }
-        std.sys.Stdio.eprintln("usage: parity sample OUT | render SOURCE EDITS OUT MAX_SIZE | diff A B")
+        if a.len() == 4 && a[0] == "canvas" { canvas(a[1], a[2], std.num.parse_u32(a[3]) ?? 0)?; return 0 }
+        if a.len() == 3 && a[0] == "canvas-json" { canvas_json(a[1], a[2])?; return 0 }
+        if a.len() == 4 && a[0] == "canvas-run" { canvas_run(a[1], a[2], a[3])?; return 0 }
+        std.sys.Stdio.eprintln("usage: parity sample OUT | render SOURCE EDITS OUT MAX_SIZE | canvas DOCUMENT OUT MAX_SIZE | canvas-json DOCUMENT OUT | canvas-run DOCUMENT COMMANDS OUT | diff A B")
         2
     } catch {
         e => { std.sys.Stdio.eprintln("$e"); 1 }

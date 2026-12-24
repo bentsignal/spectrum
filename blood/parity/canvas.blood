@@ -1,0 +1,61 @@
+namespace sp.parity
+
+priv fn load_canvas(path: str) -> sp.canvas.Document needs { std.sys.Fs } fails { sp.base.Fault } {
+    let text = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    std.json.decode_bytes<sp.canvas.Document>(text) catch { e => fail sp.base.json(e, "could not read $path") }
+}
+
+/// Draws a canvas document's JSON, printing how long each pass took.
+priv fn canvas(source: str, out: str, max_size: u32) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let d = load_canvas(source)?
+    let last = sp.imaging.Pixels.new(0, 0)
+    for _ in 0..3u32 {
+        let start = std.sys.Clock.now()
+        last = sp.canvas.render_document(d, max_size)?
+        std.sys.Stdio.eprintln("canvas ${(std.sys.Clock.now() - start) / 1000} us")
+    }
+    write(out, last)?
+}
+
+/// Reads a canvas document's JSON and writes it back.
+priv fn canvas_json(source: str, out: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let text = std.json.encode(load_canvas(source)?)
+    let bytes: Vec<u8> = []
+    bytes.push_str(text)
+    std.sys.Fs.write(out, bytes) catch { e => fail sp.base.io(e, "could not write $out") }
+}
+
+/// What a list of edits did to a canvas: what each reported or why it failed, and the canvas after.
+@derive(std.Json)
+priv struct CanvasRun { edits: Vec<CanvasEdit>, document: sp.canvas.Document }
+
+@derive(std.Json)
+priv struct CanvasEdit { outputs: Vec<sp.canvas.CommandOutput>, error: Option<str> }
+
+/// Runs edits, each a list of commands, on a canvas document.
+priv fn canvas_run(source: str, commands: str, out: str) needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let run = CanvasRun { edits: [], document: load_canvas(source)? }
+    let text = std.sys.Fs.read(commands) catch { e => fail sp.base.io(e, "could not read $commands") }
+    let edits = std.json.decode_bytes<Vec<Vec<sp.canvas.Command>>>(text) catch { e => fail sp.base.json(e, "could not read $commands") }
+    for i in 0..edits.len() {
+        let batch = edits[i].clone()
+        let edit = CanvasEdit { outputs: [], error: .None }
+        edit.outputs = canvas_edit(mut run.document, mut batch) catch {
+            e => {
+                edit.error = .Some(e.message)
+                []
+            }
+        }
+        run.edits.push(move edit)
+    }
+    let bytes: Vec<u8> = []
+    bytes.push_str(std.json.encode(run))
+    std.sys.Fs.write(out, bytes) catch { e => fail sp.base.io(e, "could not write $out") }
+}
+
+priv fn canvas_edit(
+    mut d: sp.canvas.Document, mut batch: Vec<sp.canvas.Command>,
+) -> Vec<sp.canvas.CommandOutput> needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    sp.canvas.prepare(d, mut batch)?
+    sp.canvas.apply_all(mut d, batch)?
+}

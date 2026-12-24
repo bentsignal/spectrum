@@ -1,0 +1,237 @@
+namespace sp.canvas
+
+/// How a layer's color mixes with what is below it.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum BlendMode {
+    Normal, Dissolve, Darken, Multiply, ColorBurn, LinearBurn,
+    DarkerColor, Lighten, Screen, ColorDodge, LinearDodge, LighterColor,
+    Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight,
+    HardMix, Difference, Exclusion, Subtract, Divide, Hue,
+    Saturation, Color, Luminosity,
+}
+
+/// Every mode, in menu order.
+pub fn BlendMode.all() -> [BlendMode; 27] {
+    [
+        .Normal, .Dissolve, .Darken, .Multiply, .ColorBurn, .LinearBurn,
+        .DarkerColor, .Lighten, .Screen, .ColorDodge, .LinearDodge, .LighterColor,
+        .Overlay, .SoftLight, .HardLight, .VividLight, .LinearLight, .PinLight,
+        .HardMix, .Difference, .Exclusion, .Subtract, .Divide, .Hue,
+        .Saturation, .Color, .Luminosity,
+    ]
+}
+
+/// The mode's name in menus.
+pub fn BlendMode.label(m: BlendMode) -> str {
+    match m {
+        .Normal => "Normal"
+        .Dissolve => "Dissolve"
+        .Darken => "Darken"
+        .Multiply => "Multiply"
+        .ColorBurn => "Color Burn"
+        .LinearBurn => "Linear Burn"
+        .DarkerColor => "Darker Color"
+        .Lighten => "Lighten"
+        .Screen => "Screen"
+        .ColorDodge => "Color Dodge"
+        .LinearDodge => "Linear Dodge (Add)"
+        .LighterColor => "Lighter Color"
+        .Overlay => "Overlay"
+        .SoftLight => "Soft Light"
+        .HardLight => "Hard Light"
+        .VividLight => "Vivid Light"
+        .LinearLight => "Linear Light"
+        .PinLight => "Pin Light"
+        .HardMix => "Hard Mix"
+        .Difference => "Difference"
+        .Exclusion => "Exclusion"
+        .Subtract => "Subtract"
+        .Divide => "Divide"
+        .Hue => "Hue"
+        .Saturation => "Saturation"
+        .Color => "Color"
+        .Luminosity => "Luminosity"
+    }
+}
+
+/// What the mode does, for a tooltip.
+pub fn BlendMode.description(m: BlendMode) -> str {
+    match m {
+        .Normal => "Uses the layer color without blending it with layers below."
+        .Dissolve => "Uses a seeded pixel pattern to replace partial opacity."
+        .Darken => "Keeps the darker channel value."
+        .Multiply => "Darkens by multiplying colors; white has no effect."
+        .ColorBurn => "Darkens the base and increases shadow contrast."
+        .LinearBurn => "Darkens by subtracting inverted brightness."
+        .DarkerColor => "Keeps the complete color with lower luminosity."
+        .Lighten => "Keeps the lighter channel value."
+        .Screen => "Lightens like projected light; black has no effect."
+        .ColorDodge => "Brightens the base and intensifies highlights."
+        .LinearDodge => "Adds channel values for a bright linear result."
+        .LighterColor => "Keeps the complete color with higher luminosity."
+        .Overlay => "Boosts contrast using the base color as the pivot."
+        .SoftLight => "Adds gentle contrast and lighting."
+        .HardLight => "Adds strong contrast using the layer as the pivot."
+        .VividLight => "Combines Color Burn and Color Dodge."
+        .LinearLight => "Combines Linear Burn and Linear Dodge."
+        .PinLight => "Replaces colors outside a threshold range."
+        .HardMix => "Reduces Vivid Light to hard channel thresholds."
+        .Difference => "Shows the absolute channel difference."
+        .Exclusion => "Creates a softer, lower-contrast Difference."
+        .Subtract => "Subtracts the layer color from the base."
+        .Divide => "Divides the base by the layer color."
+        .Hue => "Uses layer hue with base saturation and luminosity."
+        .Saturation => "Uses layer saturation with base hue and luminosity."
+        .Color => "Uses layer hue and saturation with base luminosity."
+        .Luminosity => "Uses layer luminosity with base hue and saturation."
+    }
+}
+
+/// How likely a Dissolve pixel is to show, out of 65,535. Integer math keeps it the same everywhere.
+pub fn dissolve_coverage(source_alpha: u8, layer_opacity: f32, mask_alpha: u8, clip_alpha: u8) -> u16 {
+    let coverage = std.f32.round(sp.imaging.clamp(layer_opacity, 0.0, 1.0) * 65535.0).to_u32()
+    coverage = (coverage * (source_alpha.to_u32() * 257) + 32767) / 65535
+    coverage = (coverage * (mask_alpha.to_u32() * 257) + 32767) / 65535
+    ((coverage * (clip_alpha.to_u32() * 257) + 32767) / 65535).to_u16()
+}
+
+/// Whether a Dissolve pixel shows, from a hash of the seed and the pixel's place in the document.
+@overflow(wrap)
+pub fn dissolve_pixel_present(seed: u32, x: u32, y: u32, coverage: u16) -> bool {
+    if coverage == 0 { return false }
+    if coverage == 65535 { return true }
+    let hash = seed ^ (x * 0x9e3779b9) ^ (y * 0x85ebca6b)
+    hash ^= hash >> 16
+    hash *= 0x7feb352d
+    hash ^= hash >> 15
+    hash *= 0x846ca68b
+    hash ^= hash >> 16
+    (hash >> 16) < coverage.to_u32()
+}
+
+@derive(Copy)
+priv struct Rgb { r: f32, g: f32, b: f32 }
+
+/// The color of `source` blended onto `destination`; alpha is the caller's business.
+pub fn blend_rgb(source: [u8; 4], destination: [u8; 4], mode: BlendMode) -> [u8; 3] {
+    let s = to_unit(source)
+    let d = to_unit(destination)
+    let out = match mode {
+        .DarkerColor => if s.r + s.g + s.b < d.r + d.g + d.b { s } else { d }
+        .LighterColor => if s.r + s.g + s.b > d.r + d.g + d.b { s } else { d }
+        .Hue => with_luminosity(with_saturation(s, saturation(d)), luminosity(d))
+        .Saturation => with_luminosity(with_saturation(d, saturation(s)), luminosity(d))
+        .Color => with_luminosity(s, luminosity(d))
+        .Luminosity => with_luminosity(d, luminosity(s))
+        _ => Rgb {
+            r: blend_channel(s.r, d.r, mode)
+            g: blend_channel(s.g, d.g, mode)
+            b: blend_channel(s.b, d.b, mode)
+        }
+    }
+    [round_byte(out.r * 255.0), round_byte(out.g * 255.0), round_byte(out.b * 255.0)]
+}
+
+priv fn to_unit(c: [u8; 4]) -> Rgb {
+    Rgb { r: c[0].to_f32() / 255.0, g: c[1].to_f32() / 255.0, b: c[2].to_f32() / 255.0 }
+}
+
+priv fn blend_channel(s: f32, d: f32, mode: BlendMode) -> f32 {
+    match mode {
+        .Darken => std.f32.min(s, d)
+        .Multiply => s * d
+        .ColorBurn => color_burn(s, d)
+        .LinearBurn => std.f32.max(s + d - 1.0, 0.0)
+        .Lighten => std.f32.max(s, d)
+        .Screen => 1.0 - (1.0 - s) * (1.0 - d)
+        .ColorDodge => color_dodge(s, d)
+        .LinearDodge => std.f32.min(s + d, 1.0)
+        .Overlay => hard_light(d, s)
+        .SoftLight => soft_light(s, d)
+        .HardLight => hard_light(s, d)
+        .VividLight => vivid_light(s, d)
+        .LinearLight => sp.imaging.clamp(d + 2.0 * s - 1.0, 0.0, 1.0)
+        .PinLight => if s <= 0.5 { std.f32.min(d, s * 2.0) } else { std.f32.max(d, 2.0 * s - 1.0) }
+        .HardMix => if vivid_light(s, d) < 0.5 { 0.0 } else { 1.0 }
+        .Difference => std.f32.abs(d - s)
+        .Exclusion => d + s - 2.0 * d * s
+        .Subtract => std.f32.max(d - s, 0.0)
+        .Divide => if s <= 0.0 { 1.0 } else { std.f32.min(d / s, 1.0) }
+        _ => s
+    }
+}
+
+priv fn color_burn(s: f32, d: f32) -> f32 {
+    if d >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f32.min((1.0 - d) / s, 1.0) }
+}
+
+priv fn color_dodge(s: f32, d: f32) -> f32 {
+    if d <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f32.min(d / (1.0 - s), 1.0) }
+}
+
+priv fn vivid_light(s: f32, d: f32) -> f32 {
+    if s <= 0.5 { color_burn(s * 2.0, d) } else { color_dodge((s - 0.5) * 2.0, d) }
+}
+
+priv fn hard_light(s: f32, d: f32) -> f32 {
+    if s <= 0.5 { 2.0 * s * d } else { 1.0 - 2.0 * (1.0 - s) * (1.0 - d) }
+}
+
+priv fn soft_light(s: f32, d: f32) -> f32 {
+    if s <= 0.5 { return d - (1.0 - 2.0 * s) * d * (1.0 - d) }
+    let curve = if d <= 0.25 { ((16.0 * d - 12.0) * d + 4.0) * d } else { std.f32.sqrt(d) }
+    d + (2.0 * s - 1.0) * (curve - d)
+}
+
+priv fn luminosity(c: Rgb) -> f32 { 0.3 * c.r + 0.59 * c.g + 0.11 * c.b }
+
+priv fn least(c: Rgb) -> f32 { std.f32.min(std.f32.min(c.r, c.g), c.b) }
+
+priv fn most(c: Rgb) -> f32 { std.f32.max(std.f32.max(c.r, c.g), c.b) }
+
+priv fn saturation(c: Rgb) -> f32 { most(c) - least(c) }
+
+priv fn with_luminosity(move c: Rgb, target: f32) -> Rgb {
+    let delta = target - luminosity(c)
+    c = Rgb { r: c.r + delta, g: c.g + delta, b: c.b + delta }
+    let lum = luminosity(c)
+    let min = least(c)
+    let max = most(c)
+    if min < 0.0 {
+        c = Rgb {
+            r: lum + (c.r - lum) * lum / (lum - min)
+            g: lum + (c.g - lum) * lum / (lum - min)
+            b: lum + (c.b - lum) * lum / (lum - min)
+        }
+    }
+    if max > 1.0 {
+        c = Rgb {
+            r: lum + (c.r - lum) * (1.0 - lum) / (max - lum)
+            g: lum + (c.g - lum) * (1.0 - lum) / (max - lum)
+            b: lum + (c.b - lum) * (1.0 - lum) / (max - lum)
+        }
+    }
+    c
+}
+
+priv fn with_saturation(c: Rgb, target: f32) -> Rgb {
+    let v = [c.r, c.g, c.b]
+    let order: [u64; 3] = [0, 1, 2]
+    // A stable sort of three, smallest first.
+    if v[order[1]] < v[order[0]] { order = [order[1], order[0], order[2]] }
+    if v[order[2]] < v[order[1]] { order = [order[0], order[2], order[1]] }
+    if v[order[1]] < v[order[0]] { order = [order[1], order[0], order[2]] }
+    let low = order[0]
+    let middle = order[1]
+    let high = order[2]
+    if v[high] > v[low] {
+        v[middle] = (v[middle] - v[low]) * target / (v[high] - v[low])
+        v[high] = target
+    } else {
+        v[middle] = 0.0
+        v[high] = 0.0
+    }
+    v[low] = 0.0
+    Rgb { r: v[0], g: v[1], b: v[2] }
+}

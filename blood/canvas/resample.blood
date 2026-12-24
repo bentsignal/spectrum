@@ -1,0 +1,134 @@
+namespace sp.canvas
+
+@derive(Copy, std.Eq)
+priv struct Span { start: u32, end: u32 }
+
+/// The source pixels along one axis that a resized pixel is made of, weighed by a triangle.
+@derive(Copy)
+pub struct Window { span: Span, center: f32, scale: f32, sum: f32 }
+
+priv fn window(source: u32, output: u32, at: u32) -> Window {
+    if source == output { return Window { span: Span { start: at, end: at + 1 }, center: at.to_f32(), scale: 1.0, sum: 1.0 } }
+    let ratio = source.to_f32() / output.to_f32()
+    let scale = std.f32.max(ratio, 1.0)
+    let input = (at.to_f32() + 0.5) * ratio
+    let start = std.num.clamp(std.f32.floor(input - scale).to_i64(), 0, source.to_i64() - 1).to_u32()
+    let end = std.num.clamp(std.f32.ceil(input + scale).to_i64(), start.to_i64() + 1, source.to_i64()).to_u32()
+    let w = Window { span: Span { start, end }, center: input - 0.5, scale, sum: 0.0 }
+    let sum: f32 = 0.0
+    for s in start..end { sum += w.reach(s) }
+    w.sum = sum
+    w
+}
+
+@inline
+pub fn Window.reach(w: Window, sample: u32) -> f32 {
+    std.f32.max(1.0 - std.f32.abs((sample.to_f32() - w.center) / w.scale), 0.0)
+}
+
+/// A part of a larger image: `image` holds region `part` of it, and `size` is all of it.
+priv struct Part { image: sp.imaging.Pixels, part: sp.imaging.PixelRegion, size: (u32, u32) }
+
+/// A whole image as a part.
+priv fn whole_part(move image: sp.imaging.Pixels) -> Part {
+    let part = sp.imaging.PixelRegion { x: 0, y: 0, width: image.width, height: image.height }
+    let size = (image.width, image.height)
+    Part { image: move image, part, size }
+}
+
+/// The source pixels needed to draw `area` of an image of size `from` resized to `to`.
+priv fn resize_support(from: (u32, u32), to: (u32, u32), area: sp.imaging.PixelRegion) -> sp.imaging.PixelRegion {
+    let left = window(from.0, to.0, area.x).span.start
+    let top = window(from.1, to.1, area.y).span.start
+    let right = window(from.0, to.0, area.x + area.width - 1).span.end
+    let bottom = window(from.1, to.1, area.y + area.height - 1).span.end
+    sp.imaging.PixelRegion { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/// `area` of the source resized to `to`. Colors weigh by their alpha, so the color of clear pixels
+/// never bleeds into an edge.
+priv fn resized_part(source: Part, to: (u32, u32), area: sp.imaging.PixelRegion) -> Part needs { std.tasks.Tasks } {
+    let held = source.part
+    let out = sp.imaging.Pixels.new(area.width, area.height)
+    let columns: Vec<Window> = []
+    for x in 0..area.width { columns.push(window(source.size.0, to.0, area.x + x)) }
+    let weights: Vec<f32> = []
+    for w in columns {
+        for s in w.span.start..w.span.end { weights.push(w.reach(s) / w.sum) }
+    }
+    let solid = is_opaque(source.image)
+    let pixels = source.image.data
+    let row_bytes = held.width.to_u64() * 4
+    std.tasks.par_for_chunks_mut(mut out.data, area.width.to_u64() * 4) { row, mut line =>
+        let down = window(source.size.1, to.1, area.y + row.to_u32())
+        let sums: Vec<f32> = Vec.filled(held.width.to_u64() * 6, 0.0f32)
+        for sy in down.span.start..down.span.end {
+            let weight = down.reach(sy) / down.sum
+            let from = (sy - held.y).to_u64() * row_bytes
+            if solid {
+                add_solid_row(mut sums, pixels[from..from + row_bytes], weight)
+            } else {
+                add_row(mut sums, pixels[from..from + row_bytes], weight)
+            }
+        }
+        let next: u64 = 0
+        for x in 0..columns.len() {
+            let span = columns[x].span
+            let total: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            for sx in span.start..span.end {
+                let weight = weights[next]
+                let i = (sx - held.x).to_u64() * 6
+                for c in 0..6u64 { total[c] += sums[i + c] * weight }
+                next += 1
+            }
+            let p = unweighed(total)
+            for c in 0..4u64 { line[x * 4 + c] = p[c] }
+        }
+    }
+    Part { image: move out, part: area, size: to }
+}
+
+priv fn is_opaque(image: sp.imaging.Pixels) -> bool {
+    let i: u64 = 3
+    while i < image.data.len() {
+        if image.data[i] != 255 { return false }
+        i += 4
+    }
+    true
+}
+
+// Each pixel keeps its colors weighed by coverage, its alpha, the coverage, and the plain weight.
+priv fn add_row(mut sums: [f32], row: [u8], weight: f32) {
+    for x in 0..row.len / 4 {
+        let i = x * 6
+        let a = row[x * 4 + 3]
+        sums[i + 5] += weight
+        if a == 0 { continue }
+        let coverage = a.to_f32() / 255.0 * weight
+        for c in 0..3u64 { sums[i + c] += row[x * 4 + c].to_f32() * coverage }
+        sums[i + 3] += a.to_f32() * weight
+        sums[i + 4] += coverage
+    }
+}
+
+// The same sums where every pixel is opaque.
+priv fn add_solid_row(mut sums: [f32], row: [u8], weight: f32) {
+    for x in 0..row.len / 4 {
+        let i = x * 6
+        for c in 0..4u64 { sums[i + c] += row[x * 4 + c].to_f32() * weight }
+        sums[i + 4] += weight
+        sums[i + 5] += weight
+    }
+}
+
+@inline
+priv fn unweighed(sum: [f32; 6]) -> [u8; 4] {
+    let alpha = nearest_byte(sum[3])
+    if sum[4] <= 0.0 || alpha == 0 { return [0, 0, 0, 0] }
+    // Where everything was opaque this is the plain average, exactly.
+    if sum[4] == sum[5] { return [nearest_byte(sum[0]), nearest_byte(sum[1]), nearest_byte(sum[2]), alpha] }
+    [nearest_byte(sum[0] / sum[4]), nearest_byte(sum[1] / sum[4]), nearest_byte(sum[2] / sum[4]), alpha]
+}
+
+@inline
+priv fn nearest_byte(value: f32) -> u8 { sp.imaging.clamp(std.f32.round(value), 0.0, 255.0).to_u8() }

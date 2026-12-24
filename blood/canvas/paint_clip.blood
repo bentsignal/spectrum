@@ -1,0 +1,158 @@
+namespace sp.canvas
+
+/// The part of `selection` a stroke can touch, in the pixels of a Paint layer of size `viewport`
+/// placed by `t`, so the stroke stays inside it however the layer or the selection changes later.
+priv fn capture_clip(selection: Option<Selection>, stroke: BrushStroke, viewport: (u32, u32), t: Transform) -> Option<BrushClip> fails { sp.base.Fault } {
+    let .Some(selected) = selection else { return .None }
+    let radius = stroke.style.size * 0.5 + 1.0
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for s in stroke.samples {
+        min = sp.imaging.Point.new(std.f32.min(min.x, s.x), std.f32.min(min.y, s.y))
+        max = sp.imaging.Point.new(std.f32.max(max.x, s.x), std.f32.max(max.y, s.y))
+    }
+    let touched = edges_within(
+        std.f32.floor(min.x - radius), std.f32.floor(min.y - radius),
+        std.f32.ceil(max.x + radius), std.f32.ceil(max.y + radius), viewport,
+    )
+    let turn = std.f32.rem_euclid(t.rotation, 360.0)
+    let upright = std.f32.min(turn, 360.0 - turn) <= std.f32.EPSILON
+    let b = selected.bounds()
+    if selected is .Rectangle { .. } && upright {
+        let (left, right) = clipped_span(b.x, b.width, t.x, t.scale_x, viewport.0)
+        let (top, bottom) = clipped_span(b.y, b.height, t.y, t.scale_y, viewport.1)
+        let area = shared_edges(touched, Edges { left, top, right, bottom })
+        return .Some(if area.is_empty() { nothing_clip() } else { area.clip() })
+    }
+    let area = shared_edges(touched, selection_in_layer(selected, viewport, t))
+    if area.is_empty() { return .Some(nothing_clip()) }
+    let width = area.right - area.left
+    let height = area.bottom - area.top
+    if width.to_u64() * height.to_u64() > MAX_PAINT_REGION_PIXELS {
+        fail fault("captured brush selection exceeds the bounded clip limit")
+    }
+    let (sin, cos) = std.f32.sin_cos(radians(t.rotation))
+    let cx = viewport.0.to_f32() * t.scale_x * 0.5
+    let cy = viewport.1.to_f32() * t.scale_y * 0.5
+    let alpha: Vec<u8> = Vec.with_capacity<u8>(width.to_u64() * height.to_u64())
+    for y in area.top..area.bottom {
+        for x in area.left..area.right {
+            let dx = (x.to_f32() + 0.5) * t.scale_x - cx
+            let dy = (y.to_f32() + 0.5) * t.scale_y - cy
+            alpha.push(selection_between(selected, t.x + cx + dx * cos - dy * sin, t.y + cy + dx * sin + dy * cos))
+        }
+    }
+    if solid_part(alpha, width) is .Some(r) {
+        return .Some(.Rectangle { x: area.left + r.x, y: area.top + r.y, width: r.width, height: r.height })
+    }
+    .Some(.Alpha { x: area.left, y: area.top, width, height, alpha: Alpha.of(move alpha) })
+}
+
+@derive(Copy)
+pub struct Edges { left: u32, top: u32, right: u32, bottom: u32 }
+
+pub fn Edges.is_empty(e: Edges) -> bool { e.right <= e.left || e.bottom <= e.top }
+
+pub fn Edges.clip(e: Edges) -> BrushClip {
+    .Rectangle { x: e.left, y: e.top, width: e.right - e.left, height: e.bottom - e.top }
+}
+
+priv fn edges_within(left: f32, top: f32, right: f32, bottom: f32, size: (u32, u32)) -> Edges {
+    Edges {
+        left: std.f32.max(left, 0.0).to_u32()
+        top: std.f32.max(top, 0.0).to_u32()
+        right: std.f32.min(right, size.0.to_f32()).to_u32()
+        bottom: std.f32.min(bottom, size.1.to_f32()).to_u32()
+    }
+}
+
+priv fn shared_edges(a: Edges, b: Edges) -> Edges {
+    Edges {
+        left: std.num.max(a.left, b.left)
+        top: std.num.max(a.top, b.top)
+        right: std.num.min(a.right, b.right)
+        bottom: std.num.min(a.bottom, b.bottom)
+    }
+}
+
+priv fn nothing_clip() -> BrushClip { .Alpha { x: 0, y: 0, width: 1, height: 1, alpha: Alpha.of([0]) } }
+
+// The layer pixels whose centers a span of canvas pixels covers.
+priv fn clipped_span(start: u32, length: u32, offset: f32, scale: f32, limit: u32) -> (u32, u32) {
+    let end = start.to_u64() + length.to_u64()
+    (first_center(start.to_f64(), offset, scale, limit), first_center(end.to_f64(), offset, scale, limit))
+}
+
+priv fn first_center(edge: f64, offset: f32, scale: f32, limit: u32) -> u32 {
+    let at = std.f64.ceil((edge - offset.to_f64()) / scale.to_f64() - 0.5)
+    std.f64.min(std.f64.max(at, 0.0), limit.to_f64()).to_u32()
+}
+
+// The box around the selection in the layer's pixels.
+priv fn selection_in_layer(selection: Selection, viewport: (u32, u32), t: Transform) -> Edges {
+    let b = selection.bounds()
+    let padding: f32 = if selection is .Rectangle { .. } { 0.0 } else { 1.0 }
+    let left = b.x.to_f32() - padding
+    let top = b.y.to_f32() - padding
+    let right = (b.x.to_u64() + b.width.to_u64()).to_f32() + padding
+    let bottom = (b.y.to_u64() + b.height.to_u64()).to_f32() + padding
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        let p = document_to_local(sp.imaging.Point.new(x, y), viewport, t)
+        min = sp.imaging.Point.new(std.f32.min(min.x, p.x), std.f32.min(min.y, p.y))
+        max = sp.imaging.Point.new(std.f32.max(max.x, p.x), std.f32.max(max.y, p.y))
+    }
+    edges_within(std.f32.floor(min.x), std.f32.floor(min.y), std.f32.ceil(max.x), std.f32.ceil(max.y), viewport)
+}
+
+// How much of the canvas point is selected, blending between pixel centers.
+priv fn selection_between(selection: Selection, px: f32, py: f32) -> u8 {
+    match selection {
+        .Rectangle { x, y, width, height } => {
+            let held = px >= x.to_f32() && py >= y.to_f32() && px < (x + width).to_f32() && py < (y + height).to_f32()
+            if held { 255 } else { 0 }
+        }
+        .ColorMask { x, y, width, height, alpha } => {
+            let sx = px - x.to_f32() - 0.5
+            let sy = py - y.to_f32() - 0.5
+            let left = std.f32.floor(sx).to_i64()
+            let top = std.f32.floor(sy).to_i64()
+            let tx = sx - left.to_f32()
+            let ty = sy - top.to_f32()
+            let upper = alpha_or_clear(alpha.bytes, width, height, left, top) * (1.0 - tx)
+                + alpha_or_clear(alpha.bytes, width, height, left + 1, top) * tx
+            let lower = alpha_or_clear(alpha.bytes, width, height, left, top + 1) * (1.0 - tx)
+                + alpha_or_clear(alpha.bytes, width, height, left + 1, top + 1) * tx
+            sp.imaging.clamp(std.f32.round(upper * (1.0 - ty) + lower * ty), 0.0, 255.0).to_u8()
+        }
+    }
+}
+
+priv fn alpha_or_clear(alpha: [u8], width: u32, height: u32, x: i64, y: i64) -> f32 {
+    if x < 0 || y < 0 || x >= width.to_i64() || y >= height.to_i64() { return 0.0 }
+    alpha[y.to_u64() * width.to_u64() + x.to_u64()].to_f32()
+}
+
+// The one fully selected rectangle in `alpha`, when that is all there is.
+priv fn solid_part(alpha: [u8], width: u32) -> Option<sp.imaging.PixelRegion> {
+    let w = width.to_u64()
+    let e = Edges { left: width, top: (alpha.len / w).to_u32(), right: 0, bottom: 0 }
+    let count: u64 = 0
+    for i in 0..alpha.len {
+        if alpha[i] == 0 { continue }
+        if alpha[i] != 255 { return .None }
+        let x = (i % w).to_u32()
+        let y = (i / w).to_u32()
+        e = Edges {
+            left: std.num.min(e.left, x)
+            top: std.num.min(e.top, y)
+            right: std.num.max(e.right, x + 1)
+            bottom: std.num.max(e.bottom, y + 1)
+        }
+        count += 1
+    }
+    if count == 0 { return .None }
+    let r = sp.imaging.PixelRegion { x: e.left, y: e.top, width: e.right - e.left, height: e.bottom - e.top }
+    if pixels_in(r) == count { .Some(r) } else { .None }
+}

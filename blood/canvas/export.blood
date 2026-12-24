@@ -1,0 +1,42 @@
+namespace sp.canvas
+
+/// Draws a canvas to a PNG or JPEG file, chosen by the path's ending. `max_size` limits the long
+/// edge when it is not 0. The file is replaced whole, and never one of the canvas's own images.
+pub fn export_document(
+    d: Document, path: str, quality: u32, max_size: u32,
+) needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let name = file_name(path)
+    let format = export_format(name)?
+    let folder = path[0..path.len() - name.len()].clone()
+    if folder.is_empty() { folder = "." }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail sp.base.io(e, "could not make $folder") }
+    let real_folder = std.sys.Fs.resolve(folder) catch { e => fail sp.base.io(e, "could not open $folder") }
+    let destination = "$real_folder/$name"
+    refuse_own_image(d, destination)?
+    let image = render_document(d, max_size)?
+    let bytes = sp.image.encode(image, format, std.num.clamp(quality, 1, 100))?
+    std.sys.Fs.write_durable(destination, bytes, .Stable) catch { e => fail sp.base.io(e, "could not write $destination") }
+}
+
+priv fn export_format(name: str) -> sp.imaging.ExportFormat fails { sp.base.Fault } {
+    let lower = name.lower()
+    if lower.ends_with(".png") { return .Png }
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return .Jpeg }
+    fail fault("export path must end in .png, .jpg, or .jpeg")
+}
+
+priv fn refuse_own_image(d: Document, destination: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    // A link to the same file counts as that file.
+    let .Some(written) = file_identity(destination) else { return }
+    for file in d.files() {
+        if file_identity(file.path) == .Some(written) {
+            fail fault("refusing to overwrite raster source ${file.path}; choose a new export path")
+        }
+    }
+}
+
+/// Which file a path leads to, or `None` when there is none.
+priv fn file_identity(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let .Some(real) = (try std.sys.Fs.resolve(path)).ok() else { return .None }
+    if (try std.sys.Fs.stat(real)).ok() is .Some(st) { st.file_id() } else { .None }
+}

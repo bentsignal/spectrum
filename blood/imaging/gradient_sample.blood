@@ -1,0 +1,117 @@
+namespace sp.imaging
+
+/// A gradient ready to be read at many points.
+pub struct GradientSampler {
+    gradient: Gradient
+    along_x: f32
+    along_y: f32
+    uniform_alpha: Option<u8>
+}
+
+pub fn Gradient.sampler(g: Gradient) -> GradientSampler {
+    let (along_x, along_y) = linear_direction(g.angle)
+    GradientSampler { gradient: g.clone(), along_x, along_y, uniform_alpha: g.uniform_alpha() }
+}
+
+/// The straight color at `(x, y)` in a `width` x `height` box. Linear gradients stretch with the
+/// box; radial and angle ones measure in pixels, so circles stay round.
+pub fn GradientSampler.sample(s: GradientSampler, x: f32, y: f32, width: f32, height: f32) -> [u8; 4] {
+    sample_stops(s.gradient.stops, apply_spread(project(s, x, y, width, height), s.gradient.spread))
+}
+
+/// Only the alpha `sample` would give.
+pub fn GradientSampler.sample_alpha(s: GradientSampler, x: f32, y: f32, width: f32, height: f32) -> u8 {
+    if s.uniform_alpha is .Some(a) { return a }
+    s.sample(x, y, width, height)[3]
+}
+
+/// The color at a position along the stops, 0 to 1.
+pub fn GradientSampler.sample_position(s: GradientSampler, position: f32) -> [u8; 4] {
+    sample_stops(s.gradient.stops, position)
+}
+
+priv fn project(s: GradientSampler, x: f32, y: f32, width: f32, height: f32) -> f32 {
+    let g = s.gradient
+    match g.kind {
+        .Linear => {
+            let nx = x / std.f32.max(width, std.f32.MIN_POSITIVE)
+            let ny = y / std.f32.max(height, std.f32.MIN_POSITIVE)
+            ((nx - 0.5) * s.along_x + (ny - 0.5) * s.along_y + 0.5 - g.offset) / g.extent
+        }
+        .Radial => {
+            let metric = std.f32.max(std.f32.min(width, height), std.f32.MIN_POSITIVE)
+            let dx = (x - g.center.x * width) / metric
+            let dy = (y - g.center.y * height) / metric
+            std.f32.hypot(dx, dy) / g.radius
+        }
+        .Angle => (angle_turn(x - g.center.x * width, y - g.center.y * height) - g.offset) / g.extent - g.angle / 360.0
+    }
+}
+
+// Quarter turns are exact, so their edges land on whole pixels.
+priv fn linear_direction(angle: f32) -> (f32, f32) {
+    if angle == 0.0 || angle == 360.0 { return (1.0, 0.0) }
+    if angle == 90.0 { return (0.0, 1.0) }
+    if angle == 180.0 { return (-1.0, 0.0) }
+    if angle == 270.0 { return (0.0, -1.0) }
+    let radians = angle * (std.f32.PI / 180.0)
+    (std.f32.cos(radians), std.f32.sin(radians))
+}
+
+priv fn angle_turn(dx: f32, dy: f32) -> f32 {
+    if dy == 0.0 {
+        if dx < 0.0 { 0.5 } else { 0.0 }
+    } else if dx == 0.0 {
+        if dy > 0.0 { 0.25 } else { 0.75 }
+    } else {
+        std.f32.rem_euclid(std.f32.atan2(dy, dx) / (2.0 * std.f32.PI), 1.0)
+    }
+}
+
+priv fn apply_spread(value: f32, spread: GradientSpread) -> f32 {
+    match spread {
+        .Pad => clamp(value, 0.0, 1.0)
+        .Repeat => if std.f32.is_finite(value) { std.f32.rem_euclid(value, 1.0) } else { 0.0 }
+        .Reflect => {
+            if !std.f32.is_finite(value) { return 0.0 }
+            let v = std.f32.rem_euclid(value, 2.0)
+            if v <= 1.0 { v } else { 2.0 - v }
+        }
+    }
+}
+
+priv fn sample_stops(stops: [GradientStop], position: f32) -> [u8; 4] {
+    if stops.is_empty() { return [0, 0, 0, 0] }
+    let first = stops[0]
+    if !std.f32.is_finite(position) || position <= first.position { return first.color.bytes() }
+    let low: u64 = 0
+    let high = stops.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if stops[middle].position < position { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return first.color.bytes() }
+    if low == stops.len() { return stops[low - 1].color.bytes() }
+    let start = stops[low - 1]
+    let span = stops[low].position - start.position
+    if !std.f32.is_finite(span) || span <= 0.0 { return start.color.bytes() }
+    let amount = (position - start.position) / span
+    if !std.f32.is_finite(amount) { return start.color.bytes() }
+    mix_premultiplied(start.color.bytes(), stops[low].color.bytes(), clamp(amount, 0.0, 1.0))
+}
+
+priv fn mix_premultiplied(start: [u8; 4], end: [u8; 4], amount: f32) -> [u8; 4] {
+    let start_alpha = start[3].to_f32() / 255.0
+    let end_alpha = end[3].to_f32() / 255.0
+    let alpha = start_alpha + (end_alpha - start_alpha) * amount
+    let out: [u8; 4] = [0, 0, 0, 0]
+    if alpha > std.f32.EPSILON {
+        for c in 0..3u64 {
+            let from = start[c].to_f32() * start_alpha
+            let to = end[c].to_f32() * end_alpha
+            out[c] = clamp(std.f32.round((from + (to - from) * amount) / alpha), 0.0, 255.0).to_u8()
+        }
+    }
+    out[3] = clamp(std.f32.round(alpha * 255.0), 0.0, 255.0).to_u8()
+    out
+}

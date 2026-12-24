@@ -1,0 +1,188 @@
+namespace sp.canvas
+
+/// What marks a file as a canvas. The package that saves documents uses this and the functions
+/// below to keep a canvas's history.
+pub const APPLICATION: str = "spectrum.canvas"
+/// What messages call one of these documents.
+pub const NOUN: str = "canvas"
+
+/// A file a canvas uses. With `sha256`, its bytes must be exactly those.
+@derive(std.Eq)
+pub struct CanvasFile { pub path: str, pub sha256: Option<str> = .None }
+
+/// What stepping back through a canvas's history reports.
+pub fn undone() -> CommandOutput { done("undo", "went back one edit") }
+
+/// What stepping forward through a canvas's history reports.
+pub fn redone() -> CommandOutput { done("redo", "went forward one edit") }
+
+/// Whether a command only changes what is in memory, so it is not kept in history.
+pub fn Command.is_transient(c: Command) -> bool { c is .SelectLayer { .. } }
+
+/// The images, fonts, and Clone Stamp sources a canvas uses.
+pub fn Document.files(d: Document) -> Vec<CanvasFile> {
+    let out: Vec<CanvasFile> = []
+    for layer in d.layers { if layer.kind is .Raster { path } { out.push(CanvasFile { path: path.clone() }) } }
+    for font in d.font_assets { out.push(pinned(font.path, font.content_hash)) }
+    add_sources(mut out, d.sampled_sources)
+    out
+}
+
+/// Points a canvas at other copies of its files, in the order `Document.files` gave them.
+pub fn Document.set_files(mut d: Document, paths: [str]) {
+    let next: u64 = 0
+    for layer in mut d.layers {
+        if layer.kind is .Raster { .. } {
+            layer.kind = .Raster { path: paths[next].clone() }
+            next += 1
+        }
+    }
+    for font in mut d.font_assets {
+        font.path = paths[next].clone()
+        next += 1
+    }
+    repoint_sources(mut d.sampled_sources, paths, next)
+}
+
+priv fn repoint_sources(mut sources: Map<str, SampledSource>, paths: [str], first: u64) {
+    let moved: Vec<(str, SampledSource)> = []
+    for id in sources.keys() {
+        let .Some(source) = sources.get_view(id) else { continue }
+        let copy = source.to_owned()
+        copy.path = paths[first + moved.len()].clone()
+        moved.push((id.clone(), move copy))
+    }
+    for (id, source) in moved { sources.insert(id.clone(), source.clone()) }
+}
+
+/// The files a command brings into a canvas.
+pub fn Command.files(c: Command) -> Vec<CanvasFile> {
+    match c {
+        .AddRaster { path, .. } => [CanvasFile { path: path.clone() }]
+        .AddLinkedImage { path, .. } => [CanvasFile { path: path.clone() }]
+        .RasterizeShape { path, .. } => [CanvasFile { path: path.clone() }]
+        .ImportFont { path, .. } => [CanvasFile { path: path.clone() }]
+        .SetCloneSource { resolved_source: .Some(source), .. } => [pinned(source.path, source.content_hash)]
+        .InsertLayer { transfer, .. } => {
+            let out: Vec<CanvasFile> = []
+            if transfer.layer.kind is .Raster { path } { out.push(CanvasFile { path: path.clone() }) }
+            if transfer.font_asset is .Some(font) { out.push(CanvasFile { path: font.path.clone() }) }
+            add_sources(mut out, transfer.sampled_sources)
+            out
+        }
+        _ => []
+    }
+}
+
+/// Points a command at other copies of its files, in the order `Command.files` gave them.
+pub fn Command.set_files(mut c: Command, paths: [str]) {
+    if paths.len == 0 { return }
+    match c.clone() {
+        .AddRaster { name, x, y, .. } => c = .AddRaster { path: paths[0].clone(), name, x, y }
+        .AddLinkedImage { name, asset, .. } => c = .AddLinkedImage { path: paths[0].clone(), name, asset }
+        .RasterizeShape { id, scale, .. } => c = .RasterizeShape { id, path: paths[0].clone(), scale }
+        .ImportFont { source_name, .. } => c = .ImportFont { path: paths[0].clone(), source_name }
+        .SetCloneSource { id, document_x, document_y, resolved_source: .Some(source) } => {
+            let copy = source.clone()
+            copy.path = paths[0].clone()
+            c = .SetCloneSource { id, document_x, document_y, resolved_source: .Some(move copy) }
+        }
+        .InsertLayer { transfer, index } => {
+            let copy = transfer.clone()
+            let next: u64 = 0
+            if copy.layer.kind is .Raster { .. } {
+                copy.layer.kind = .Raster { path: paths[next].clone() }
+                next += 1
+            }
+            if transfer.font_asset is .Some(font) {
+                let moved = font.clone()
+                moved.path = paths[next].clone()
+                copy.font_asset = .Some(move moved)
+                next += 1
+            }
+            repoint_sources(mut copy.sampled_sources, paths, next)
+            c = .InsertLayer { transfer: move copy, index }
+        }
+        _ => {}
+    }
+}
+
+priv fn add_sources(mut files: Vec<CanvasFile>, sources: Map<str, SampledSource>) {
+    for id in sources.keys() { if sources.get_view(id) is .Some(s) { files.push(pinned(s.path, s.content_hash)) } }
+}
+
+priv fn pinned(path: str, hash: str) -> CanvasFile { CanvasFile { path: path.clone(), sha256: .Some(hash.clone()) } }
+
+/// Copies into commands what they read from the canvas (the Clone Stamp source, a magic wand's
+/// result, the selection a stroke is painted within), so replaying them later does the same.
+pub fn prepare(
+    d: Document, mut commands: Vec<Command>,
+) needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let candidate = d.clone()
+    for i in 0..commands.len() {
+        let settled = resolved_command(candidate, commands[i])?
+        let _ = apply_to(mut candidate, settled)?
+        commands[i] = move settled
+    }
+}
+
+priv fn resolved_command(
+    d: Document, c: Command,
+) -> Command needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    match c {
+        .ImportFont { path, source_name: .None } => Command.ImportFont { path: path.clone(), source_name: .Some(file_name(path)) }
+        .SetCloneSource { id, document_x, document_y, resolved_source: .None } => {
+            let source = SampledSource.capture(d.layers[d.layer_index(id)?], sp.imaging.Point.new(document_x, document_y))?
+            Command.SetCloneSource { id, document_x, document_y, resolved_source: .Some(move source) }
+        }
+        .MagicWandSelection { x, y, tolerance, contiguous, antialias, resolved_selection: .None } => {
+            let found = magic_wand_selection(d, x, y, tolerance, contiguous, antialias)?
+            Command.MagicWandSelection { x, y, tolerance, contiguous, antialias, resolved_selection: .Some(move found) }
+        }
+        .AddBrushStroke { id, stroke, selection } => {
+            let i = d.layer_index(id)?
+            let .Paint { program } = d.layers[i].kind else { fail fault("layer $id is not a Paint layer") }
+            let settled = stroke.resolved(d, (program.width, program.height), d.layers[i].transform)?
+            Command.AddBrushStroke { id, stroke: move settled, selection: copied_selection(d, selection) }
+        }
+        .AddPaintLayerWithStroke { name, width, height, stroke, selection } => {
+            let settled = stroke.resolved(d, (width, height), Transform {})?
+            Command.AddPaintLayerWithStroke {
+                name: name.clone(), width, height, stroke: move settled, selection: copied_selection(d, selection)
+            }
+        }
+        _ => c.clone()
+    }
+}
+
+priv fn copied_selection(d: Document, selection: PaintSelection) -> PaintSelection {
+    if !(selection is .Current) { return selection.clone() }
+    if d.selection is .Some(s) { .Snapshot { selection: s.clone() } } else { .None }
+}
+
+/// A command as history keeps it. A magic wand reads pixels that may change outside the canvas, so
+/// only its settings are kept, and the canvas after it is saved whole (`Command.needs_snapshot`).
+pub fn Command.stored(c: Command) -> Command {
+    if c is .MagicWandSelection { x, y, tolerance, contiguous, antialias, .. } {
+        return .MagicWandSnapshot { x, y, tolerance, contiguous, antialias }
+    }
+    c.clone()
+}
+
+/// Whether a command cannot be replayed, so the canvas after it must be saved whole.
+pub fn Command.needs_snapshot(c: Command) -> bool { c is .MagicWandSelection { .. } || c is .MagicWandSnapshot { .. } }
+
+/// Refuses a command from a file that Spectrum would not have saved.
+pub fn Command.check_stored(c: Command) fails { sp.base.Fault } {
+    let marked = match c {
+        .AddBrushStroke { stroke, .. } => is_from_current_clone(stroke)
+        .AddPaintLayerWithStroke { stroke, .. } => is_from_current_clone(stroke)
+        .InsertLayer { transfer, .. } => if transfer.layer.kind is .Paint { program } { program.contains_current_clone() } else { false }
+        _ => false
+    }
+    if marked { fail fault("stored canvas edits cannot contain the authoring-only CurrentClone marker") }
+}
+
+priv fn is_from_current_clone(stroke: BrushStroke) -> bool {
+    if stroke.source is .Some(source) { source is .CurrentClone } else { false }
+}

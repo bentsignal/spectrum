@@ -1,0 +1,172 @@
+namespace sp.canvas
+
+pub const PATH_GEOMETRY_VERSION: u32 = 1
+pub const MAX_PATH_ANCHORS: u64 = 256
+
+priv const ORIGIN: sp.imaging.Point = sp.imaging.Point { x: 0.0, y: 0.0 }
+
+/// A point on a path and its two cubic handles, which are offsets from it.
+@derive(Copy, std.Eq, std.Json)
+pub struct PathAnchor {
+    pub point: sp.imaging.Point
+    pub handle_in: sp.imaging.Point = ORIGIN
+    pub handle_out: sp.imaging.Point = ORIGIN
+}
+
+pub fn PathAnchor.corner(x: f32, y: f32) -> PathAnchor { PathAnchor { point: sp.imaging.Point.new(x, y) } }
+
+pub fn PathAnchor.incoming(a: PathAnchor) -> sp.imaging.Point {
+    sp.imaging.Point.new(a.point.x + a.handle_in.x, a.point.y + a.handle_in.y)
+}
+
+pub fn PathAnchor.outgoing(a: PathAnchor) -> sp.imaging.Point {
+    sp.imaging.Point.new(a.point.x + a.handle_out.x, a.point.y + a.handle_out.y)
+}
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum PathFillRule { EvenOdd }
+
+/// A cubic path inside a `width` by `height` box, for path layers and vector masks. Make one with
+/// `PathGeometry.new`, which checks it.
+@derive(std.Eq)
+pub struct PathGeometry {
+    pub width: u32
+    pub height: u32
+    pub closed: bool
+    pub fill_rule: PathFillRule
+    pub anchors: Vec<PathAnchor>
+}
+
+pub fn PathGeometry.new(width: u32, height: u32, closed: bool, move anchors: Vec<PathAnchor>) -> PathGeometry fails { sp.base.Fault } {
+    if width == 0 || height == 0 || width > MAX_CANVAS_DIMENSION || height > MAX_CANVAS_DIMENSION {
+        fail fault("path viewport must be within Spectrum's canvas dimension limit")
+    }
+    let minimum: u64 = if closed { 3 } else { 2 }
+    if anchors.len() < minimum || anchors.len() > MAX_PATH_ANCHORS {
+        let kind = if closed { "closed" } else { "open" }
+        fail fault("$kind path requires between $minimum and $MAX_PATH_ANCHORS anchors")
+    }
+    for i in 0..anchors.len() {
+        validate_path_point("anchor", i, anchors[i].point, width, height)?
+        validate_path_point("incoming control", i, anchors[i].incoming(), width, height)?
+        validate_path_point("outgoing control", i, anchors[i].outgoing(), width, height)?
+    }
+    PathGeometry { width, height, closed, fill_rule: .EvenOdd, anchors: move anchors }
+}
+
+priv fn validate_path_point(label: str, index: u64, p: sp.imaging.Point, width: u32, height: u32) fails { sp.base.Fault } {
+    if !p.is_finite() { fail fault("path $label $index must contain finite coordinates") }
+    if p.x < 0.0 || p.y < 0.0 || p.x > width.to_f32() || p.y > height.to_f32() {
+        fail fault("path $label $index must stay inside its explicit viewport")
+    }
+}
+
+/// The path with one anchor changed.
+pub fn PathGeometry.replacing_anchor(g: PathGeometry, index: u64, anchor: PathAnchor) -> PathGeometry fails { sp.base.Fault } {
+    if index >= g.anchors.len() { fail fault("path anchor index $index is out of range") }
+    let anchors = g.anchors.clone()
+    anchors[index] = anchor
+    PathGeometry.new(g.width, g.height, g.closed, move anchors)?
+}
+
+/// Whether filling the path would draw nothing: it is open, or has no width or height.
+pub fn PathGeometry.is_fill_degenerate(g: PathGeometry) -> bool {
+    if !g.closed || g.anchors.len() < 3 { return true }
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for a in g.anchors {
+        for p in [a.point, a.incoming(), a.outgoing()] {
+            min = sp.imaging.Point.new(std.f32.min(min.x, p.x), std.f32.min(min.y, p.y))
+            max = sp.imaging.Point.new(std.f32.max(max.x, p.x), std.f32.max(max.y, p.y))
+        }
+    }
+    max.x - min.x <= 0.001 || max.y - min.y <= 0.001
+}
+
+@derive(std.Json)
+priv struct PathWire {
+    version: u32
+    width: u32
+    height: u32
+    closed: bool
+    fill_rule: PathFillRule = .EvenOdd
+    anchors: Vec<PathAnchor>
+}
+
+impl std.Json for PathGeometry {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        put_first_field(mut out, mut at, "version", PATH_GEOMETRY_VERSION)
+        put_field(mut out, mut at, "width", x.width)
+        put_field(mut out, mut at, "height", x.height)
+        put_field(mut out, mut at, "closed", x.closed)
+        put_field(mut out, mut at, "fill_rule", x.fill_rule)
+        put_field(mut out, mut at, "anchors", x.anchors)
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> PathGeometry fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> PathGeometry fails { std.json.Bad } {
+        let start = at
+        let w: PathWire = std.Json.from_json_at(bytes, mut at, depth)?
+        if w.version != PATH_GEOMETRY_VERSION { fail bad(start, "path geometry version 1") }
+        PathGeometry.new(w.width, w.height, w.closed, move w.anchors) catch { e => fail bad(start, e.message) }
+    }
+    fn absent() -> PathGeometry fails { std.json.Bad } { fail missing("a path") }
+}
+
+/// Hides what lies outside a path (or inside it, inverted), stretched over the layer's box.
+@derive(std.Eq, std.Json)
+pub struct VectorMask {
+    pub enabled: bool
+    pub invert: bool
+    pub path: PathGeometry
+    /// What was hidden or erased by hand, stretched over the same box and multiplied in after the
+    /// path: any layer can lose part of itself without becoming pixels.
+    @std.Json(omit_empty) pub alpha: Option<PixelMask> = .None
+}
+
+pub fn VectorMask.new(move path: PathGeometry, invert: bool) -> VectorMask fails { sp.base.Fault } {
+    let m = VectorMask { enabled: true, invert, path: move path }
+    m.validate()?
+    m
+}
+
+pub fn VectorMask.validate(m: VectorMask) fails { sp.base.Fault } {
+    if m.path.is_fill_degenerate() { fail fault("vector masks require a nondegenerate closed path") }
+    if m.alpha is .Some(alpha) { validate_painted_alpha(alpha)? }
+}
+
+/// The most pixels a painted alpha holds.
+priv const MAX_PAINTED_PIXELS: u64 = 4096 * 1024
+
+priv fn validate_painted_alpha(m: PixelMask) fails { sp.base.Fault } {
+    let pixels = m.width.to_u64() * m.height.to_u64()
+    if pixels == 0 || pixels > MAX_PAINTED_PIXELS {
+        fail fault("a painted mask must be between 1 and $MAX_PAINTED_PIXELS pixels")
+    }
+    if m.alpha.bytes.len() != pixels { fail fault("a painted mask's alpha does not match its size") }
+    if !m.has_valid_identity() { fail fault("a painted mask's identity does not match its alpha") }
+}
+
+/// A path around its whole box, for masks that only hold a painted alpha.
+priv fn whole_box() -> PathGeometry {
+    PathGeometry {
+        width: 64
+        height: 64
+        closed: true
+        fill_rule: .EvenOdd
+        anchors: [
+            PathAnchor.corner(0.0, 0.0), PathAnchor.corner(64.0, 0.0),
+            PathAnchor.corner(64.0, 64.0), PathAnchor.corner(0.0, 64.0),
+        ]
+    }
+}
+
+/// Whether the mask only holds hidden and erased parts, with no path of its own.
+pub fn VectorMask.painted_only(m: VectorMask) -> bool { m.path == whole_box() }
+
+/// The mask with every hidden and erased part brought back, or none if nothing else is left of it.
+pub fn VectorMask.without_painted(m: VectorMask) -> Option<VectorMask> {
+    if m.painted_only() { return .None }
+    .Some(VectorMask { enabled: m.enabled, invert: m.invert, path: m.path.clone() })
+}

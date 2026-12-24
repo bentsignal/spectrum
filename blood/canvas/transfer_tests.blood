@@ -1,0 +1,143 @@
+namespace sp.canvas
+
+const FANCY: str = r#"{"width":64,"height":64,"next_id":9,"selected":4,"layers":[{"id":4,"name":"Fancy","opacity":0.4,"blend_mode":"screen","dissolve_seed":7,"clip_to_below":true,"locked":true,"transform":{"x":3,"y":4,"rotation":20},"style":{"drop_shadow":{"color":[1,2,3,99],"offset_x":2,"offset_y":3,"blur_radius":4}},"shape_fill":{"type":"gradient","kind":"radial","angle":0,"interpolation":"premultiplied_srgb_v1","spread":"repeat","stops":[{"position":0,"color":[255,0,0,255]},{"position":0.5,"color":[0,255,0,128]},{"position":1,"color":[0,0,0,0]}]},"kind":{"type":"ellipse","width":20,"height":20,"color":[255,255,255,255]}}]}"#
+
+test "a copied layer keeps everything but its id" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let from = document_of(FANCY)?
+        let transfer = LayerTransfer.of_selected(from)?
+        assert transfer.version == LAYER_TRANSFER_VERSION && transfer.layer.id == 0
+        let read = LayerTransfer.from_text(transfer.to_text()?)?
+        assert read == transfer
+        let into = Document.new("Into", 30, 30)
+        let _ = run(mut into, SQUARE)?
+        assert apply(mut into, Command.InsertLayer { transfer: read, index: .Some(0) })?.layer_ids == [2u64]
+        let expected = from.layers[0].clone()
+        expected.id = 2
+        assert into.layers[0] == expected && into.selected == .Some(2)
+    }
+}
+
+test "forged and newer copied layers are refused" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let text = LayerTransfer.of_selected(document_of(FANCY)?)?.to_text()?
+        for (from, to) in [
+            (r#""kind":"radial""#, r#""kind":"radial","raduis":0.5"#), (r#""kind":"radial""#, r#""kind":"radial","kind":"angle""#),
+            (r#""position":0.0"#, r#""position":0.0,"position":0.1"#), (r#""premultiplied_srgb_v1""#, r#""linear_rgb_v1""#),
+            (r#""version":1"#, r#""version":2"#), (r#""id":0"#, r#""id":5"#),
+        ] {
+            assert text.contains(from)
+            assert (try LayerTransfer.from_text(text.replace(from, to))).is_err()
+        }
+    }
+}
+
+test "a copied text layer brings its font once" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/font.ttf"
+        std.sys.Fs.write(path, sp.fonts.bundled_font())?
+        let from = Document.new("From", 200, 80)
+        let _ = apply(mut from, Command.ImportFont { path: path.clone(), source_name: .Some("Mine.ttf") })?
+        assert run(mut from, r#"{"command":"add_text","text":"Hi","name":null,"font_size":30,"color":[1,2,3,255],"x":0,"y":0}"#)?.layer_ids == [1u64]
+        let _ = run(mut from, r#"{"command":"set_text_typography","id":1,"typography":{"font_id":1}}"#)?
+        assert from.font_assets[0].source_name == "Mine.ttf"
+        assert apply(mut from, Command.ImportFont { path: path.clone(), source_name: .None })?.message == "font already embedded as asset 1"
+        assert from.font_assets.len() == 1
+
+        let transfer = LayerTransfer.of(from, 1)?
+        assert transfer.font_asset.is_some()
+        let into = Document.new("Into", 200, 80)
+        into.next_font_id = 17
+        let insert = Command.InsertLayer { transfer, index: .None }
+        let _ = apply(mut into, insert)?
+        let _ = apply(mut into, insert)?
+        assert into.font_assets.len() == 1 && into.font_assets[0].id == 17 && into.next_font_id == 18
+        for layer in into.layers { assert layer.kind is .Text { typography, .. } && typography.font_id == .Some(17) }
+        assert whole(into)?.data.len() == 200 * 80 * 4
+        let usage = analyze_font_usage(into, 17)?
+        assert usage.usage.codepoints == [72u32, 105] && usage.missing_codepoints.len() == 0
+    }
+}
+
+test "paths check their points and masks need closed ones" {
+    let two: Vec<PathAnchor> = [PathAnchor.corner(0.0, 0.0), PathAnchor.corner(10.0, 10.0)]
+    let open = PathGeometry.new(10, 10, false, two.clone())?
+    assert (try VectorMask.new(open, false)).is_err()
+    assert (try PathGeometry.new(10, 10, true, two.clone())).is_err()
+    two[1] = PathAnchor.corner(std.f32.NAN, 4.0)
+    assert (try PathGeometry.new(10, 10, false, two)).is_err()
+    let many: Vec<PathAnchor> = Vec.filled(MAX_PATH_ANCHORS + 1, PathAnchor.corner(1.0, 1.0))
+    assert (try PathGeometry.new(10, 10, true, many)).is_err()
+}
+
+test "old canvases read with today's defaults" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = document_of(r#"{"name":"Old","width":40,"height":30,"background":[1,2,3,255],"layers":[{"id":1,"kind":{"type":"text","text":"Hi","font_size":20,"color":[1,2,3,255]}}],"next_id":2}"#)?
+        d.sanitize()?
+        assert d.snapping_enabled && d.font_assets.len() == 0 && d.layers[0].opacity == 1.0
+        assert d.layers[0].kind is .Text { typography, .. } && typography == TextTypography {}
+        assert !std.json.encode(d).contains("\"style\"")
+        assert document_of(std.json.encode(d))? == d
+    }
+}
+
+priv fn square_tile(size: u64, from: u64, to: u64) -> AlphaTile {
+    let alpha: Vec<u8> = Vec.filled(size * size, 0u8)
+    for y in from..to { for x in from..to { alpha[y * size + x] = 255 } }
+    AlphaTile { left: 0, top: 0, width: size, height: size, alpha: move alpha, extent: (size.to_f32(), size.to_f32()) }
+}
+
+test "distances to a shape are straight lines" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tile = square_tile(9, 4, 5)
+        let d = distances(tile.alpha, 9, 9, true)
+        assert d[4 * 9 + 4] == 0.0 && d[4 * 9 + 7] == 3.0
+        assert std.f32.abs(d[7 * 9 + 7] - std.f32.sqrt(18.0)) < 0.0001
+    }
+}
+
+test "a stroke stays on its side of the edge" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tile = square_tile(20, 6, 14)
+        let outside = effect_passes(LayerStyle { stroke: .Some(LayerStroke { size: 2.0 }) }, tile)
+        assert outside.behind.len() == 0
+        let band = outside.above[0].alpha.clone()
+        assert band[210] == 0 && band[205] == 255 && band[204] == 255 && band[202] == 0
+        let inside = effect_passes(LayerStyle { stroke: .Some(LayerStroke { size: 2.0, position: .Inside }), color_overlay: .Some(ColorOverlay {}) }, tile)
+        assert inside.above[0].alpha == tile.alpha
+        band = inside.above[1].alpha.clone()
+        assert band[206] == 255 && band[207] == 255 && band[210] == 0 && band[205] == 0
+    }
+}
+
+test "glows fade from the edge and an inner shadow falls from the light" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let style = LayerStyle { outer_glow: .Some(Glow {}), inner_glow: .Some(Glow {}), inner_shadow: .Some(DropShadow {}) }
+        let passes = effect_passes(style, square_tile(60, 20, 40))
+        let outer = passes.behind[0].alpha.clone()
+        assert outer[1818] > outer[1812] && outer[1812] > outer[1802]
+        let inner = passes.above[0].alpha.clone()
+        assert inner[1821] > inner[1828] && inner[1810] == 0
+        let shadow = passes.above[1].alpha.clone()
+        assert shadow[21 * 60 + 21] > shadow[38 * 60 + 38]
+        assert effects_reach(style) >= 16
+    }
+}
+
+test "a bevel lights the side facing the light" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tile = square_tile(60, 12, 48)
+        for i in 0..3600u64 {
+            let x = (i % 60).to_f32() - 30.0
+            let y = (i / 60).to_f32() - 30.0
+            tile.alpha[i] = if x * x + y * y < 324.0 { 255 } else { 0 }
+        }
+        let (lit, dark) = bevel_shading(BevelEmboss {}, tile)
+        assert lit[19 * 60 + 19] > lit[41 * 60 + 41] && dark[41 * 60 + 41] > dark[19 * 60 + 19]
+        assert lit[1830] == 0 && lit[122] == 0
+        let satin = satin_pass(Satin {}, tile)
+        assert satin.alpha[0] == 0
+    }
+}

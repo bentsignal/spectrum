@@ -1,0 +1,187 @@
+namespace sp.canvas
+
+priv fn lasso_of(points: [(f32, f32)]) -> LassoPath fails { sp.base.Fault } {
+    let out: Vec<LassoPoint> = []
+    for (x, y) in points { out.push(LassoPoint.from_canvas(x, y)?) }
+    LassoPath.new(move out)?
+}
+
+priv fn alpha_of(s: Option<Selection>) -> Vec<u8> {
+    if s is .Some(.ColorMask { alpha, .. }) { alpha.bytes.clone() } else { [] }
+}
+
+priv fn region_of(x: u32, y: u32, width: u32, height: u32) -> sp.imaging.PixelRegion { sp.imaging.PixelRegion { x, y, width, height } }
+
+test "a lasso fills its polygon the same way every time" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let triangle = lasso_of([(1.0, 1.0), (5.0, 1.0), (1.0, 5.0)])?
+        assert lasso_selection(8, 8, triangle, false)?.bounds() == region_of(1, 1, 3, 3)
+        let soft = lasso_selection(8, 8, triangle, true)?
+        assert soft.bounds() == region_of(1, 1, 4, 4)
+        let partial = false
+        for a in alpha_of(.Some(soft.clone())) { if a > 0 && a < 255 { partial = true } }
+        assert partial && soft == lasso_selection(8, 8, triangle, true)?
+    }
+}
+
+test "a lasso that crosses itself leaves the overlap out" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let bow = lasso_of([(1.0, 1.0), (5.0, 5.0), (5.0, 1.0), (1.0, 5.0)])?
+        let s = lasso_selection(8, 8, bow, false)?
+        assert s.bounds() == region_of(1, 1, 4, 4)
+        assert s.alpha_at(1, 2) == 255 && s.alpha_at(2, 1) == 0
+    }
+}
+
+test "lasso points off the canvas are pulled in, and a line selects nothing" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert lasso_selection(8, 8, lasso_of([(-20.0, -20.0), (4.0, 0.0), (0.0, 4.0)])?, false)?.bounds() == region_of(0, 0, 3, 3)
+        assert (try lasso_selection(8, 8, lasso_of([(0.0, 0.0), (2.0, 2.0), (4.0, 4.0)])?, true)).is_err()
+        let huge = try lasso_selection(4096, 4096, lasso_of([(0.0, 0.0), (4096.0, 0.0), (0.0, 4096.0)])?, true)
+        assert huge is .Err(e) && e.message.contains("edge tests")
+    }
+}
+
+test "a long lasso is simplified within its limit" {
+    let points: Vec<LassoPoint> = []
+    for x in 0..2000u32 { points.push(LassoPoint.from_canvas(x.to_f32() / 10.0, 0.0)?) }
+    for y in 1..2000u32 { points.push(LassoPoint.from_canvas(199.9, y.to_f32() / 10.0)?) }
+    for x in 0..2000u32 { points.push(LassoPoint.from_canvas((1999 - x).to_f32() / 10.0, 199.9)?) }
+    for y in 1..2000u32 { points.push(LassoPoint.from_canvas(0.0, (2000 - y).to_f32() / 10.0)?) }
+    let ring = simplify_closed_ring(LassoPath.new(move points)?, 512, 512)?
+    assert ring.len() >= 4 && ring.len() <= MAX_LASSO_VERTICES
+}
+
+test "a saved lasso with too many points is refused" {
+    let text = "[{\"x\":0,\"y\":0}"
+    for _ in 0..MAX_LASSO_INPUT_POINTS { text.push(",{\"x\":0,\"y\":0}") }
+    text.push("]")
+    assert (try std.json.decode<LassoPath>(text)).is_err()
+}
+
+test "soft selections combine by exact products" {
+    let half = mask_selection(0, 0, 1, 1, [128])
+    assert alpha_of(combine_selections(.Some(half.clone()), half, .Add)?) == [192u8]
+    assert alpha_of(combine_selections(.Some(half.clone()), half, .Subtract)?) == [64u8]
+    assert alpha_of(combine_selections(.Some(half.clone()), half, .Intersect)?) == [64u8]
+    assert combine_selections(.None, half, .Subtract)?.is_none()
+}
+
+test "rectangles combine without pixels when they can" {
+    let all = box_selection(0, 0, 16384, 16384)
+    let tiny = mask_selection(100, 100, 2, 2, [255, 128, 128, 255])
+    assert combine_selections(.Some(all.clone()), tiny, .Add)? == .Some(all.clone())
+    assert combine_selections(.Some(all.clone()), tiny, .Intersect)? == .Some(tiny.clone())
+    assert combine_selections(.Some(all.clone()), box_selection(20000, 20000, 2, 2), .Subtract)? == .Some(all.clone())
+    assert combine_selections(.Some(box_selection(0, 0, 8192, 16384)), box_selection(8192, 0, 8192, 16384), .Add)? == .Some(all.clone())
+    assert combine_selections(.Some(all.clone()), box_selection(0, 0, 1024, 16384), .Subtract)? == .Some(box_selection(1024, 0, 15360, 16384))
+    assert (try combine_selections(.Some(box_selection(0, 0, 1, 1)), box_selection(16383, 16383, 1, 1), .Add)).is_err()
+}
+
+priv fn box_of(x: f32, y: f32, right: f32, bottom: f32) -> Box {
+    Box { min: sp.imaging.Point.new(x, y), max: sp.imaging.Point.new(right, bottom) }
+}
+
+test "a moved layer snaps to the nearest line within reach" {
+    let d = Document.new("Snap", 1000, 500)
+    let targets = snap_targets(d, [box_of(300.0, 100.0, 400.0, 200.0)])
+    let snapped = snap_move(box_of(10.0, 10.0, 110.0, 60.0), 192.0, 0.0, targets, 5.0)
+    assert snapped.dx == 190.0 && snapped.vertical == .Some(300.0)
+    let free = snap_move(box_of(10.0, 10.0, 110.0, 60.0), 120.0, 0.0, targets, 5.0)
+    assert free.dx == 120.0 && free.vertical.is_none()
+    let centered = snap_move(box_of(0.0, 196.0, 50.0, 296.0), 0.0, 1.0, snap_targets(d, []), 5.0)
+    assert centered.dy == 4.0 && centered.horizontal == .Some(250.0)
+}
+
+priv fn checkerboard(edge: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..edge { for x in 0..edge { out.push(if (x + y) % 2 == 0 { 255u8 } else { 0u8 }) } }
+    out
+}
+
+test "a mask's outline is its closed loops" {
+    let alpha: Vec<u8> = [0, 0, 0, 0, 0, 0, 255, 160, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 255]
+    let .Exact(loops) = selection_mask_outline(region_of(10, 20, 5, 4), alpha) else { assert false; return }
+    assert loops.len() == 2
+    assert loops[0] == [
+        sp.imaging.Point.new(11.0, 21.0), sp.imaging.Point.new(13.0, 21.0), sp.imaging.Point.new(13.0, 23.0),
+        sp.imaging.Point.new(11.0, 23.0), sp.imaging.Point.new(11.0, 21.0),
+    ]
+    let short: Vec<u8> = Vec.filled(15, 255u8)
+    assert selection_mask_outline(region_of(0, 0, 4, 4), short) is .Exact(none) && none.len() == 0
+}
+
+test "a mask with too many edges is outlined in blocks until it is seen up close" {
+    let alpha = checkerboard(1024)
+    assert selection_mask_outline(region_of(0, 0, 1024, 1024), alpha) is .Complex
+    let coarse = complex_selection_mask_outline(region_of(0, 0, 1024, 1024), alpha, region_of(0, 0, 1024, 1024))
+    assert coarse.len() == MAX_COARSE_CELLS && coarse[0].len() == 5
+    let close = complex_selection_mask_outline(region_of(10, 20, 1024, 1024), alpha, region_of(100, 120, 16, 16))
+    assert close.len() == 16 * 16 / 2 * 4
+    for path in close { for p in path { assert p.x >= 110.0 && p.x <= 126.0 && p.y >= 140.0 && p.y <= 156.0 } }
+}
+
+test "marching ants stay inside the view" {
+    let line: Vec<sp.imaging.Point> = [sp.imaging.Point.new(-10000.0, 50.0), sp.imaging.Point.new(10000.0, 50.0)]
+    let view = Box { min: sp.imaging.Point.new(0.0, 0.0), max: sp.imaging.Point.new(100.0, 100.0) }
+    let frame = marching_ants([line], 1.0, sp.imaging.Point.new(0.0, 0.0), view, 3.0, 4.0)
+    assert frame.contrast.len() == 1 && frame.light.len() > 10
+    for s in frame.light { assert s.start.x >= 0.0 && s.end.x <= 100.0 && s.start.x <= s.end.x }
+}
+
+test "inverting a selection twice restores it" {
+    let d = Document.new("Selections", 40, 30)
+    assert inverted_selection(d)? == box_selection(0, 0, 40, 30)
+    d.selection = .Some(box_selection(5, 5, 10, 10))
+    let outside = inverted_selection(d)?
+    assert outside.alpha_at(6, 6) == 0 && outside.alpha_at(0, 0) == 255
+    d.selection = .Some(outside)
+    let back = inverted_selection(d)?
+    assert back.alpha_at(6, 6) == 255 && back.alpha_at(0, 0) == 0
+}
+
+test "a selection becomes a mask that shows only what it covered" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Selections", 40, 30)
+        let _ = run(mut d, r#"{"command":"add_rectangle","name":null,"width":20,"height":10,"color":[255,0,0,255],"corner_radius":0,"x":10,"y":10}"#)?
+        let half = rectangle_lasso(sp.imaging.Point.new(20.0, 0.0), sp.imaging.Point.new(40.0, 30.0))?
+        let _ = apply(mut d, Command.LassoSelection { points: half, mode: .Replace, antialias: false })?
+        let mask = vector_mask_from_selection(d, 1)?
+        let _ = apply(mut d, Command.SetVectorMask { id: 1, mask: .Some(mask) })?
+        let image = whole(d)?
+        assert image.pixel(15, 15)[0] == d.background.r
+        assert image.pixel(25, 15) == [255u8, 0, 0, 255]
+        assert ellipse_lasso(sp.imaging.Point.new(0.0, 0.0), sp.imaging.Point.new(10.0, 6.0))?.points.len() == 24
+    }
+}
+
+test "a long outline loses points without losing its shape" {
+    let circle: Vec<sp.imaging.Point> = []
+    for i in 0..2000u32 {
+        let t = i.to_f32() / 2000.0 * 6.2831855
+        circle.push(sp.imaging.Point.new(50.0 + 40.0 * std.f32.cos(t), 50.0 + 40.0 * std.f32.sin(t)))
+    }
+    let fewer = simplified(move circle, MAX_MASK_ANCHORS)
+    assert fewer.len() <= MAX_MASK_ANCHORS && fewer.len() > 16
+    let low = 1000.0f32
+    let high = 0.0f32
+    for p in fewer {
+        assert std.f32.abs(std.f32.hypot(p.x - 50.0, p.y - 50.0) - 40.0) < 0.01
+        low = std.f32.min(low, p.y)
+        high = std.f32.max(high, p.y)
+    }
+    assert high - low > 79.0
+}
+
+test "a magic wand picks one area or every matching pixel" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Wand", 10, 4)
+        d.background = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 255 }
+        for x in [1u32, 7] {
+            let _ = run(mut d, "{\"command\":\"add_rectangle\",\"name\":null,\"width\":2,\"height\":2,\"color\":[220,20,30,255],\"corner_radius\":0,\"x\":$x,\"y\":1}")?
+        }
+        assert magic_wand_selection(d, 1, 1, 0, true, false)? == box_selection(1, 1, 2, 2)
+        let both = magic_wand_selection(d, 1, 1, 0, false, false)?
+        assert both.bounds() == region_of(1, 1, 8, 2) && both.alpha_at(4, 1) == 0
+    }
+}

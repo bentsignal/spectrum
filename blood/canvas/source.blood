@@ -1,0 +1,141 @@
+namespace sp.canvas
+
+/// What a layer draws from, before it is resized and placed: its own pixels at the scale they are
+/// made at.
+pub struct Source {
+    /// Size of the content before adjustments crop or turn it.
+    base: (u32, u32)
+    /// Size of the finished source.
+    size: (u32, u32)
+    content: Content
+}
+
+priv enum Content {
+    /// A rectangle or ellipse, which can be read anywhere without drawing it.
+    Shape(ShapeSampler),
+    Path { scale: (f32, f32) },
+    Paint,
+    /// Pixels held whole: an image file or text.
+    Image(sp.imaging.Pixels),
+}
+
+/// A raster layer's painted alpha is stretched over the resized image, everything else's over the
+/// source.
+priv fn paints_after_resize(layer: Layer) -> bool { layer.kind is .Raster { .. } }
+
+pub fn Source.new(base: (u32, u32), a: sp.imaging.Adjustments, move content: Content) -> Source {
+    Source { base, size: sp.imaging.adjusted_size(base.0, base.1, a), content: move content }
+}
+
+/// Reads an image layer's file.
+priv fn raster_source(layer: Layer, path: str) -> Source needs { std.sys.Fs } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
+    let image = sp.image.decode(bytes) catch { e => fail e.because("could not decode $path") }
+    if layer.pixel_mask is .Some(mask) && (mask.width != image.width || mask.height != image.height) {
+        fail fault("pixel mask dimensions do not match the raster source")
+    }
+    Source.new((image.width, image.height), layer.adjustments, .Image(move image))
+}
+
+/// What a layer other than text draws from, with shapes drawn at `scale`.
+priv fn layer_source(layer: Layer, scale: (f32, f32)) -> Source needs { std.sys.Fs } fails { sp.base.Fault } {
+    match layer.kind {
+        .Raster { path } => raster_source(layer, path)?
+        .Rectangle { .. } => shape_source(layer, scale)?
+        .Ellipse { .. } => shape_source(layer, scale)?
+        .Path { .. } => {
+            let .Some(bounds) = path_bounds(layer) else { fail fault("path layer is missing source bounds") }
+            Source.new(bounds.raster_size(scale)?, layer.adjustments, .Path { scale })
+        }
+        .Paint { program } => Source.new((program.width, program.height), layer.adjustments, .Paint)
+        .Text { .. } => fail fault("text layers draw through their document's fonts")
+    }
+}
+
+priv fn shape_source(layer: Layer, scale: (f32, f32)) -> Source fails { sp.base.Fault } {
+    let sampler = ShapeSampler.new(layer, scale)?
+    let size = (sampler.width, sampler.height)
+    Source.new(size, layer.adjustments, .Shape(move sampler))
+}
+
+/// The one color the whole source has, when it plainly has one.
+pub fn Source.plain_color(s: Source, layer: Layer) -> Option<[u8; 4]> {
+    if layer.vector_mask is .Some(_) || !layer.adjustments.is_identity() { return .None }
+    if s.content is .Shape(sampler) { return sampler.uniform }
+    .None
+}
+
+/// `area` of the finished source: the content adjusted, then masked.
+pub fn Source.part(
+    s: Source, layer: Layer, area: sp.imaging.PixelRegion, sources: Map<str, SampledSource>,
+) -> Part needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let mask: Option<PixelMask> = if layer.kind is .Raster { .. } { layer.pixel_mask.clone() } else { .None }
+    let image = if layer.adjustments.is_identity() {
+        s.base_part(layer, area, sources)?
+    } else {
+        let whole = s.base_part(layer, sp.imaging.PixelRegion { x: 0, y: 0, width: s.base.0, height: s.base.1 }, sources)?
+        sp.imaging.render(whole, layer.adjustments, 0).cropped(area)
+    }
+    if mask is .Some(m) { apply_pixel_mask(mut image, m, layer.adjustments, area) }
+    if layer.vector_mask is .Some(m) {
+        if paints_after_resize(layer) {
+            apply_vector_path(mut image, m, s.size, area)?
+        } else {
+            apply_vector_mask(mut image, m, s.size, area)?
+        }
+    }
+    Part { image: move image, part: area, size: s.size }
+}
+
+/// `area` of the content before adjustments.
+pub fn Source.base_part(
+    s: Source, layer: Layer, area: sp.imaging.PixelRegion, sources: Map<str, SampledSource>,
+) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    match s.content {
+        .Shape(sampler) => sampler.region(area)
+        .Path { scale } => render_path_region(layer, scale, area)?
+        .Paint => {
+            let .Paint { program } = layer.kind else { fail fault("layer ${layer.id} is not a Paint layer") }
+            render_paint_region(program, layer.pixel_mask, area, sources)?
+        }
+        .Image(image) => {
+            if area.width == image.width && area.height == image.height { return image.clone() }
+            image.cropped(area)
+        }
+    }
+}
+
+/// Multiplies in a mask made for the image before it was turned or cropped.
+priv fn apply_pixel_mask(mut image: sp.imaging.Pixels, m: PixelMask, a: sp.imaging.Adjustments, area: sp.imaging.PixelRegion) needs { std.tasks.Tasks } {
+    let place = sp.imaging.Adjustments {
+        rotation: a.rotation
+        flip_horizontal: a.flip_horizontal
+        flip_vertical: a.flip_vertical
+        straighten: a.straighten
+        crop: a.crop
+    }
+    if !place.is_identity() {
+        let shape = sp.imaging.Pixels.filled(m.width, m.height, [255, 255, 255, 255])
+        for i in 0..m.alpha.bytes.len() { shape.data[i * 4 + 3] = m.alpha.bytes[i] }
+        let turned = sp.imaging.render(shape, place, 0).cropped(area)
+        for i in 0..image.data.len() / 4 { image.data[i * 4 + 3] = multiply_alpha(image.data[i * 4 + 3], turned.data[i * 4 + 3]) }
+        return
+    }
+    for y in 0..area.height {
+        for x in 0..area.width {
+            let i = image.at(x, y) + 3
+            image.data[i] = multiply_alpha(image.data[i], m.at(area.x + x, area.y + y))
+        }
+    }
+}
+
+/// A layer's own pixels, adjusted and masked, before it is placed on the canvas. Text and Clone
+/// Stamps need their document: draw one with only that layer in it.
+pub fn layer_pixels(layer: Layer) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let source = layer_source(layer, (1.0, 1.0))?
+    let whole = sp.imaging.PixelRegion { x: 0, y: 0, width: source.size.0, height: source.size.1 }
+    let part = source.part(layer, whole, Map.new())?
+    let image = move part.image
+    if paints_after_resize(layer) && layer.vector_mask is .Some(m) { apply_painted_part(mut image, m, source.size, whole) }
+    image
+}

@@ -1,0 +1,42 @@
+namespace sp.image
+
+/// An edit to an image. Each is one revision in its history.
+@derive(std.Eq, std.Json)
+@std.Json(tag: "action", rename_all: "snake_case")
+pub enum Command {
+    /// Changes some adjustments, leaving the rest.
+    Adjust { patch: sp.imaging.AdjustmentPatch },
+    /// Replaces every adjustment, as when copying another image's edits.
+    SetAdjustments { adjustments: sp.imaging.Adjustments },
+    /// Removes every edit.
+    Reset,
+    Undo,
+    Redo,
+}
+
+/// What a command did.
+@derive(std.Eq, std.Json)
+pub struct CommandOutput { pub ok: bool, pub action: str, pub message: str }
+
+pub fn CommandOutput.new(action: str, message: str) -> CommandOutput {
+    CommandOutput { ok: true, action: action.clone(), message: message.clone() }
+}
+
+/// Applies one command. Undo and redo belong to the document's history and are refused here.
+pub fn Image.apply(mut image: Image, command: Command) -> CommandOutput fails { sp.base.Fault } {
+    match command {
+        .Adjust { patch } => {
+            patch.clone().apply_to(mut image.adjustments)
+            CommandOutput.new("adjust", "Adjusted")
+        }
+        .SetAdjustments { adjustments } => {
+            image.adjustments = adjustments.sanitized()
+            CommandOutput.new("set_adjustments", "Applied edits")
+        }
+        .Reset => {
+            image.adjustments = sp.imaging.Adjustments {}
+            CommandOutput.new("reset", "Reset all edits")
+        }
+        .Undo | .Redo => fail sp.base.Fault.new("undo and redo step through the image's history; they are not edits")
+    }
+}

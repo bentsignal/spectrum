@@ -1,0 +1,89 @@
+namespace sp.canvas
+
+// How far past the tolerance a color can be and still be partly selected.
+priv const ANTIALIAS_COLOR_BAND: u8 = 16
+
+/// The canvas pixels whose color is within `tolerance` of the one at `x`, `y`: all of them, or only
+/// those joined to it.
+pub fn magic_wand_selection(
+    d: Document, x: u32, y: u32, tolerance: u8, contiguous: bool, antialias: bool,
+) -> Selection needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    if x >= d.width || y >= d.height { fail fault("magic wand point must be inside the canvas") }
+    if d.width.to_u64() * d.height.to_u64() > MAX_COLOR_SELECTION_PIXELS {
+        fail fault("magic wand is bounded to $MAX_COLOR_SELECTION_PIXELS canvas pixels; resize or crop the document first")
+    }
+    magic_wand_on(render_document(d, 0)?, x, y, tolerance, contiguous, antialias)?
+}
+
+/// The magic wand on a canvas that is already drawn.
+pub fn magic_wand_on(
+    image: sp.imaging.Pixels, x: u32, y: u32, tolerance: u8, contiguous: bool, antialias: bool,
+) -> Selection fails { sp.base.Fault } {
+    let w = image.width.to_u64()
+    let count = image.data.len() / 4
+    let start = y.to_u64() * w + x.to_u64()
+    let seed = premultiplied_at(image, start)
+    let distance: Vec<u8> = Vec.with_capacity<u8>(count)
+    for i in 0..count {
+        let p = premultiplied_at(image, i)
+        let most: u8 = 0
+        for c in 0..4u64 { most = std.num.max(most, if p[c] > seed[c] { p[c] - seed[c] } else { seed[c] - p[c] }) }
+        distance.push(most)
+    }
+    let alpha: Vec<u8> = Vec.filled(count, 0u8)
+    if contiguous {
+        // Pixels to spread from; one is marked when it is added, so each is visited once.
+        let queue: Vec<u64> = [start]
+        alpha[start] = 255
+        while !queue.is_empty() {
+            let i = queue[queue.len() - 1]
+            queue.truncate(queue.len() - 1)
+            for next in neighbors(i, w, count) {
+                if next < count && alpha[next] == 0 && distance[next] <= tolerance {
+                    alpha[next] = 255
+                    queue.push(next)
+                }
+            }
+        }
+        if antialias {
+            let edge: Vec<(u64, u8)> = []
+            for i in 0..count {
+                if alpha[i] != 0 { continue }
+                for next in neighbors(i, w, count) {
+                    if next < count && alpha[next] != 0 {
+                        edge.push((i, edge_alpha(distance[i], tolerance)))
+                        break
+                    }
+                }
+            }
+            for (i, a) in edge { alpha[i] = a }
+        }
+    } else {
+        for i in 0..count {
+            alpha[i] = if distance[i] <= tolerance { 255 } else if antialias { edge_alpha(distance[i], tolerance) } else { 0 }
+        }
+    }
+    trim_mask(0, 0, image.width, image.height, move alpha)?
+}
+
+// The pixels beside, above, and below pixel `i`; `count` stands for one off the image.
+priv fn neighbors(i: u64, width: u64, count: u64) -> [u64; 4] {
+    let x = i % width
+    [
+        if x > 0 { i - 1 } else { count },
+        if x + 1 < width { i + 1 } else { count },
+        if i >= width { i - width } else { count },
+        if i + width < count { i + width } else { count },
+    ]
+}
+
+priv fn edge_alpha(distance: u8, tolerance: u8) -> u8 {
+    if distance <= tolerance || distance - tolerance > ANTIALIAS_COLOR_BAND { return 0 }
+    let band = ANTIALIAS_COLOR_BAND.to_u32() + 1
+    ((band - (distance - tolerance).to_u32()) * 255 / band).to_u8()
+}
+
+priv fn premultiplied_at(image: sp.imaging.Pixels, i: u64) -> [u8; 4] {
+    let a = image.data[i * 4 + 3]
+    [multiply_alpha(image.data[i * 4], a), multiply_alpha(image.data[i * 4 + 1], a), multiply_alpha(image.data[i * 4 + 2], a), a]
+}

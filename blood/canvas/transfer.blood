@@ -1,0 +1,215 @@
+namespace sp.canvas
+
+pub const LAYER_TRANSFER_FORMAT: str = "spectrum.canvas.layer"
+pub const LAYER_TRANSFER_VERSION: u32 = 1
+priv const MAX_LAYER_TRANSFER_JSON_BYTES: u64 = 64 * 1024 * 1024
+
+/// One layer on its own, for the clipboard and for other documents. It has no layer or font ids of
+/// the document it came from; only the paths of the files it draws from remain, so whoever inserts
+/// it can keep their bytes.
+@derive(std.Eq, std.Json)
+pub struct LayerTransfer {
+    pub format: str
+    pub version: u32
+    pub layer: Layer
+    @std.Json(omit_empty) pub font_asset: Option<LayerTransferFont> = .None
+    @std.Json(omit_empty) pub sampled_sources: Map<str, SampledSource> = Map.new()
+}
+
+@derive(std.Eq, std.Json)
+pub struct LayerTransferFont {
+    pub family: str
+    pub style: str
+    pub weight: u16
+    pub slant: sp.fonts.Slant
+    pub source_name: str
+    pub subset_allowed: bool
+    pub content_hash: str
+    pub path: str
+}
+
+/// Takes a copy of layer `id` out of a document.
+pub fn LayerTransfer.of(d: Document, id: u64) -> LayerTransfer fails { sp.base.Fault } {
+    let layer = d.layers[d.layer_index(id)?].clone()
+    layer.id = 0
+    let font: Option<LayerTransferFont> = .None
+    let sources: Map<str, SampledSource> = Map.new()
+    if layer.kind is .Text { text, font_size, color, typography } && typography.font_id is .Some(font_id) {
+        let f = d.font_assets[d.font_index(font_id)?]
+        font = .Some(LayerTransferFont {
+            family: f.family.clone()
+            style: f.style.clone()
+            weight: f.weight
+            slant: f.slant
+            source_name: f.source_name.clone()
+            subset_allowed: f.subset_allowed
+            content_hash: f.content_hash.clone()
+            path: f.path.clone()
+        })
+        let local = typography.clone()
+        local.font_id = .None
+        layer.kind = .Text { text: text.clone(), font_size, color, typography: move local }
+    }
+    if layer.kind is .Paint { program } {
+        for source_id in program.source_ids() {
+            let .Some(source) = d.sampled_sources.get_view(source_id) else {
+                fail fault("Paint layer references missing sampled source $source_id")
+            }
+            sources.insert(source_id.clone(), source.to_owned())
+        }
+    }
+    LayerTransfer {
+        format: LAYER_TRANSFER_FORMAT.clone()
+        version: LAYER_TRANSFER_VERSION
+        layer: move layer
+        font_asset: move font
+        sampled_sources: move sources
+    }
+}
+
+/// Takes a copy of the selected layer out of a document.
+pub fn LayerTransfer.of_selected(d: Document) -> LayerTransfer fails { sp.base.Fault } {
+    let .Some(id) = d.selected else { fail fault("no layer is selected") }
+    LayerTransfer.of(d, id)?
+}
+
+/// The layer as text for the clipboard, after checking it.
+pub fn LayerTransfer.to_text(t: LayerTransfer) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    t.validate(true)?
+    std.json.encode(t)
+}
+
+/// Reads a layer from clipboard text.
+pub fn LayerTransfer.from_text(text: str) -> LayerTransfer needs { std.sys.Fs } fails { sp.base.Fault } {
+    if text.len() > MAX_LAYER_TRANSFER_JSON_BYTES { fail fault("layer transfer exceeds the 64 MiB metadata limit") }
+    let t = std.json.decode<LayerTransfer>(text) catch { e => fail sp.base.json(e, "invalid layer transfer JSON") }
+    t.validate(true)?
+    t
+}
+
+/// Fails when the transfer does not hold together. `files` also reads the Clone Stamp sources to
+/// check they are the ones that were picked.
+pub fn LayerTransfer.validate(t: LayerTransfer, files: bool) needs { std.sys.Fs } fails { sp.base.Fault } {
+    if t.format != LAYER_TRANSFER_FORMAT { fail fault("unsupported layer transfer format ${t.format}") }
+    if t.version != LAYER_TRANSFER_VERSION {
+        fail fault("unsupported layer transfer version ${t.version} (supports $LAYER_TRANSFER_VERSION)")
+    }
+    let referenced: Vec<str> = []
+    if t.layer.kind is .Paint { program } {
+        if program.contains_current_clone() {
+            fail fault("layer transfers cannot contain the authoring-only CurrentClone marker")
+        }
+        referenced = program.source_ids()
+    }
+    let supplied = t.sampled_sources.keys()
+    supplied.sort()
+    if referenced != supplied { fail fault("layer transfer sampled-source registry is missing or ambiguous") }
+    validate_source_map(t.sampled_sources, "layer transfer")?
+    if t.layer.id != 0 { fail fault("layer transfers cannot contain a document-local layer ID") }
+    t.layer.validate_pixel_mask()?
+    let is_text = false
+    match t.layer.kind {
+        .Paint { program } => program.validate()?
+        .Text { typography, .. } => {
+            is_text = true
+            if typography.font_id.is_some() { fail fault("layer transfers cannot contain a document-local font ID") }
+            if typography.sanitized()?.shaping != typography.shaping {
+                fail fault("layer transfer contains a noncanonical shaping policy")
+            }
+        }
+        _ => {}
+    }
+    if !is_text && t.font_asset.is_some() { fail fault("only a text layer transfer can include a font asset") }
+    if files {
+        for id in t.sampled_sources.keys_view() {
+            if t.sampled_sources.get_view(id) is .Some(source) { source.validate_file()? }
+        }
+    }
+}
+
+/// Puts the layer into a document, above the selected one unless `index` says where, and returns
+/// its new id.
+priv fn insert_transfer(mut d: Document, t: LayerTransfer, index: Option<u64>) -> u64 needs { std.sys.Fs } fails { sp.base.Fault } {
+    t.validate(true)?
+    let layer = t.layer.clone()
+    layer.sanitize()?
+    layer.kind = tidy_kind(layer.kind)?
+    if t.font_asset is .Some(font) {
+        let font_id = import_transferred_font(mut d, font)?
+        if layer.kind is .Text { text, font_size, color, typography } {
+            let local = typography.clone()
+            local.font_id = .Some(font_id)
+            layer.kind = .Text { text: text.clone(), font_size, color, typography: move local }
+        }
+    }
+    for id in t.sampled_sources.keys_view() {
+        let .Some(source) = t.sampled_sources.get_view(id) else { continue }
+        if d.sampled_sources.get_view(id) is .Some(existing) {
+            if existing != source { fail fault("transferred sampled source collides with different metadata") }
+        } else {
+            insert_in_order(mut d.sampled_sources, id, source.to_owned())
+        }
+    }
+    let at = d.layers.len()
+    if index is .Some(i) {
+        at = std.num.min(i, d.layers.len())
+    } else if d.selected is .Some(selected) && (try d.layer_index(selected)).ok() is .Some(i) {
+        at = i + 1
+    }
+    let id = d.allocate_id()
+    layer.id = id
+    d.layers.insert(at, move layer) catch { _ => {} }
+    d.selected = .Some(id)
+    d.validate_sampled_sources()?
+    id
+}
+
+// Checks and tidies what the layer shows, which came from outside the document.
+priv fn tidy_kind(kind: LayerKind) -> LayerKind needs { std.sys.Fs } fails { sp.base.Fault } {
+    match kind {
+        .Raster { path } => {
+            let resolved = std.sys.Fs.resolve(path) catch { e => fail sp.base.io(e, "could not open transferred raster $path") }
+            let _ = raster_dimensions(resolved)?
+            .Raster { path: move resolved }
+        }
+        .Text { text, font_size, color, typography } => {
+            if text.trim().is_empty() { fail fault("text cannot be empty") }
+            require_finite("font size", font_size)?
+            typography.require_finite()?
+            .Text { text: text.clone(), font_size: sp.imaging.clamp(font_size, 4.0, 1000.0), color, typography: typography.sanitized()? }
+        }
+        .Rectangle { width, height, color, corner_radius } => {
+            require_finite("corner radius", corner_radius)?
+            .Rectangle {
+                width: canvas_size(width)
+                height: canvas_size(height)
+                color
+                corner_radius: std.f32.max(corner_radius, 0.0)
+            }
+        }
+        .Ellipse { width, height, color } => .Ellipse { width: canvas_size(width), height: canvas_size(height), color }
+        .Path { .. } => kind.clone()
+        .Paint { program } => {
+            program.validate()?
+            kind.clone()
+        }
+    }
+}
+
+priv fn canvas_size(value: u32) -> u32 { std.num.clamp(value, 1, MAX_CANVAS_DIMENSION) }
+
+priv fn import_transferred_font(mut d: Document, font: LayerTransferFont) -> u64 needs { std.sys.Fs } fails { sp.base.Fault } {
+    let parsed = FontAsset.import(d.next_font_id, font.path)?
+    if parsed.family != font.family || parsed.style != font.style || parsed.weight != font.weight || parsed.slant != font.slant
+        || parsed.subset_allowed != font.subset_allowed || parsed.content_hash != font.content_hash {
+        fail fault("transferred font metadata does not match its OpenType bytes")
+    }
+    for existing in d.font_assets {
+        if existing.content_hash == parsed.content_hash { return existing.id }
+    }
+    parsed.source_name = font.source_name.clone()
+    let id = parsed.id
+    d.next_font_id += 1
+    d.font_assets.push(move parsed)
+    id
+}

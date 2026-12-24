@@ -1,0 +1,251 @@
+namespace sp.canvas
+
+const SQUARE: str = r#"{"command":"add_rectangle","name":null,"width":40,"height":40,"color":[200,40,60,255],"corner_radius":0,"x":10,"y":10}"#
+const DOT: str = r#"{"command":"add_ellipse","name":null,"width":20,"height":10,"color":[9,8,7,255],"x":0,"y":0}"#
+
+test "a command that fails leaves the document alone, and so does a batch" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 80, 80)
+        assert refused(mut d, r#"{"command":"remove_layer","id":4}"#) == "layer 4 is not in this document"
+        let batch = std.json.decode<Vec<Command>>("[$SQUARE,{\"command\":\"remove_layer\",\"id\":4}]")?
+        assert (try apply_all(mut d, batch)).is_err()
+        assert d == Document.new("Test", 80, 80)
+        batch.truncate(1)
+        assert apply_all(mut d, batch)?.len() == 1
+        assert d.layers.len() == 1 && d.selected == .Some(1)
+    }
+}
+
+test "document names are trimmed and checked" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 80, 80)
+        let _ = run(mut d, r#"{"command":"rename_document","name":"  Poster "}"#)?
+        assert d.name == "Poster"
+        assert refused(mut d, r#"{"command":"rename_document","name":"  "}"#) == "document name cannot be empty"
+        assert refused(mut d, r#"{"command":"rename_document","name":"a\tb"}"#) == "document name cannot contain control characters"
+        let long = ""
+        for _ in 0..129u64 { long.push("x") }
+        assert refused(mut d, "{\"command\":\"rename_document\",\"name\":\"$long\"}") == "document name cannot exceed 128 characters"
+    }
+}
+
+test "a crop moves layers, guides, and the selection with the corner" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Crop", 100, 80)
+        let _ = run(mut d, r#"{"command":"set_selection","selection":{"type":"rectangle","x":30,"y":20,"width":50,"height":40}}"#)?
+        let _ = run(mut d, r#"{"command":"crop_canvas","x":50,"y":10,"width":40,"height":50}"#)?
+        assert d.selection == .Some(box_selection(0, 10, 30, 40))
+    }
+}
+
+test "cropping to the selection keeps only what it held" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Crop", 100, 80)
+        assert refused(mut d, r#"{"command":"crop_to_selection"}"#) == "create a rectangular selection before cropping"
+        let _ = run(mut d, SQUARE)?
+        let _ = run(mut d, r#"{"command":"add_guide","orientation":"vertical","position":45}"#)?
+        let _ = run(mut d, r#"{"command":"add_guide","orientation":"horizontal","position":5}"#)?
+        d.selection = .Some(box_selection(0, 0, 100, 80))
+        assert refused(mut d, r#"{"command":"crop_to_selection"}"#) == "selection already covers the full canvas"
+        d.selection = .Some(box_selection(100, 10, 20, 20))
+        let _ = refused(mut d, r#"{"command":"crop_to_selection"}"#)
+        d.selection = .Some(box_selection(20, 10, 50, 40))
+        assert run(mut d, r#"{"command":"crop_to_selection"}"#)?.action == "crop_to_selection"
+        assert d.width == 50 && d.height == 40 && d.selection.is_none()
+        assert d.layers[0].transform.x == -10.0 && d.layers[0].transform.y == 0.0
+        assert d.guides.len() == 1 && d.guides[0].id == 1 && d.guides[0].position == 25.0
+    }
+}
+
+test "filling a selection adds a layer shaped like it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = clear_document(8, 4)
+        let alpha: Vec<u8> = [255, 0, 128, 0, 0, 255, 0, 64]
+        d.selection = .Some(mask_selection(1, 1, 4, 2, alpha.clone()))
+        let _ = run(mut d, r#"{"command":"fill_selection","color":[200,20,40,200],"name":"Soft"}"#)?
+        assert d.layers[0].name == "Soft" && d.selection.is_some()
+        let .Some(mask) = d.layers[0].pixel_mask else { assert false; return }
+        assert mask.alpha.bytes == alpha
+        let image = whole(d)?
+        assert image.pixel(1, 1)[3] == 200 && image.pixel(2, 1)[3] == 0
+        assert image.pixel(3, 1)[3] == 100 && image.pixel(4, 2)[3] == 50
+        let _ = run(mut d, r#"{"command":"set_transform","id":1,"transform":{"x":2,"y":0,"scale_x":1.25,"scale_y":1.25,"rotation":18}}"#)?
+        assert region_matches(d, 1.0, 1, 1, 6, 3)?
+    }
+}
+
+test "layers are named, copied, moved, and removed" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 80, 80)
+        let _ = run(mut d, SQUARE)?
+        let _ = run(mut d, DOT)?
+        assert run(mut d, r#"{"command":"duplicate_layer","id":1}"#)?.layer_ids == [3u64]
+        assert d.layers[1].id == 3 && d.layers[1].name == "Rectangle copy" && d.layers[1].transform.x == 26.0
+        let _ = run(mut d, r#"{"command":"move_layer","id":1,"index":99}"#)?
+        assert d.layers[2].id == 1 && d.selected == .Some(3)
+        let _ = run(mut d, r#"{"command":"remove_layer","id":3}"#)?
+        assert d.selected == .Some(1)
+        assert refused(mut d, r#"{"command":"rename_layer","id":1,"name":" "}"#) == "layer name cannot be empty"
+    }
+}
+
+test "rotation is kept from 0 to 360 and locked layers do not turn" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 80, 80)
+        let _ = run(mut d, SQUARE)?
+        let _ = run(mut d, r#"{"command":"set_rotation","id":1,"degrees":-90}"#)?
+        assert d.layers[0].transform.rotation == 270.0
+        let _ = run(mut d, r#"{"command":"set_locked","id":1,"locked":true}"#)?
+        assert refused(mut d, r#"{"command":"set_rotation","id":1,"degrees":5}"#) == "layer 1 is locked"
+        assert refused(mut d, r#"{"command":"align_layer","id":1,"alignment":"left","reference":{"kind":"canvas"}}"#).contains("locked")
+    }
+}
+
+test "text layers named after their text follow it until renamed" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 400, 80)
+        let _ = run(mut d, r#"{"command":"add_text","text":"Title","name":null,"font_size":30,"color":[1,2,3,255],"x":0,"y":0}"#)?
+        assert d.layers[0].name == "Title"
+        let _ = run(mut d, r#"{"command":"update_text","id":1,"text":"Updated title","font_size":30,"color":[1,2,3,255]}"#)?
+        assert d.layers[0].name == "Updated title"
+        let _ = run(mut d, r#"{"command":"rename_layer","id":1,"name":"Heading"}"#)?
+        let _ = run(mut d, r#"{"command":"update_text","id":1,"text":"Third","font_size":9000,"color":[1,2,3,255]}"#)?
+        assert d.layers[0].name == "Heading"
+        assert d.layers[0].kind is .Text { font_size, .. } && font_size == 1000.0
+        assert refused(mut d, r#"{"command":"set_text_typography","id":1,"typography":{"font_id":8}}"#).contains("8")
+    }
+}
+
+test "a masked shape keeps its size, and paths carry no pixel mask" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 80, 80)
+        let _ = run(mut d, SQUARE)?
+        d.layers[0].pixel_mask = .Some(PixelMask.new(40, 40, Vec.filled(1600, 9u8)))
+        assert refused(mut d, r#"{"command":"update_rectangle","id":1,"width":41,"height":40,"color":[1,2,3,4],"corner_radius":0}"#).contains("resize pixel-masked layer 1")
+        let _ = run(mut d, r#"{"command":"update_rectangle","id":1,"width":40,"height":40,"color":[1,2,3,4],"corner_radius":0}"#)?
+    }
+}
+
+test "guides stay on the canvas and unknown ones are refused" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 80, 60)
+        assert run(mut d, r#"{"command":"add_guide","orientation":"horizontal","position":900}"#)?.guide_ids == [1u64]
+        assert d.guides[0].position == 60.0
+        assert refused(mut d, r#"{"command":"remove_guide","id":7}"#) == "guide 7 is not in this document"
+        let _ = run(mut d, r#"{"command":"remove_guide","id":1}"#)?
+        assert d.guides.len() == 0
+    }
+}
+
+test "values that are not finite are refused" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 80, 60)
+        let _ = run(mut d, SQUARE)?
+        let before = d.clone()
+        assert (try apply(mut d, Command.SetOpacity { id: 1, opacity: std.f32.NAN })).is_err()
+        assert (try apply(mut d, Command.SetRotation { id: 1, degrees: std.f32.INFINITY })).is_err()
+        assert (try apply(mut d, Command.SetTransform { id: 1, transform: Transform { x: std.f32.NAN } })).is_err()
+        assert (try apply(mut d, Command.AddGuide { orientation: .Vertical, position: std.f32.NAN })).is_err()
+        assert d == before
+    }
+}
+
+test "aligning uses the turned outline and never the layer itself" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 200, 100)
+        let _ = run(mut d, r#"{"command":"add_rectangle","name":null,"width":40,"height":20,"color":[1,2,3,255],"corner_radius":0,"x":7,"y":9}"#)?
+        let _ = run(mut d, r#"{"command":"set_rotation","id":1,"degrees":90}"#)?
+        let _ = run(mut d, r#"{"command":"align_layer","id":1,"alignment":"left","reference":{"kind":"canvas"}}"#)?
+        let _ = run(mut d, r#"{"command":"align_layer","id":1,"alignment":"bottom","reference":{"kind":"canvas"}}"#)?
+        let g = layer_geometry(d, d.layers[0])?
+        assert std.f32.abs(g.bounds.min.x) < 0.001 && std.f32.abs(g.bounds.max.y - 100.0) < 0.001
+        assert std.f32.abs(g.bounds.max.x - 20.0) < 0.001
+        assert refused(mut d, r#"{"command":"align_layer","id":1,"alignment":"left","reference":{"kind":"layer","id":1}}"#) == "a layer cannot be aligned to itself"
+    }
+}
+
+test "preparing commands copies in what they read, and history keeps a magic wand as a marker" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Test", 80, 60)
+        let _ = run(mut d, SQUARE)?
+        let commands = std.json.decode<Vec<Command>>(r#"[{"command":"magic_wand_selection","x":20,"y":20,"tolerance":0,"contiguous":true,"antialias":false}]"#)?
+        prepare(d, mut commands)?
+        assert commands[0] is .MagicWandSelection { resolved_selection: .Some(_), .. }
+        assert commands[0].needs_snapshot()
+        let marker = commands[0].stored()
+        assert std.json.encode(marker) == r#"{"command":"magic_wand_snapshot","x":20,"y":20,"tolerance":0,"contiguous":true,"antialias":false}"#
+        let _ = apply(mut d, commands[0])?
+        assert d.selection == .Some(box_selection(10, 10, 40, 40))
+        assert (try apply(mut d, marker)).is_err()
+
+        let brush = std.json.decode<Vec<Command>>(r#"[{"command":"add_paint_layer_with_stroke","name":null,"width":80,"height":60,"stroke":{"samples":[{"x":20,"y":20,"pressure":1}],"style":{"color":[1,2,3,255],"size":9,"hardness":1,"opacity":1,"spacing":0.2,"mode":"paint"}},"selection":{"source":"current"}}]"#)?
+        prepare(d, mut brush)?
+        assert brush[0] is .AddPaintLayerWithStroke { selection: .Snapshot { .. }, .. }
+        brush[0].check_stored()?
+    }
+}
+
+test "a document's files can be pointed elsewhere" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let path = save_picture(dir, "a.png", busy_picture(8, 6, false))?
+        let command = Command.AddRaster { path: path.clone(), name: .None, x: 1.0, y: 2.0 }
+        assert command.files() == [CanvasFile { path: path.clone() }]
+        let d = Document.new("Test", 20, 20)
+        let _ = apply(mut d, command)?
+        assert d.layers[0].name == "a" && d.files().len() == 1
+        d.set_files(["elsewhere.png"])
+        assert d.layers[0].kind == LayerKind.Raster { path: "elsewhere.png" }
+        command.set_files(["b.png"])
+        assert command == Command.AddRaster { path: "b.png", name: .None, x: 1.0, y: 2.0 }
+    }
+}
+
+test "exports never replace one of the canvas's images" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let path = save_picture(dir, "a.png", busy_picture(8, 6, false))?
+        let before = std.sys.Fs.read(path)?
+        let d = Document.new("Test", 20, 20)
+        let _ = apply(mut d, Command.AddRaster { path: path.clone(), name: .None, x: 1.0, y: 2.0 })?
+        assert (try export_document(d, path, 92, 0)).is_err()
+        assert std.sys.Fs.read(path)? == before
+        assert (try export_document(d, "${dir}/out.gif", 92, 0)).is_err()
+        export_document(d, "${dir}/new/out.png", 92, 0)?
+        assert sp.image.decode(std.sys.Fs.read("${dir}/new/out.png")?)?.data == whole(d)?.data
+        export_document(d, "${dir}/new/out.png", 92, 10)?
+        assert sp.image.dimensions(std.sys.Fs.read("${dir}/new/out.png")?)? == (10u32, 10u32)
+    }
+}
+
+test "a shape becomes a picture that sits where it was" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let d = clear_document(80, 80)
+        let _ = run(mut d, SQUARE)?
+        let before = whole(d)?
+        let (image, scale) = rasterized_shape(d, 1, 2.0)?
+        assert image.width == 80 && scale == 2.0
+        let path = save_picture(dir, "shape.png", image)?
+        assert (try apply(mut d, Command.RasterizeShape { id: 1, path: path.clone(), scale: 1.0 })).is_err()
+        let _ = apply(mut d, Command.RasterizeShape { id: 1, path: path.clone(), scale })?
+        assert d.layers[0].kind is .Raster { .. } && d.layers[0].transform.scale_x == 0.5
+        assert whole(d)?.pixel(30, 30) == before.pixel(30, 30)
+    }
+}
+
+test "font usage lists characters once and pairs selectors with what they follow" {
+    let characters: Vec<u32> = []
+    let pairs: Vec<u64> = []
+    let alone: Vec<u32> = []
+    collect_characters("A\u{fe0f}B\u{e0100}\u{fe0e}\n\u{fe0f}C", mut characters, mut pairs, mut alone)
+    assert characters == [65u32, 66, 67]
+    assert pairs == [(65u64 << 32) | 0xfe0f, (66u64 << 32) | 0xe0100]
+    assert alone == [0xfe0eu32, 0xfe0f]
+}

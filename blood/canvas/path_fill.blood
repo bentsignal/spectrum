@@ -1,0 +1,223 @@
+namespace sp.canvas
+
+priv enum FillRule { EvenOdd, Winding }
+
+/// Paths are drawn in tiles on one grid from their corner, so a pixel's coverage never depends on
+/// the region asked for.
+priv const PATH_TILE: u32 = 256
+
+/// How much of each pixel of region `area` an outline covers, once scaled and moved by `offset`
+/// into something `full` pixels large.
+priv fn path_coverage(
+    o: Outline, rule: FillRule, scale: (f32, f32), offset: (f32, f32), full: (u32, u32), area: sp.imaging.PixelRegion,
+) -> Vec<u8> {
+    let width = area.width.to_u64()
+    let out: Vec<u8> = Vec.filled(width * area.height.to_u64(), 0)
+    let right = area.x + area.width
+    let bottom = area.y + area.height
+    let y0 = area.y / PATH_TILE * PATH_TILE
+    while y0 < bottom {
+        let x0 = area.x / PATH_TILE * PATH_TILE
+        while x0 < right {
+            let size = (std.num.min(PATH_TILE, full.0 - x0), std.num.min(PATH_TILE, full.1 - y0))
+            let placed = o.placed(scale, (offset.0 - x0.to_f32(), offset.1 - y0.to_f32()))
+            if tile_coverage(placed, rule, size.0, size.1) is .Some(tile) {
+                for y in std.num.max(y0, area.y)..std.num.min(y0 + size.1, bottom) {
+                    for x in std.num.max(x0, area.x)..std.num.min(x0 + size.0, right) {
+                        out[(y - area.y).to_u64() * width + (x - area.x).to_u64()] =
+                            tile[(y - y0).to_u64() * size.0.to_u64() + (x - x0).to_u64()]
+                    }
+                }
+            }
+            x0 += PATH_TILE
+        }
+        y0 += PATH_TILE
+    }
+    out
+}
+
+/// The coverage of a `width` by `height` tile, or nothing if the outline leaves it empty.
+priv fn tile_coverage(o: Outline, rule: FillRule, width: u32, height: u32) -> Option<Vec<u8>> {
+    if o.points.len() < 2 { return .None }
+    let low = o.points[0]
+    let high = o.points[0]
+    for p in o.points {
+        if !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+        low = pt(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y))
+        high = pt(std.f32.max(high.x, p.x), std.f32.max(high.y, p.y))
+    }
+    if nearly_zero(high.x - low.x) || nearly_zero(high.y - low.y) { return .None }
+    let left = std.f32.floor(low.x).to_i32()
+    let top = std.f32.floor(low.y).to_i32()
+    let right = std.f32.ceil(high.x).to_i32()
+    let bottom = std.f32.ceil(high.y).to_i32()
+    let w = width.to_i32()
+    let h = height.to_i32()
+    if left >= w || top >= h || right <= 0 || bottom <= 0 { return .None }
+
+    let inside = left >= 0 && top >= 0 && right <= w && bottom <= h
+    let edges = if inside { whole_edges(o) } else { clipped_edges(o, width.to_f32(), height.to_f32()) }
+    if edges.len() < 2 { return .None }
+    let t = TileCover {
+        width
+        left: std.num.max(left, 0).to_u32()
+        right: std.num.min(right, w).to_u32()
+        cover: Vec.filled(width.to_u64() * height.to_u64(), 0)
+    }
+    let chain = linked(move edges)
+    let rule_mask = if rule is .EvenOdd { 1i32 } else { -1i32 }
+    walk(mut chain, rule_mask, std.num.max(top, 0).to_u32() << FINE, std.num.min(bottom, h).to_u32() << FINE, mut t)
+    .Some(move t.cover)
+}
+
+/// The edges in the order they start, linked between a head and a tail that are never drawn.
+priv fn linked(move edges: Vec<Edge>) -> Vec<Edge> {
+    std.slice.sort_by(mut edges) { a, b =>
+        if a.first_y != b.first_y { a.first_y.cmp(b.first_y) } else { a.x.cmp(b.x) }
+    }
+    let n = edges.len().to_u32()
+    let chain: Vec<Edge> = Vec.with_capacity(edges.len() + 2)
+    chain.push(Edge { next: 1, x: -2147483648, first_y: -2147483648 })
+    for i in 0..n {
+        let e = edges[i]
+        e.prev = i
+        e.next = i + 2
+        chain.push(e)
+    }
+    chain.push(Edge { prev: n, first_y: 2147483647 })
+    chain
+}
+
+/// One line or curve of an outline.
+@derive(Copy)
+priv enum Segment { Line([Pt; 2]), Quad([Pt; 3]), Cubic([Pt; 4]) }
+
+/// An outline's lines and curves, with every contour closed.
+priv fn segments(o: Outline) -> Vec<Segment> {
+    let out: Vec<Segment> = Vec.with_capacity(o.verbs.len() + 1)
+    let start = ZERO
+    let open = false
+    let p: u64 = 0
+    for verb in o.verbs {
+        match verb {
+            .Move => {
+                if open { out.push(.Line([o.points[p - 1], start])) }
+                open = false
+                start = o.points[p]
+                p += 1
+            }
+            .Close => {
+                if open { out.push(.Line([o.points[p - 1], start])) }
+                open = false
+            }
+            .Line => {
+                out.push(.Line([o.points[p - 1], o.points[p]]))
+                open = true
+                p += 1
+            }
+            .Quad => {
+                out.push(.Quad([o.points[p - 1], o.points[p], o.points[p + 1]]))
+                open = true
+                p += 2
+            }
+            .Cubic => {
+                out.push(.Cubic([o.points[p - 1], o.points[p], o.points[p + 1], o.points[p + 2]]))
+                open = true
+                p += 3
+            }
+        }
+    }
+    if open { out.push(.Line([o.points[p - 1], start])) }
+    out
+}
+
+priv fn whole_edges(o: Outline) -> Vec<Edge> {
+    let list = EdgeList {}
+    for s in segments(o) {
+        match s {
+            .Line(l) => list.line(l[0], l[1])
+            .Quad(q) => {
+                let parts = one_way_quad(q, true)
+                for i in 0..parts.count { list.quad(parts.part(i)) }
+            }
+            .Cubic(c) => {
+                let parts = one_way_cubic(c, true)
+                for i in 0..parts.count { list.cubic(parts.part(i)) }
+            }
+        }
+    }
+    move list.edges
+}
+
+priv fn clipped_edges(o: Outline, right: f32, bottom: f32) -> Vec<Edge> {
+    let clip = TileClip { right, bottom }
+    for s in segments(o) {
+        match s {
+            .Line(l) => clip.line(l[0], l[1])
+            .Quad(q) => clip.quad(q)
+            .Cubic(c) => clip.cubic(c)
+        }
+    }
+    move clip.list.edges
+}
+
+/// `area` of a path layer's drawing area at a scale: its fill, then its stroke on top.
+priv fn render_path_region(layer: Layer, scale: (f32, f32), area: sp.imaging.PixelRegion) -> sp.imaging.Pixels fails { sp.base.Fault } {
+    let .Path { geometry, color } = layer.kind else { fail fault("layer is not a path") }
+    let .Some(bounds) = path_bounds(layer) else { fail fault("layer is not a path") }
+    let full = bounds.raster_size(scale)?
+    if area.width == 0 || area.height == 0 || area.x + area.width > full.0 || area.y + area.height > full.1 {
+        fail fault("path render region must be nonempty and inside its source raster")
+    }
+    let outline = geometry.outline()
+    let offset = (-bounds.origin * scale.0, -bounds.origin * scale.1)
+    let fill: Option<Vec<u8>> = if geometry.closed {
+        .Some(path_coverage(outline, .EvenOdd, scale, offset, full, area))
+    } else {
+        .None
+    }
+    let stroke: Option<Vec<u8>> = if layer.stroke.enabled && layer.stroke.width > 0.0 {
+        let expanded = stroke_outline(outline, layer.stroke.width, std.f32.max(scale.0, scale.1))
+        if expanded.verbs.len() < 2 { fail fault("could not expand path stroke") }
+        .Some(path_coverage(expanded, .Winding, scale, offset, full, area))
+    } else {
+        .None
+    }
+    let sampler: Option<sp.imaging.GradientSampler> = if layer.shape_fill is .Some(.Gradient(gradient)) { .Some(gradient.sampler()) } else { .None }
+    let size = (geometry.width.to_f32(), geometry.height.to_f32())
+    let image = sp.imaging.Pixels.new(area.width, area.height)
+    let i: u64 = 0
+    for y in 0..area.height {
+        let local_y = ((area.y + y).to_f32() + 0.5) / scale.1 + bounds.origin
+        for x in 0..area.width {
+            let inside = color.bytes()
+            if sampler is .Some(s) {
+                let local_x = ((area.x + x).to_f32() + 0.5) / scale.0 + bounds.origin
+                inside = s.sample(sp.imaging.clamp(local_x, 0.0, size.0), sp.imaging.clamp(local_y, 0.0, size.1), size.0, size.1)
+            }
+            let below = covered(inside, if fill is .Some(f) { f[i] } else { 0 })
+            let above = if stroke is .Some(s) { covered(layer.stroke.color.bytes(), s[i]) } else { [0u8, 0, 0, 0] }
+            let made = source_over(above, below)
+            for c in 0..4 { image.data[i * 4 + c] = made[c] }
+            i += 1
+        }
+    }
+    image
+}
+
+@inline
+priv fn covered(color: [u8; 4], coverage: u8) -> [u8; 4] {
+    [color[0], color[1], color[2], multiply_alpha(color[3], coverage)]
+}
+
+priv fn source_over(above: [u8; 4], below: [u8; 4]) -> [u8; 4] {
+    let a = above[3].to_f32() / 255.0
+    let b = below[3].to_f32() / 255.0
+    let alpha = a + b * (1.0 - a)
+    if alpha <= std.f32.EPSILON { return [0, 0, 0, 0] }
+    let out: [u8; 4] = [0, 0, 0, nearest_byte(alpha * 255.0)]
+    for c in 0..3 {
+        out[c] = nearest_byte((above[c].to_f32() * a + below[c].to_f32() * b * (1.0 - a)) / alpha)
+    }
+    out
+}

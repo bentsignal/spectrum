@@ -1,0 +1,297 @@
+namespace sp.canvas
+
+/// A layer's alpha over an area around it, in canvas pixels from the layer's corner.
+priv struct AlphaTile {
+    left: i64
+    top: i64
+    width: u64
+    height: u64
+    alpha: Vec<u8>
+    /// The layer's own size, for gradients across it.
+    extent: (f32, f32)
+}
+
+/// One effect to draw: a color and its strength at each pixel of the tile.
+priv struct EffectPass {
+    color: [u8; 4]
+    alpha: Vec<u8>
+    mode: BlendMode = .Normal
+    /// A color for each pixel, four bytes each; its alpha scales the strength.
+    colors: Vec<u8> = []
+}
+
+/// What is drawn behind a layer and over it, in order.
+priv struct EffectPasses { behind: Vec<EffectPass>, above: Vec<EffectPass> }
+
+/// How far, in pixels, the effects other than the drop shadow reach past the layer's edge, and how
+/// much around it they need to see.
+priv fn effects_reach(s: LayerStyle) -> i64 {
+    let most: i64 = 0
+    if s.outer_glow is .Some(g) { most = std.num.max(most, glow_reach(g)) }
+    if s.inner_glow is .Some(g) { most = std.num.max(most, glow_reach(g)) }
+    if s.stroke is .Some(x) { most = std.num.max(most, std.f32.ceil(x.size).to_i64() + 2) }
+    if s.inner_shadow is .Some(x) {
+        most = std.num.max(most, std.f32.ceil(furthest_offset(x)).to_i64() + blur_reach(x.blur_radius) + 1)
+    }
+    if s.bevel is .Some(x) { most = std.num.max(most, std.f32.ceil(x.size).to_i64() + blur_reach(x.size) + 2) }
+    if s.satin is .Some(x) { most = std.num.max(most, std.f32.ceil(x.distance).to_i64() + blur_reach(x.size) + 1) }
+    if s.color_overlay is .Some(_) || s.gradient_overlay is .Some(_) { most = std.num.max(most, 1) }
+    most
+}
+
+priv fn glow_reach(g: Glow) -> i64 { std.f32.ceil(g.size * g.spread).to_i64() + blur_reach(g.size * (1.0 - g.spread)) + 1 }
+
+priv fn furthest_offset(s: DropShadow) -> f32 { std.f32.max(std.f32.abs(s.offset_x), std.f32.abs(s.offset_y)) }
+
+/// How far a layer's effects, the drop shadow too, can draw past its edge, in canvas pixels.
+pub fn style_reach(s: LayerStyle) -> f32 {
+    let shadow: f32 = 0.0
+    if s.drop_shadow is .Some(x) { shadow = furthest_offset(x) + blur_reach(x.blur_radius).to_f32() + 2.0 }
+    std.f32.max(shadow, effects_reach(s).to_f32() + 1.0)
+}
+
+/// Works out every effect but the drop shadow from the layer's alpha.
+priv fn effect_passes(s: LayerStyle, tile: AlphaTile) -> EffectPasses needs { std.tasks.Tasks } {
+    let w = tile.width
+    let h = tile.height
+    let behind: Vec<EffectPass> = []
+    let above: Vec<EffectPass> = []
+    // Distances take the longest, so each is worked out at most once.
+    let to_shape: Vec<f32> = []
+    let to_edge: Vec<f32> = []
+    if needs_outside(s) { to_shape = distances(tile.alpha, w, h, true) }
+    if needs_inside(s) { to_edge = distances(tile.alpha, w, h, false) }
+    if s.outer_glow is .Some(g) {
+        let light = grown(tile.alpha, to_shape, g.size * g.spread)
+        blur_alpha(mut light, w, h, g.size * (1.0 - g.spread))
+        behind.push(EffectPass { color: g.color.bytes(), alpha: move light })
+    }
+    if s.gradient_overlay is .Some(g) { above.push(gradient_pass(g, tile)) }
+    if s.color_overlay is .Some(c) { above.push(EffectPass { color: c.color.bytes(), alpha: tile.alpha.clone() }) }
+    if s.satin is .Some(x) { above.push(satin_pass(x, tile)) }
+    if s.inner_glow is .Some(g) {
+        let light = grown(inverted(tile.alpha), to_edge, g.size * g.spread)
+        blur_alpha(mut light, w, h, g.size * (1.0 - g.spread))
+        keep_within(mut light, tile.alpha)
+        above.push(EffectPass { color: g.color.bytes(), alpha: move light })
+    }
+    if s.inner_shadow is .Some(x) {
+        // What surrounds the layer casts the shadow inward.
+        let dx = std.f32.round(x.offset_x).to_i64()
+        let dy = std.f32.round(x.offset_y).to_i64()
+        let cast = inverted(shifted(tile.alpha, w, h, dx, dy))
+        blur_alpha(mut cast, w, h, x.blur_radius)
+        keep_within(mut cast, tile.alpha)
+        above.push(EffectPass { color: x.color.bytes(), alpha: move cast })
+    }
+    if s.bevel is .Some(b) {
+        let (lit, dark) = bevel_shading(b, tile)
+        above.push(EffectPass { color: b.highlight.bytes(), alpha: move lit, mode: .Screen })
+        above.push(EffectPass { color: b.shadow.bytes(), alpha: move dark, mode: .Multiply })
+    }
+    if s.stroke is .Some(x) && x.size > 0.0 {
+        above.push(EffectPass { color: x.color.bytes(), alpha: stroke_band(x, tile.alpha, to_shape, to_edge) })
+    }
+    EffectPasses { behind: move behind, above: move above }
+}
+
+priv fn needs_outside(s: LayerStyle) -> bool {
+    if s.outer_glow is .Some(g) && g.size * g.spread > 0.0 { return true }
+    if s.stroke is .Some(x) { return x.size > 0.0 && !(x.position is .Inside) }
+    false
+}
+
+priv fn needs_inside(s: LayerStyle) -> bool {
+    if s.inner_glow is .Some(g) && g.size * g.spread > 0.0 { return true }
+    if s.stroke is .Some(x) { return x.size > 0.0 && !(x.position is .Outside) }
+    false
+}
+
+priv fn stroke_band(s: LayerStroke, alpha: [u8], to_shape: [f32], to_edge: [f32]) -> Vec<u8> {
+    let (out, inn) = match s.position {
+        .Outside => (s.size, 0.0f32)
+        .Inside => (0.0f32, s.size)
+        .Center => (s.size / 2.0, s.size / 2.0)
+    }
+    let band: Vec<u8> = Vec.filled(alpha.len, 0u8)
+    if out > 0.0 {
+        let ring = grown(alpha, to_shape, out)
+        for i in 0..alpha.len { band[i] = scaled_down(ring[i], 255 - alpha[i]) }
+    }
+    if inn > 0.0 {
+        for i in 0..alpha.len {
+            let near = sp.imaging.clamp(inn + 1.0 - to_edge[i], 0.0, 1.0)
+            let more = band[i].to_u32() + round_byte(alpha[i].to_f32() * near).to_u32()
+            band[i] = std.num.min(more, 255).to_u8()
+        }
+    }
+    band
+}
+
+/// `value * by / 255`, rounded down.
+@inline
+priv fn scaled_down(value: u8, by: u8) -> u8 { (value.to_u32() * by.to_u32() / 255).to_u8() }
+
+priv fn inverted(alpha: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(alpha.len, 0u8)
+    for i in 0..alpha.len { out[i] = 255 - alpha[i] }
+    out
+}
+
+priv fn keep_within(mut effect: Vec<u8>, alpha: [u8]) {
+    for i in 0..alpha.len { effect[i] = scaled_down(effect[i], alpha[i]) }
+}
+
+/// The alpha moved by `dx`, `dy`, with nothing coming in from outside.
+priv fn shifted(alpha: [u8], width: u64, height: u64, dx: i64, dy: i64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(alpha.len, 0u8)
+    let w = width.to_i64()
+    let h = height.to_i64()
+    for y in std.num.max(dy, 0)..std.num.min(h + dy, h) {
+        for x in std.num.max(dx, 0)..std.num.min(w + dx, w) {
+            out[(y * w + x).to_u64()] = alpha[((y - dy) * w + x - dx).to_u64()]
+        }
+    }
+    out
+}
+
+/// Alpha grown outward by `radius` pixels, given how far each pixel is from the shape. Edges stay
+/// smooth.
+priv fn grown(alpha: [u8], distance: [f32], radius: f32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(alpha.len, 0u8)
+    for i in 0..alpha.len {
+        let a = alpha[i]
+        if radius > 0.0 && distance[i] != 0.0 {
+            a = std.num.max(a, round_byte(sp.imaging.clamp(radius + 1.0 - distance[i], 0.0, 1.0) * 255.0))
+        }
+        out[i] = a
+    }
+    out
+}
+
+/// How far each pixel is from the nearest one that is solid, or that is not: 0 at such a pixel.
+priv fn distances(alpha: [u8], width: u64, height: u64, solid: bool) -> Vec<f32> needs { std.tasks.Tasks } {
+    let start: Vec<f32> = Vec.filled(alpha.len, 0.0f32)
+    for i in 0..alpha.len { if (alpha[i] >= 128) != solid { start[i] = 1.0e12 } }
+    if alpha.len == 0 { return start }
+    let columns: Vec<f32> = Vec.filled(start.len(), 0.0f32)
+    transpose(start, mut columns, width, height)
+    std.tasks.par_for_chunks_mut(mut columns, height) { _, mut line => nearest_on_line(mut line) }
+    transpose(columns, mut start, height, width)
+    std.tasks.par_for_chunks_mut(mut start, width) { _, mut line =>
+        nearest_on_line(mut line)
+        for i in 0..line.len() { line[i] = std.f32.sqrt(line[i]) }
+    }
+    start
+}
+
+// Felzenszwalb and Huttenlocher: the lowest of the parabolas that stand on each sample.
+priv fn nearest_on_line(mut line: [f32]) {
+    let n = line.len()
+    let f: Vec<f32> = Vec.filled(n, 0.0f32)
+    for i in 0..n { f[i] = line[i] }
+    let hull: Vec<u64> = Vec.filled(n, 0u64)
+    let bounds: Vec<f32> = Vec.filled(n + 1, 0.0f32)
+    let k: u64 = 0
+    bounds[0] = -std.f32.INFINITY
+    bounds[1] = std.f32.INFINITY
+    for q in 1..n {
+        let s = parabolas_meet(f, q, hull[k])
+        while s <= bounds[k] {
+            k -= 1
+            s = parabolas_meet(f, q, hull[k])
+        }
+        k += 1
+        hull[k] = q
+        bounds[k] = s
+        bounds[k + 1] = std.f32.INFINITY
+    }
+    k = 0
+    for q in 0..n {
+        while bounds[k + 1] < q.to_f32() { k += 1 }
+        let d = q.to_f32() - hull[k].to_f32()
+        line[q] = d * d + f[hull[k]]
+    }
+}
+
+@inline
+priv fn parabolas_meet(f: [f32], q: u64, p: u64) -> f32 {
+    let a = q.to_f32()
+    let b = p.to_f32()
+    ((f[q] + a * a) - (f[p] + b * b)) / (2.0 * a - 2.0 * b)
+}
+
+/// Writes rows as columns, in blocks so that reading and writing both stay in cache.
+priv fn transpose<T: Copy + std.Portable>(values: [T], mut out: [T], width: u64, height: u64) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut out, height * TRANSPOSE_BLOCK) { block, mut columns =>
+        let x0 = block * TRANSPOSE_BLOCK
+        let count = columns.len() / height
+        let y0: u64 = 0
+        while y0 < height {
+            for y in y0..std.num.min(y0 + TRANSPOSE_BLOCK, height) {
+                for dx in 0..count { columns[dx * height + y] = values[y * width + x0 + dx] }
+            }
+            y0 += TRANSPOSE_BLOCK
+        }
+    }
+}
+
+priv const TRANSPOSE_BLOCK: u64 = 64
+
+/// Half-widths of three box blurs that together look like a Gaussian blur fading out at `radius`.
+priv fn blur_halves(radius: f32) -> [u64; 3] {
+    if radius < 0.5 { return [0, 0, 0] }
+    let sigma = radius.to_f64() / 3.0
+    let lower = std.f64.floor(std.f64.sqrt(12.0 * sigma * sigma / 3.0 + 1.0)).to_i64()
+    if lower % 2 == 0 { lower -= 1 }
+    lower = std.num.max(lower, 1)
+    let l = lower.to_f64()
+    let count = std.f64.round((12.0 * sigma * sigma - 3.0 * l * l - 12.0 * l - 9.0) / (-4.0 * l - 4.0)).to_i64()
+    let halves: [u64; 3] = [0, 0, 0]
+    for pass in 0..3u64 {
+        let width = if pass.to_i64() < count { lower } else { lower + 2 }
+        halves[pass] = ((width - 1) / 2).to_u64()
+    }
+    halves
+}
+
+/// How far a blurred shadow reaches past what casts it, in pixels.
+priv fn blur_reach(radius: f32) -> i64 {
+    let halves = blur_halves(radius)
+    (halves[0] + halves[1] + halves[2]).to_i64()
+}
+
+/// Blurs alpha in place, taking everything outside as clear. Sums stay whole numbers and are divided
+/// once at the end, so a pixel comes out the same however much around it was asked for.
+priv fn blur_alpha(mut alpha: Vec<u8>, width: u64, height: u64, radius: f32) needs { std.tasks.Tasks } {
+    let halves = blur_halves(radius)
+    if halves == [0, 0, 0] || width == 0 || height == 0 { return }
+    let values: Vec<u64> = Vec.filled(alpha.len(), 0u64)
+    for i in 0..alpha.len() { values[i] = alpha[i].to_u64() }
+    std.tasks.par_for_chunks_mut(mut values, width) { _, mut line => box_sums(mut line, halves) }
+    let columns: Vec<u64> = Vec.filled(values.len(), 0u64)
+    transpose(values, mut columns, width, height)
+    std.tasks.par_for_chunks_mut(mut columns, height) { _, mut line => box_sums(mut line, halves) }
+    transpose(columns, mut values, height, width)
+    let total: u64 = 1
+    for half in halves { total *= (2 * half + 1) * (2 * half + 1) }
+    std.tasks.par_for_chunks_mut(mut alpha, width) { row, mut line =>
+        for x in 0..line.len() { line[x] = std.num.min((values[row * width + x] + total / 2) / total, 255).to_u8() }
+    }
+}
+
+// Each value becomes the sum of those within `half` of it, three times over.
+priv fn box_sums(mut line: [u64], halves: [u64; 3]) {
+    let n = line.len()
+    let input: Vec<u64> = Vec.filled(n, 0u64)
+    for half in halves {
+        for i in 0..n { input[i] = line[i] }
+        let sum: u64 = 0
+        for i in 0..std.num.min(half + 1, n) { sum += input[i] }
+        for i in 0..n {
+            line[i] = sum
+            if i + half + 1 < n { sum += input[i + half + 1] }
+            if i >= half { sum -= input[i - half] }
+        }
+    }
+}

@@ -1,0 +1,281 @@
+namespace sp.canvas
+
+/// A point, or an offset between two, in curve math.
+@derive(Copy, std.Eq)
+pub struct Pt { pub x: f32, pub y: f32 }
+
+priv const ZERO: Pt = Pt { x: 0.0, y: 0.0 }
+
+/// The smallest length curve math tells apart from nothing.
+priv const NEARLY_ZERO: f32 = 0.000244140625
+
+@inline priv fn pt(x: f32, y: f32) -> Pt { Pt { x, y } }
+@inline pub fn Pt.plus(a: Pt, b: Pt) -> Pt { pt(a.x + b.x, a.y + b.y) }
+@inline pub fn Pt.minus(a: Pt, b: Pt) -> Pt { pt(a.x - b.x, a.y - b.y) }
+@inline pub fn Pt.times(a: Pt, k: f32) -> Pt { pt(a.x * k, a.y * k) }
+@inline pub fn Pt.reversed(a: Pt) -> Pt { pt(-a.x, -a.y) }
+@inline pub fn Pt.dot(a: Pt, b: Pt) -> f32 { a.x * b.x + a.y * b.y }
+@inline pub fn Pt.cross(a: Pt, b: Pt) -> f32 { a.x * b.y - a.y * b.x }
+@inline pub fn Pt.toward(a: Pt, b: Pt, t: f32) -> Pt { pt(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }
+
+pub fn Pt.distance_squared(a: Pt, b: Pt) -> f32 {
+    let d = a.minus(b)
+    d.dot(d)
+}
+
+/// Whether the offset has a direction.
+pub fn Pt.has_direction(a: Pt) -> bool {
+    std.f32.is_finite(a.x) && std.f32.is_finite(a.y) && (a.x != 0.0 || a.y != 0.0)
+}
+
+/// The offset made `length` long; nothing if it has no direction.
+pub fn Pt.with_length(a: Pt, length: f32) -> Option<Pt> {
+    let x = a.x.to_f64()
+    let y = a.y.to_f64()
+    let k = (length.to_f64() / std.f64.sqrt(x * x + y * y)).to_f32()
+    let made = a.times(k)
+    if made.has_direction() { .Some(made) } else { .None }
+}
+
+priv fn nearly_zero(v: f32) -> bool { std.f32.abs(v) <= NEARLY_ZERO }
+
+/// Values between 0 and 1 where something about a curve holds, smallest first.
+@derive(Copy)
+pub struct Roots {
+    count: u64 = 0
+    at: [f32; 3] = [0.0, 0.0, 0.0]
+}
+
+pub fn Roots.add(mut r: Roots, t: f32) {
+    r.at[r.count] = t
+    r.count += 1
+}
+
+/// `a / b` if it falls between 0 and 1, ends excluded.
+priv fn unit_ratio(a: f32, b: f32) -> Option<f32> {
+    let n = if a < 0.0 { -a } else { a }
+    let d = if a < 0.0 { -b } else { b }
+    if d == 0.0 || n == 0.0 || n >= d { return .None }
+    let r = n / d
+    if r > 0.0 && r < 1.0 { .Some(r) } else { .None }
+}
+
+/// Where `a t² + b t + c` is zero between 0 and 1.
+priv fn quadratic_roots(a: f32, b: f32, c: f32) -> Roots {
+    let roots = Roots {}
+    if a == 0.0 {
+        if unit_ratio(-c, b) is .Some(t) { roots.add(t) }
+        return roots
+    }
+    let square = b.to_f64() * b.to_f64() - 4.0 * a.to_f64() * c.to_f64()
+    if square < 0.0 { return roots }
+    let r = std.f64.sqrt(square).to_f32()
+    if !std.f32.is_finite(r) { return roots }
+    let q = if b < 0.0 { -(b - r) / 2.0 } else { -(b + r) / 2.0 }
+    if unit_ratio(q, a) is .Some(t) { roots.add(t) }
+    if unit_ratio(c, q) is .Some(t) { roots.add(t) }
+    if roots.count == 2 {
+        if roots.at[0] > roots.at[1] {
+            roots.at = [roots.at[1], roots.at[0], 0.0]
+        } else if roots.at[0] == roots.at[1] {
+            roots.count = 1
+        }
+    }
+    roots
+}
+
+/// Splits a cubic at `t`: points 0 to 3 are the first half, 3 to 6 the second.
+priv fn split_cubic(c: [Pt; 4], t: f32) -> [Pt; 7] {
+    let ab = c[0].toward(c[1], t)
+    let bc = c[1].toward(c[2], t)
+    let cd = c[2].toward(c[3], t)
+    let abc = ab.toward(bc, t)
+    let bcd = bc.toward(cd, t)
+    [c[0], ab, abc, abc.toward(bcd, t), bcd, cd, c[3]]
+}
+
+/// Splits a quadratic at `t`: points 0 to 2 are the first half, 2 to 4 the second.
+priv fn split_quad(q: [Pt; 3], t: f32) -> [Pt; 5] {
+    let ab = q[0].toward(q[1], t)
+    let bc = q[1].toward(q[2], t)
+    [q[0], ab, ab.toward(bc, t), bc, q[2]]
+}
+
+/// A curve cut where it turns around along one axis.
+@derive(Copy)
+pub struct QuadParts { count: u64, points: [Pt; 5] }
+
+@derive(Copy)
+pub struct CubicParts { count: u64, points: [Pt; 10] }
+
+pub fn QuadParts.part(q: QuadParts, i: u64) -> [Pt; 3] {
+    [q.points[i * 2], q.points[i * 2 + 1], q.points[i * 2 + 2]]
+}
+
+pub fn CubicParts.part(c: CubicParts, i: u64) -> [Pt; 4] {
+    [c.points[i * 3], c.points[i * 3 + 1], c.points[i * 3 + 2], c.points[i * 3 + 3]]
+}
+
+@inline pub fn Pt.along(p: Pt, vertical: bool) -> f32 { if vertical { p.y } else { p.x } }
+@inline pub fn Pt.with_along(p: Pt, vertical: bool, v: f32) -> Pt { if vertical { pt(p.x, v) } else { pt(v, p.y) } }
+
+/// Cuts a quadratic so that each part only goes one way along an axis.
+priv fn one_way_quad(q: [Pt; 3], vertical: bool) -> QuadParts {
+    let a = q[0].along(vertical)
+    let b = q[1].along(vertical)
+    let c = q[2].along(vertical)
+    let ab = a - b
+    let bc = if ab < 0.0 { -(b - c) } else { b - c }
+    if ab == 0.0 || bc < 0.0 {
+        if unit_ratio(a - b, a - b - b + c) is .Some(t) {
+            let points = split_quad(q, t)
+            let turn = points[2].along(vertical)
+            points[1] = points[1].with_along(vertical, turn)
+            points[3] = points[3].with_along(vertical, turn)
+            return QuadParts { count: 2, points }
+        }
+        b = if std.f32.abs(a - b) < std.f32.abs(b - c) { a } else { c }
+    }
+    QuadParts { count: 1, points: [q[0], q[1].with_along(vertical, b), q[2], ZERO, ZERO] }
+}
+
+/// Cuts a cubic so that each part only goes one way along an axis.
+priv fn one_way_cubic(c: [Pt; 4], vertical: bool) -> CubicParts {
+    let v = [c[0].along(vertical), c[1].along(vertical), c[2].along(vertical), c[3].along(vertical)]
+    let turns = quadratic_roots(v[3] - v[0] + 3.0 * (v[1] - v[2]), 2.0 * (v[0] - v[1] - v[1] + v[2]), v[1] - v[0])
+    let points: [Pt; 10] = [c[0], c[1], c[2], c[3], ZERO, ZERO, ZERO, ZERO, ZERO, ZERO]
+    if turns.count == 0 { return CubicParts { count: 1, points } }
+    let first = split_cubic(c, turns.at[0])
+    for i in 0..7 { points[i] = first[i] }
+    if turns.count == 2 {
+        let rest = [first[3], first[4], first[5], first[6]]
+        if unit_ratio(turns.at[1] - turns.at[0], 1.0 - turns.at[0]) is .Some(t) {
+            let second = split_cubic(rest, t)
+            for i in 0..7 { points[i + 3] = second[i] }
+        } else {
+            for i in 7..10 { points[i] = rest[3] }
+        }
+    }
+    for turn in 1..=turns.count {
+        let at = points[turn * 3].along(vertical)
+        points[turn * 3 - 1] = points[turn * 3 - 1].with_along(vertical, at)
+        points[turn * 3 + 1] = points[turn * 3 + 1].with_along(vertical, at)
+    }
+    CubicParts { count: turns.count + 1, points }
+}
+
+@derive(Copy, std.Eq)
+priv enum Verb { Move, Line, Quad, Cubic, Close }
+
+/// Lines and curves, one contour after another.
+pub struct Outline {
+    verbs: Vec<Verb> = []
+    points: Vec<Pt> = []
+    /// Where the current contour starts in `points`.
+    start: u64 = 0
+    /// The last contour is closed, so drawing on starts a new one.
+    ended: bool = true
+}
+
+pub fn Outline.move_to(mut o: Outline, p: Pt) {
+    let n = o.verbs.len()
+    if n > 0 && o.verbs[n - 1] == .Move {
+        o.points[o.points.len() - 1] = p
+        return
+    }
+    o.start = o.points.len()
+    o.ended = false
+    o.verbs.push(.Move)
+    o.points.push(p)
+}
+
+priv fn begin_contour(mut o: Outline) {
+    if !o.ended { return }
+    o.move_to(if o.start < o.points.len() { o.points[o.start] } else { ZERO })
+}
+
+pub fn Outline.line_to(mut o: Outline, p: Pt) {
+    begin_contour(mut o)
+    o.verbs.push(.Line)
+    o.points.push(p)
+}
+
+pub fn Outline.quad_to(mut o: Outline, a: Pt, p: Pt) {
+    begin_contour(mut o)
+    o.verbs.push(.Quad)
+    o.points.push(a)
+    o.points.push(p)
+}
+
+pub fn Outline.cubic_to(mut o: Outline, a: Pt, b: Pt, p: Pt) {
+    begin_contour(mut o)
+    o.verbs.push(.Cubic)
+    o.points.push(a)
+    o.points.push(b)
+    o.points.push(p)
+}
+
+pub fn Outline.close(mut o: Outline) {
+    let n = o.verbs.len()
+    if n > 0 && o.verbs[n - 1] != .Close { o.verbs.push(.Close) }
+    o.ended = true
+}
+
+pub fn Outline.last_point(o: Outline) -> Pt {
+    if o.points.len() == 0 { ZERO } else { o.points[o.points.len() - 1] }
+}
+
+pub fn Outline.clear(mut o: Outline) {
+    o.verbs.clear()
+    o.points.clear()
+    o.start = 0
+    o.ended = true
+}
+
+/// Draws the last contour of `other` backward, from its last point on.
+pub fn Outline.append_reversed(mut o: Outline, other: Outline) {
+    let p = other.points.len()
+    let v = other.verbs.len()
+    while v > 0 {
+        v -= 1
+        match other.verbs[v] {
+            .Move => return
+            .Line => {
+                o.line_to(other.points[p - 2])
+                p -= 1
+            }
+            .Quad => {
+                o.quad_to(other.points[p - 2], other.points[p - 3])
+                p -= 2
+            }
+            .Cubic => {
+                o.cubic_to(other.points[p - 2], other.points[p - 3], other.points[p - 4])
+                p -= 3
+            }
+            .Close => {}
+        }
+    }
+}
+
+/// The outline scaled, then moved.
+pub fn Outline.placed(o: Outline, scale: (f32, f32), offset: (f32, f32)) -> Outline {
+    let points: Vec<Pt> = Vec.with_capacity(o.points.len())
+    for p in o.points { points.push(pt(p.x * scale.0 + offset.0, p.y * scale.1 + offset.1)) }
+    Outline { verbs: o.verbs.clone(), points: move points, start: o.start, ended: o.ended }
+}
+
+/// The lines and curves of a path.
+pub fn PathGeometry.outline(g: PathGeometry) -> Outline {
+    let o = Outline {}
+    let n = g.anchors.len()
+    o.move_to(pt(g.anchors[0].point.x, g.anchors[0].point.y))
+    let segments = if g.closed { n } else { n - 1 }
+    for i in 0..segments {
+        let end = g.anchors[(i + 1) % n]
+        let a = g.anchors[i].outgoing()
+        let b = end.incoming()
+        o.cubic_to(pt(a.x, a.y), pt(b.x, b.y), pt(end.point.x, end.point.y))
+    }
+    if g.closed { o.close() }
+    o
+}

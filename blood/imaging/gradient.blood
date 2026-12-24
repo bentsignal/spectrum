@@ -1,0 +1,233 @@
+namespace sp.imaging
+
+/// A straight RGBA color, written in JSON as `[r, g, b, a]`.
+@derive(Copy, std.Eq)
+pub struct Rgba { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
+
+@inline
+pub fn Rgba.new(r: u8, g: u8, b: u8, a: u8) -> Rgba { Rgba { r, g, b, a } }
+
+@inline
+pub fn Rgba.bytes(c: Rgba) -> [u8; 4] { [c.r, c.g, c.b, c.a] }
+
+@inline
+pub fn Rgba.of(c: [u8; 4]) -> Rgba { Rgba { r: c[0], g: c[1], b: c[2], a: c[3] } }
+
+impl std.Json for Rgba {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[${x.r},${x.g},${x.b},${x.a}]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Rgba fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Rgba fails { std.json.Bad } {
+        let start = at
+        let v: Vec<u8> = std.Json.from_json_at(bytes, mut at, depth)?
+        if v.len() != 4 { fail wrong_shape(start, "four color channels") }
+        Rgba { r: v[0], g: v[1], b: v[2], a: v[3] }
+    }
+    fn absent() -> Rgba fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a color", found: .Missing } }
+}
+
+/// A point or offset, written in JSON as `[x, y]`.
+@derive(Copy, std.Eq)
+pub struct Point { pub x: f32, pub y: f32 }
+
+@inline
+pub fn Point.new(x: f32, y: f32) -> Point { Point { x, y } }
+
+pub fn Point.is_finite(p: Point) -> bool { std.f32.is_finite(p.x) && std.f32.is_finite(p.y) }
+
+impl std.Json for Point {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.json.put_f32(mut out, mut at, x.x)
+        std.json.put(mut out, mut at, ",")
+        std.json.put_f32(mut out, mut at, x.y)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Point fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Point fails { std.json.Bad } {
+        let start = at
+        let v: Vec<f32> = std.Json.from_json_at(bytes, mut at, depth)?
+        if v.len() != 2 { fail wrong_shape(start, "two coordinates") }
+        Point { x: v[0], y: v[1] }
+    }
+    fn absent() -> Point fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a point", found: .Missing } }
+}
+
+priv fn wrong_shape(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: expected.clone(), found: .Other }
+}
+
+/// The most stops one gradient holds.
+pub const MAX_GRADIENT_STOPS: u64 = 32
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GradientStop { pub position: f32, pub color: Rgba }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum GradientKind { Linear, Radial, Angle }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum GradientSpread { Pad, Repeat, Reflect }
+
+priv const HALF: Point = Point { x: 0.5, y: 0.5 }
+
+priv fn first_stops() -> Vec<GradientStop> {
+    [
+        GradientStop { position: 0.0, color: Rgba { r: 93, g: 216, b: 199, a: 255 } },
+        GradientStop { position: 1.0, color: Rgba { r: 174, g: 123, b: 255, a: 255 } },
+    ]
+}
+
+/// Colors along a line, outward from a center, or around it.
+@derive(std.Eq)
+pub struct Gradient {
+    pub kind: GradientKind = .Linear
+    pub angle: f32 = 0.0
+    pub stops: Vec<GradientStop> = first_stops()
+    pub center: Point = HALF
+    pub radius: f32 = 0.5
+    pub spread: GradientSpread = .Pad
+    pub offset: f32 = 0.0
+    pub extent: f32 = 1.0
+}
+
+// Fields beyond the first three are written only when they differ from the default, so a plain
+// gradient keeps the shape older versions wrote. The one way colors are mixed is still named.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GradientWire {
+    @std.Json(rename: "type", omit_empty) tag: Option<str> = .None
+    kind: GradientKind = .Linear
+    angle: f32 = 0.0
+    stops: Vec<GradientStop> = first_stops()
+    @std.Json(omit_empty) center: Option<Point> = .None
+    @std.Json(omit_empty) radius: Option<f32> = .None
+    @std.Json(omit_empty) spread: Option<GradientSpread> = .None
+    @std.Json(omit_empty) interpolation: Option<str> = .None
+    @std.Json(omit_empty) offset: Option<f32> = .None
+    @std.Json(omit_empty) extent: Option<f32> = .None
+}
+
+priv const INTERPOLATION: str = "premultiplied_srgb_v1"
+
+priv fn put_wire(x: Gradient, tag: Option<str>, mut out: [u8], mut at: u64) {
+    let wire = GradientWire {
+        tag: tag.clone()
+        kind: x.kind
+        angle: x.angle
+        stops: x.stops.clone()
+        center: if x.center == HALF { .None } else { .Some(x.center) }
+        radius: if x.radius == 0.5 { .None } else { .Some(x.radius) }
+        spread: if x.spread is .Pad { .None } else { .Some(x.spread) }
+        interpolation: if x.requires_modern_encoding() { .Some(INTERPOLATION.clone()) } else { .None }
+        offset: if x.offset == 0.0 { .None } else { .Some(x.offset) }
+        extent: if x.extent == 1.0 { .None } else { .Some(x.extent) }
+    }
+    std.Json.to_json(wire, mut out, mut at)
+}
+
+priv fn get_wire(tag: Option<str>, bytes: [u8], mut at: u64, depth: u64) -> Gradient fails { std.json.Bad } {
+    let start = at
+    let w: GradientWire = std.Json.from_json_at(bytes, mut at, depth)?
+    if w.tag != tag { fail wrong_shape(start, "a gradient") }
+    if w.stops.len() > MAX_GRADIENT_STOPS { fail wrong_shape(start, "at most 32 gradient stops") }
+    let named = w.interpolation is .Some(_)
+    if w.interpolation is .Some(name) && name != INTERPOLATION { fail wrong_shape(start, INTERPOLATION) }
+    let g = Gradient {
+        kind: w.kind
+        angle: w.angle
+        stops: w.stops.clone()
+        center: w.center ?? HALF
+        radius: w.radius ?? 0.5
+        spread: w.spread ?? .Pad
+        offset: w.offset ?? 0.0
+        extent: w.extent ?? 1.0
+    }
+    if g.requires_modern_encoding() && !named { fail wrong_shape(start, "an explicit interpolation contract for a modern gradient") }
+    g
+}
+
+/// Writes the gradient with `"type":"gradient"` in front, as one choice among kinds of fill.
+pub fn Gradient.put_tagged(g: Gradient, mut out: [u8], mut at: u64) { put_wire(g, .Some("gradient"), mut out, mut at) }
+
+/// Reads what `put_tagged` writes.
+pub fn Gradient.get_tagged(bytes: [u8], mut at: u64, depth: u64) -> Gradient fails { std.json.Bad } {
+    get_wire(.Some("gradient"), bytes, mut at, depth)?
+}
+
+impl std.Json for Gradient {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { put_wire(x, .None, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Gradient fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Gradient fails { std.json.Bad } {
+        get_wire(.None, bytes, mut at, depth)?
+    }
+    fn absent() -> Gradient fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a gradient", found: .Missing } }
+}
+
+impl std.Default for Gradient { fn default() -> Gradient { Gradient {} } }
+
+priv fn is_positive(value: f32) -> bool { std.f32.is_finite(value) && value >= std.f32.MIN_POSITIVE }
+
+priv fn in_unit(value: f32) -> bool { value >= 0.0 && value <= 1.0 }
+
+/// Fails when the gradient cannot be drawn; nothing is repaired, sorted, or dropped.
+pub fn Gradient.validate(g: Gradient) fails { sp.base.Fault } {
+    if !std.f32.is_finite(g.angle) { fail sp.base.Fault.new("gradient angle must be finite") }
+    if !std.f32.is_finite(g.offset) { fail sp.base.Fault.new("gradient offset must be finite") }
+    if !is_positive(g.extent) { fail sp.base.Fault.new("gradient extent must be positive, finite, and non-subnormal") }
+    if !in_unit(g.center.x) || !in_unit(g.center.y) {
+        fail sp.base.Fault.new("gradient center coordinates must be finite and between 0 and 1")
+    }
+    if !is_positive(g.radius) { fail sp.base.Fault.new("gradient radius must be positive, finite, and non-subnormal") }
+    if g.stops.len() < 2 || g.stops.len() > MAX_GRADIENT_STOPS {
+        fail sp.base.Fault.new("gradients require between 2 and 32 stops")
+    }
+    for stop in g.stops {
+        if !in_unit(stop.position) { fail sp.base.Fault.new("gradient stop positions must be finite and between 0 and 1") }
+    }
+    for i in 1..g.stops.len() {
+        if g.stops[i - 1].position >= g.stops[i].position {
+            fail sp.base.Fault.new("gradient stop positions must be strictly increasing")
+        }
+    }
+}
+
+/// The same picture in its one stored form: the angle within a turn, and clear stops as clear black.
+pub fn Gradient.canonicalized(move g: Gradient) -> Gradient {
+    let modern = g.requires_modern_encoding()
+    g.angle = std.f32.rem_euclid(g.angle, 360.0)
+    if modern {
+        for stop in mut g.stops {
+            if stop.color.a == 0 { stop.color = Rgba { r: 0, g: 0, b: 0, a: 0 } }
+        }
+    }
+    g
+}
+
+/// Whether older versions could not have written this gradient.
+pub fn Gradient.requires_modern_encoding(g: Gradient) -> bool {
+    !(g.kind is .Linear) || !(g.spread is .Pad) || g.center != HALF || g.radius != 0.5
+        || g.stops.len() != 2 || g.offset != 0.0 || g.extent != 1.0
+}
+
+/// The one color every stop has, if they all share it.
+pub fn Gradient.uniform_color(g: Gradient) -> Option<Rgba> {
+    if g.stops.is_empty() { return .None }
+    for stop in g.stops {
+        if stop.color != g.stops[0].color { return .None }
+    }
+    .Some(g.stops[0].color)
+}
+
+/// The one alpha every stop has, if they all share it.
+pub fn Gradient.uniform_alpha(g: Gradient) -> Option<u8> {
+    if g.stops.is_empty() { return .None }
+    for stop in g.stops {
+        if stop.color.a != g.stops[0].color.a { return .None }
+    }
+    .Some(g.stops[0].color.a)
+}

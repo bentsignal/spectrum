@@ -1,0 +1,167 @@
+namespace sp.canvas
+
+/// The most points a path holds.
+priv const MAX_MASK_ANCHORS: u64 = 256
+
+/// Every canvas pixel the current selection leaves out; the whole canvas when there is none.
+pub fn inverted_selection(d: Document) -> Selection fails { sp.base.Fault } {
+    let .Some(selection) = d.selection else { return .Rectangle { x: 0, y: 0, width: d.width, height: d.height } }
+    let pixels = d.width.to_u64() * d.height.to_u64()
+    if pixels > MAX_COLOR_SELECTION_PIXELS {
+        fail fault("inverting a selection is bounded to $MAX_COLOR_SELECTION_PIXELS canvas pixels")
+    }
+    let alpha: Vec<u8> = Vec.filled(pixels, 255u8)
+    let b = selection.bounds()
+    for y in b.y..std.num.min(b.y + b.height, d.height) {
+        for x in b.x..std.num.min(b.x + b.width, d.width) {
+            alpha[y.to_u64() * d.width.to_u64() + x.to_u64()] = 255 - selection.alpha_at(x, y)
+        }
+    }
+    .ColorMask { x: 0, y: 0, width: d.width, height: d.height, alpha: Alpha { bytes: move alpha } }
+}
+
+/// The selection's outline on the canvas: its largest closed loop.
+pub fn selection_outline_polygon(selection: Selection) -> Vec<sp.imaging.Point> {
+    let b = selection.bounds()
+    let x = b.x.to_f32()
+    let y = b.y.to_f32()
+    let right = x + b.width.to_f32()
+    let bottom = y + b.height.to_f32()
+    let around: Vec<sp.imaging.Point> = [
+        sp.imaging.Point.new(x, y), sp.imaging.Point.new(right, y),
+        sp.imaging.Point.new(right, bottom), sp.imaging.Point.new(x, bottom),
+    ]
+    let .ColorMask { alpha, .. } = selection else { return around }
+    let .Exact(loops) = selection_mask_outline(b, alpha.bytes) else { return around }
+    let best: Vec<sp.imaging.Point> = []
+    let largest = -1.0f32
+    for ring in loops {
+        let sum = 0.0f32
+        for i in 1..ring.len() { sum += ring[i - 1].x * ring[i].y - ring[i].x * ring[i - 1].y }
+        if std.f32.abs(sum) >= largest {
+            largest = std.f32.abs(sum)
+            best = ring.clone()
+        }
+    }
+    best
+}
+
+/// A vector mask on layer `id` that shows only what the selection covers. It follows the layer's
+/// position, scale, and rotation.
+pub fn vector_mask_from_selection(
+    d: Document, id: u64,
+) -> VectorMask needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+    let .Some(selection) = d.selection else { fail fault("there is no selection to mask with") }
+    let layer = d.layers[d.layer_index(id)?].clone()
+    let g = layer_geometry(d, layer)?
+    let scale_x = std.f32.max(std.f32.abs(layer.transform.scale_x), 1e-6)
+    let scale_y = std.f32.max(std.f32.abs(layer.transform.scale_y), 1e-6)
+    let (sin, cos) = rotation_sin_cos(layer.transform.rotation)
+    // The layer's own size before scaling, in whole pixels, is what the mask's path spans.
+    let width = std.f32.hypot(g.corners[1].x - g.corners[0].x, g.corners[1].y - g.corners[0].y) / scale_x
+    let height = std.f32.hypot(g.corners[3].x - g.corners[0].x, g.corners[3].y - g.corners[0].y) / scale_y
+    if width < 1.0 || height < 1.0 { fail fault("layer $id is too small to mask") }
+    width = std.f32.round(width)
+    height = std.f32.round(height)
+    let polygon: Vec<sp.imaging.Point> = []
+    for p in selection_outline_polygon(selection) {
+        let dx = p.x - g.center.x
+        let dy = p.y - g.center.y
+        // Undo the rotation, then the scale, about the layer's center.
+        let turned = sp.imaging.Point.new(dx * cos + dy * sin, -dx * sin + dy * cos)
+        polygon.push(sp.imaging.Point.new(turned.x / scale_x + width / 2.0, turned.y / scale_y + height / 2.0))
+    }
+    let anchors: Vec<PathAnchor> = []
+    for p in simplified(clip_polygon(move polygon, width, height), MAX_MASK_ANCHORS) { anchors.push(PathAnchor.corner(p.x, p.y)) }
+    if anchors.len() < 3 { fail fault("the selection has no area to mask with") }
+    let mask = VectorMask.new(PathGeometry.new(width.to_u32(), height.to_u32(), true, move anchors)?, false)?
+    // What was hidden or erased by hand stays hidden.
+    if layer.vector_mask is .Some(old) { mask.alpha = old.alpha.clone() }
+    mask
+}
+
+/// `polygon` with points dropped (Ramer, Douglas, and Peucker) until at most `limit` remain,
+/// loosening the tolerance from a quarter pixel.
+priv fn simplified(move polygon: Vec<sp.imaging.Point>, limit: u64) -> Vec<sp.imaging.Point> {
+    let tolerance = 0.25f32
+    let current = move polygon
+    while current.len() > limit {
+        // A closed loop starts and ends at one point; splitting it at the point farthest from there
+        // gives each half a chord to measure from.
+        let start = current[0]
+        let far: u64 = 0
+        let distance = -1.0f32
+        for i in 1..current.len() {
+            let away = std.f32.hypot(current[i].x - start.x, current[i].y - start.y)
+            if away >= distance {
+                distance = away
+                far = i
+            }
+        }
+        let out: Vec<sp.imaging.Point> = []
+        keep_corners(current[0..far + 1], tolerance, mut out)
+        let back: Vec<sp.imaging.Point> = []
+        for i in far..current.len() { back.push(current[i]) }
+        back.push(start)
+        keep_corners(back, tolerance, mut out)
+        current = move out
+        tolerance *= 2.0
+    }
+    current
+}
+
+/// Adds the points of a line that stand out more than `tolerance`, all but its last.
+priv fn keep_corners(points: [sp.imaging.Point], tolerance: f32, mut out: Vec<sp.imaging.Point>) {
+    let first = points[0]
+    let last = points[points.len - 1]
+    let dx = last.x - first.x
+    let dy = last.y - first.y
+    let length = std.f32.max(std.f32.hypot(dx, dy), 1e-6)
+    let farthest: u64 = 0
+    let distance = 0.0f32
+    for i in 1..std.num.max(points.len, 2) - 1 {
+        let away = std.f32.abs((points[i].x - first.x) * dy - (points[i].y - first.y) * dx) / length
+        if away > distance {
+            distance = away
+            farthest = i
+        }
+    }
+    if distance > tolerance && farthest > 0 {
+        keep_corners(points[0..farthest + 1], tolerance, mut out)
+        keep_corners(points[farthest..points.len], tolerance, mut out)
+    } else {
+        out.push(first)
+    }
+}
+
+/// `polygon` cut to the box from the origin to (`width`, `height`), one side at a time (Sutherland
+/// and Hodgman).
+priv fn clip_polygon(move polygon: Vec<sp.imaging.Point>, width: f32, height: f32) -> Vec<sp.imaging.Point> {
+    let current = move polygon
+    for side in 0..4 {
+        let across = side < 2
+        let lower = side == 0 || side == 2
+        let limit = if lower { 0.0f32 } else if across { width } else { height }
+        let out: Vec<sp.imaging.Point> = []
+        for i in 0..current.len() {
+            let a = current[(i + current.len() - 1) % current.len()]
+            let b = current[i]
+            let from = if across { a.x } else { a.y }
+            let to = if across { b.x } else { b.y }
+            let was_in = if lower { from >= limit } else { from <= limit }
+            let is_in = if lower { to >= limit } else { to <= limit }
+            if was_in != is_in {
+                let t = (limit - from) / (to - from)
+                out.push(sp.imaging.Point.new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+            }
+            if is_in { out.push(b) }
+        }
+        current = move out
+    }
+    // Rounding can leave a point a hair outside.
+    for p in mut current {
+        p.x = sp.imaging.clamp(p.x, 0.0, width)
+        p.y = sp.imaging.clamp(p.y, 0.0, height)
+    }
+    current
+}

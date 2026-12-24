@@ -1,0 +1,238 @@
+namespace sp.canvas
+
+/// A path layer's drawing area around its box. The layer's position always names the box's corner;
+/// room for the stroke is a negative origin, so changing the stroke never moves the path.
+@derive(Copy)
+pub struct PathBounds { pub origin: f32, pub width: f32, pub height: f32 }
+
+/// The size of a path's pixels at a scale.
+pub fn PathBounds.raster_size(b: PathBounds, scale: (f32, f32)) -> (u32, u32) fails { sp.base.Fault } {
+    if !is_positive(scale.0) || !is_positive(scale.1) { fail fault("path render scale must contain positive finite numbers") }
+    let width = std.f32.max(std.f32.ceil(b.width * scale.0), 1.0).to_u32()
+    let height = std.f32.max(std.f32.ceil(b.height * scale.1), 1.0).to_u32()
+    if width > MAX_CANVAS_DIMENSION || height > MAX_CANVAS_DIMENSION {
+        fail fault("path render exceeds Spectrum's maximum raster dimension")
+    }
+    (width, height)
+}
+
+priv fn is_positive(v: f32) -> bool { std.f32.is_finite(v) && v > 0.0 }
+
+/// The drawing area of a path layer; nothing for other layers.
+pub fn path_bounds(layer: Layer) -> Option<PathBounds> {
+    let .Path { geometry, .. } = layer.kind else { return .None }
+    let padding = if layer.stroke.enabled && layer.stroke.width > 0.0 {
+        std.f32.ceil(layer.stroke.width * 0.5 + 1.0)
+    } else {
+        0.0
+    }
+    .Some(PathBounds {
+        origin: -padding
+        width: geometry.width.to_f32() + padding * 2.0
+        height: geometry.height.to_f32() + padding * 2.0
+    })
+}
+
+/// The unscaled size of a rectangle, ellipse, or path layer; nothing for other layers.
+pub fn shape_dimensions(layer: Layer) -> Option<(u32, u32)> {
+    match layer.kind {
+        .Rectangle { width, height, .. } => .Some((width, height))
+        .Ellipse { width, height, .. } => .Some((width, height))
+        .Path { .. } => {
+            let .Some(bounds) = path_bounds(layer) else { return .None }
+            (try bounds.raster_size((1.0, 1.0))).ok()
+        }
+        _ => .None
+    }
+}
+
+/// `desired` held between 1 and the scale that makes the shape `max_dimension` pixels.
+priv fn constrained_shape_scale(layer: Layer, desired: (f32, f32), max_dimension: u32) -> (f32, f32) fails { sp.base.Fault } {
+    let .Some(size) = shape_dimensions(layer) else { fail fault("layer is not a parametric shape") }
+    let limit_x = max_dimension.to_f32() / std.num.max(size.0, 1).to_f32()
+    let limit_y = max_dimension.to_f32() / std.num.max(size.1, 1).to_f32()
+    (
+        sp.imaging.clamp(desired.0, 1.0, std.f32.max(limit_x, 1.0)),
+        sp.imaging.clamp(desired.1, 1.0, std.f32.max(limit_y, 1.0)),
+    )
+}
+
+priv fn scaled_dimension(value: u32, scale: f32) -> u32 { std.f32.max(std.f32.round(value.to_f32() * scale), 1.0).to_u32() }
+
+priv const MAX_RASTERIZE_SCALE: f32 = 64.0
+
+/// The scale at which turning a shape into pixels loses nothing at its current size.
+pub fn recommended_rasterization_scale(layer: Layer) -> f32 fails { sp.base.Fault } {
+    let largest = std.f32.max(std.f32.abs(layer.transform.scale_x), std.f32.abs(layer.transform.scale_y))
+    let desired = std.f32.ceil(std.f32.max(largest, 1.0))
+    let scale = constrained_shape_scale(layer, (desired, desired), MAX_CANVAS_DIMENSION)?
+    std.f32.min(scale.0, scale.1)
+}
+
+/// A shape layer's pixels for the `rasterize_shape` command, and the scale they are drawn at, which
+/// can be less than asked for.
+pub fn rasterized_shape(document: Document, id: u64, requested_scale: f32) -> (sp.imaging.Pixels, f32) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if !is_positive(requested_scale) { fail fault("rasterization scale must be a positive finite number") }
+    let layer = document.layers[document.layer_index(id)?]
+    let desired = std.f32.min(requested_scale, MAX_RASTERIZE_SCALE)
+    let limits = constrained_shape_scale(layer, (desired, desired), MAX_CANVAS_DIMENSION)?
+    let scale = std.f32.min(limits.0, limits.1)
+    let image = render_shape(layer, (scale, scale))?
+    if layer.vector_mask is .Some(mask) {
+        let whole = sp.imaging.PixelRegion { x: 0, y: 0, width: image.width, height: image.height }
+        apply_vector_mask(mut image, mask, (image.width, image.height), whole)?
+    }
+    (move image, scale)
+}
+
+/// A whole shape layer as pixels, with its pixel mask and without its vector mask.
+priv fn render_shape(layer: Layer, scale: (f32, f32)) -> sp.imaging.Pixels needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if path_bounds(layer) is .Some(bounds) {
+        let size = bounds.raster_size(scale)?
+        return render_path_region(layer, scale, sp.imaging.PixelRegion { x: 0, y: 0, width: size.0, height: size.1 })?
+    }
+    let sampler = ShapeSampler.new(layer, scale)?
+    sampler.region(sp.imaging.PixelRegion { x: 0, y: 0, width: sampler.width, height: sampler.height })
+}
+
+/// Reads any pixel of a scaled rectangle or ellipse without drawing the rest of it.
+pub struct ShapeSampler {
+    ellipse: bool
+    width: u32
+    height: u32
+    // The shape's own size, and everything below, in unscaled units.
+    box_width: f32
+    box_height: f32
+    corner_radius: f32
+    scale: (f32, f32)
+    color: [u8; 4]
+    stroke: ShapeStroke
+    fill: Option<sp.imaging.GradientSampler>
+    mask: Option<PixelMask>
+    uniform: Option<[u8; 4]>
+}
+
+pub fn ShapeSampler.new(layer: Layer, scale: (f32, f32)) -> ShapeSampler fails { sp.base.Fault } {
+    if !is_positive(scale.0) || !is_positive(scale.1) { fail fault("shape render scale must contain positive finite numbers") }
+    let (ellipse, w, h, color, corner_radius) = match layer.kind {
+        .Rectangle { width, height, color, corner_radius } => (false, width, height, color, corner_radius)
+        .Ellipse { width, height, color } => (true, width, height, color, 0.0f32)
+        _ => fail fault("layer is not a parametric shape")
+    }
+    let width = scaled_dimension(w, scale.0)
+    let height = scaled_dimension(h, scale.1)
+    if width > MAX_CANVAS_DIMENSION || height > MAX_CANVAS_DIMENSION {
+        fail fault("shape render exceeds Spectrum's maximum raster dimension")
+    }
+    let fill: Option<sp.imaging.GradientSampler> = .None
+    let uniform: Option<[u8; 4]> = if ellipse || corner_radius > 0.0 || layer.stroke.enabled || layer.pixel_mask is .Some(_) {
+        .None
+    } else {
+        .Some(color.bytes())
+    }
+    if layer.shape_fill is .Some(.Gradient(gradient)) {
+        fill = .Some(gradient.sampler())
+        if uniform is .Some(_) { uniform = gradient.uniform_color().map({ move c => c.bytes() }) }
+    }
+    ShapeSampler {
+        ellipse
+        width
+        height
+        box_width: w.to_f32()
+        box_height: h.to_f32()
+        corner_radius
+        scale
+        color: color.bytes()
+        stroke: layer.stroke
+        fill: move fill
+        mask: layer.pixel_mask.clone()
+        uniform
+    }
+}
+
+/// The straight color at a scaled pixel.
+pub fn ShapeSampler.pixel(s: ShapeSampler, x: u32, y: u32) -> [u8; 4] {
+    if s.uniform is .Some(color) { return color }
+    let color = s.unmasked(x, y)
+    if s.mask is .Some(mask) { color[3] = multiply_alpha(color[3], s.mask_alpha(mask, x, y)) }
+    color
+}
+
+/// A part of the shape as pixels.
+pub fn ShapeSampler.region(s: ShapeSampler, r: sp.imaging.PixelRegion) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
+    let out = sp.imaging.Pixels.new(r.width, r.height)
+    std.tasks.par_for_chunks_mut(mut out.data, r.width.to_u64() * 4) { row, mut line =>
+        for x in 0..r.width.to_u64() {
+            let p = s.pixel(r.x + x.to_u32(), r.y + row.to_u32())
+            for c in 0..4u64 { line[x * 4 + c] = p[c] }
+        }
+    }
+    out
+}
+
+pub fn ShapeSampler.unmasked(s: ShapeSampler, x: u32, y: u32) -> [u8; 4] {
+    if !s.ellipse && s.corner_radius <= 0.0 && !s.stroke.enabled {
+        return s.fill_color((x.to_f32() + 0.5) / s.scale.0, (y.to_f32() + 0.5) / s.scale.1)
+    }
+    // Edges are smoothed by reading four points of the pixel.
+    let alpha: u32 = 0
+    let sums: [u32; 3] = [0, 0, 0]
+    for (dx, dy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+        let .Some(color) = s.point((x.to_f32() + dx) / s.scale.0, (y.to_f32() + dy) / s.scale.1) else { continue }
+        let a = color[3].to_u32()
+        alpha += a
+        for c in 0..3u64 { sums[c] += color[c].to_u32() * a }
+    }
+    if alpha == 0 { return [0, 0, 0, 0] }
+    [(sums[0] / alpha).to_u8(), (sums[1] / alpha).to_u8(), (sums[2] / alpha).to_u8(), (alpha / 4).to_u8()]
+}
+
+/// The color at a point in unscaled units; nothing outside the shape.
+pub fn ShapeSampler.point(s: ShapeSampler, x: f32, y: f32) -> Option<[u8; 4]> {
+    let in_stroke = if s.ellipse {
+        let center_x = s.box_width * 0.5
+        let center_y = s.box_height * 0.5
+        let radius_x = std.f32.max(center_x, 0.5)
+        let radius_y = std.f32.max(center_y, 0.5)
+        if !in_ellipse(x - center_x, y - center_y, radius_x, radius_y) { return .None }
+        let inner_x = std.f32.max(radius_x - s.stroke.width, 0.0)
+        let inner_y = std.f32.max(radius_y - s.stroke.width, 0.0)
+        !(inner_x > 0.0 && inner_y > 0.0 && in_ellipse(x - center_x, y - center_y, inner_x, inner_y))
+    } else {
+        if !rounded_rect_contains(x, y, s.box_width, s.box_height, s.corner_radius, 0.0) { return .None }
+        let inset = std.f32.min(s.stroke.width, std.f32.min(s.box_width, s.box_height) * 0.5)
+        s.stroke.enabled && !rounded_rect_contains(x, y, s.box_width, s.box_height, s.corner_radius, inset)
+    }
+    .Some(if s.stroke.enabled && in_stroke { s.stroke.color.bytes() } else { s.fill_color(x, y) })
+}
+
+pub fn ShapeSampler.fill_color(s: ShapeSampler, x: f32, y: f32) -> [u8; 4] {
+    let .Some(fill) = s.fill else { return s.color }
+    fill.sample(sp.imaging.clamp(x, 0.0, s.box_width), sp.imaging.clamp(y, 0.0, s.box_height), s.box_width, s.box_height)
+}
+
+pub fn ShapeSampler.mask_alpha(s: ShapeSampler, mask: PixelMask, x: u32, y: u32) -> u8 {
+    let mx = std.f32.floor((x.to_f32() + 0.5) / s.scale.0)
+    let my = std.f32.floor((y.to_f32() + 0.5) / s.scale.1)
+    mask.at(
+        sp.imaging.clamp(mx, 0.0, (mask.width - 1).to_f32()).to_u32(),
+        sp.imaging.clamp(my, 0.0, (mask.height - 1).to_f32()).to_u32(),
+    )
+}
+
+priv fn in_ellipse(dx: f32, dy: f32, rx: f32, ry: f32) -> bool {
+    let x = dx / rx
+    let y = dy / ry
+    x * x + y * y <= 1.0
+}
+
+priv fn rounded_rect_contains(x: f32, y: f32, width: f32, height: f32, radius: f32, inset: f32) -> bool {
+    let right = width - inset
+    let bottom = height - inset
+    if right <= inset || bottom <= inset || x < inset || x > right || y < inset || y > bottom { return false }
+    let r = std.f32.min(std.f32.max(radius - inset, 0.0), std.f32.min(right - inset, bottom - inset) * 0.5)
+    if r == 0.0 { return true }
+    let dx = x - sp.imaging.clamp(x, inset + r, right - r)
+    let dy = y - sp.imaging.clamp(y, inset + r, bottom - r)
+    dx * dx + dy * dy <= r * r
+}

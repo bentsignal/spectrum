@@ -1,0 +1,50 @@
+namespace sp.canvas
+
+priv fn add_text(
+    mut d: Document, text: str, name: Option<str>, font_size: f32, color: sp.imaging.Rgba, x: f32, y: f32,
+    shaping: Option<TextShaping>,
+) -> CommandOutput fails { sp.base.Fault } {
+    require_finite("font size", font_size)?
+    require_finite("x", x)?
+    require_finite("y", y)?
+    if text.trim().is_empty() { fail fault("text cannot be empty") }
+    let typography = TextTypography { shaping: canonical_shaping(shaping)? }
+    let kind = LayerKind.Text { text: text.clone(), font_size: text_size(font_size), color, typography: move typography }
+    done_to("add_text", "added text layer", add_at(mut d, name, default_text_layer_name(text), move kind, x, y)?)
+}
+
+priv fn text_size(size: f32) -> f32 { sp.imaging.clamp(size, 4.0, 1000.0) }
+
+priv fn update_text(mut d: Document, id: u64, text: str, font_size: f32, color: sp.imaging.Rgba) -> CommandOutput fails { sp.base.Fault } {
+    require_finite("font size", font_size)?
+    if text.trim().is_empty() { fail fault("text cannot be empty") }
+    let i = d.layer_index(id)?
+    let .Text { text: old, typography, .. } = d.layers[i].kind.clone() else { fail fault("layer $id is not a text layer") }
+    // A layer still called after its text keeps following it.
+    if d.layers[i].name == default_text_layer_name(old) { d.layers[i].name = default_text_layer_name(text) }
+    d.layers[i].kind = .Text { text: text.clone(), font_size: text_size(font_size), color, typography: move typography }
+    done_to("update_text", "updated text layer", id)
+}
+
+priv fn set_text_typography(mut d: Document, id: u64, typography: TextTypography) -> CommandOutput fails { sp.base.Fault } {
+    typography.require_finite()?
+    if typography.font_id is .Some(font_id) { let _ = d.font_index(font_id)? }
+    let tidy = typography.sanitized()?
+    let i = d.layer_index(id)?
+    let .Text { text, font_size, color, .. } = d.layers[i].kind.clone() else { fail fault("layer $id is not a text layer") }
+    d.layers[i].kind = .Text { text: move text, font_size, color, typography: move tidy }
+    done_to("set_text_typography", "updated typography", id)
+}
+
+priv fn import_font(mut d: Document, path: str, source_name: Option<str>) -> CommandOutput needs { std.sys.Fs } fails { sp.base.Fault } {
+    let id = d.next_font_id
+    let font = FontAsset.import(id, path)?
+    if source_name is .Some(name) { font.source_name = name.clone() }
+    for held in d.font_assets {
+        if held.content_hash == font.content_hash { return done("import_font", "font already embedded as asset ${held.id}") }
+    }
+    d.next_font_id += 1
+    let message = "embedded ${font.family} ${font.style} as font asset $id"
+    d.font_assets.push(move font)
+    done("import_font", message)
+}

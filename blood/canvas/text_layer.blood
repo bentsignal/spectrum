@@ -1,0 +1,102 @@
+namespace sp.canvas
+
+/// Every canvas draws its text here: the pixels of `text`, before the layer's adjustments and masks.
+priv fn draw_text(
+    d: Document, text: str, size: f32, color: sp.imaging.Rgba, typography: TextTypography,
+) -> sp.imaging.Pixels needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+    let fonts = text_fonts(d, typography)?
+    let layout = lay_out(text, size, typography, fonts)?
+    let cache = sp.fonts.GlyphCache.new()
+    layout.render(fonts, color.bytes(), mut cache)?
+}
+
+/// The power of two text is drawn at before it is resized, so it stays sharp when enlarged.
+pub fn recommended_text_raster_scale(layer: Layer, document_scale: f32) -> f32 {
+    if !(layer.kind is .Text { .. }) { return 1.0 }
+    let largest = std.f32.max(std.f32.abs(layer.transform.scale_x), std.f32.abs(layer.transform.scale_y))
+    let wanted = std.f32.ceil(std.f32.max(largest * document_scale, 1.0))
+    let scale: f32 = 1.0
+    while scale < wanted && scale < 16.0 { scale *= 2.0 }
+    scale
+}
+
+/// Text turns around the middle of what is seen, not of its box, so it is drawn whole and placed.
+priv fn place_text(
+    d: Document, layer: Layer, scale: f32, text: str, size: f32, color: sp.imaging.Rgba, typography: TextTypography,
+) -> Placed needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let raster = recommended_text_raster_scale(layer, scale)
+    let image = draw_text(d, text, size * raster, color, scaled_typography(typography, raster))?
+    if !layer.adjustments.is_identity() { image = sp.imaging.render(image, layer.adjustments, 0) }
+    let whole = sp.imaging.PixelRegion { x: 0, y: 0, width: image.width, height: image.height }
+    if layer.vector_mask is .Some(mask) { apply_vector_mask(mut image, mask, (image.width, image.height), whole)? }
+    let source = (image.width, image.height)
+    let scaled = (
+        scaled_dimension(source.0, layer.transform.scale_x * scale / raster),
+        scaled_dimension(source.1, layer.transform.scale_y * scale / raster),
+    )
+    let all = sp.imaging.PixelRegion { x: 0, y: 0, width: scaled.0, height: scaled.1 }
+    let resized = if source == scaled { move image } else { resized_part(whole_part(move image), scaled, all).image }
+    let x = layer.transform.x * scale
+    let y = layer.transform.y * scale
+    let degrees = layer.transform.rotation
+    if std.f32.abs(degrees) < 0.01 {
+        return Placed {
+            left: std.f32.round(x).to_i64()
+            top: std.f32.round(y).to_i64()
+            size: scaled
+            part: all
+            image: move resized
+            spills: true
+        }
+    }
+    let middle = lay_out(text, size, typography, text_fonts(d, typography)?)?.geometry.visual_center()
+    let sw = source.0.to_f32()
+    let sh = source.1.to_f32()
+    let w = scaled.0.to_f32()
+    let h = scaled.1.to_f32()
+    let pivot = sp.imaging.Point.new(
+        middle.0 * layer.transform.scale_x * scale * sw / w * w / sw,
+        middle.1 * layer.transform.scale_y * scale * sh / h * h / sh,
+    )
+    let (out, min) = turned_about(resized, degrees, pivot)
+    Placed {
+        left: std.f32.round(x + min.x).to_i64()
+        top: std.f32.round(y + min.y).to_i64()
+        size: (out.width, out.height)
+        part: sp.imaging.PixelRegion { x: 0, y: 0, width: out.width, height: out.height }
+        image: move out
+        spills: true
+    }
+}
+
+/// An image turned around a point, and where its new corner is.
+priv fn turned_about(image: sp.imaging.Pixels, degrees: f32, pivot: sp.imaging.Point) -> (sp.imaging.Pixels, sp.imaging.Point) needs { std.tasks.Tasks } {
+    let (sin, cos) = rotation_sin_cos(degrees)
+    let w = image.width.to_f32()
+    let h = image.height.to_f32()
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for (x, y) in [(0.0f32, 0.0f32), (w, 0.0), (w, h), (0.0, h)] {
+        let dx = x - pivot.x
+        let dy = y - pivot.y
+        let px = pivot.x + dx * cos - dy * sin
+        let py = pivot.y + dx * sin + dy * cos
+        min = sp.imaging.Point.new(std.f32.min(min.x, px), std.f32.min(min.y, py))
+        max = sp.imaging.Point.new(std.f32.max(max.x, px), std.f32.max(max.y, py))
+    }
+    // A hair of slack keeps right angles from growing a row.
+    min = sp.imaging.Point.new(std.f32.floor(min.x + 0.0001), std.f32.floor(min.y + 0.0001))
+    max = sp.imaging.Point.new(std.f32.ceil(max.x - 0.0001), std.f32.ceil(max.y - 0.0001))
+    let out = sp.imaging.Pixels.new(std.f32.max(max.x - min.x, 1.0).to_u32(), std.f32.max(max.y - min.y, 1.0).to_u32())
+    std.tasks.par_for_chunks_mut(mut out.data, out.width.to_u64() * 4) { row, mut line =>
+        let dy = min.y + row.to_f32() + 0.5 - pivot.y
+        for column in 0..line.len() / 4 {
+            let dx = min.x + column.to_f32() + 0.5 - pivot.x
+            let at = nearest_pixel(cos * dx + sin * dy + pivot.x - 0.5, -sin * dx + cos * dy + pivot.y - 0.5, w, h)
+            let .Some((x, y)) = at else { continue }
+            let c = image.pixel(x, y)
+            for i in 0..4u64 { line[column * 4 + i] = c[i] }
+        }
+    }
+    (move out, min)
+}

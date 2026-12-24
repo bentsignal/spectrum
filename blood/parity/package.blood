@@ -2,5 +2,5 @@
 Package {
     name: "sp.parity"
     entry: "sp.parity.main"
-    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.image" }]
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.image" }, Dep { name: "sp.canvas", allow_ffi: true }, Dep { name: "sp.fonts", allow_ffi: true }]
 }

@@ -1,0 +1,208 @@
+namespace sp.canvas
+
+/// `source` blended onto `under` at strength `alpha`.
+@inline
+priv fn blend_pixel(under: [u8; 4], source: [u8; 4], mode: BlendMode, alpha: f32) -> [u8; 4] {
+    let plain = mode is .Normal || mode is .Dissolve
+    if plain && alpha >= 1.0 { return [source[0], source[1], source[2], 255] }
+    let blended: [u8; 3] = if plain { [source[0], source[1], source[2]] } else { blend_rgb(source, under, mode) }
+    let under_alpha = under[3].to_f32() / 255.0
+    let total = alpha + under_alpha * (1.0 - alpha)
+    let out: [u8; 4] = [0, 0, 0, round_byte(total * 255.0)]
+    if total <= 0.0 { return out }
+    for c in 0..3u64 {
+        out[c] = round_byte((source[c].to_f32() * alpha * (1.0 - under_alpha)
+            + blended[c].to_f32() * alpha * under_alpha
+            + under[c].to_f32() * under_alpha * (1.0 - alpha)) / total)
+    }
+    out
+}
+
+@inline
+priv fn pixel_in(line: [u8], x: u64) -> [u8; 4] { [line[x * 4], line[x * 4 + 1], line[x * 4 + 2], line[x * 4 + 3]] }
+
+/// Where a box on the canvas overlaps the region, as columns and rows of the region.
+@derive(Copy)
+pub struct Overlap { x0: u64, x1: u64, y0: u64, y1: u64 }
+
+priv fn overlap_in(area: sp.imaging.PixelRegion, left: i64, top: i64, right: i64, bottom: i64) -> Overlap {
+    let x = area.x.to_i64()
+    let y = area.y.to_i64()
+    let w = area.width.to_i64()
+    let h = area.height.to_i64()
+    let x0 = std.num.clamp(left - x, 0, w)
+    let y0 = std.num.clamp(top - y, 0, h)
+    Overlap {
+        x0: x0.to_u64()
+        x1: std.num.clamp(right - x, x0, w).to_u64()
+        y0: y0.to_u64()
+        y1: std.num.clamp(bottom - y, y0, h).to_u64()
+    }
+}
+
+/// The rows of the region's image an overlap covers, whole.
+@inline
+pub fn Overlap.is_empty(o: Overlap) -> bool { o.x1 <= o.x0 || o.y1 <= o.y0 }
+
+/// How much of pixel `i` of the region the layer below lets a clipped layer show.
+@inline
+priv fn clip_at(clipped: bool, below: [u8], i: u64) -> f32 {
+    if !clipped { return 1.0 }
+    below[i].to_f32() / 255.0
+}
+
+/// Draws the layer's own pixels.
+priv fn draw_pixels(
+    mut canvas: sp.imaging.Pixels, mut coverage: Vec<u8>, p: Placed, layer: Layer, area: sp.imaging.PixelRegion, below: [u8],
+) needs { std.tasks.Tasks } {
+    let part = p.part
+    let left = p.left + part.x.to_i64()
+    let top = p.top + part.y.to_i64()
+    let o = overlap_in(area, left, top, left + part.width.to_i64(), top + part.height.to_i64())
+    if o.is_empty() { return }
+    let w = area.width.to_u64()
+    let mode = layer.blend_mode
+    let dissolves = mode is .Dissolve
+    std.tasks.par_for_chunks_mut(mut canvas.data[o.y0 * w * 4..o.y1 * w * 4], w * 4) { index, mut line =>
+        let row = o.y0 + index
+        let y = (area.y.to_i64() + row.to_i64() - p.top).to_u32()
+        for x in o.x0..o.x1 {
+            let lx = (area.x.to_i64() + x.to_i64() - p.left).to_u32()
+            let source = p.pixel(lx, y)
+            if source[3] == 0 || !layer.mask.shows(lx, y, p.size) { continue }
+            let i = row * w + x
+            let alpha: f32 = 0.0
+            if dissolves {
+                let clip: u8 = if layer.clip_to_below { below[i] } else { 255 }
+                let strength = dissolve_coverage(source[3], layer.opacity, 255, clip)
+                if !dissolve_pixel_present(layer.dissolve_seed, area.x + x.to_u32(), area.y + row.to_u32(), strength) { continue }
+                alpha = 1.0
+            } else {
+                alpha = source[3].to_f32() / 255.0 * layer.opacity * clip_at(layer.clip_to_below, below, i)
+                if alpha <= 0.0 { continue }
+            }
+            let out = blend_pixel(pixel_in(line, x), source, mode, alpha)
+            for c in 0..4u64 { line[x * 4 + c] = out[c] }
+        }
+    }
+    if coverage.is_empty() { return }
+    std.tasks.par_for_chunks_mut(mut coverage[o.y0 * w..o.y1 * w], w) { index, mut line =>
+        let row = o.y0 + index
+        let y = (area.y.to_i64() + row.to_i64() - p.top).to_u32()
+        for x in o.x0..o.x1 {
+            let lx = (area.x.to_i64() + x.to_i64() - p.left).to_u32()
+            let a = p.pixel(lx, y)[3]
+            if a == 0 || !layer.mask.shows(lx, y, p.size) { continue }
+            let i = row * w + x
+            if dissolves {
+                let clip: u8 = if layer.clip_to_below { below[i] } else { 255 }
+                let strength = dissolve_coverage(a, layer.opacity, 255, clip)
+                if dissolve_pixel_present(layer.dissolve_seed, area.x + x.to_u32(), area.y + row.to_u32(), strength) { line[x] = 255 }
+            } else {
+                line[x] = (a.to_f32() / 255.0 * layer.opacity * clip_at(layer.clip_to_below, below, i) * 255.0).to_u8()
+            }
+        }
+    }
+}
+
+/// Draws the layer's drop shadow.
+priv fn draw_shadow(
+    mut canvas: sp.imaging.Pixels, p: Placed, layer: Layer, s: DropShadow, area: sp.imaging.PixelRegion, below: [u8],
+) needs { std.tasks.Tasks } {
+    let dx = p.left + std.f32.round(s.offset_x).to_i64()
+    let dy = p.top + std.f32.round(s.offset_y).to_i64()
+    let reach = blur_reach(s.blur_radius)
+    let w = p.size.0.to_i64()
+    let h = p.size.1.to_i64()
+    let o = overlap_in(area, dx - reach, dy - reach, dx + w + reach, dy + h + reach)
+    if o.is_empty() { return }
+    // The part of the layer's box the visible shadow is blurred from. A blur spreads past the box
+    // only for text.
+    let spill = if p.spills { reach } else { 0 }
+    let x0 = std.num.max(area.x.to_i64() + o.x0.to_i64() - dx - reach, -spill)
+    let y0 = std.num.max(area.y.to_i64() + o.y0.to_i64() - dy - reach, -spill)
+    let x1 = std.num.min(area.x.to_i64() + o.x1.to_i64() - dx + reach, w + spill)
+    let y1 = std.num.min(area.y.to_i64() + o.y1.to_i64() - dy + reach, h + spill)
+    if x1 <= x0 || y1 <= y0 { return }
+    let tile = alpha_tile(p, layer.mask, x0, y0, x1, y1)
+    blur_alpha(mut tile.alpha, tile.width, tile.height, s.blur_radius)
+    let color = s.color.bytes()
+    let rw = area.width.to_u64()
+    std.tasks.par_for_chunks_mut(mut canvas.data[o.y0 * rw * 4..o.y1 * rw * 4], rw * 4) { index, mut line =>
+        let row = o.y0 + index
+        let ty = area.y.to_i64() + row.to_i64() - dy - y0
+        if ty < 0 || ty >= y1 - y0 { return }
+        for x in o.x0..o.x1 {
+            let tx = area.x.to_i64() + x.to_i64() - dx - x0
+            if tx < 0 || tx >= x1 - x0 { continue }
+            let a = scaled_down(tile.alpha[ty.to_u64() * tile.width + tx.to_u64()], color[3])
+            let strength = a.to_f32() / 255.0 * layer.opacity * clip_at(layer.clip_to_below, below, row * rw + x)
+            if strength <= 0.0 { continue }
+            let out = blend_pixel(pixel_in(line, x), [color[0], color[1], color[2], a], .Normal, strength)
+            for c in 0..4u64 { line[x * 4 + c] = out[c] }
+        }
+    }
+}
+
+/// The layer's alpha over a box in its own output pixels, clear where the layer is not.
+priv fn alpha_tile(p: Placed, mask: LayerMask, x0: i64, y0: i64, x1: i64, y1: i64) -> AlphaTile needs { std.tasks.Tasks } {
+    let width = (x1 - x0).to_u64()
+    let height = (y1 - y0).to_u64()
+    let alpha: Vec<u8> = Vec.filled(width * height, 0u8)
+    std.tasks.par_for_chunks_mut(mut alpha, width) { row, mut line =>
+        for x in 0..width { line[x] = p.alpha_at(x0 + x.to_i64(), y0 + row.to_i64(), mask) }
+    }
+    AlphaTile { left: x0, top: y0, width, height, alpha: move alpha, extent: (p.size.0.to_f32(), p.size.1.to_f32()) }
+}
+
+/// The alpha the effects are worked out from: what they can draw in the region and as much around it
+/// as they read. Nothing when no effect shows there.
+priv fn effects_tile(p: Placed, mask: LayerMask, reach: i64, area: sp.imaging.PixelRegion) -> Option<AlphaTile> needs { std.tasks.Tasks } {
+    let w = p.size.0.to_i64()
+    let h = p.size.1.to_i64()
+    let left = std.num.max(-reach, area.x.to_i64() - p.left)
+    let top = std.num.max(-reach, area.y.to_i64() - p.top)
+    let right = std.num.min(w + reach, area.x.to_i64() + area.width.to_i64() - p.left)
+    let bottom = std.num.min(h + reach, area.y.to_i64() + area.height.to_i64() - p.top)
+    if right <= left || bottom <= top { return .None }
+    .Some(alpha_tile(
+        p, mask,
+        std.num.max(left - reach, -reach), std.num.max(top - reach, -reach),
+        std.num.min(right + reach, w + reach), std.num.min(bottom + reach, h + reach),
+    ))
+}
+
+/// Draws effects over the tile's area, each pixel taking them in order.
+priv fn draw_passes(
+    mut canvas: sp.imaging.Pixels, passes: [EffectPass], tile: AlphaTile, p: Placed, layer: Layer,
+    area: sp.imaging.PixelRegion, below: [u8],
+) needs { std.tasks.Tasks } {
+    if passes.len == 0 { return }
+    let left = p.left + tile.left
+    let top = p.top + tile.top
+    let o = overlap_in(area, left, top, left + tile.width.to_i64(), top + tile.height.to_i64())
+    if o.is_empty() { return }
+    let w = area.width.to_u64()
+    std.tasks.par_for_chunks_mut(mut canvas.data[o.y0 * w * 4..o.y1 * w * 4], w * 4) { index, mut line =>
+        let row = o.y0 + index
+        let ty = (area.y.to_i64() + row.to_i64() - top).to_u64()
+        for x in o.x0..o.x1 {
+            let clip = clip_at(layer.clip_to_below, below, row * w + x)
+            if clip <= 0.0 { continue }
+            let at = ty * tile.width + (area.x.to_i64() + x.to_i64() - left).to_u64()
+            for pass in passes {
+                let strength = pass.alpha[at]
+                if strength == 0 { continue }
+                let color = pass.color
+                if !pass.colors.is_empty() {
+                    color = pixel_in(pass.colors, at)
+                    color[3] = scaled_down(color[3], pass.color[3])
+                }
+                let alpha = strength.to_f32() / 255.0 * color[3].to_f32() / 255.0 * layer.opacity * clip
+                if alpha <= 0.0 { continue }
+                let out = blend_pixel(pixel_in(line, x), [color[0], color[1], color[2], 255], pass.mode, alpha)
+                for c in 0..4u64 { line[x * 4 + c] = out[c] }
+            }
+        }
+    }
+}

@@ -1,0 +1,240 @@
+namespace sp.canvas
+
+/// Applies one command. The document is left alone when it fails.
+pub fn apply(
+    mut d: Document, command: Command,
+) -> CommandOutput needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let candidate = d.clone()
+    let output = apply_to(mut candidate, command)?
+    d = move candidate
+    output
+}
+
+/// Applies commands as one edit: all of them, or none.
+pub fn apply_all(
+    mut d: Document, commands: [Command],
+) -> Vec<CommandOutput> needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let candidate = d.clone()
+    let outputs: Vec<CommandOutput> = []
+    for command in commands { outputs.push(apply_to(mut candidate, command)?) }
+    d = move candidate
+    outputs
+}
+
+/// Applies one command in place; the document may be left half changed when it fails.
+priv fn apply_to(
+    mut d: Document, command: Command,
+) -> CommandOutput needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    match command {
+        .AddLinkedImage { path, name, asset } => {
+            let id = add_raster(mut d, path, .Some(name.clone()), 0.0, 0.0)?
+            d.layers[d.layer_index(id)?].image_asset = .Some(asset.clone())
+            done_to("add_raster", "added raster layer", id)
+        }
+        .LinkImage { id, asset } => {
+            let i = d.layer_index(id)?
+            if !(d.layers[i].kind is .Raster { .. }) { fail fault("only raster layers can reference images") }
+            d.layers[i].image_asset = .Some(asset.clone())
+            done_to("link_image", "linked image asset", id)
+        }
+        .RenameDocument { name } => rename_document(mut d, name)?
+        .SetCanvas { width, height, background } => {
+            d.width = canvas_size(width)
+            d.height = canvas_size(height)
+            d.background = background
+            if d.selection is .Some(selection) { d.selection = (try selection.validated(d.width, d.height)).ok() }
+            d.clamp_guides()
+            done("set_canvas", "updated canvas")
+        }
+        .CropCanvas { x, y, width, height } => {
+            crop_canvas(mut d, x, y, width, height, true)?
+            done("crop_canvas", "cropped canvas")
+        }
+        .CropToSelection => crop_to_selection(mut d)?
+        .AddRaster { path, name, x, y } => done_to("add_raster", "added raster layer", add_raster(mut d, path, name, x, y)?)
+        .AddText { text, name, font_size, color, x, y, shaping } => add_text(mut d, text, name, font_size, color, x, y, shaping)?
+        .ImportFont { path, source_name } => import_font(mut d, path, source_name)?
+        .AddRectangle { name, width, height, color, corner_radius, x, y } => {
+            require_finite("corner radius", corner_radius)?
+            let kind = LayerKind.Rectangle {
+                width: canvas_size(width), height: canvas_size(height), color, corner_radius: std.f32.max(corner_radius, 0.0)
+            }
+            done_to("add_rectangle", "added rectangle layer", add_at(mut d, name, "Rectangle", move kind, x, y)?)
+        }
+        .AddEllipse { name, width, height, color, x, y } => {
+            let kind = LayerKind.Ellipse { width: canvas_size(width), height: canvas_size(height), color }
+            done_to("add_ellipse", "added ellipse layer", add_at(mut d, name, "Ellipse", move kind, x, y)?)
+        }
+        .AddPath { name, geometry, color, x, y } => {
+            let id = add_at(mut d, name, "Path", LayerKind.Path { geometry: geometry.clone(), color }, x, y)?
+            d.layers[d.layer_index(id)?].stroke = ShapeStroke { enabled: true, width: 2.0, color }
+            done_to("add_path", "added path layer", id)
+        }
+        .AddPaintLayer { name, width, height } => {
+            let program = BrushProgram.new(width, height)?
+            d.validate_paint_budget(.None, .Some(program.clone()))?
+            done_to("add_paint_layer", "added Paint layer", add_at(mut d, name, "Paint", LayerKind.Paint { program: move program }, 0.0, 0.0)?)
+        }
+        .AddPaintLayerWithStroke { name, width, height, stroke, selection } => {
+            add_paint_layer_with_stroke(mut d, name, width, height, stroke, selection)?
+        }
+        .AddBrushStroke { id, stroke, selection } => add_brush_stroke(mut d, id, stroke, selection)?
+        .SetCloneSource { id, document_x, document_y, resolved_source } => {
+            set_clone_source(mut d, id, sp.imaging.Point.new(document_x, document_y), resolved_source)?
+        }
+        .UpdateText { id, text, font_size, color } => update_text(mut d, id, text, font_size, color)?
+        .SetTextTypography { id, typography } => set_text_typography(mut d, id, typography)?
+        .UpdateRectangle { id, width, height, color, corner_radius } => {
+            require_finite("corner radius", corner_radius)?
+            let size = (canvas_size(width), canvas_size(height))
+            let i = resizable_shape(d, id, size)?
+            if !(d.layers[i].kind is .Rectangle { .. }) { fail fault("layer $id is not a rectangle layer") }
+            d.layers[i].kind = .Rectangle { width: size.0, height: size.1, color, corner_radius: std.f32.max(corner_radius, 0.0) }
+            done_to("update_rectangle", "updated rectangle layer", id)
+        }
+        .UpdateEllipse { id, width, height, color } => {
+            let size = (canvas_size(width), canvas_size(height))
+            let i = resizable_shape(d, id, size)?
+            if !(d.layers[i].kind is .Ellipse { .. }) { fail fault("layer $id is not an ellipse layer") }
+            d.layers[i].kind = .Ellipse { width: size.0, height: size.1, color }
+            done_to("update_ellipse", "updated ellipse layer", id)
+        }
+        .ReplacePath { id, geometry } => replace_path(mut d, id, geometry)?
+        .RemoveLayer { id } => {
+            let _ = d.layers.remove(d.layer_index(id)?) catch { _ => fail fault("layer $id is not in this document") }
+            if d.selected == .Some(id) { d.select_top() }
+            done_to("remove_layer", "removed layer", id)
+        }
+        .DuplicateLayer { id } => duplicate_layer(mut d, id)?
+        .InsertLayer { transfer, index } => {
+            check_room(d, transfer.layer)?
+            let id = insert_transfer(mut d, transfer, index)?
+            d.validate_mask_budget(d.selection, 0)?
+            done_to("insert_layer", "inserted transferred layer", id)
+        }
+        .RenameLayer { id, name } => {
+            let trimmed = name.trim()
+            if trimmed.is_empty() { fail fault("layer name cannot be empty") }
+            d.layers[d.layer_index(id)?].name = trimmed.clone()
+            done_to("rename_layer", "renamed layer", id)
+        }
+        .SelectLayer { id } => {
+            if id is .Some(chosen) { let _ = d.layer_index(chosen)? }
+            d.selected = id
+            let output = done("select_layer", "selected layer")
+            if id is .Some(chosen) { output.layer_ids.push(chosen) }
+            output
+        }
+        .SetSelection { selection } => {
+            let chosen: Option<Selection> = .None
+            if selection is .Some(s) { chosen = .Some(s.validated(d.width, d.height)?) }
+            d.validate_mask_budget(chosen, 0)?
+            d.selection = move chosen
+            done("set_selection", if d.selection.is_some() { "updated pixel selection" } else { "cleared selection" })
+        }
+        .MagicWandSelection { x, y, tolerance, contiguous, antialias, resolved_selection } => {
+            let chosen = if resolved_selection is .Some(s) {
+                s.validated(d.width, d.height)?
+            } else {
+                magic_wand_selection(d, x, y, tolerance, contiguous, antialias)?
+            }
+            d.validate_mask_budget(.Some(chosen.clone()), 0)?
+            d.selection = .Some(move chosen)
+            done("magic_wand_selection", "selected pixels by color")
+        }
+        .MagicWandSnapshot { .. } => fail fault("magic wand snapshot markers require their same-revision document snapshot")
+        .LassoSelection { points, mode, antialias } => {
+            let chosen = apply_lasso(d.selection, d.width, d.height, points, mode, antialias)?
+            d.validate_mask_budget(chosen, 0)?
+            d.selection = move chosen
+            done("lasso_selection", if d.selection.is_some() { "updated pixel selection with lasso" } else { "lasso cleared the pixel selection" })
+        }
+        .FillSelection { color, name } => fill_selection(mut d, color, name)?
+        .DeleteSelectedPixels { id } => {
+            delete_selected_pixels(mut d, id)?
+            done_to("delete_selected_pixels", "deleted selected raster pixels nondestructively", id)
+        }
+        .HideSelection { id } => hide_selection(mut d, id)?
+        .EraseLayer { id, stroke } => erase_stroke(mut d, id, stroke)?
+        .MoveLayer { id, index } => {
+            let layer = d.layers.remove(d.layer_index(id)?) catch { _ => fail fault("layer $id is not in this document") }
+            put_layer(mut d, index, move layer)
+            done_to("move_layer", "reordered layer", id)
+        }
+        .AlignLayer { id, alignment, reference } => {
+            let t = aligned_transform(d, id, alignment, reference)?
+            d.layers[d.layer_index(id)?].transform = t.sanitized()
+            done_to("align_layer", "aligned layer", id)
+        }
+        .SetSnapping { enabled } => {
+            d.snapping_enabled = enabled
+            done("set_snapping", if enabled { "enabled snapping" } else { "disabled snapping" })
+        }
+        .AddGuide { orientation, position } => done_to_guide("add_guide", "added guide", d.add_guide(orientation, position)?)
+        .MoveGuide { id, position } => {
+            d.move_guide(id, position)?
+            done_to_guide("move_guide", "moved guide", id)
+        }
+        .RemoveGuide { id } => {
+            let _ = d.guides.remove(d.guide_index(id)?) catch { _ => fail fault("guide $id is not in this document") }
+            done_to_guide("remove_guide", "removed guide", id)
+        }
+        .Undo => fail fault("undo and redo go through the canvas's history")
+        .Redo => fail fault("undo and redo go through the canvas's history")
+        _ => set_on_layer(mut d, command)?
+    }
+}
+
+priv fn rename_document(mut d: Document, name: str) -> CommandOutput fails { sp.base.Fault } {
+    let trimmed = name.trim()
+    if trimmed.is_empty() { fail fault("document name cannot be empty") }
+    if count_chars(trimmed) > MAX_DOCUMENT_NAME_CHARS {
+        fail fault("document name cannot exceed $MAX_DOCUMENT_NAME_CHARS characters")
+    }
+    for c in trimmed.chars() { if c < 32 || (c >= 127 && c < 160) { fail fault("document name cannot contain control characters") } }
+    d.name = trimmed.clone()
+    done("rename_document", "renamed document")
+}
+
+/// Cuts the canvas down to a rectangle, moving everything along with its corner.
+priv fn crop_canvas(mut d: Document, x: u32, y: u32, width: u32, height: u32, keep_selection: bool) fails { sp.base.Fault } {
+    if width == 0 || height == 0 || x >= d.width || y >= d.height {
+        fail fault("crop must overlap the canvas and have a nonzero size")
+    }
+    let area = sp.imaging.PixelRegion { x, y, width: std.num.min(width, d.width - x), height: std.num.min(height, d.height - y) }
+    let selection: Option<Selection> = .None
+    if keep_selection && d.selection is .Some(s) { selection = s.cropped(area) }
+    d.selection = move selection
+    d.width = area.width
+    d.height = area.height
+    for layer in mut d.layers {
+        layer.transform.x -= x.to_f32()
+        layer.transform.y -= y.to_f32()
+    }
+    d.crop_guides(x, y)
+}
+
+priv fn crop_to_selection(mut d: Document) -> CommandOutput fails { sp.base.Fault } {
+    let .Some(selection) = d.selection else { fail fault("create a rectangular selection before cropping") }
+    let b = selection.validated(d.width, d.height)?.bounds()
+    if b.x == 0 && b.y == 0 && b.width == d.width && b.height == d.height { fail fault("selection already covers the full canvas") }
+    crop_canvas(mut d, b.x, b.y, b.width, b.height, false)?
+    done("crop_to_selection", "cropped canvas to selection")
+}
+
+priv fn fill_selection(mut d: Document, color: sp.imaging.Rgba, name: Option<str>) -> CommandOutput fails { sp.base.Fault } {
+    let .Some(held) = d.selection else { fail fault("create a rectangular selection before filling") }
+    let selection = held.validated(d.width, d.height)?
+    let b = selection.bounds()
+    let mask: Option<PixelMask> = .None
+    if selection is .ColorMask { alpha, .. } { mask = .Some(PixelMask.new(b.width, b.height, alpha.bytes.clone())) }
+    let layer = Layer {
+        name: (name ?? "Fill").clone()
+        transform: Transform { x: b.x.to_f32(), y: b.y.to_f32() }
+        kind: .Rectangle { width: b.width, height: b.height, color, corner_radius: 0.0 }
+        pixel_mask: move mask
+    }
+    let id = d.add_layer(move layer)
+    d.validate_mask_budget(d.selection, 0)?
+    done_to("fill_selection", "created nondestructive fill layer", id)
+}

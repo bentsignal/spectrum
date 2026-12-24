@@ -1,0 +1,153 @@
+namespace sp.canvas
+
+/// A layer resized and turned, ready to draw: `image` holds region `part` of an output box `size`
+/// pixels large whose corner is at `left`, `top` on the canvas.
+pub struct Placed {
+    left: i64
+    top: i64
+    size: (u32, u32)
+    part: sp.imaging.PixelRegion
+    image: sp.imaging.Pixels
+    /// Whether a drop shadow's blur may spread past the box, as it does for text.
+    spills: bool
+}
+
+/// The output pixel of a layer. It must be inside `part`.
+@inline
+pub fn Placed.pixel(p: Placed, x: u32, y: u32) -> [u8; 4] { p.image.pixel(x - p.part.x, y - p.part.y) }
+
+/// The alpha at an output pixel where the layer's mask lets it show; 0 outside.
+@inline
+pub fn Placed.alpha_at(p: Placed, x: i64, y: i64, mask: LayerMask) -> u8 {
+    let px = x - p.part.x.to_i64()
+    let py = y - p.part.y.to_i64()
+    if px < 0 || py < 0 || px >= p.part.width.to_i64() || py >= p.part.height.to_i64() { return 0 }
+    if mask.enabled && !mask.shows(x.to_u32(), y.to_u32(), p.size) { return 0 }
+    p.image.data[p.image.at(px.to_u32(), py.to_u32()) + 3]
+}
+
+/// Whether the mask shows a pixel of a layer that is `size` pixels large.
+@inline
+pub fn LayerMask.shows(m: LayerMask, x: u32, y: u32, size: (u32, u32)) -> bool {
+    if !m.enabled { return true }
+    let nx = x.to_f32() / std.num.max(size.0, 1).to_f32()
+    let ny = y.to_f32() / std.num.max(size.1, 1).to_f32()
+    (nx >= m.x && nx <= m.x + m.width && ny >= m.y && ny <= m.y + m.height) != m.invert
+}
+
+/// Places a layer for drawing `area` of the canvas at `scale`; nothing when none of it can show
+/// there. `style` is the layer's at that scale.
+priv fn place_layer(
+    d: Document, layer: Layer, style: LayerStyle, scale: f32, area: sp.imaging.PixelRegion,
+) -> Option<Placed> needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    if layer.kind is .Text { text, font_size, color, typography } {
+        return .Some(place_text(d, layer, scale, text, font_size, color, typography)?)
+    }
+    let shape_scale: (f32, f32) = if layer.kind.is_shape() {
+        let wanted = (
+            std.f32.max(std.f32.abs(layer.transform.scale_x) * scale, 1.0),
+            std.f32.max(std.f32.abs(layer.transform.scale_y) * scale, 1.0),
+        )
+        constrained_shape_scale(layer, wanted, std.num.max(d.width, d.height))?
+    } else {
+        (1.0, 1.0)
+    }
+    let t = Transform {
+        x: layer.transform.x * scale
+        y: layer.transform.y * scale
+        scale_x: layer.transform.scale_x * scale / shape_scale.0
+        scale_y: layer.transform.scale_y * scale / shape_scale.1
+        rotation: layer.transform.rotation
+    }
+    if path_bounds(layer) is .Some(bounds) {
+        t.x += bounds.origin * shape_scale.0 * t.scale_x
+        t.y += bounds.origin * shape_scale.1 * t.scale_y
+    }
+    let source = layer_source(layer, shape_scale)?
+    let place = Placement.new(source.size, t)
+    let .Some(part) = needed_part(place, style, area) else { return .None }
+    let image = if source.plain_color(layer) is .Some(color) {
+        turned(place, part, .None, color)
+    } else {
+        let wanted = place.scaled_part(part)
+        let drawn = source.part(layer, resize_support(source.size, place.scaled, wanted), d.sampled_sources)?
+        let resized = if source.size == place.scaled { move drawn } else { resized_part(drawn, place.scaled, wanted) }
+        if paints_after_resize(layer) && layer.vector_mask is .Some(mask) {
+            apply_painted_part(mut resized.image, mask, place.scaled, resized.part)
+        }
+        if place.turned { turned(place, part, .Some(move resized), [0, 0, 0, 0]) } else { move resized.image }
+    }
+    .Some(Placed { left: place.left, top: place.top, size: place.output, part, image: move image, spills: false })
+}
+
+/// The output pixels of a layer that drawing `area`, with its shadow and effects, reads.
+priv fn needed_part(p: Placement, s: LayerStyle, area: sp.imaging.PixelRegion) -> Option<sp.imaging.PixelRegion> {
+    let left = area.x.to_i64() - p.left
+    let top = area.y.to_i64() - p.top
+    let right = left + area.width.to_i64()
+    let bottom = top + area.height.to_i64()
+    let need = (left, top, right, bottom)
+    if s.has_effects() {
+        // Effects draw this far out and look as far around what they draw.
+        let reach = effects_reach(s) * 2
+        need = (left - reach, top - reach, right + reach, bottom + reach)
+    }
+    if s.drop_shadow is .Some(shadow) {
+        let dx = std.f32.round(shadow.offset_x).to_i64()
+        let dy = std.f32.round(shadow.offset_y).to_i64()
+        let reach = blur_reach(shadow.blur_radius)
+        need = (
+            std.num.min(need.0, left - dx - reach),
+            std.num.min(need.1, top - dy - reach),
+            std.num.max(need.2, right - dx + reach),
+            std.num.max(need.3, bottom - dy + reach),
+        )
+    }
+    let x0 = std.num.max(need.0, 0)
+    let y0 = std.num.max(need.1, 0)
+    let x1 = std.num.min(need.2, p.output.0.to_i64())
+    let y1 = std.num.min(need.3, p.output.1.to_i64())
+    if x1 <= x0 || y1 <= y0 { return .None }
+    .Some(sp.imaging.PixelRegion { x: x0.to_u32(), y: y0.to_u32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() })
+}
+
+/// The pixels of the scaled image that show in `part` of the output box.
+pub fn Placement.scaled_part(p: Placement, part: sp.imaging.PixelRegion) -> sp.imaging.PixelRegion {
+    if !p.turned { return part }
+    let cx = (p.output.0 - 1).to_f32() * 0.5
+    let cy = (p.output.1 - 1).to_f32() * 0.5
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for (x, y) in [
+        (part.x, part.y), (part.x + part.width, part.y),
+        (part.x, part.y + part.height), (part.x + part.width, part.y + part.height),
+    ] {
+        let dx = x.to_f32() - cx
+        let dy = y.to_f32() - cy
+        let sx = p.cos * dx + p.sin * dy + (p.scaled.0.to_f32() - 1.0) * 0.5
+        let sy = -p.sin * dx + p.cos * dy + (p.scaled.1.to_f32() - 1.0) * 0.5
+        min = sp.imaging.Point.new(std.f32.min(min.x, sx), std.f32.min(min.y, sy))
+        max = sp.imaging.Point.new(std.f32.max(max.x, sx), std.f32.max(max.y, sy))
+    }
+    // Two pixels of slack cover every rounding.
+    let left = std.num.min(std.f32.max(std.f32.floor(min.x) - 2.0, 0.0).to_u32(), p.scaled.0 - 1)
+    let top = std.num.min(std.f32.max(std.f32.floor(min.y) - 2.0, 0.0).to_u32(), p.scaled.1 - 1)
+    let right = std.num.clamp(std.f32.max(std.f32.ceil(max.x) + 2.0, 0.0).to_u32(), left + 1, p.scaled.0)
+    let bottom = std.num.clamp(std.f32.max(std.f32.ceil(max.y) + 2.0, 0.0).to_u32(), top + 1, p.scaled.1)
+    sp.imaging.PixelRegion { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/// `part` of the output box, read from the scaled image, or all `color` where there is none.
+priv fn turned(
+    p: Placement, part: sp.imaging.PixelRegion, scaled: Option<Part>, color: [u8; 4],
+) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
+    let out = sp.imaging.Pixels.new(part.width, part.height)
+    std.tasks.par_for_chunks_mut(mut out.data, std.num.max(part.width.to_u64() * 4, 1)) { row, mut line =>
+        for column in 0..part.width {
+            let .Some((x, y)) = p.scaled_at(part.x + column, part.y + row.to_u32()) else { continue }
+            let c = if scaled is .Some(s) { s.image.pixel(x - s.part.x, y - s.part.y) } else { color }
+            for i in 0..4u64 { line[column.to_u64() * 4 + i] = c[i] }
+        }
+    }
+    out
+}

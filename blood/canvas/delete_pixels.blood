@@ -1,0 +1,133 @@
+namespace sp.canvas
+
+/// Hides the pixels of raster layer `id` under the selection, in its pixel mask.
+priv fn delete_selected_pixels(mut d: Document, id: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let .Some(selection) = d.selection else { fail fault("create a pixel selection before deleting pixels") }
+    let index = d.layer_index(id)?
+    let layer = d.layers[index].clone()
+    if layer.locked { fail fault("layer $id is locked") }
+    let .Raster { path } = layer.kind else { fail fault("layer $id is not a raster image layer") }
+    let source = raster_dimensions(path)?
+    let size = sp.imaging.adjusted_size(source.0, source.1, layer.adjustments)
+    let pixels = source.0.to_u64() * source.1.to_u64()
+    if std.num.max(pixels, size.0.to_u64() * size.1.to_u64()) > MAX_COLOR_SELECTION_PIXELS {
+        fail fault("raster pixel deletion is bounded to $MAX_COLOR_SELECTION_PIXELS source and adjusted pixels")
+    }
+    let shown = layer_pixels(layer)?
+    let map = AdjustedMap.new(source, layer.adjustments)
+    let place = Placement.new(size, layer.transform)
+    let deletion: Vec<u8> = Vec.filled(pixels, 0u8)
+    let area = selection.bounds()
+    for y in 0..size.1 {
+        if selection is .ColorMask { .. } { break }
+        for x in 0..size.0 {
+            if shown.data[shown.at(x, y) + 3] != 0 && place.touches(x, y, area) { map.mark(x, y, 255, mut deletion) }
+        }
+    }
+    if selection is .ColorMask { .. } {
+        for cy in area.y..area.y + area.height {
+            for cx in area.x..area.x + area.width {
+                let coverage = selection.alpha_at(cx, cy)
+                if coverage == 0 { continue }
+                let .Some((xs, ys)) = place.sampled_at(cx, cy) else { continue }
+                for y in ys.start..ys.end {
+                    for x in xs.start..xs.end {
+                        if shown.data[shown.at(x, y) + 3] != 0 { map.mark(x, y, coverage, mut deletion) }
+                    }
+                }
+            }
+        }
+    }
+    let covered = false
+    let changed = false
+    let alpha: Vec<u8> = if layer.pixel_mask is .Some(mask) { mask.alpha.bytes.clone() } else { Vec.filled(pixels, 255u8) }
+    for i in 0..pixels {
+        if deletion[i] == 0 { continue }
+        covered = true
+        let left = multiply_alpha(alpha[i], 255 - deletion[i])
+        if left != alpha[i] {
+            alpha[i] = left
+            changed = true
+        }
+    }
+    if !covered { fail fault("selection does not cover any visible pixels on raster layer $id") }
+    if !changed && layer.pixel_mask.is_some() { fail fault("selected raster pixels are already deleted") }
+    d.validate_mask_budget(d.selection, if layer.pixel_mask.is_none() { pixels } else { 0 })?
+    d.layers[index].pixel_mask = .Some(PixelMask.new(source.0, source.1, move alpha))
+    d.validate_mask_budget(d.selection, 0)?
+}
+
+/// Which source pixels each pixel of a turned, straightened, and cropped image is read from.
+pub struct AdjustedMap {
+    source: (u32, u32)
+    turned: (u32, u32)
+    crop: sp.imaging.PixelRegion
+    rotation: i32
+    flip_x: bool
+    flip_y: bool
+    straightened: bool
+    sin: f32
+    cos: f32
+    zoom: f32
+}
+
+pub fn AdjustedMap.new(source: (u32, u32), adjustments: sp.imaging.Adjustments) -> AdjustedMap {
+    let a = adjustments.sanitized()
+    let turned = if a.rotation == 90 || a.rotation == 270 { (source.1, source.0) } else { source }
+    let crop = sp.imaging.PixelRegion { x: 0, y: 0, width: turned.0, height: turned.1 }
+    if a.crop is .Some(c) { crop = c.pixels(turned.0, turned.1) }
+    let (sin, cos) = std.f32.sin_cos(radians(a.straighten))
+    let aspect = turned.0.to_f32() / std.num.max(turned.1, 1).to_f32()
+    let across = std.f32.abs(cos) + aspect * std.f32.abs(sin)
+    let down = std.f32.abs(cos) + std.f32.abs(sin) / aspect
+    AdjustedMap {
+        source
+        turned
+        crop
+        rotation: a.rotation
+        flip_x: a.flip_horizontal
+        flip_y: a.flip_vertical
+        straightened: std.f32.abs(a.straighten) > 0.01
+        sin
+        cos
+        zoom: std.f32.max(std.f32.max(across, down), 1.0)
+    }
+}
+
+/// Raises `marks`, one for each source pixel, to `value` where adjusted pixel `x`, `y` is read from.
+pub fn AdjustedMap.mark(m: AdjustedMap, x: u32, y: u32, value: u8, mut marks: Vec<u8>) {
+    let px = x + m.crop.x
+    let py = y + m.crop.y
+    if !m.straightened {
+        let i = m.source_index(px, py)
+        marks[i] = std.num.max(marks[i], value)
+        return
+    }
+    let right = m.turned.0.to_f32() - 1.0
+    let bottom = m.turned.1.to_f32() - 1.0
+    let dx = (px.to_f32() - right * 0.5) / m.zoom
+    let dy = (py.to_f32() - bottom * 0.5) / m.zoom
+    let x0 = sp.imaging.clamp(m.cos * dx + m.sin * dy + right * 0.5, 0.0, right).to_u32()
+    let y0 = sp.imaging.clamp(-m.sin * dx + m.cos * dy + bottom * 0.5, 0.0, bottom).to_u32()
+    for ty in y0..std.num.min(y0 + 2, m.turned.1) {
+        for tx in x0..std.num.min(x0 + 2, m.turned.0) {
+            let i = m.source_index(tx, ty)
+            marks[i] = std.num.max(marks[i], value)
+        }
+    }
+}
+
+pub fn AdjustedMap.source_index(m: AdjustedMap, turned_x: u32, turned_y: u32) -> u64 {
+    let x = if m.flip_x { m.turned.0 - turned_x - 1 } else { turned_x }
+    let y = if m.flip_y { m.turned.1 - turned_y - 1 } else { turned_y }
+    let (sx, sy) = if m.rotation == 90 {
+        (y, m.source.1 - x - 1)
+    } else if m.rotation == 180 {
+        (m.source.0 - x - 1, m.source.1 - y - 1)
+    } else if m.rotation == 270 {
+        (m.source.0 - y - 1, x)
+    } else {
+        (x, y)
+    }
+    sy.to_u64() * m.source.0.to_u64() + sx.to_u64()
+}

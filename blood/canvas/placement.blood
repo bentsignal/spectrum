@@ -1,0 +1,123 @@
+namespace sp.canvas
+
+/// Where an image of `size` lands on the canvas once scaled and turned around its center.
+@derive(Copy)
+pub struct Placement {
+    size: (u32, u32)
+    scaled: (u32, u32)
+    /// The upright box around the turned image, and its corner on the canvas.
+    output: (u32, u32)
+    left: i64
+    top: i64
+    turned: bool
+    sin: f32
+    cos: f32
+}
+
+pub fn Placement.new(size: (u32, u32), t: Transform) -> Placement {
+    let scaled = (scaled_dimension(size.0, t.scale_x), scaled_dimension(size.1, t.scale_y))
+    let turned = std.f32.abs(t.rotation) >= 0.01
+    let (sin, cos) = rotation_sin_cos(t.rotation)
+    let output = if turned { turned_size(scaled, sin, cos) } else { scaled }
+    let dx = if turned { (scaled.0.to_f32() - output.0.to_f32()) * 0.5 } else { 0.0 }
+    let dy = if turned { (scaled.1.to_f32() - output.1.to_f32()) * 0.5 } else { 0.0 }
+    Placement {
+        size
+        scaled
+        output
+        left: std.f32.round(t.x + dx).to_i64()
+        top: std.f32.round(t.y + dy).to_i64()
+        turned
+        sin
+        cos
+    }
+}
+
+/// The upright box around a turned image.
+priv fn turned_size(size: (u32, u32), sin: f32, cos: f32) -> (u32, u32) {
+    let w = size.0.to_f32()
+    let h = size.1.to_f32()
+    let s = std.f32.abs(sin)
+    let c = std.f32.abs(cos)
+    (std.f32.max(std.f32.ceil(w * c + h * s), 1.0).to_u32(), std.f32.max(std.f32.ceil(w * s + h * c), 1.0).to_u32())
+}
+
+/// The scaled pixel shown at a pixel of the output box, if it is inside the image.
+@inline
+pub fn Placement.scaled_at(p: Placement, x: u32, y: u32) -> Option<(u32, u32)> {
+    if !p.turned { return .Some((x, y)) }
+    let w = p.scaled.0.to_f32()
+    let h = p.scaled.1.to_f32()
+    let dx = x.to_f32() - (p.output.0 - 1).to_f32() * 0.5
+    let dy = y.to_f32() - (p.output.1 - 1).to_f32() * 0.5
+    nearest_pixel(p.cos * dx + p.sin * dy + (w - 1.0) * 0.5, -p.sin * dx + p.cos * dy + (h - 1.0) * 0.5, w, h)
+}
+
+@inline
+priv fn nearest_pixel(x: f32, y: f32, width: f32, height: f32) -> Option<(u32, u32)> {
+    if x < 0.0 || y < 0.0 || x >= width || y >= height { return .None }
+    .Some((std.f32.min(std.f32.round(x), width - 1.0).to_u32(), std.f32.min(std.f32.round(y), height - 1.0).to_u32()))
+}
+
+/// The image pixels that make up a canvas pixel, across and down.
+pub fn Placement.sampled_at(p: Placement, x: u32, y: u32) -> Option<(Span, Span)> {
+    let ox = x.to_i64() - p.left
+    let oy = y.to_i64() - p.top
+    if ox < 0 || oy < 0 || ox >= p.output.0.to_i64() || oy >= p.output.1.to_i64() { return .None }
+    let .Some(at) = p.scaled_at(ox.to_u32(), oy.to_u32()) else { return .None }
+    .Some((window(p.size.0, p.scaled.0, at.0).span, window(p.size.1, p.scaled.1, at.1).span))
+}
+
+/// Whether an image pixel, once placed, overlaps a rectangle of canvas pixels.
+pub fn Placement.touches(p: Placement, x: u32, y: u32, r: sp.imaging.PixelRegion) -> bool {
+    let sx = p.scaled.0.to_f32() / p.size.0.to_f32()
+    let sy = p.scaled.1.to_f32() / p.size.1.to_f32()
+    let (sin, cos) = if p.turned { (p.sin, p.cos) } else { (0.0f32, 1.0f32) }
+    let cx = (p.scaled.0.to_f32() - 1.0) * 0.5
+    let cy = (p.scaled.1.to_f32() - 1.0) * 0.5
+    let left = x.to_f32() * sx - 0.5
+    let top = y.to_f32() * sy - 0.5
+    let right = (x + 1).to_f32() * sx - 0.5
+    let bottom = (y + 1).to_f32() * sy - 0.5
+    let quad: [sp.imaging.Point; 4] = [ORIGIN, ORIGIN, ORIGIN, ORIGIN]
+    let corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+    for i in 0..4u64 {
+        let dx = corners[i].0 - cx
+        let dy = corners[i].1 - cy
+        quad[i] = sp.imaging.Point.new(
+            p.left.to_f32() + cos * dx - sin * dy + (p.output.0.to_f32() - 1.0) * 0.5,
+            p.top.to_f32() + sin * dx + cos * dy + (p.output.1.to_f32() - 1.0) * 0.5,
+        )
+    }
+    let rl = r.x.to_f32() - 0.5
+    let rt = r.y.to_f32() - 0.5
+    let rr = (r.x + r.width).to_f32() - 0.5
+    let rb = (r.y + r.height).to_f32() - 0.5
+    let rect = [
+        sp.imaging.Point.new(rl, rt), sp.imaging.Point.new(rr, rt),
+        sp.imaging.Point.new(rr, rb), sp.imaging.Point.new(rl, rb),
+    ]
+    // Two convex shapes are apart exactly when some edge direction separates them.
+    let axes = [
+        sp.imaging.Point.new(1.0, 0.0), sp.imaging.Point.new(0.0, 1.0),
+        sp.imaging.Point.new(quad[0].y - quad[1].y, quad[1].x - quad[0].x),
+        sp.imaging.Point.new(quad[0].y - quad[3].y, quad[3].x - quad[0].x),
+    ]
+    for axis in axes {
+        let (a0, a1) = shadow_on(quad, axis)
+        let (b0, b1) = shadow_on(rect, axis)
+        if a1 <= b0 || b1 <= a0 { return false }
+    }
+    true
+}
+
+priv fn shadow_on(points: [sp.imaging.Point; 4], axis: sp.imaging.Point) -> (f32, f32) {
+    let low = std.f32.INFINITY
+    let high = -std.f32.INFINITY
+    for p in points {
+        let v = p.x * axis.x + p.y * axis.y
+        low = std.f32.min(low, v)
+        high = std.f32.max(high, v)
+    }
+    (low, high)
+}

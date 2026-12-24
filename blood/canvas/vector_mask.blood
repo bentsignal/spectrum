@@ -1,0 +1,55 @@
+namespace sp.canvas
+
+/// Hides what a vector mask hides: outside its path, and what was painted out. `image` is region
+/// `area` of something `full` pixels large.
+priv fn apply_vector_mask(
+    mut image: sp.imaging.Pixels, m: VectorMask, full: (u32, u32), area: sp.imaging.PixelRegion,
+) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    apply_vector_path(mut image, m, full, area)?
+    apply_painted_part(mut image, m, full, area)
+}
+
+/// Only the path of a vector mask.
+priv fn apply_vector_path(
+    mut image: sp.imaging.Pixels, m: VectorMask, full: (u32, u32), area: sp.imaging.PixelRegion,
+) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if !m.enabled { return }
+    let scale = (full.0.to_f32() / m.path.width.to_f32(), full.1.to_f32() / m.path.height.to_f32())
+    let covered = path_coverage(m.path.outline(), .EvenOdd, scale, (0.0, 0.0), full, area)
+    for i in 0..covered.len() {
+        let c = if m.invert { 255 - covered[i] } else { covered[i] }
+        image.data[i * 4 + 3] = multiply_alpha(image.data[i * 4 + 3], c)
+    }
+}
+
+/// Only what was painted out, smoothed between the painted alpha's pixels.
+priv fn apply_painted_part(
+    mut image: sp.imaging.Pixels, m: VectorMask, full: (u32, u32), area: sp.imaging.PixelRegion,
+) needs { std.tasks.Tasks } {
+    if !m.enabled { return }
+    let .Some(painted) = m.alpha else { return }
+    let step_x = painted.width.to_f32() / std.num.max(full.0, 1).to_f32()
+    let step_y = painted.height.to_f32() / std.num.max(full.1, 1).to_f32()
+    let last_x = (painted.width - 1).to_f32()
+    let last_y = (painted.height - 1).to_f32()
+    std.tasks.par_for_chunks_mut(mut image.data, std.num.max(area.width.to_u64() * 4, 1)) { row, mut line =>
+        let fy = ((area.y.to_u64() + row).to_f32() + 0.5) * step_y - 0.5
+        let y0 = sp.imaging.clamp(std.f32.floor(fy), 0.0, last_y).to_u32()
+        let y1 = std.num.min(y0 + 1, painted.height - 1)
+        let ty = sp.imaging.clamp(fy - y0.to_f32(), 0.0, 1.0)
+        for column in 0..area.width {
+            let fx = ((area.x + column).to_f32() + 0.5) * step_x - 0.5
+            let x0 = sp.imaging.clamp(std.f32.floor(fx), 0.0, last_x).to_u32()
+            let x1 = std.num.min(x0 + 1, painted.width - 1)
+            let tx = sp.imaging.clamp(fx - x0.to_f32(), 0.0, 1.0)
+            let top = between(painted.at(x0, y0), painted.at(x1, y0), tx)
+            let bottom = between(painted.at(x0, y1), painted.at(x1, y1), tx)
+            let kept = std.f32.round(top + (bottom - top) * ty).to_u8()
+            let i = column.to_u64() * 4 + 3
+            line[i] = multiply_alpha(line[i], kept)
+        }
+    }
+}
+
+@inline
+priv fn between(a: u8, b: u8, t: f32) -> f32 { a.to_f32() + (b.to_f32() - a.to_f32()) * t }

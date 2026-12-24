@@ -1,0 +1,37 @@
+namespace sp.canvas
+
+/// The fonts a text layer draws with: the document's font it names, if it has one, and the built-in
+/// one.
+priv fn text_fonts(d: Document, typography: TextTypography) -> sp.fonts.TextFonts needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+    let chosen: Option<sp.fonts.Face> = .None
+    if typography.font_id is .Some(id) {
+        for font in d.font_assets {
+            if font.id == id { chosen = .Some(sp.fonts.Face.parse(font.source()?.bytes.clone(), 0)?) }
+        }
+    }
+    sp.fonts.TextFonts.new(move chosen)?
+}
+
+priv fn lay_out(text: str, size: f32, t: TextTypography, fonts: sp.fonts.TextFonts) -> sp.fonts.TextLayout needs { sp.fonts.Native } fails { sp.base.Fault } {
+    let style = sp.fonts.TextStyle {
+        size
+        language: t.language()
+        alignment: t.alignment
+        line_height: t.line_height
+        tracking: t.tracking
+        box_width: t.box_width
+        effects: t.effects
+    }
+    sp.fonts.layout_text(text, style, fonts)?
+}
+
+/// The typography for text drawn `scale` times as large, looking the same.
+priv fn scaled_typography(t: TextTypography, scale: f32) -> TextTypography {
+    let out = t.clone()
+    out.tracking *= scale
+    if out.box_width is .Some(width) { out.box_width = .Some(width * scale) }
+    out.effects.outline_width *= scale
+    out.effects.shadow_offset_x *= scale
+    out.effects.shadow_offset_y *= scale
+    out
+}
