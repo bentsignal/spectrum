@@ -110,6 +110,8 @@ pub struct App {
     pub project_anchor: Option<sp.revisions.Id> = .None
     pub marquee: Option<Marquee> = .None
     pub autoscrolling: bool = false
+    /// When the last picture that finished has faded in.
+    pub faded: i64 = 0
     /// Kinds of asset the grids leave out.
     pub hidden_kinds: Vec<sp.library.AssetKind> = []
     pub sort: u64 = 0

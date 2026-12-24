@@ -143,11 +143,24 @@ pub fn open_library(mut a: App, newer_anyway: bool) needs { Outside } {
         .Ok(s) => {
             a.store = .Some(s)
             a.newer = .None
-            reload(mut a)
+            if newer_anyway { reload(mut a); return }
+            let wrong = ""
+            let view = a.view
+            a.with_store() { mut s =>
+                match try s.load(view) {
+                    .Ok(shown) => view = shown
+                    .Err(e) => wrong = e.message.clone()
+                }
+            }
+            a.view = view
+            if wrong != "" {
+                a.store = .None
+                a.closed = wrong
+            }
         }
         .Err(e) => {
             a.closed = e.message.clone()
-            if !newer_anyway { a.newer = sp.library.newer_format(a.root) }
+            a.newer = if newer_anyway { .None } else { sp.library.newer_format(a.root) }
         }
     }
 }

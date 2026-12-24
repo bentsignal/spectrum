@@ -114,15 +114,21 @@ priv fn choose_export(mut a: App, id: sp.revisions.Id) needs { Outside } {
     a.ui.ask_save(folder, name, .Export(.Save { id, quality: a.export.quality.round().to_u8(), max_size }))
 }
 
-/// A name without what follows its last dot.
+/// A name without what follows its last dot. Only what follows a slash can name a file.
 priv fn without_extension(name: str) -> str {
-    let dot = std.text.rfind(name, ".") ?? 0
-    if dot == 0 { name.clone() } else { name[0..dot].clone() }
+    let path = name.replace("\\", "/")
+    while path.ends_with("/") { path = path[..path.len() - 1].clone() }
+    let last = match try std.text.rfind(path, "/") { .Ok(i) => path[i + 1..].clone(), .Err(_) => path }
+    if last == "" || last == ".." { return name.clone() }
+    let dot = std.text.rfind(last, ".") ?? 0
+    if dot == 0 { last } else { last[0..dot].clone() }
 }
 
-/// The person's folder for pictures, or their own folder without one.
+/// The person's folder for pictures, or their own folder without one. Windows seldom sets HOME, and
+/// then its dialog picks the folder.
 priv fn pictures_folder() -> str needs { std.sys.Env, std.sys.Fs } {
-    let home = std.sys.Env.var("USERPROFILE") ?? std.sys.Env.var("HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home == "" { return home }
     let pictures = sp.revisions.join(home, "Pictures")
     if sp.revisions.exists(pictures) { pictures } else { home }
 }

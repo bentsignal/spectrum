@@ -169,7 +169,10 @@ pub fn delete_selection(mut a: App) needs { Outside } {
 pub fn before_frame(mut a: App) needs { Outside } {
     // Thumbnails are drawn only where they show, so editing never competes with redrawing grids
     // nobody can see.
-    if a.thumbnails_shown() { request_thumbnails(mut a) }
+    if a.thumbnails_shown() {
+        request_thumbnails(mut a)
+        if a.ui.now < a.faded { a.ui.moving = true }
+    }
     image_frame(mut a)
     canvas_frame(mut a)
     video_frame(mut a)

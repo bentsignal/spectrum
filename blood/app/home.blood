@@ -99,7 +99,9 @@ pub fn flip(mut ids: Vec<sp.revisions.Id>, id: sp.revisions.Id) { if ids.contain
 
 priv fn project_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
     // Acts on the selection when this project is part of it.
-    let ids: Vec<sp.revisions.Id> = if a.project_selection.contains(id) { a.project_selection.clone() } else { [id] }
+    let picked: Vec<sp.revisions.Id> = if a.project_selection.contains(id) { a.project_selection.clone() } else { [id] }
+    let ids: Vec<sp.revisions.Id> = []
+    if a.store is .Some(s) { for p in s.projects { if picked.contains(p.id) { ids.push(p.id) } } }
     let m = menu().min_w(240.0)
     if ids.len() == 1 { m = m.item("Rename…", .Home(.Rename(id))).separator() }
     let label = if ids.len() == 1 { "Delete project" } else { "Delete ${ids.len()} projects" }
@@ -108,6 +110,7 @@ priv fn project_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
 }
 
 priv fn ask_delete_projects(mut a: App, move ids: Vec<sp.revisions.Id>) needs { Outside } {
+    if ids.is_empty() { return }
     let name = if a.store is .Some(s) { s.project_name(ids[0]) ?? "" } else { "" }
     let title = if ids.len() == 1 { "Delete project \"$name\"?" } else { "Delete ${ids.len()} projects?" }
     open_dialog(mut a, Dialog {

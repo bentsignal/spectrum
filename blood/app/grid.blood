@@ -6,7 +6,7 @@ pub const CARD_WIDTH: f32 = 196.0
 priv const GAP: f32 = 16.0
 priv const PADDING: f32 = 24.0
 /// How long a new thumbnail takes to fade in.
-priv const FADE: i64 = 180 * MS
+pub const FADE: i64 = 180 * MS
 
 pub enum GridMsg {
     Click(sp.revisions.Id)
@@ -216,7 +216,7 @@ priv fn card(a: App, s: Store, e: Entry) -> El {
 
 pub fn id_mark(id: sp.revisions.Id) -> u64 { named("$id") }
 
-pub fn percent(share: f32) -> i32 { (share * 100.0).round().to_i32() }
+pub fn percent(share: f32) -> str { fixed(share * 100.0, 0) }
 
 /// What a card calls its asset's kind.
 pub fn kind_label(k: sp.library.AssetKind) -> str {
