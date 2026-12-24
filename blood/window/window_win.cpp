@@ -413,6 +413,11 @@ static void place(HWND h) {
     SetForegroundWindow(h);
 }
 
+extern "C" void sp_window_full_speed(void) {
+    PROCESS_POWER_THROTTLING_STATE s = {PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0};
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s);
+}
+
 extern "C" int32_t sp_window_open(const char *title, size_t title_len, const uint8_t *icon, size_t icon_len,
                                   const SpOptions *o) {
     if (sp_hwnd) return ERROR_ALREADY_EXISTS;
@@ -427,6 +432,9 @@ extern "C" int32_t sp_window_open(const char *title, size_t title_len, const uin
     memset(w.caption, 0, sizeof w.caption);
     input_reset();
     if (!w.wake) w.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    // The app's own work fills every core while a photo is drawn. It never keeps the window from
+    // answering.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     if (!w.soon) w.soon = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!w.app) {
         w.app = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiberEx(nullptr, FIBER_FLAG_FLOAT_SWITCH);
