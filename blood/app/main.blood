@@ -5,6 +5,8 @@ namespace sp.app
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process } {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native, sp.program.Wave } {
         if updates_startup() { return 0 }
+        if called_spectrum() { return sp.cli.command_line() }
+        sp.window.warm()
         let args = std.os.args()
         if args.contains("--version") {
             say_line("${sp.library.app_name()} ${current_version() ?? VERSION}")
@@ -30,6 +32,19 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Ra
         works.release()
         code
     }
+}
+
+/// Whether the app was started as `spectrum`, which is the command line.
+priv fn called_spectrum() -> bool needs { std.sys.Env } {
+    let .Some(raw) = std.os.argv0_bytes() else { return false }
+    let letters: Vec<u8> = []
+    letters.push_bytes(raw.view_of())
+    let name = std.text.from_utf8(letters) catch { _ => return false }
+    let from = 0u64
+    // After the last slash, of either kind.
+    for i in 0..name.len() { if name.byte(i) == 47 || name.byte(i) == 92 { from = i + 1 } }
+    let last = name[from..]
+    last == "spectrum" || (std.os.target() is .Windows && last.lower() == "spectrum.exe")
 }
 
 priv fn refuse(e: sp.base.Fault) -> u8 needs { std.sys.Stdio } {
@@ -148,7 +163,9 @@ priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Scrip
 /// the engine, and a frame if anything changed. `wait` is how long the next turn may wait for
 /// something to happen, in milliseconds.
 pub fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, works: Works, mut wait: u32) needs { Outside } {
-    let events = a.ui.win.poll(if a.ui.stale || a.ui.moving { 0 } else { a.perf.may_wait(wait) })
+    // What happens is answered at once, though the last frame may still wait for the screen.
+    let drawing = (a.ui.stale || a.ui.moving) && !a.ui.win.minimized()
+    let events = a.ui.win.poll(a.perf.may_wait(wait), drawing)
     a.ui.now = std.sys.Clock.now().to_i64()
     a.tick()
     a.ui.wall = std.sys.Clock.wall().ns / 1000000000
@@ -163,7 +180,7 @@ pub fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Sc
     wait = std.num.min(next, run_stage(mut a, mut engine))
     if script.is_some() { wait = std.num.min(wait, 5) }
     hand_out(mut a, works)
-    if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() { draw(mut a) }
+    if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() && a.ui.win.may_draw() { draw(mut a) }
     hand_out(mut a, works)
 }
 
