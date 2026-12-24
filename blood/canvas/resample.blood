@@ -29,12 +29,7 @@ pub fn Window.reach(w: Window, sample: u32) -> f32 {
 /// A part of a larger image: `image` holds region `part` of it, and `size` is all of it.
 priv struct Part { image: sp.imaging.Pixels, part: sp.imaging.PixelRegion, size: (u32, u32) }
 
-/// A whole image as a part.
-priv fn whole_part(move image: sp.imaging.Pixels) -> Part {
-    let part = sp.imaging.PixelRegion { x: 0, y: 0, width: image.width, height: image.height }
-    let size = (image.width, image.height)
-    Part { image: move image, part, size }
-}
+priv fn copied_part(p: Part) -> Part { Part { image: p.image.clone(), part: p.part, size: p.size } }
 
 /// The source pixels needed to draw `area` of an image of size `from` resized to `to`.
 priv fn resize_support(from: (u32, u32), to: (u32, u32), area: sp.imaging.PixelRegion) -> sp.imaging.PixelRegion {
@@ -61,7 +56,8 @@ priv fn resized_part(source: Part, to: (u32, u32), area: sp.imaging.PixelRegion)
     let row_bytes = held.width.to_u64() * 4
     std.tasks.par_for_chunks_mut(mut out.data, area.width.to_u64() * 4) { row, mut line =>
         let down = window(source.size.1, to.1, area.y + row.to_u32())
-        let sums: Vec<f32> = Vec.filled(held.width.to_u64() * 6, 0.0f32)
+        let lanes: u64 = if solid { 4 } else { 8 }
+        let sums: Vec<f32> = Vec.filled(held.width.to_u64() * lanes, 0.0f32)
         for sy in down.span.start..down.span.end {
             let weight = down.reach(sy) / down.sum
             let from = (sy - held.y).to_u64() * row_bytes
@@ -71,21 +67,47 @@ priv fn resized_part(source: Part, to: (u32, u32), area: sp.imaging.PixelRegion)
                 add_row(mut sums, pixels[from..from + row_bytes], weight)
             }
         }
-        let next: u64 = 0
-        for x in 0..columns.len() {
-            let span = columns[x].span
-            let total: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-            for sx in span.start..span.end {
-                let weight = weights[next]
-                let i = (sx - held.x).to_u64() * 6
-                for c in 0..6u64 { total[c] += sums[i + c] * weight }
-                next += 1
-            }
-            let p = unweighed(total)
-            for c in 0..4u64 { line[x * 4 + c] = p[c] }
-        }
+        if solid { solid_columns(sums, columns, weights, held.x, mut line) } else { clear_columns(sums, columns, weights, held.x, mut line) }
     }
     Part { image: move out, part: area, size: to }
+}
+
+// A row of the result from rows already added up, where every pixel is opaque: plain averages.
+priv fn solid_columns(sums: [f32], columns: [Window], weights: [f32], left: u32, mut line: [u8]) {
+    let next: u64 = 0
+    for x in 0..columns.len {
+        let span = columns[x].span
+        let first = (span.start - left).to_u64()
+        let count = (span.end - span.start).to_u64()
+        let some = weights[next..next + count]
+        let near = sums[first * 4..(first + count) * 4]
+        let total = std.simd.f32x4.splat(0.0)
+        for i in 0..count { total = total + std.simd.f32x4.load_slice(near, i * 4) * std.simd.f32x4.splat(some[i]) }
+        next += count
+        let p = total.to_array()
+        for c in 0..4u64 { line[x * 4 + c] = nearest_byte(p[c]) }
+    }
+}
+
+priv fn clear_columns(sums: [f32], columns: [Window], weights: [f32], left: u32, mut line: [u8]) {
+    let next: u64 = 0
+    for x in 0..columns.len {
+        let span = columns[x].span
+        let first = (span.start - left).to_u64()
+        let count = (span.end - span.start).to_u64()
+        let some = weights[next..next + count]
+        let near = sums[first * 8..(first + count) * 8]
+        let colors = std.simd.f32x4.splat(0.0)
+        let rest = std.simd.f32x4.splat(0.0)
+        for i in 0..count {
+            let weight = std.simd.f32x4.splat(some[i])
+            colors = colors + std.simd.f32x4.load_slice(near, i * 8) * weight
+            rest = rest + std.simd.f32x4.load_slice(near, i * 8 + 4) * weight
+        }
+        next += count
+        let p = unweighed(colors.to_array(), rest.to_array())
+        for c in 0..4u64 { line[x * 4 + c] = p[c] }
+    }
 }
 
 priv fn is_opaque(image: sp.imaging.Pixels) -> bool {
@@ -97,38 +119,44 @@ priv fn is_opaque(image: sp.imaging.Pixels) -> bool {
     true
 }
 
-// Each pixel keeps its colors weighed by coverage, its alpha, the coverage, and the plain weight.
+// Each pixel keeps its colors weighed by coverage and its alpha, then the coverage, the plain
+// weight, and nothing twice.
 priv fn add_row(mut sums: [f32], row: [u8], weight: f32) {
     for x in 0..row.len / 4 {
-        let i = x * 6
-        let a = row[x * 4 + 3]
-        sums[i + 5] += weight
-        if a == 0 { continue }
-        let coverage = a.to_f32() / 255.0 * weight
-        for c in 0..3u64 { sums[i + c] += row[x * 4 + c].to_f32() * coverage }
-        sums[i + 3] += a.to_f32() * weight
-        sums[i + 4] += coverage
+        let to = x * 8
+        let from = row[x * 4..x * 4 + 4]
+        sums[to + 5] += weight
+        if from[3] == 0 { continue }
+        let a = from[3].to_f32()
+        let coverage = a / 255.0 * weight
+        for c in 0..3u64 { sums[to + c] += from[c].to_f32() * coverage }
+        sums[to + 3] += a * weight
+        sums[to + 4] += coverage
     }
 }
 
-// The same sums where every pixel is opaque.
+// The same sums where every pixel is opaque, and coverage is always the weight.
 priv fn add_solid_row(mut sums: [f32], row: [u8], weight: f32) {
-    for x in 0..row.len / 4 {
-        let i = x * 6
-        for c in 0..4u64 { sums[i + c] += row[x * 4 + c].to_f32() * weight }
-        sums[i + 4] += weight
-        sums[i + 5] += weight
-    }
+    let n = std.num.min(row.len, sums.len())
+    for i in 0..n { sums[i] += row[i].to_f32() * weight }
 }
 
 @inline
-priv fn unweighed(sum: [f32; 6]) -> [u8; 4] {
-    let alpha = nearest_byte(sum[3])
-    if sum[4] <= 0.0 || alpha == 0 { return [0, 0, 0, 0] }
+priv fn unweighed(colors: [f32; 4], rest: [f32; 4]) -> [u8; 4] {
+    let alpha = nearest_byte(colors[3])
+    if rest[0] <= 0.0 || alpha == 0 { return [0, 0, 0, 0] }
     // Where everything was opaque this is the plain average, exactly.
-    if sum[4] == sum[5] { return [nearest_byte(sum[0]), nearest_byte(sum[1]), nearest_byte(sum[2]), alpha] }
-    [nearest_byte(sum[0] / sum[4]), nearest_byte(sum[1] / sum[4]), nearest_byte(sum[2] / sum[4]), alpha]
+    if rest[0] == rest[1] { return [nearest_byte(colors[0]), nearest_byte(colors[1]), nearest_byte(colors[2]), alpha] }
+    [nearest_byte(colors[0] / rest[0]), nearest_byte(colors[1] / rest[0]), nearest_byte(colors[2] / rest[0]), alpha]
 }
 
+/// The nearest byte, halves going up.
 @inline
-priv fn nearest_byte(value: f32) -> u8 { sp.imaging.clamp(std.f32.round(value), 0.0, 255.0).to_u8() }
+priv fn nearest_byte(value: f32) -> u8 { nearest_whole(sp.imaging.clamp(value, 0.0, 255.0)).to_u8() }
+
+/// `std.f32.round` for a value that is not negative and below 2^24, without a call to the C library.
+@inline
+priv fn nearest_whole(value: f32) -> u32 {
+    let whole = value.to_u32()
+    whole + if value - whole.to_f32() >= 0.5 { 1 } else { 0 }
+}

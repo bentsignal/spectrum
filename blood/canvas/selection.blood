@@ -86,27 +86,32 @@ priv fn trim_mask(x: u32, y: u32, width: u32, height: u32, move alpha: Vec<u8>) 
     let top = height
     let right: u32 = 0
     let bottom: u32 = 0
-    let solid = true
     let w = width.to_u64()
     for py in 0..height {
-        let row = py.to_u64() * w
-        for px in 0..width {
-            if alpha[row + px.to_u64()] == 0 { continue }
-            left = std.num.min(left, px)
-            top = std.num.min(top, py)
-            right = std.num.max(right, px + 1)
-            bottom = std.num.max(bottom, py + 1)
-        }
+        let row = alpha[py.to_u64() * w..(py.to_u64() + 1) * w]
+        let from: u64 = 0
+        while from < w && row[from] == 0 { from += 1 }
+        if from == w { continue }
+        let until = w
+        while row[until - 1] == 0 { until -= 1 }
+        left = std.num.min(left, from.to_u32())
+        top = std.num.min(top, py)
+        right = std.num.max(right, until.to_u32())
+        bottom = py + 1
     }
-    let cut = crop_alpha(alpha, width, left, top, right - left, bottom - top)
-    for a in cut {
-        if a != 255 {
+    let solid = true
+    for py in top..bottom {
+        let least: u8 = 255
+        for a in alpha[py.to_u64() * w + left.to_u64()..py.to_u64() * w + right.to_u64()] { least &= a }
+        if least != 255 {
             solid = false
             break
         }
     }
     let area = sp.imaging.PixelRegion { x: x + left, y: y + top, width: right - left, height: bottom - top }
     if solid { return .Rectangle { x: area.x, y: area.y, width: area.width, height: area.height } }
+    let whole = area.width == width && area.height == height
+    let cut = if whole { alpha } else { crop_alpha(alpha, width, left, top, right - left, bottom - top) }
     .ColorMask { x: area.x, y: area.y, width: area.width, height: area.height, alpha: Alpha.of(move cut) }
 }
 
