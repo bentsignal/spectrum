@@ -91,7 +91,9 @@ pub fn shortcut_of(k: KeyIn) -> Option<Shortcut> {
 /// A key was pressed anywhere in the window. The order is GPUI's: what floats over the screen, the
 /// field being typed in, shortcuts, then whatever listens for keys.
 pub fn key_down(mut a: App, k: KeyIn) needs { Outside } {
-    if a.ui.focus is .Field(key) && a.ui.menu.is_none() && field_key(mut a, key, k) { return }
+    // An open menu has the keyboard; a popover leaves it to the fields inside.
+    let menu = if a.ui.menu is .Some(m) { !(m.what is .Panel { .. }) } else { false }
+    if a.ui.focus is .Field(key) && !menu && field_key(mut a, key, k) { return }
     if overlay_key(mut a, k) { return }
     let plain = !k.mods.ctrl && !k.mods.shift && !k.mods.alt && !k.mods.meta
     if a.palette.open && plain && (k.key == "up" || k.key == "down") && palette_key(mut a, k.key) { return }

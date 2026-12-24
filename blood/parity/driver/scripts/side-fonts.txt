@@ -9,8 +9,72 @@ wait 500
 click 142 309
 wait 300
 shot blend
+move 100 330
+wait 100
+shot blend-over
 key escape
 wait 200
 click 143 501
 wait 3000
 shot fonts
+# The preview of the row pointed at, further rows, and the marks on a row.
+move 120 640
+wait 1200
+shot over
+move 120 700
+wait 1200
+wheel 120 700 0 -3
+wait 1500
+shot turned
+wheel 120 700 0 3
+wait 500
+move 120 640
+wait 300
+click 231 639
+move 120 606
+wait 500
+shot favorite
+click 249 605
+wait 500
+shot hidden
+move 700 5
+wait 300
+# Search, and the keys.
+click 120 541
+text ca
+wait 600
+shot search
+key down
+wait 1000
+shot search-down
+key down
+key up
+key up
+key up
+wait 1000
+shot search-up
+text xqz
+wait 300
+shot none-found
+key ctrl-a
+text georgia
+wait 1000
+shot georgia
+key enter
+wait 1500
+move 700 5
+wait 300
+shot chosen
+click 143 545
+wait 300
+shot weights
+move 100 600
+wait 200
+shot weights-over
+key down
+key enter
+wait 1500
+shot weight
+key ctrl-z
+wait 1000
+shot undone

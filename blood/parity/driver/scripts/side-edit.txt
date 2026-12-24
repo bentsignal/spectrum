@@ -1,0 +1,99 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-2
+click 100 289
+key ctrl-3
+wait 1500
+# Typing in the text field.
+click 143 457
+key end
+text ly
+wait 500
+shot typed
+key enter
+wait 300
+shot entered
+# The rest of the text's look.
+click 143 550
+wait 400
+shot centered
+move 107 615
+down 107 615
+wait 100
+drag 130 620
+wait 100
+shot size-drag
+drag 160 700
+wait 100
+up 160 700
+wait 500
+move 700 5
+wait 300
+shot size
+click 200 673
+click 30 732
+move 700 5
+wait 300
+shot spacing
+key ctrl-z
+wait 300
+shot undone
+click 200 374
+move 700 5
+wait 300
+shot opacity
+click 142 309
+wait 300
+move 80 159
+wait 100
+click 80 159
+wait 500
+move 700 5
+wait 200
+shot multiply
+key alt-2
+wait 200
+click 142 308
+wait 400
+click 142 343
+wait 400
+click 200 405
+wait 400
+move 700 5
+wait 300
+shot arranged
+# A shape's corners, and putting it inside the layer below.
+key ctrl-2
+wait 300
+click 100 251
+key ctrl-3
+wait 300
+key alt-1
+wait 300
+click 100 561
+move 700 5
+wait 300
+shot corner
+click 142 642
+wait 400
+move 700 5
+wait 300
+shot inside
+# The name of a layer.
+key ctrl-2
+wait 300
+double 100 251
+wait 400
+shot rename
+key ctrl-a
+text Line
+key enter
+wait 500
+move 700 5
+wait 200
+shot renamed
+key delete
+wait 500
+shot deleted

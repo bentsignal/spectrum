@@ -20,6 +20,9 @@ wait 60
 drag 600 400
 wait 200
 shot drag-out
+drag 602 402
+wait 200
+shot drag-out-2
 drag 300 640
 wait 60
 up 300 640

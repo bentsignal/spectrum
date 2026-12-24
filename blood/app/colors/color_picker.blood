@@ -171,7 +171,7 @@ pub fn color_well(a: App, name: str, color: sp.imaging.Rgba, move on: Msg) -> El
     let open = a.ui.menu_open(name)
     let swatch = div().size(24.0).rounded_md().border_1().border_color(rgb(0x3a3a3a)).bg(seen(color))
     let content: Option<El> = if open { .Some(color_picker(a)) } else { .None }
-    let e = popover(a.ui, name, button(name).ghost().child(swatch).el().p(0.0), move content, open && a.colors.picking.sampling, .Color(.Shut))
+    let e = popover(a.ui, name, button(name).ghost().selected(open).child(swatch).el().p(0.0), move content, open && a.colors.picking.sampling, .Color(.Shut))
     // Runs before the popover's own listener, so the picker is right in its first frame.
     if open { e } else { e.on(.Down(.Left), .Color(.Open { well: named(name), color, on: Box.new(on) })) }
 }

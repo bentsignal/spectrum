@@ -1,0 +1,81 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-2
+click 100 327
+key ctrl-3
+wait 300
+click 209 457
+wait 500
+move 700 5
+wait 200
+shot linear
+# The stop's color, more stops, and dragging one past another.
+wheel 100 700 0 -20
+wait 300
+shot linear-end
+wheel 100 700 0 20
+wait 300
+move 14 511
+down 14 511
+wait 60
+drag 40 505
+wait 60
+drag 90 505
+wait 100
+shot stop-drag
+drag 300 505
+wait 60
+drag 200 505
+wait 60
+up 200 505
+wait 300
+move 700 5
+wait 200
+shot stop-moved
+click 184 548
+wait 300
+move 700 5
+wait 200
+shot added
+click 240 548
+wait 300
+move 700 5
+wait 200
+shot reversed
+click 60 548
+wait 300
+shot stop-color
+click 100 330
+wait 300
+key ctrl-z
+wait 300
+move 700 5
+wait 200
+shot undone
+click 143 588
+wait 300
+move 700 5
+wait 200
+shot radial
+click 231 588
+wait 300
+click 100 647
+move 700 5
+wait 200
+shot angle
+click 77 457
+wait 300
+move 700 5
+wait 200
+shot solid
+key alt-3
+wait 200
+click 100 542
+move 700 5
+wait 300
+shot overlay
+wheel 100 700 0 -20
+wait 300
+shot overlay-end
