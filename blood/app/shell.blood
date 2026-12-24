@@ -128,6 +128,7 @@ pub fn enter_project(mut a: App, id: sp.revisions.Id) needs { Outside } {
 
 /// Shows an item in the main area and picks the mode that fits it.
 pub fn open_item(mut a: App, open: Open) needs { Outside } {
+    let started = std.sys.Clock.now().to_i64()
     save_now(mut a)
     a.open = open
     // Closing the player or the editor stops its sound.
@@ -141,6 +142,7 @@ pub fn open_item(mut a: App, open: Open) needs { Outside } {
         .Video(id) => { a.mode = .Edit; load_video(mut a, id) }
     }
     a.ui.stale = true
+    a.record_since("main_open_item", started)
 }
 
 /// Goes up one level: from an open item to the project, then to Home.

@@ -7,9 +7,8 @@ namespace sp.app
 pub struct Player {
     pub id: sp.revisions.Id
     pub media: sp.media.Media
-    /// The drawn waveform of a sound without a picture, and what it is drawn from.
+    /// The drawn waveform of a sound without a picture.
     pub waveform: Option<sp.window.ImageId> = .None
-    pub levels: Vec<f32> = []
 }
 
 /// How many levels a sound's whole waveform shows.
@@ -23,8 +22,9 @@ pub fn load_player(mut a: App, id: sp.revisions.Id) needs { Outside } {
         (view.media.clone(), s.service.clip_of(id, view))
     } catch { e => { a.say_error(e.message); return } }
     a.playback.open_clip(clip)
-    if media.info.video.is_none() { a.playback.asks.push(.Waveform(sp.program.WaveformAsk { asset: clip.asset.clone(), levels: .Count(WAVEFORM_LEVELS) })) }
+    let drawn = media.info.video.is_none() && a.playback.want_whole(clip.asset)
     a.player = .Some(Player { id, media })
+    if drawn { show_waveform(mut a) }
     a.opened_at = .Some(a.ui.now)
     a.shown_time = ""
 }
@@ -129,21 +129,36 @@ pub fn player_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
     }
 }
 
-/// The levels of the open sound's waveform came.
-priv fn waveform_read(mut a: App, w: sp.program.Waveform) needs { sp.window.Native } {
-    let .Some(p) = std.mem.take(mut a.player) else { return }
-    if "${p.id}" == w.asset && p.media.info.video.is_none() {
-        p.levels = w.levels.clone()
-        show_waveform(mut a, mut p)
-    }
-    a.player = .Some(p)
-    a.ui.stale = true
+/// A sound's levels came: the open sound's, or a clip's on the timeline.
+priv fn waveform_came(mut a: App, w: sp.program.Waveform) needs { sp.window.Native } {
+    // A clip's sound just long enough to have as many levels has the very same ones.
+    let whole = w.levels.len() == WAVEFORM_LEVELS && a.playback.whole.contains(w.asset)
+    let key = sound_key(w.asset, w.track)
+    if !whole || a.playback.levels.contains(key) { a.playback.levels.insert(key, w.levels.clone()) }
+    if !whole { return }
+    a.playback.whole.insert(w.asset.clone(), w.levels.clone())
+    if a.player is .Some(p) && "${p.id}" == w.asset && p.media.info.video.is_none() { show_waveform(mut a) }
 }
 
-priv fn show_waveform(mut a: App, mut p: Player) needs { sp.window.Native } {
-    let picture = waveform_picture(p.levels)
-    if p.waveform is .Some(image) { a.ui.win.free_image(image) }
-    p.waveform = .Some(a.ui.win.image(picture.data.view_of(), picture.width, picture.height))
+/// A sound's levels could not be read. The window says so for the open sound, whose picture they are.
+priv fn waveform_failed(mut a: App, why: str) needs { std.sys.Stdio } {
+    let open = if a.player is .Some(p) && p.waveform.is_none() && p.media.info.video.is_none() { Option<str>.Some("${p.id}") } else { Option<str>.None }
+    if open is .Some(asset) {
+        // Opened again, it is tried again.
+        let _ = a.playback.whole.remove(asset)
+        a.say_error(why)
+    } else { std.sys.Stdio.eprintln("spectrum: waveform: $why") }
+}
+
+/// Draws the open sound from its levels.
+priv fn show_waveform(mut a: App) needs { sp.window.Native } {
+    let .Some(p) = std.mem.take(mut a.player) else { return }
+    if a.playback.whole.get_view("${p.id}") is .Some(levels) {
+        let picture = waveform_picture(levels)
+        if p.waveform is .Some(image) { a.ui.win.free_image(image) }
+        p.waveform = .Some(a.ui.win.image(picture.data.view_of(), picture.width, picture.height))
+    }
+    a.player = .Some(p)
 }
 
 priv const WAVEFORM_TALL: u32 = 320
@@ -174,7 +189,8 @@ pub fn show_played_again(mut a: App) needs { sp.window.Native } {
     a.playback.picture = .None
     if a.can_play() && !a.is_playing() { let at = a.playhead(); a.playback.seek(at) }
     let .Some(p) = std.mem.take(mut a.player) else { return }
+    let drawn = p.waveform.is_some()
     p.waveform = .None
-    if !p.levels.is_empty() { show_waveform(mut a, mut p) }
     a.player = .Some(p)
+    if drawn { show_waveform(mut a) }
 }

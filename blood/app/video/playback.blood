@@ -53,14 +53,17 @@ pub struct Playback {
     /// How much of a preview render is done, while one runs, and how many frames are rendered.
     pub rendering: Option<f32> = .None
     pub rendered: u64 = 0
-    /// How many frames came from a render so far.
-    pub from_render: u64 = 0
     /// How much of an export is written, while one runs.
     pub exporting: Option<f32> = .None
-    /// Sounds' levels, 50 a second, by `sound_key`: empty while they are being read.
+    /// Sounds' levels, 50 a second, by `sound_key`: empty while they are being read. They are kept
+    /// while the app runs, as `whole` is.
     pub levels: Map<str, Vec<f32>> = Map.new()
+    /// The levels opened sounds are drawn from, by asset.
+    pub whole: Map<str, Vec<f32>> = Map.new()
     /// How many sounds are being read.
     pub reading: u64 = 0
+    /// What went wrong with pictures of what is open, each said once.
+    pub told: Vec<str> = []
 }
 
 @derive(Copy)
@@ -95,6 +98,14 @@ pub fn Playback.want_levels(mut p: Playback, asset: str, track: u64) {
 
 /// Those levels, or an empty list while they are being read.
 pub fn Playback.levels_of(p: Playback, asset: str, track: u64) -> Option<view Vec<f32>> { p.levels.get_view(sound_key(asset, track)) }
+
+/// Reads the levels an opened sound is drawn from, unless they are known. Says whether they are.
+pub fn Playback.want_whole(mut p: Playback, asset: str) -> bool {
+    if p.whole.get_view(asset) is .Some(levels) { return !levels.is_empty() }
+    p.whole.insert(asset.clone(), [])
+    p.ask(.Waveform(sp.program.WaveformAsk { asset: asset.clone(), levels: .Count(WAVEFORM_LEVELS) }))
+    false
+}
 
 priv fn Playback.ask(mut p: Playback, move what: PlayAsk) { p.asks.push(what) }
 
@@ -148,11 +159,12 @@ priv fn Playback.begin(mut p: Playback, timing: sp.program.Timing, sound: bool) 
     p.uses_copy = false
     p.hardware = .None
     p.rendering = .None
+    p.told.clear()
     p.mute(false)
 }
 
 /// Whether the ask only means something for what is open now.
-priv fn PlayAsk.is_about_open(k: PlayAsk) -> bool { !(k is .Export(_) | .StopRender) }
+priv fn PlayAsk.is_about_open(k: PlayAsk) -> bool { !(k is .Export(_) | .StopRender | .Waveform(_)) }
 
 pub fn Playback.open_clip(mut p: Playback, clip: sp.program.Clip) {
     p.begin(sp.program.Timing.of_media(clip.info), clip.info.audio.len() > 0)
@@ -176,8 +188,6 @@ pub fn Playback.update_video(mut p: Playback, video: sp.video.Video) {
 
 pub fn Playback.close(mut p: Playback) {
     p.begin(sp.program.Timing { rate: sp.time.FrameRate.new(30, 1), frames: 0, duration: sp.time.Time.zero(), picture: false }, false)
-    p.levels.clear()
-    p.reading = 0
     p.ask(.Close)
 }
 
