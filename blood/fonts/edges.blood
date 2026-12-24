@@ -1,0 +1,362 @@
+namespace sp.fonts
+
+// The sides of a shape for filling it row by row, as tiny-skia (a port of Skia) builds them, so
+// that text has the same pixels as in the Rust version. Every rounding step here is theirs.
+//
+// Coordinates are scaled up four times. "Fixed 6" numbers have 6 fraction bits, "fixed 16" have 16.
+// They are held in 64 bits so that very large glyphs cannot overflow.
+
+/// Rows and columns per pixel, as a power of two.
+priv const SAMPLE_SHIFT: i64 = 2
+priv const MAX_CURVE_SHIFT: i64 = 6
+
+@derive(Copy)
+priv enum EdgeKind { Line, Quad, Cubic }
+
+/// One side: a line now, and for a curve also what is needed to step to its next line.
+@derive(Copy)
+priv struct Edge {
+    kind: EdgeKind = .Line
+    prev: u32 = 0
+    next: u32 = 0
+    x: i64 = 0
+    dx: i64 = 0
+    first_y: i64 = 0
+    last_y: i64 = 0
+    winding: i32 = 1
+    /// Lines left. Cubics count up from a negative number, as Skia does; both stop at zero.
+    left: i64 = 0
+    shift: i64 = 0
+    down_shift: i64 = 0
+    cx: i64 = 0
+    cy: i64 = 0
+    d1x: i64 = 0
+    d1y: i64 = 0
+    d2x: i64 = 0
+    d2y: i64 = 0
+    d3x: i64 = 0
+    d3y: i64 = 0
+    end_x: i64 = 0
+    end_y: i64 = 0
+}
+
+@inline
+priv fn fixed6(v: f32) -> i64 { (v * 256.0).to_i32().to_i64() }
+
+@inline
+priv fn round6(v: i64) -> i64 { (v + 32) >> 6 }
+
+/// `a / b` as fixed 16.
+@inline
+priv fn slope(a: i64, b: i64) -> i64 { std.num.clamp((a << 16) / b, -2147483648, 2147483647) }
+
+/// Points the edge along the line between two fixed 6 points, `y0 <= y1`; false when it crosses no
+/// row's middle.
+priv fn Edge.aim(mut e: Edge, x0: i64, y0: i64, x1: i64, y1: i64) -> bool {
+    let top = round6(y0)
+    let bottom = round6(y1)
+    if top == bottom { return false }
+    let s = slope(x1 - x0, y1 - y0)
+    let dy = (top << 6) + 32 - y0
+    e.x = (x0 + ((s * dy) >> 16)) << 10
+    e.dx = s
+    e.first_y = top
+    e.last_y = bottom - 1
+    true
+}
+
+/// Moves a curve to its next line; false when it has no more.
+priv fn advance(mut e: Edge) -> bool {
+    if e.left == 0 { return false }
+    let x = e.cx
+    let y = e.cy
+    let drawn = false
+    loop {
+        let nx: i64 = 0
+        let ny: i64 = 0
+        if e.kind is .Quad {
+            e.left -= 1
+            if e.left > 0 {
+                nx = x + (e.d1x >> e.shift)
+                e.d1x += e.d2x
+                ny = y + (e.d1y >> e.shift)
+                e.d1y += e.d2y
+            } else {
+                nx = e.end_x
+                ny = e.end_y
+            }
+        } else {
+            e.left += 1
+            if e.left < 0 {
+                nx = x + (e.d1x >> e.down_shift)
+                e.d1x += e.d2x >> e.shift
+                e.d2x += e.d3x
+                ny = y + (e.d1y >> e.down_shift)
+                e.d1y += e.d2y >> e.shift
+                e.d2y += e.d3y
+            } else {
+                nx = e.end_x
+                ny = e.end_y
+            }
+            // Rounding must not turn the curve back up.
+            if ny < y { ny = y }
+        }
+        drawn = e.aim(x >> 10, y >> 10, nx >> 10, ny >> 10)
+        x = nx
+        y = ny
+        if e.left == 0 || drawn { break }
+    }
+    e.cx = x
+    e.cy = y
+    drawn
+}
+
+/// How finely to divide a curve that strays (dx, dy) from a straight line.
+priv fn curve_shift(dx: i64, dy: i64) -> i64 {
+    let ax = std.num.max(dx, 0 - dx)
+    let ay = std.num.max(dy, 0 - dy)
+    let distance = if ax > ay { ax + (ay >> 1) } else { ay + (ax >> 1) }
+    distance = (distance + 16) >> (3 + SAMPLE_SHIFT)
+    let bits: i64 = 0
+    while distance > 0 {
+        distance = distance >> 1
+        bits += 1
+    }
+    bits >> 1
+}
+
+priv fn add_line(mut edges: Vec<Edge>, a: Spot, b: Spot) {
+    let x0 = fixed6(a.x)
+    let y0 = fixed6(a.y)
+    let x1 = fixed6(b.x)
+    let y1 = fixed6(b.y)
+    let e = Edge {}
+    if y0 > y1 { e.winding = -1 }
+    let crosses = if y0 > y1 { e.aim(x1, y1, x0, y0) } else { e.aim(x0, y0, x1, y1) }
+    if !crosses { return }
+    let n = edges.len()
+    if e.dx == 0 && n > 0 && edges[n - 1].kind is .Line {
+        let last = edges[n - 1]
+        match joined(e, mut last) {
+            .Apart => edges.push(e)
+            .Joined => edges[n - 1] = last
+            .Cancelled => edges.truncate(n - 1)
+        }
+        return
+    }
+    edges.push(e)
+}
+
+priv enum Joining { Apart, Joined, Cancelled }
+
+/// Folds an upright edge into the one before when they share a column, cancelling where they run
+/// opposite ways.
+priv fn joined(e: Edge, mut last: Edge) -> Joining {
+    if last.dx != 0 || e.x != last.x { return .Apart }
+    if e.winding == last.winding {
+        if e.last_y + 1 == last.first_y {
+            last.first_y = e.first_y
+        } else if e.first_y == last.last_y + 1 {
+            last.last_y = e.last_y
+        } else {
+            return .Apart
+        }
+        return .Joined
+    }
+    if e.first_y == last.first_y {
+        if e.last_y == last.last_y { return .Cancelled }
+        if e.last_y < last.last_y {
+            last.first_y = e.last_y + 1
+        } else {
+            last.first_y = last.last_y + 1
+            last.last_y = e.last_y
+            last.winding = e.winding
+        }
+        return .Joined
+    }
+    if e.last_y == last.last_y {
+        if e.first_y > last.first_y {
+            last.last_y = e.first_y - 1
+        } else {
+            last.last_y = last.first_y - 1
+            last.first_y = e.first_y
+            last.winding = e.winding
+        }
+        return .Joined
+    }
+    .Apart
+}
+
+/// Adds a curve that only goes up or only down.
+priv fn add_quad(mut edges: Vec<Edge>, a: Spot, b: Spot, c: Spot) {
+    let x0 = fixed6(a.x)
+    let y0 = fixed6(a.y)
+    let x1 = fixed6(b.x)
+    let y1 = fixed6(b.y)
+    let x2 = fixed6(c.x)
+    let y2 = fixed6(c.y)
+    let e = Edge { kind: .Quad }
+    if y0 > y2 {
+        std.mem.swap(mut x0, mut x2)
+        std.mem.swap(mut y0, mut y2)
+        e.winding = -1
+    }
+    if round6(y0) == round6(y2) { return }
+    let shift = curve_shift(((x1 << 1) - x0 - x2) >> 2, ((y1 << 1) - y0 - y2) >> 2)
+    shift = std.num.clamp(shift, 1, MAX_CURVE_SHIFT)
+    e.left = 1 << shift
+    e.shift = shift - 1
+    let ax = (x0 - x1 - x1 + x2) << 9
+    let ay = (y0 - y1 - y1 + y2) << 9
+    e.cx = x0 << 10
+    e.cy = y0 << 10
+    e.d1x = ((x1 - x0) << 10) + (ax >> shift)
+    e.d1y = ((y1 - y0) << 10) + (ay >> shift)
+    e.d2x = ax >> (shift - 1)
+    e.d2y = ay >> (shift - 1)
+    e.end_x = x2 << 10
+    e.end_y = y2 << 10
+    if advance(mut e) { edges.push(e) }
+}
+
+/// Adds a curve that only goes up or only down.
+priv fn add_cubic(mut edges: Vec<Edge>, a: Spot, b: Spot, c: Spot, d: Spot) {
+    let x0 = fixed6(a.x)
+    let y0 = fixed6(a.y)
+    let x1 = fixed6(b.x)
+    let y1 = fixed6(b.y)
+    let x2 = fixed6(c.x)
+    let y2 = fixed6(c.y)
+    let x3 = fixed6(d.x)
+    let y3 = fixed6(d.y)
+    let e = Edge { kind: .Cubic }
+    if y0 > y3 {
+        std.mem.swap(mut x0, mut x3)
+        std.mem.swap(mut x1, mut x2)
+        std.mem.swap(mut y0, mut y3)
+        std.mem.swap(mut y1, mut y2)
+        e.winding = -1
+    }
+    if round6(y0) == round6(y3) { return }
+    let shift = std.num.min(curve_shift(bulge(x0, x1, x2, x3), bulge(y0, y1, y2, y3)) + 1, MAX_CURVE_SHIFT)
+    let up: i64 = 6
+    let down = shift + up - 10
+    if down < 0 {
+        down = 0
+        up = 10 - shift
+    }
+    e.left = 0 - (1 << shift)
+    e.shift = shift
+    e.down_shift = down
+    let bx = (3 * (x1 - x0)) << up
+    let cx = (3 * (x0 - x1 - x1 + x2)) << up
+    let dx = (x3 + 3 * (x1 - x2) - x0) << up
+    let by = (3 * (y1 - y0)) << up
+    let cy = (3 * (y0 - y1 - y1 + y2)) << up
+    let dy = (y3 + 3 * (y1 - y2) - y0) << up
+    e.cx = x0 << 10
+    e.cy = y0 << 10
+    e.d1x = bx + (cx >> shift) + (dx >> (2 * shift))
+    e.d1y = by + (cy >> shift) + (dy >> (2 * shift))
+    e.d2x = 2 * cx + ((3 * dx) >> (shift - 1))
+    e.d2y = 2 * cy + ((3 * dy) >> (shift - 1))
+    e.d3x = (3 * dx) >> (shift - 1)
+    e.d3y = (3 * dy) >> (shift - 1)
+    e.end_x = x3 << 10
+    e.end_y = y3 << 10
+    if advance(mut e) { edges.push(e) }
+}
+
+/// How far a cubic strays from the line between its ends, along one axis.
+priv fn bulge(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let near = ((a * 8 - b * 15 + 6 * c + d) * 19) >> 9
+    let far = ((a + 6 * b - c * 15 + d * 8) * 19) >> 9
+    std.num.max(std.num.max(near, 0 - near), std.num.max(far, 0 - far))
+}
+
+/// `a / b` when it lies strictly between 0 and 1.
+priv fn inner_ratio(a: f32, b: f32) -> Option<f32> {
+    let n = if a < 0.0 { -a } else { a }
+    let d = if a < 0.0 { -b } else { b }
+    if d == 0.0 || n == 0.0 || n >= d { return .None }
+    let r = n / d
+    if r > 0.0 && r < 1.0 { .Some(r) } else { .None }
+}
+
+@inline
+priv fn toward(a: Spot, b: Spot, t: f32) -> Spot { Spot { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+
+/// Adds a curve, cut where it turns back vertically.
+priv fn add_bent_quad(mut edges: Vec<Edge>, a: Spot, b: Spot, c: Spot) {
+    let ab = a.y - b.y
+    let bc = if ab < 0.0 { -(b.y - c.y) } else { b.y - c.y }
+    if ab == 0.0 || bc < 0.0 {
+        if inner_ratio(a.y - b.y, a.y - b.y - b.y + c.y) is .Some(t) {
+            let p = toward(a, b, t)
+            let q = toward(b, c, t)
+            let mid = toward(p, q, t)
+            p.y = mid.y
+            q.y = mid.y
+            add_quad(mut edges, a, p, mid)
+            add_quad(mut edges, mid, q, c)
+            return
+        }
+        let y = if std.f32.abs(a.y - b.y) < std.f32.abs(b.y - c.y) { a.y } else { c.y }
+        add_quad(mut edges, a, Spot { x: b.x, y }, c)
+        return
+    }
+    add_quad(mut edges, a, b, c)
+}
+
+/// Where a cubic turns back vertically, in order.
+priv fn turns(a: f32, b: f32, c: f32, d: f32) -> [Option<f32>; 2] {
+    let na = d - a + 3.0 * (b - c)
+    let nb = 2.0 * (a - b - b + c)
+    let nc = b - a
+    if na == 0.0 { return [inner_ratio(-nc, nb), .None] }
+    let square = nb.to_f64() * nb.to_f64() - 4.0 * na.to_f64() * nc.to_f64()
+    if square < 0.0 { return [.None, .None] }
+    let r = std.f64.sqrt(square).to_f32()
+    if !std.f32.is_finite(r) { return [.None, .None] }
+    let q = if nb < 0.0 { -(nb - r) / 2.0 } else { -(nb + r) / 2.0 }
+    let first = inner_ratio(q, na)
+    let second = inner_ratio(nc, q)
+    let .Some(s) = first else { return [second, .None] }
+    let .Some(t) = second else { return [first, .None] }
+    if s == t { [first, .None] } else if s > t { [second, first] } else { [first, second] }
+}
+
+/// Adds a curve, cut where it turns back vertically.
+priv fn add_bent_cubic(mut edges: Vec<Edge>, a: Spot, b: Spot, c: Spot, d: Spot) {
+    let cuts = turns(a.y, b.y, c.y, d.y)
+    let .Some(t) = cuts[0] else {
+        add_cubic(mut edges, a, b, c, d)
+        return
+    }
+    let first = cut_cubic(a, b, c, d, t)
+    first[2].y = first[3].y
+    first[4].y = first[3].y
+    add_cubic(mut edges, first[0], first[1], first[2], first[3])
+    let .Some(u) = cuts[1] else {
+        add_cubic(mut edges, first[3], first[4], first[5], first[6])
+        return
+    }
+    // Skia cuts the rest before levelling the first cut's neighbors.
+    let whole = cut_cubic(a, b, c, d, t)
+    let rest: [Spot; 7] = [whole[3], whole[4], whole[5], whole[6], whole[6], whole[6], whole[6]]
+    if inner_ratio(u - t, 1.0 - t) is .Some(v) { rest = cut_cubic(whole[3], whole[4], whole[5], whole[6], v) }
+    rest[1].y = rest[0].y
+    rest[2].y = rest[3].y
+    rest[4].y = rest[3].y
+    add_cubic(mut edges, rest[0], rest[1], rest[2], rest[3])
+    add_cubic(mut edges, rest[3], rest[4], rest[5], rest[6])
+}
+
+priv fn cut_cubic(a: Spot, b: Spot, c: Spot, d: Spot, t: f32) -> [Spot; 7] {
+    let ab = toward(a, b, t)
+    let bc = toward(b, c, t)
+    let cd = toward(c, d, t)
+    let abc = toward(ab, bc, t)
+    let bcd = toward(bc, cd, t)
+    [a, ab, abc, toward(abc, bcd, t), bcd, cd, d]
+}

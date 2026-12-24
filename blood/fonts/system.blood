@@ -1,0 +1,161 @@
+namespace sp.fonts
+
+/// One installed font face.
+@derive(std.Eq, std.Json)
+pub struct SystemFont {
+    pub family: str
+    /// A readable style name, such as "Regular" or "Bold Italic".
+    pub style: str
+    pub weight: u16
+    pub italic: bool
+    pub path: str
+    /// Has the Latin letters and digits, so English text shows in it.
+    pub latin: bool
+}
+
+/// Every installed TrueType or OpenType file's face, by family, then upright first, then weight.
+/// Collections are left out because a canvas embeds whole font files. Folders and fonts that cannot
+/// be read are left out too.
+pub fn system_fonts() -> Vec<SystemFont> needs { std.sys.Fs, std.sys.Env } fails { sp.base.Fault } {
+    let found: Vec<SystemFont> = []
+    let seen: Set<str> = Set.new()
+    for folder in font_folders() { add_folder(folder, 0, mut seen, mut found) }
+    let keys: Vec<str> = []
+    for f in found { keys.push(std.text.lower(f.family)) }
+    let order: Vec<u64> = []
+    for i in 0..found.len() { order.push(i) }
+    order.sort_by({ a, b => std.text.cmp(keys[a], keys[b])
+        .then((if found[a].italic { 1u8 } else { 0u8 }).cmp(if found[b].italic { 1u8 } else { 0u8 }))
+        .then(found[a].weight.cmp(found[b].weight)) })
+    let sorted: Vec<SystemFont> = []
+    for i in order { sorted.push(found[i].clone()) }
+    sorted
+}
+
+/// Where this system keeps fonts.
+priv fn font_folders() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let folders: Vec<str> = []
+    if std.os.target_os() == 2 {
+        folders.push("${std.sys.Env.var("SYSTEMROOT") ?? "C:\\Windows"}\\Fonts")
+        if std.sys.Env.var("USERPROFILE") is .Some(home) {
+            folders.push("$home\\AppData\\Local\\Microsoft\\Windows\\Fonts")
+            folders.push("$home\\AppData\\Roaming\\Microsoft\\Windows\\Fonts")
+        }
+        return folders
+    }
+    let home = std.sys.Env.var("HOME")
+    if std.os.target_os() == 1 {
+        folders.push("/Library/Fonts")
+        folders.push("/System/Library/Fonts")
+        // Fonts macOS downloads on request; where they are varies between releases.
+        let assets = std.sys.Fs.list("/System/Library/AssetsV2") ?? []
+        for a in assets {
+            if a.name.starts_with("com_apple_MobileAsset_Font") { folders.push("/System/Library/AssetsV2/${a.name}") }
+        }
+        folders.push("/Network/Library/Fonts")
+        if home is .Some(h) { folders.push("$h/Library/Fonts") }
+        return folders
+    }
+    folders.push("/usr/share/fonts")
+    folders.push("/usr/local/share/fonts")
+    if home is .Some(h) {
+        folders.push("$h/.fonts")
+        folders.push("$h/.local/share/fonts")
+    }
+    folders
+}
+
+priv const DEEPEST_FOLDER: u32 = 32
+
+priv fn add_folder(folder: str, depth: u32, mut seen: Set<str>, mut found: Vec<SystemFont>) needs { std.sys.Fs } {
+    if depth > DEEPEST_FOLDER { return }
+    let slash = if std.os.target_os() == 2 { "\\" } else { "/" }
+    let entries = std.sys.Fs.list(folder) ?? []
+    for e in entries {
+        let path = "$folder$slash${e.name}"
+        let kind = e.kind
+        if kind == .Symlink {
+            path = std.sys.Fs.resolve(path) ?? ""
+            let .Some(s) = (try std.sys.Fs.stat(path)).ok() else { continue }
+            kind = s.kind
+        }
+        if seen.contains(path) { continue }
+        if kind == .Dir {
+            add_folder(path, depth + 1, mut seen, mut found)
+        } else if kind == .File && (path.ends_with(".ttf") || path.ends_with(".TTF") || path.ends_with(".otf") || path.ends_with(".OTF")) {
+            if installed_font(path) is .Some(f) { found.push(f) }
+        }
+        seen.insert(path)
+    }
+}
+
+/// Reads just enough of a font to list it.
+priv fn installed_font(path: str) -> Option<SystemFont> needs { std.sys.Fs } {
+    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { e => return .None }
+    let f = listed_font(file.view_of(), path)
+    let _ = try file.close()
+    f
+}
+
+priv fn listed_font(data: [u8], path: str) -> Option<SystemFont> {
+    let dir = directory(data, 0) catch { Absent {} => return .None }
+    let names = name_records(data, dir)
+    let .Some(family) = listed_family(data, names) else { return .None }
+    let rules = os2_rules(data, dir)
+    let italic = rules.slant != .Normal || leans(data, dir)
+    let latin = false
+    let style: Option<str> = .None
+    if (try face_parts(data, 0)).ok() is .Some(p) {
+        style = font_name(data, names, [WHOLE_STYLE, STYLE])
+        latin = true
+        for c in b"AZaz09" { if glyph_in(data, p.characters, c.to_u32()) is .None { latin = false } }
+    }
+    .Some(SystemFont {
+        family: move family
+        style: style ?? style_name(rules.weight, italic)
+        weight: rules.weight
+        italic
+        path: path.clone()
+        latin
+    })
+}
+
+/// Whether the `post` table gives a slant.
+priv fn leans(data: [u8], dir: u64) -> bool {
+    let .Some(t) = table(data, dir, b"post") else { return false }
+    (u32_at(data[t.start..t.end], 4) ?? 1) != 0
+}
+
+priv fn style_name(weight: u16, italic: bool) -> str {
+    let name = if weight <= 150 { "Thin" }
+        else if weight <= 250 { "Extra Light" }
+        else if weight <= 350 { "Light" }
+        else if weight <= 450 { "Regular" }
+        else if weight <= 550 { "Medium" }
+        else if weight <= 650 { "Semibold" }
+        else if weight <= 750 { "Bold" }
+        else if weight <= 850 { "Extra Bold" }
+        else { "Black" }
+    if !italic { return name }
+    if name == "Regular" { "Italic" } else { "$name Italic" }
+}
+
+/// The face a family opens in: one named Regular, or else the upright one nearest regular weight
+/// with the shortest name.
+pub fn regular_face(faces: [SystemFont]) -> Option<SystemFont> {
+    let best: Option<u64> = .None
+    for i in 0..faces.len() {
+        if best is .Some(b) && !plainer(faces[i], faces[b]) { continue }
+        best = .Some(i)
+    }
+    match best { .Some(i) => .Some(faces[i].clone()), .None => .None }
+}
+
+priv fn plainer(a: SystemFont, b: SystemFont) -> bool {
+    let named = std.text.eq_ignore_ascii_case(a.style, "regular")
+    if named != std.text.eq_ignore_ascii_case(b.style, "regular") { return named }
+    if a.italic != b.italic { return b.italic }
+    let off = std.num.max(a.weight, 400) - std.num.min(a.weight, 400)
+    let other = std.num.max(b.weight, 400) - std.num.min(b.weight, 400)
+    if off != other { off < other } else { a.style.len() < b.style.len() }
+}

@@ -1,0 +1,284 @@
+namespace sp.fonts
+
+priv const MOST_BREAKS: u64 = 4_096
+priv const WIDEST_OUTLINE: i64 = 2_048
+priv const FARTHEST_SHADOW: i64 = 8_192
+
+/// The fonts a piece of text may use: the one its layer names, and the built-in one for characters
+/// that one lacks. The number tells fonts apart in a `GlyphCache`.
+pub struct TextFonts { pub chosen: Option<Face>, pub bundled: Face, priv chosen_id: u64 }
+
+pub fn TextFonts.new(move chosen: Option<Face>) -> TextFonts needs { Native } fails { sp.base.Fault } {
+    let id: u64 = 0
+    if chosen is .Some(f) {
+        let digest: [u8; 32] = [0; 32]
+        std.crypto.sha256_into(f.data, mut digest)
+        id = std.bytes.load_u64_be(digest, 0) | 1
+    }
+    TextFonts { chosen: move chosen, bundled: Face.parse(bundled_font(), 0)?, chosen_id: id }
+}
+
+/// A rectangle of whole pixels, before anything is cut off or moved into an image.
+@derive(Copy)
+priv struct Box { left: i64, top: i64, right: i64, bottom: i64 }
+
+priv fn enclosing(a: Box, b: Box) -> Box {
+    Box {
+        left: std.num.min(a.left, b.left)
+        top: std.num.min(a.top, b.top)
+        right: std.num.max(a.right, b.right)
+        bottom: std.num.max(a.bottom, b.bottom)
+    }
+}
+
+priv fn shifted(b: Box, x: i64, y: i64) -> Box { Box { left: b.left + x, top: b.top + y, right: b.right + x, bottom: b.bottom + y } }
+
+/// A glyph and the pixels it covers.
+@derive(Copy)
+priv struct PlacedGlyph { bundled: bool, id: u16, box: Box }
+
+/// Text broken into lines and placed, ready to measure or draw.
+pub struct TextLayout {
+    pub geometry: TextGeometry
+    priv glyphs: Vec<PlacedGlyph>
+    priv size: f32
+    priv effects: TextEffects
+}
+
+/// Shapes, wraps, and places `text`.
+pub fn layout_text(text: str, style: TextStyle, fonts: TextFonts) -> TextLayout needs { Native } fails { sp.base.Fault } {
+    validate(text, style)?
+    let o = outlook(text)
+    let lines = wrapped_lines(text, style, fonts, o)?
+    let shaped: Vec<Vec<ShapedGlyph>> = []
+    let widths: Vec<f32> = []
+    let widest: f32 = 1.0
+    let tallest = style.size
+    for l in lines {
+        let glyphs = shape_line(text, l.start, l.end, style.language, fonts, o)?
+        let width: f32 = 0.0
+        for i in 0..glyphs.len() { width = step(glyphs, i, width, style, fonts) }
+        width = std.f32.max(width, 0.0)
+        for g in glyphs {
+            let m = metrics(fonts, g.bundled)
+            let natural = (m.ascender.to_i32() - m.descender.to_i32() + m.line_gap.to_i32()).to_f32()
+            tallest = std.f32.max(tallest, natural * em_scale(m, style.size))
+        }
+        tallest = std.f32.max(tallest, 1.0)
+        widest = std.f32.max(widest, width)
+        shaped.push(move glyphs)
+        widths.push(width)
+    }
+    let box_width = std.f32.max(style.box_width ?? widest, 1.0)
+    let line_height = std.f32.max(std.f32.ceil(tallest * style.line_height), 1.0)
+    let layout = Box {
+        left: 0
+        top: 0
+        right: std.f32.ceil(box_width).to_i32().to_i64()
+        bottom: std.f32.ceil(line_height * lines.len().to_f32()).to_i32().to_i64()
+    }
+    let placed: Vec<PlacedGlyph> = []
+    let ink: Option<Box> = .None
+    let extents: Map<u64, Extents> = Map.new()
+    for n in 0..lines.len() {
+        let left: f32 = match style.alignment {
+            .Left => 0.0
+            .Center => (box_width - widths[n]) * 0.5
+            .Right => box_width - widths[n]
+        }
+        let pen = std.f32.max(left, 0.0)
+        let ascent = style.size * 0.8
+        for g in shaped[n] {
+            let m = metrics(fonts, g.bundled)
+            ascent = std.f32.max(ascent, m.ascender.to_f32() * style.size / m.units.to_f32())
+        }
+        let baseline = n.to_f32() * line_height + ascent
+        for i in 0..shaped[n].len() {
+            let g = shaped[n][i]
+            if glyph_extents(fonts, g, mut extents) is .Some(e) {
+                let box = glyph_box(e, g, pen, baseline, em_scale(metrics(fonts, g.bundled), style.size))
+                placed.push(PlacedGlyph { bundled: g.bundled, id: g.id, box })
+                ink = .Some(if ink is .Some(all) { enclosing(all, box) } else { box })
+            }
+            pen = step(shaped[n], i, pen, style, fonts)
+        }
+    }
+    let drawn = ink ?? layout
+    let visual = drawn
+    let outline = std.f32.ceil(style.effects.outline_width).to_i64()
+    if outline > 0 && style.effects.outline_color.a > 0 {
+        visual = Box { left: drawn.left - outline, top: drawn.top - outline, right: drawn.right + outline, bottom: drawn.bottom + outline }
+    }
+    if style.effects.shadow_color.a > 0 {
+        let x = style.effects.shadow_offset_x.round().to_i64()
+        let y = style.effects.shadow_offset_y.round().to_i64()
+        visual = enclosing(visual, shifted(drawn, x, y))
+    }
+    let all = enclosing(layout, visual)
+    let width = std.num.max(all.right - all.left, 1)
+    let height = std.num.max(all.bottom - all.top, 1)
+    if width > 0x7FFF_FFFF { fail sp.base.Fault.new("text width exceeds the supported range") }
+    if height > 0x7FFF_FFFF { fail sp.base.Fault.new("text height exceeds the supported range") }
+    for i in 0..placed.len() { placed[i].box = shifted(placed[i].box, 0 - all.left, 0 - all.top) }
+    TextLayout {
+        geometry: TextGeometry {
+            width: width.to_u32()
+            height: height.to_u32()
+            visual_left: (visual.left - all.left).to_f32()
+            visual_top: (visual.top - all.top).to_f32()
+            visual_width: std.num.max(visual.right - visual.left, 1).to_f32()
+            visual_height: std.num.max(visual.bottom - visual.top, 1).to_f32()
+            layout_left: (layout.left - all.left).to_f32()
+            layout_top: (layout.top - all.top).to_f32()
+            layout_width: std.num.max(layout.right, 1).to_f32()
+            layout_height: std.num.max(layout.bottom, 1).to_f32()
+        }
+        glyphs: move placed
+        size: style.size
+        effects: style.effects
+    }
+}
+
+priv fn validate(text: str, style: TextStyle) -> () fails { sp.base.Fault } {
+    if !style.size.is_finite() || style.size <= 0.0 { fail sp.base.Fault.new("text font size must be a positive finite number") }
+    if std.text.grapheme_count(text) > 16_384 { fail sp.base.Fault.new("shaped text exceeds the grapheme resource limit") }
+    let wide = if style.box_width is .Some(w) { w.is_finite() && w > 0.0 } else { true }
+    if text.len() > MOST_BYTES || !style.line_height.is_finite() || style.line_height <= 0.0 || !style.tracking.is_finite() || !wide {
+        fail sp.base.Fault.new("text typography contains invalid shaped layout values")
+    }
+    if std.f32.ceil(style.effects.outline_width).to_i64() > WIDEST_OUTLINE { fail sp.base.Fault.new("text outline exceeds the bounded rendering radius") }
+    let x = style.effects.shadow_offset_x.round().to_i64()
+    let y = style.effects.shadow_offset_y.round().to_i64()
+    if x > FARTHEST_SHADOW || x < 0 - FARTHEST_SHADOW || y > FARTHEST_SHADOW || y < 0 - FARTHEST_SHADOW {
+        fail sp.base.Fault.new("text shadow exceeds the bounded rendering offset")
+    }
+    let scalars: u64 = 0
+    let bytes: [u8] = text
+    for b in bytes { if b & 0xC0 != 0x80 { scalars += 1 } }
+    if scalars > MOST_SCALARS { fail sp.base.Fault.new("shaping scalar count exceeds resource limit") }
+}
+
+@derive(Copy)
+priv struct FaceMetrics { units: u16, ascender: i16, descender: i16, line_gap: i16 }
+
+priv fn metrics(fonts: TextFonts, bundled: bool) -> FaceMetrics {
+    if !bundled && fonts.chosen is .Some(f) { return metrics_of(f) }
+    metrics_of(fonts.bundled)
+}
+
+priv fn metrics_of(f: Face) -> FaceMetrics { FaceMetrics { units: f.units_per_em, ascender: f.ascender, descender: f.descender, line_gap: f.line_gap } }
+
+/// Pixels to a font unit at `size`.
+priv fn em_scale(m: FaceMetrics, size: f32) -> f32 { size / m.units.to_f32() }
+
+/// Where the pen stands after glyph `i`: its advance, and tracking between and inside graphemes.
+priv fn step(glyphs: [ShapedGlyph], i: u64, pen: f32, style: TextStyle, fonts: TextFonts) -> f32 {
+    let g = glyphs[i]
+    let gaps: u64 = 0
+    if i + 1 == glyphs.len() {
+        gaps = g.last - g.first - 1
+    } else {
+        let next = glyphs[i + 1]
+        if next.first != g.first || next.last != g.last { gaps = g.last - g.first - 1 }
+        if g.last <= next.first || next.last <= g.first { gaps += 1 }
+    }
+    let at = pen + g.x_advance.to_f32() * em_scale(metrics(fonts, g.bundled), style.size)
+    at + style.tracking * gaps.to_f32()
+}
+
+/// Where the lines of `text` start and end.
+priv fn wrapped_lines(text: str, style: TextStyle, fonts: TextFonts, o: Outlook) -> Vec<Span> needs { Native } fails { sp.base.Fault } {
+    let lines: Vec<Span> = []
+    let start: u64 = 0
+    while start < text.len() {
+        let end = start
+        while end < text.len() && text.byte(end) != 10 { end += 1 }
+        wrap_paragraph(text, Span { start, end }, style, fonts, o, mut lines)?
+        start = std.num.min(end + 1, text.len())
+    }
+    if text.len() == 0 || text.byte(text.len() - 1) == 10 { lines.push(Span { start: text.len(), end: text.len() }) }
+    lines
+}
+
+/// Fits as much as it can on each line, breaking only where the text allows it.
+priv fn wrap_paragraph(text: str, p: Span, style: TextStyle, fonts: TextFonts, o: Outlook, mut lines: Vec<Span>) -> () needs { Native } fails { sp.base.Fault } {
+    let .Some(limit) = style.box_width else {
+        lines.push(p)
+        return
+    }
+    if p.start == p.end {
+        lines.push(p)
+        return
+    }
+    let breaks = line_breaks(text[p.start..p.end])
+    if breaks.len() > MOST_BREAKS { fail sp.base.Fault.new("shaped text exceeds the line-break resource limit") }
+    // Measured once as a whole: `before[n]` is how far the pen has moved after n graphemes, and a
+    // glyph that draws several graphemes cannot be split between them.
+    let before: Vec<f32> = Vec.filled(o.graphemes.len() + 1, 0.0f32)
+    let inside: Vec<bool> = Vec.filled(o.graphemes.len() + 1, false)
+    for g in shape_line(text, p.start, p.end, style.language, fonts, o)? {
+        before[g.last] += g.x_advance.to_f32() * em_scale(metrics(fonts, g.bundled), style.size)
+        for i in g.first + 1..g.last { inside[i] = true }
+    }
+    for i in 1..before.len() { before[i] += before[i - 1] }
+    let start = p.start
+    let fits: Option<u64> = .None
+    for b in breaks {
+        let end = p.start + b.at
+        let first = boundary(o, start)?
+        let last = boundary(o, end)?
+        if inside[first] || inside[last] { fail sp.base.Fault.new("line break crosses a shaped glyph spanning multiple graphemes") }
+        let gaps: u64 = if last > first { last - first - 1 } else { 0 }
+        let width = std.f32.max(before[last] - before[first] + style.tracking * gaps.to_f32(), 0.0)
+        if width <= limit || start == end {
+            fits = .Some(end)
+        } else {
+            let split = end
+            if fits is .Some(f) && f > start { split = f }
+            lines.push(Span { start, end: split })
+            start = split
+            fits = if split < end { .Some(end) } else { .None }
+        }
+        if b.forced && start < end {
+            lines.push(Span { start, end })
+            start = end
+            fits = .None
+        }
+    }
+    if start < p.end { lines.push(Span { start, end: p.end }) }
+}
+
+/// The rectangle a glyph's outline fills, in font units.
+@derive(Copy)
+priv struct Extents { x_min: i16, y_min: i16, x_max: i16, y_max: i16, drawn: bool }
+
+/// Looks a glyph's rectangle up once per layout; reading an outline is most of placing it.
+priv fn glyph_extents(fonts: TextFonts, g: ShapedGlyph, mut known: Map<u64, Extents>) -> Option<Extents> {
+    let key = g.id.to_u64() | if g.bundled { 0x10000 } else { 0 }
+    let e = match known.lookup(key) {
+        .Some(e) => e
+        .None => {
+            let e = match outline_of(fonts, g.bundled, g.id) {
+                .Some(o) => Extents { x_min: o.x_min, y_min: o.y_min, x_max: o.x_max, y_max: o.y_max, drawn: true }
+                .None => Extents { x_min: 0, y_min: 0, x_max: 0, y_max: 0, drawn: false }
+            }
+            known.insert(key, e)
+            e
+        }
+    }
+    if e.drawn { .Some(e) } else { .None }
+}
+
+priv fn outline_of(fonts: TextFonts, bundled: bool, id: u16) -> Option<Outline> {
+    if !bundled && fonts.chosen is .Some(f) { return f.outline(id) }
+    fonts.bundled.outline(id)
+}
+
+/// The pixels a glyph covers, with a pixel to spare on each side.
+priv fn glyph_box(e: Extents, g: ShapedGlyph, pen: f32, baseline: f32, scale: f32) -> Box {
+    let width = std.f32.ceil((e.x_max.to_i32() - e.x_min.to_i32()).to_f32() * scale).to_u32().to_i64() + 2
+    let height = std.f32.ceil((e.y_max.to_i32() - e.y_min.to_i32()).to_f32() * scale).to_u32().to_i64() + 2
+    let left = std.f32.floor(pen + (g.x_offset.to_f32() + e.x_min.to_f32()) * scale).to_i32().to_i64() - 1
+    let top = std.f32.floor(baseline - (g.y_offset.to_f32() + e.y_max.to_f32()) * scale).to_i32().to_i64() - 1
+    Box { left, top, right: left + width, bottom: top + height }
+}

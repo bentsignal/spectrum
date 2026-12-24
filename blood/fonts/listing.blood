@@ -1,0 +1,58 @@
+namespace sp.fonts
+
+/// The font built into Spectrum: what text uses when no other is chosen.
+pub struct BundledFont {
+    pub family: str = "Ubuntu"
+    pub style: str = "Light"
+    pub weight: u16 = 300
+    pub source_file: str = "Ubuntu-Light.ttf"
+    pub designed_by: str = "Dalton Maag"
+    pub distributed_by: str = "epaint_default_fonts"
+    pub license_name: str = "Ubuntu Font Licence 1.0"
+    pub packaged_license_file: str = "UBUNTU-FONT-LICENCE-1.0.txt"
+    /// What older automation may call it. Never shown as its name.
+    pub older_name: str = "Spectrum Sans"
+}
+
+/// Whether `family` names the built-in font.
+pub fn is_bundled_family(family: str) -> bool {
+    let b = BundledFont {}
+    std.text.eq_ignore_ascii_case(family, b.family) || std.text.eq_ignore_ascii_case(family, b.older_name)
+}
+
+/// Whether every word of `query` is in the font's family, style, weight, or slant, in any case.
+pub fn font_matches(family: str, style: str, weight: u16, slant: Slant, query: str) -> bool {
+    let slant_name = match slant { .Normal => "normal", .Italic => "italic", .Oblique => "oblique" }
+    let fields = [std.text.ascii_lower_str(family.clone()), std.text.ascii_lower_str(style.clone()), "$weight", slant_name]
+    for word in words(query) {
+        let lower = std.text.ascii_lower_str(word.clone())
+        let found = false
+        for f in fields { if std.text.contains(f, lower) { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+/// The parts of `query` between white space of any script.
+priv fn words(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let at: u64 = 0
+    while at < query.len() {
+        let c = std.text.scalar_at(query, at)
+        at += scalar_bytes(c)
+        if is_white(c) {
+            if word != "" { out.push(word.clone()) }
+            word = ""
+        } else {
+            std.text.push_scalar(mut word, c)
+        }
+    }
+    if word != "" { out.push(move word) }
+    out
+}
+
+priv fn is_white(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029
+        || c == 0x202F || c == 0x205F || c == 0x3000
+}

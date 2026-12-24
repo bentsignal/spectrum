@@ -1,0 +1,195 @@
+namespace sp.fonts
+
+// Turning a line of text into glyphs: which font draws each character, which way it runs, and
+// what HarfBuzz makes of it.
+
+priv const MOST_BYTES: u64 = 65_536
+priv const MOST_SCALARS: u64 = 16_384
+priv const MOST_GLYPHS: u64 = 65_536
+/// Numbers HarfBuzz returns for each glyph.
+priv const GLYPH_FIELDS: u64 = 6
+
+/// A glyph as its font measures it, and the graphemes `first..last` it draws.
+@derive(Copy)
+priv struct ShapedGlyph {
+    bundled: bool
+    id: u16
+    x_advance: i32
+    x_offset: i32
+    y_offset: i32
+    first: u64
+    last: u64
+}
+
+/// What every line of a text needs: where its graphemes end, and its directions.
+priv struct Outlook { bidi: Bidi, graphemes: Vec<u64> }
+
+priv fn outlook(text: str) -> Outlook {
+    Outlook { bidi: bidi_of(text), graphemes: grapheme_ends(text, 0, text.len()) }
+}
+
+/// How many graphemes end at or before `byte`.
+priv fn graphemes_before(o: Outlook, byte: u64) -> u64 {
+    at_most(o.graphemes, byte)
+}
+
+/// How many of these rising numbers are `limit` or less.
+priv fn at_most(rising: [u64], limit: u64) -> u64 {
+    let low: u64 = 0
+    let high = rising.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if rising[middle] <= limit { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Which grapheme starts at `byte`.
+priv fn boundary(o: Outlook, byte: u64) -> u64 fails { sp.base.Fault } {
+    let n = graphemes_before(o, byte)
+    if byte != 0 && (n == 0 || o.graphemes[n - 1] != byte) { fail sp.base.Fault.new("line break is not an extended grapheme boundary") }
+    n
+}
+
+/// Shapes `start..end` as one line, in the order it is drawn from the left.
+priv fn shape_line(text: str, start: u64, end: u64, language: str, fonts: TextFonts, o: Outlook) -> Vec<ShapedGlyph> needs { Native } fails { sp.base.Fault } {
+    let glyphs: Vec<ShapedGlyph> = []
+    if start == end { return glyphs }
+    let within: Option<BidiParagraph> = .None
+    for p in o.bidi.paragraphs {
+        if p.start <= start && p.end >= end {
+            within = .Some(p)
+            break
+        }
+    }
+    let .Some(p) = within else { fail sp.base.Fault.new("shaped line is outside a resolved bidi paragraph") }
+    for run in visual_runs(o.bidi, text, p, start, end) {
+        let backwards = o.bidi.levels[run.start] & 1 == 1
+        let groups = shaping_groups(text, run, fonts)
+        for i in 0..groups.len() {
+            let group = groups[if backwards { groups.len() - 1 - i } else { i }]
+            shape_group(text, group, backwards, language, fonts, o, mut glyphs)?
+        }
+    }
+    glyphs
+}
+
+/// Neighbouring graphemes in one font and script.
+@derive(Copy)
+priv struct ShapingGroup { start: u64, end: u64, bundled: bool, script: u8 }
+
+priv fn shaping_groups(text: str, run: Span, fonts: TextFonts) -> Vec<ShapingGroup> {
+    let ends = grapheme_ends(text, run.start, run.end)
+    let scripts: Vec<u8> = []
+    let start = run.start
+    for end in ends {
+        scripts.push(grapheme_script(text, start, end))
+        start = end
+    }
+    resolve_scripts(mut scripts)
+    let groups: Vec<ShapingGroup> = []
+    start = run.start
+    for i in 0..ends.len() {
+        let bundled = uses_bundled(fonts, text, start, ends[i])
+        let n = groups.len()
+        if n > 0 && groups[n - 1].bundled == bundled && groups[n - 1].script == scripts[i] {
+            groups[n - 1].end = ends[i]
+        } else {
+            groups.push(ShapingGroup { start, end: ends[i], bundled, script: scripts[i] })
+        }
+        start = ends[i]
+    }
+    groups
+}
+
+/// Whether the built-in font draws this grapheme: only when the chosen one lacks part of it and
+/// the built-in one has it all.
+priv fn uses_bundled(fonts: TextFonts, text: str, start: u64, end: u64) -> bool {
+    match fonts.chosen {
+        .Some(chosen) => !covers(chosen, text, start, end) && covers(fonts.bundled, text, start, end)
+        .None => false
+    }
+}
+
+priv fn covers(f: Face, text: str, start: u64, end: u64) -> bool {
+    let at = start
+    while at < end {
+        let c = std.text.scalar_at(text, at)
+        at += scalar_bytes(c)
+        if default_ignorable(c) { continue }
+        let next: u32 = if at < end { std.text.scalar_at(text, at) } else { 0 }
+        if (next >= 0xFE00 && next <= 0xFE0F) || (next >= 0xE0100 && next <= 0xE01EF) {
+            at += scalar_bytes(next)
+            if f.variation_glyph(c, next) is .None { return false }
+        } else if f.glyph(c) is .None {
+            return false
+        }
+    }
+    true
+}
+
+/// Invisible characters a font need not have.
+priv fn default_ignorable(c: u32) -> bool {
+    if c < 0x300 { return c == 0xAD }
+    c == 0x34F || c == 0x61C || c == 0x115F || c == 0x1160 || c == 0x17B4 || c == 0x17B5
+        || (c >= 0x180B && c <= 0x180F) || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E)
+        || (c >= 0x2060 && c <= 0x206F) || c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+        || c == 0xFFA0 || (c >= 0x1BCA0 && c <= 0x1BCA3) || (c >= 0x1D173 && c <= 0x1D17A)
+        || (c >= 0xE0000 && c <= 0xE0FFF)
+}
+
+/// Runs HarfBuzz over one group, with the rest of the text as context.
+priv fn shape_group(text: str, g: ShapingGroup, backwards: bool, language: str, fonts: TextFonts, o: Outlook, mut glyphs: Vec<ShapedGlyph>) -> () needs { Native } fails { sp.base.Fault } {
+    if !g.bundled && fonts.chosen is .Some(f) { return shape_in(f, text, g, backwards, language, o, mut glyphs)? }
+    shape_in(fonts.bundled, text, g, backwards, language, o, mut glyphs)?
+}
+
+priv fn shape_in(f: Face, text: str, g: ShapingGroup, backwards: bool, language: str, o: Outlook, mut glyphs: Vec<ShapedGlyph>) -> () needs { Native } fails { sp.base.Fault } {
+    let out: Vec<i32> = Vec.filled(((g.end - g.start) * 2 + 16) * GLYPH_FIELDS, 0i32)
+    let named = if language == "" { "und" } else { language }
+    let count: i64 = 0
+    while true {
+        count = Native.shape(
+            f.data, f.index, f.units_per_em.to_i32(),
+            text, g.start.to_u32(), (g.end - g.start).to_u32(),
+            if backwards { 1 } else { 0 }, SCRIPT_TAGS[g.script.to_u64()], named,
+            mut out,
+        )
+        if count == -1 { fail sp.base.Fault.new("this font cannot shape text: its tables disagree with each other") }
+        if count < 0 { fail sp.base.Fault.new("there is not enough memory to shape this text") }
+        if count.to_u64() > MOST_GLYPHS { fail sp.base.Fault.new("HarfBuzz shaping output exceeds resource limit") }
+        if count.to_u64() * GLYPH_FIELDS <= out.len() { break }
+        out = Vec.filled(count.to_u64() * GLYPH_FIELDS, 0i32)
+    }
+    // A cluster runs to the next one in the text, which is after it on the line only when the
+    // text runs left to right.
+    let starts: Vec<u64> = []
+    for i in 0..count.to_u64() {
+        let id = out[i * GLYPH_FIELDS]
+        let cluster = out[i * GLYPH_FIELDS + 1]
+        if id < 0 || id >= f.glyph_count.to_i32() { fail sp.base.Fault.new("shaping produced glyph ID outside the selected face") }
+        if cluster < 0 || cluster.to_u64() < g.start || cluster.to_u64() >= g.end || !text.is_char_boundary(cluster.to_u64()) {
+            fail sp.base.Fault.new("shaping produced an invalid UTF-8 byte cluster")
+        }
+        starts.push(cluster.to_u64())
+    }
+    starts.sort()
+    starts.push(g.end)
+    for i in 0..count.to_u64() {
+        let row = i * GLYPH_FIELDS
+        let cluster = out[row + 1].to_u64()
+        let cluster_end = starts[at_most(starts, cluster)]
+        let first = graphemes_before(o, cluster)
+        // Graphemes starting before the cluster's end: the one it ends in, and all before.
+        let last = graphemes_before(o, cluster_end - 1) + 1
+        glyphs.push(ShapedGlyph {
+            bundled: g.bundled
+            id: out[row].to_u16()
+            x_advance: out[row + 2]
+            x_offset: out[row + 4]
+            y_offset: out[row + 5]
+            first
+            last
+        })
+    }
+}

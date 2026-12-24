@@ -1,0 +1,156 @@
+namespace sp.fonts
+
+priv const MOST_PIXELS: u64 = 16_777_216
+/// Drawn glyphs kept for reuse; a cache empties itself when it grows past this.
+priv const MOST_CACHED: u64 = 67_108_864
+
+/// Which glyph, from which font, at which size.
+@derive(Copy, std.Eq, std.Hash)
+priv struct GlyphKey { font: u64, id: u16, size: u32 }
+
+/// Rendered glyphs kept for the next render. Keep one between edits; an empty one is always correct.
+pub struct GlyphCache { priv glyphs: Map<GlyphKey, Vec<u8>>, priv bytes: u64 }
+
+pub fn GlyphCache.new() -> GlyphCache { GlyphCache { glyphs: Map.new(), bytes: 0 } }
+
+/// Draws the whole layout.
+pub fn TextLayout.render(l: TextLayout, fonts: TextFonts, color: [u8; 4], mut cache: GlyphCache) -> sp.imaging.Pixels fails { sp.base.Fault } {
+    let g = l.geometry
+    l.render_region(fonts, color, Region { x: 0, y: 0, width: g.width, height: g.height }, mut cache)?
+}
+
+/// Draws one part of the layout, the same pixels `render` puts there.
+pub fn TextLayout.render_region(l: TextLayout, fonts: TextFonts, color: [u8; 4], part: Region, mut cache: GlyphCache) -> sp.imaging.Pixels fails { sp.base.Fault } {
+    let right = part.x.to_u64() + part.width.to_u64()
+    let bottom = part.y.to_u64() + part.height.to_u64()
+    if right > l.geometry.width.to_u64() || bottom > l.geometry.height.to_u64() {
+        fail sp.base.Fault.new("text render region exceeds the layout bounds")
+    }
+    let effects = l.effects
+    let outline: u64 = if effects.outline_color.a > 0 { std.f32.ceil(effects.outline_width).to_u64() } else { 0 }
+    let reach: u64 = if effects.shadow_color.a > 0 {
+        std.f32.ceil(std.f32.max(effects.shadow_offset_x.abs(), effects.shadow_offset_y.abs())).to_u64()
+    } else {
+        0
+    }
+    // Ink just outside the part can still reach into it through the outline and the shadow.
+    let margin = outline + reach
+    let area = Box {
+        left: part.x.to_i64() - std.num.min(part.x.to_u64(), margin).to_i64()
+        top: part.y.to_i64() - std.num.min(part.y.to_u64(), margin).to_i64()
+        right: std.num.min(right + margin, l.geometry.width.to_u64()).to_i64()
+        bottom: std.num.min(bottom + margin, l.geometry.height.to_u64()).to_i64()
+    }
+    let width = (area.right - area.left).to_u64()
+    let height = (area.bottom - area.top).to_u64()
+    if width * height > MOST_PIXELS { fail sp.base.Fault.new("shaped text exceeds the bounded rendering surface budget") }
+    let coverage: Vec<u8> = Vec.filled(width * height, 0u8)
+    for g in l.glyphs {
+        let b = g.box
+        if b.right <= area.left || b.bottom <= area.top || b.left >= area.right || b.top >= area.bottom { continue }
+        let size = (b.right - b.left).to_u64() * (b.bottom - b.top).to_u64()
+        if size > MOST_PIXELS { fail sp.base.Fault.new("shaped glyph exceeds the bounded rendering budget") }
+        let chosen = !g.bundled && fonts.chosen is .Some(_)
+        let key = GlyphKey { font: if chosen { fonts.chosen_id } else { 0 }, id: g.id, size: l.size.to_bits() }
+        if !cache.glyphs.contains(key) {
+            let drawn: Vec<u8> = []
+            if outline_of(fonts, g.bundled, g.id) is .Some(o) {
+                let units = metrics(fonts, g.bundled)
+                drawn = rasterize(o, em_scale(units, l.size), (b.right - b.left).to_u32(), (b.bottom - b.top).to_u32())
+            }
+            if cache.bytes + drawn.len() > MOST_CACHED {
+                cache.glyphs.clear()
+                cache.bytes = 0
+            }
+            cache.bytes += drawn.len()
+            cache.glyphs.insert(key, move drawn)
+        }
+        if cache.glyphs.get_view(key) is .Some(drawn) && drawn.len() == size { stamp(drawn[0..size], b, area, mut coverage) }
+    }
+    let out = sp.imaging.Pixels.new(part.width, part.height)
+    if effects.shadow_color.a > 0 {
+        paint(mut out, coverage, area, part, effects.shadow_color, effects.shadow_offset_x.round().to_i64(), effects.shadow_offset_y.round().to_i64())
+    }
+    if outline > 0 {
+        paint(mut out, spread(coverage, width, height, outline), area, part, effects.outline_color, 0, 0)
+    }
+    paint(mut out, coverage, area, part, sp.imaging.Rgba { r: color[0], g: color[1], b: color[2], a: color[3] }, 0, 0)
+    out
+}
+
+/// Adds a glyph to the coverage of `area`; where glyphs overlap the stronger wins.
+priv fn stamp(glyph: [u8], b: Box, area: Box, mut coverage: [u8]) {
+    let stride = (area.right - area.left).to_u64()
+    let left = std.num.max(b.left, area.left)
+    let right = std.num.min(b.right, area.right)
+    for y in std.num.max(b.top, area.top)..std.num.min(b.bottom, area.bottom) {
+        let from = (y - b.top).to_u64() * (b.right - b.left).to_u64() + (left - b.left).to_u64()
+        let to = (y - area.top).to_u64() * stride + (left - area.left).to_u64()
+        for x in 0..(right - left).to_u64() {
+            if glyph[from + x] > coverage[to + x] { coverage[to + x] = glyph[from + x] }
+        }
+    }
+}
+
+/// Lays `color` over `out` wherever `area`'s coverage, moved by the offset, has ink.
+priv fn paint(mut out: sp.imaging.Pixels, coverage: [u8], area: Box, part: Region, color: sp.imaging.Rgba, x_offset: i64, y_offset: i64) {
+    let stride = area.right - area.left
+    for y in 0..part.height {
+        let from_y = part.y.to_i64() + y.to_i64() - y_offset - area.top
+        if from_y < 0 || from_y >= area.bottom - area.top { continue }
+        for x in 0..part.width {
+            let from_x = part.x.to_i64() + x.to_i64() - x_offset - area.left
+            if from_x < 0 || from_x >= stride { continue }
+            let ink = coverage[(from_y * stride + from_x).to_u64()].to_u32() * color.a.to_u32() / 255
+            let at = out.at(x, y)
+            if ink > 0 { lay(mut out.data, at, color, ink.to_u8()) }
+        }
+    }
+}
+
+priv fn lay(mut data: [u8], at: u64, color: sp.imaging.Rgba, alpha: u8) {
+    if data[at + 3] == 0 {
+        data[at] = color.r
+        data[at + 1] = color.g
+        data[at + 2] = color.b
+        data[at + 3] = alpha
+        return
+    }
+    let top = alpha.to_f32() / 255.0
+    let under = data[at + 3].to_f32() / 255.0
+    let all = top + under * (1.0 - top)
+    let over: [u8; 3] = [color.r, color.g, color.b]
+    for c in 0..3u64 {
+        let below = data[at + c].to_f32()
+        data[at + c] = ((over[c].to_f32() * top + below * under * (1.0 - top)) / all).round().to_u8()
+    }
+    data[at + 3] = (all * 255.0).round().to_u8()
+}
+
+/// Each pixel takes the strongest coverage within `radius` across and down, which is how an
+/// outline grows out of the glyphs.
+priv fn spread(coverage: [u8], width: u64, height: u64, radius: u64) -> Vec<u8> {
+    let across: Vec<u8> = Vec.filled(coverage.len(), 0u8)
+    for y in 0..height { strongest_nearby(coverage, y * width, 1, width, radius, mut across) }
+    let out: Vec<u8> = Vec.filled(coverage.len(), 0u8)
+    for x in 0..width { strongest_nearby(across, x, width, height, radius, mut out) }
+    out
+}
+
+/// The running maximum of one row or column. `waiting` holds the places that can still be the
+/// strongest, strongest first, so each is looked at once however wide the radius is.
+priv fn strongest_nearby(from: [u8], first: u64, stride: u64, length: u64, radius: u64, mut to: [u8]) {
+    let waiting: Vec<u64> = []
+    let head: u64 = 0
+    let next: u64 = 0
+    for center in 0..length {
+        while next < length && next <= center + radius {
+            let value = from[first + next * stride]
+            while waiting.len() > head && from[first + waiting[waiting.len() - 1] * stride] <= value { let _ = taken(mut waiting) }
+            waiting.push(next)
+            next += 1
+        }
+        while waiting[head] + radius < center { head += 1 }
+        to[first + center * stride] = from[first + waiting[head] * stride]
+    }
+}

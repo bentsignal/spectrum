@@ -1,0 +1,518 @@
+namespace sp.fonts
+
+// The Unicode bidirectional algorithm (UAX #9), rule for rule as unicode-bidi 0.3.18 runs it, so
+// mixed-direction text lands in the same order. Classes and levels are kept per byte.
+
+priv const DEEPEST: u8 = 125
+
+@derive(Copy)
+priv struct BidiParagraph { start: u64, end: u64, level: u8, plain: bool, isolates: bool }
+
+/// The direction level of every byte of a text: even is left to right, odd right to left.
+priv struct Bidi { classes: Vec<u8>, levels: Vec<u8>, paragraphs: Vec<BidiParagraph> }
+
+priv fn bidi_of(text: str) -> Bidi {
+    let classes: Vec<u8> = Vec.filled(text.len(), BIDI_L)
+    let paragraphs = split_paragraphs(text, mut classes)
+    let levels: Vec<u8> = Vec.filled(text.len(), 0u8)
+    let resolved = classes.clone()
+    for p in paragraphs {
+        for i in p.start..p.end { levels[i] = p.level }
+        if p.level == 0 && p.plain { continue }
+        let runs = explicit_levels(text, p, classes, mut levels, mut resolved)
+        for s in run_sequences(p, classes, levels, runs) {
+            resolve_weak(text, s, mut resolved)
+            resolve_neutral(text, s, levels, classes, mut resolved)
+        }
+        for i in p.start..p.end {
+            let c = resolved[i]
+            if levels[i] & 1 == 0 {
+                if c == BIDI_AN || c == BIDI_EN { levels[i] += 2 } else if c == BIDI_R { levels[i] += 1 }
+            } else if c == BIDI_L || c == BIDI_EN || c == BIDI_AN {
+                levels[i] += 1
+            }
+        }
+        for i in p.start..p.end {
+            if removed(classes[i]) { levels[i] = if i > p.start { levels[i - 1] } else { p.level } }
+        }
+    }
+    Bidi { classes: move classes, levels: move levels, paragraphs: move paragraphs }
+}
+
+/// The last item, taken off the end.
+priv fn taken<T>(mut v: Vec<T>) -> Option<T> { (try v.pop()).ok() }
+
+/// Characters the algorithm passes over: embedding controls and other invisible ones.
+priv fn removed(c: u8) -> bool {
+    c == BIDI_BN || c == BIDI_PDF || c == BIDI_RLE || c == BIDI_LRE || c == BIDI_RLO || c == BIDI_LRO
+}
+
+priv fn isolate(c: u8) -> bool { c == BIDI_RLI || c == BIDI_LRI || c == BIDI_FSI }
+
+/// Neutral for the last rules: separators, spaces, symbols, and isolate controls.
+priv fn neutral(c: u8) -> bool {
+    c == BIDI_B || c == BIDI_S || c == BIDI_WS || c == BIDI_ON || isolate(c) || c == BIDI_PDI
+}
+
+priv fn direction(level: u8) -> u8 { if level & 1 == 0 { BIDI_L } else { BIDI_R } }
+
+/// Looks up every class, and starts each paragraph in the direction of its first strong character.
+priv fn split_paragraphs(text: str, mut classes: [u8]) -> Vec<BidiParagraph> {
+    let found: Vec<BidiParagraph> = []
+    let open: Vec<u64> = []
+    let level: Option<u8> = .None
+    let p = BidiParagraph { start: 0, end: 0, level: 0, plain: true, isolates: false }
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.scalar_at(text, at)
+        let size = scalar_bytes(c)
+        let class = class_of(BIDI_CLASSES, c)
+        for j in at..at + size { classes[j] = class }
+        if class == BIDI_B {
+            p.end = at + size
+            p.level = level ?? 0
+            found.push(p)
+            p = BidiParagraph { start: at + size, end: 0, level: 0, plain: true, isolates: false }
+            level = .None
+            open.clear()
+        } else if class == BIDI_L || class == BIDI_R || class == BIDI_AL {
+            if class != BIDI_L { p.plain = false }
+            if open.len() > 0 {
+                let from = open[open.len() - 1]
+                if classes[from] == BIDI_FSI {
+                    for j in from..from + 3 { classes[j] = if class == BIDI_L { BIDI_LRI } else { BIDI_RLI } }
+                }
+            } else if level is .None {
+                level = .Some(if class == BIDI_L { 0 } else { 1 })
+            }
+        } else if class == BIDI_AN || class == BIDI_LRE || class == BIDI_RLE || class == BIDI_LRO || class == BIDI_RLO {
+            p.plain = false
+        } else if isolate(class) {
+            p.plain = false
+            p.isolates = true
+            open.push(at)
+        } else if class == BIDI_PDI {
+            let _ = taken(mut open)
+        }
+        at += size
+    }
+    if p.start < text.len() {
+        p.end = text.len()
+        p.level = level ?? 0
+        found.push(p)
+    }
+    found
+}
+
+/// Inside an embedding: its level, the class it forces on its text (or `BIDI_ON` for none), and
+/// whether an isolate opened it.
+@derive(Copy)
+priv struct Embedded { level: u8, forced: u8, isolated: bool }
+
+/// Applies embeddings, overrides, and isolates, and returns the runs of equal level.
+priv fn explicit_levels(text: str, p: BidiParagraph, classes: [u8], mut levels: [u8], mut resolved: [u8]) -> Vec<Span> {
+    let runs: Vec<Span> = []
+    let stack: Vec<Embedded> = [Embedded { level: p.level, forced: BIDI_ON, isolated: false }]
+    let lost_isolates: u64 = 0
+    let lost_embeddings: u64 = 0
+    let isolates: u64 = 0
+    let run_level: u8 = 0
+    let run_start = p.start
+    let i = p.start
+    while i < p.end {
+        let size = scalar_bytes(std.text.scalar_at(text, i))
+        let class = classes[i]
+        let last = stack[stack.len() - 1]
+        if isolate(class) || (removed(class) && class != BIDI_BN && class != BIDI_PDF) {
+            levels[i] = last.level
+            if isolate(class) && last.forced != BIDI_ON { resolved[i] = last.forced }
+            let backwards = class == BIDI_RLE || class == BIDI_RLO || class == BIDI_RLI
+            let deeper: u8 = if backwards { (last.level + 1) | 1 } else { (last.level + 2) & 0xFE }
+            if deeper <= DEEPEST && lost_isolates == 0 && lost_embeddings == 0 {
+                let forced = if class == BIDI_RLO { BIDI_R } else if class == BIDI_LRO { BIDI_L } else { BIDI_ON }
+                stack.push(Embedded { level: deeper, forced, isolated: isolate(class) })
+                if isolate(class) { isolates += 1 } else { levels[i] = deeper }
+            } else if isolate(class) {
+                lost_isolates += 1
+            } else if lost_isolates == 0 {
+                lost_embeddings += 1
+            }
+            if !isolate(class) { resolved[i] = BIDI_BN }
+        } else if class == BIDI_PDI {
+            if lost_isolates > 0 {
+                lost_isolates -= 1
+            } else if isolates > 0 {
+                lost_embeddings = 0
+                while taken(mut stack) is .Some(s) && !s.isolated {}
+                isolates -= 1
+            }
+            let outer = stack[stack.len() - 1]
+            levels[i] = outer.level
+            if outer.forced != BIDI_ON { resolved[i] = outer.forced }
+        } else if class == BIDI_PDF {
+            if lost_isolates == 0 {
+                if lost_embeddings > 0 {
+                    lost_embeddings -= 1
+                } else if !last.isolated && stack.len() >= 2 {
+                    let _ = taken(mut stack)
+                }
+            }
+            levels[i] = stack[stack.len() - 1].level
+            resolved[i] = BIDI_BN
+        } else if class != BIDI_B {
+            levels[i] = last.level
+            if class != BIDI_BN && last.forced != BIDI_ON { resolved[i] = last.forced }
+        }
+        for j in i + 1..i + size {
+            levels[j] = levels[i]
+            resolved[j] = resolved[i]
+        }
+        if i == p.start {
+            run_level = levels[i]
+        } else if !removed(class) && levels[i] != run_level {
+            runs.push(Span { start: run_start, end: i })
+            run_level = levels[i]
+            run_start = i
+        }
+        i += size
+    }
+    if p.end > run_start { runs.push(Span { start: run_start, end: p.end }) }
+    runs
+}
+
+/// Level runs that read as one, across the isolates between them. `at` lists their bytes in order.
+priv struct RunSequence { runs: Vec<Span>, at: Vec<u64>, before: u8, after: u8 }
+
+priv fn run_sequences(p: BidiParagraph, classes: [u8], levels: [u8], runs: [Span]) -> Vec<RunSequence> {
+    let groups: Vec<Vec<Span>> = []
+    if p.isolates {
+        let waiting: Vec<Vec<Span>> = []
+        for r in runs {
+            let group: Vec<Span> = []
+            if classes[r.start] == BIDI_PDI && taken(mut waiting) is .Some(g) { group = g }
+            group.push(r)
+            if isolate(last_kept(classes, r.start, r.end) ?? classes[r.start]) { waiting.push(move group) } else { groups.push(move group) }
+        }
+        while taken(mut waiting) is .Some(g) { groups.push(g) }
+    } else {
+        for r in runs { groups.push([r]) }
+    }
+    let found: Vec<RunSequence> = []
+    for g in groups {
+        let at: Vec<u64> = []
+        for r in g { for i in r.start..r.end { at.push(i) } }
+        let start = at[0]
+        let end = at[at.len() - 1] + 1
+        let first = start
+        for i in at { if !removed(classes[i]) { first = i; break } }
+        let last = end - 1
+        for k in 0..at.len() {
+            let i = at[at.len() - 1 - k]
+            if !removed(classes[i]) { last = i; break }
+        }
+        let level_before = p.level
+        let j = start
+        while j > p.start {
+            j -= 1
+            if !removed(classes[j]) { level_before = levels[j]; break }
+        }
+        let level_after = p.level
+        if !(p.isolates && isolate(last_kept(classes, p.start, end) ?? BIDI_BN)) {
+            for k in end..p.end { if !removed(classes[k]) { level_after = levels[k]; break } }
+        }
+        found.push(RunSequence {
+            runs: g.clone()
+            at: move at
+            before: direction(std.num.max(levels[first], level_before))
+            after: direction(std.num.max(levels[last], level_after))
+        })
+    }
+    found
+}
+
+/// The class of the last character in `start..end` the algorithm keeps.
+priv fn last_kept(classes: [u8], start: u64, end: u64) -> Option<u8> {
+    let i = end
+    while i > start {
+        i -= 1
+        if !removed(classes[i]) { return .Some(classes[i]) }
+    }
+    .None
+}
+
+/// Settles digits, their signs and separators, and combining marks (rules W1 to W7).
+priv fn resolve_weak(text: str, s: RunSequence, mut classes: [u8]) {
+    let before_w4 = s.before
+    let before_w5 = s.before
+    let before_w1 = s.before
+    let after_arabic = false
+    let signs: Vec<u64> = []
+    let skipped: Vec<u64> = []
+    for p in 0..s.at.len() {
+        let i = s.at[p]
+        if classes[i] == BIDI_BN {
+            skipped.push(i)
+            continue
+        }
+        if classes[i] == BIDI_NSM {
+            classes[i] = if isolate(before_w1) || before_w1 == BIDI_PDI { BIDI_ON } else { before_w1 }
+        }
+        let class = classes[i]
+        before_w1 = class
+        if class == BIDI_EN && after_arabic { classes[i] = BIDI_AN }
+        if class == BIDI_AL { classes[i] = BIDI_R }
+        if class == BIDI_L || class == BIDI_R { after_arabic = false } else if class == BIDI_AL { after_arabic = true }
+        let settled = classes[i]
+        if settled == BIDI_EN {
+            for j in signs { classes[j] = BIDI_EN }
+            signs.clear()
+        } else if settled == BIDI_ES || settled == BIDI_CS {
+            if text.is_char_boundary(i) {
+                let next = p + scalar_bytes(std.text.scalar_at(text, i))
+                let following = s.after
+                for q in next..s.at.len() { if !removed(classes[s.at[q]]) { following = classes[s.at[q]]; break } }
+                if following == BIDI_EN && after_arabic { following = BIDI_AN }
+                if before_w4 == BIDI_EN && following == BIDI_EN {
+                    classes[i] = BIDI_EN
+                } else if before_w4 == BIDI_AN && settled == BIDI_CS && following == BIDI_AN {
+                    classes[i] = BIDI_AN
+                } else {
+                    classes[i] = BIDI_ON
+                    let back = p
+                    while back > 0 && classes[s.at[back - 1]] == BIDI_BN {
+                        back -= 1
+                        classes[s.at[back]] = BIDI_ON
+                    }
+                    let ahead = next
+                    while ahead < s.at.len() && classes[s.at[ahead]] == BIDI_BN {
+                        classes[s.at[ahead]] = BIDI_ON
+                        ahead += 1
+                    }
+                }
+            } else {
+                classes[i] = classes[i - 1]
+            }
+        } else if settled == BIDI_ET {
+            if before_w5 == BIDI_EN {
+                classes[i] = BIDI_EN
+            } else {
+                for j in skipped { signs.push(j) }
+                signs.push(i)
+            }
+        }
+        skipped.clear()
+        before_w5 = classes[i]
+        if before_w5 != BIDI_ET {
+            for j in signs { classes[j] = BIDI_ON }
+            signs.clear()
+        }
+        before_w4 = settled
+    }
+    for j in signs { classes[j] = BIDI_ON }
+    let after_latin = s.before == BIDI_L
+    for i in s.at {
+        let class = classes[i]
+        if class == BIDI_EN && after_latin {
+            classes[i] = BIDI_L
+        } else if class == BIDI_L {
+            after_latin = true
+        } else if class == BIDI_R || class == BIDI_AL {
+            after_latin = false
+        }
+    }
+}
+
+/// Two matching brackets, as positions in the sequence.
+@derive(Copy)
+priv struct BracketPair { open: u64, close: u64 }
+
+/// Settles brackets, then everything still neutral, by what surrounds it (rules N0 to N2).
+priv fn resolve_neutral(text: str, s: RunSequence, levels: [u8], original: [u8], mut classes: [u8]) {
+    let own = direction(levels[s.at[0]])
+    let other = if own == BIDI_L { BIDI_R } else { BIDI_L }
+    for pair in bracket_pairs(text, s, classes) {
+        let open_size = scalar_bytes(std.text.scalar_at(text, s.at[pair.open]))
+        let found_own = false
+        let found_other = false
+        for p in pair.open + open_size..pair.close {
+            let class = classes[s.at[p]]
+            if class == own { found_own = true; break }
+            if class == other {
+                found_other = true
+            } else if class == BIDI_EN || class == BIDI_AN {
+                if own == BIDI_R { found_own = true; break }
+                found_other = true
+            }
+        }
+        if !found_own && !found_other { continue }
+        let settled = own
+        if !found_own {
+            settled = s.before
+            let back = pair.open
+            while back > 0 {
+                back -= 1
+                let class = classes[s.at[back]]
+                if class == BIDI_L || class == BIDI_R { settled = class; break }
+                if class == BIDI_EN || class == BIDI_AN { settled = BIDI_R; break }
+            }
+        }
+        let close_size = scalar_bytes(std.text.scalar_at(text, s.at[pair.close]))
+        for p in pair.open..pair.open + open_size { classes[s.at[p]] = settled }
+        for p in pair.close..pair.close + close_size { classes[s.at[p]] = settled }
+        let back = pair.open
+        while back > 0 && classes[s.at[back - 1]] == BIDI_BN {
+            back -= 1
+            classes[s.at[back]] = settled
+        }
+        settle_marks(s, original, pair.open + open_size, settled, mut classes)
+        settle_marks(s, original, pair.close + close_size, settled, mut classes)
+    }
+    let previous = s.before
+    let p: u64 = 0
+    while p < s.at.len() {
+        let class = classes[s.at[p]]
+        if !neutral(class) && class != BIDI_BN {
+            previous = class
+            p += 1
+            continue
+        }
+        let first = p
+        while p < s.at.len() && (neutral(classes[s.at[p]]) || classes[s.at[p]] == BIDI_BN) { p += 1 }
+        let next = if p < s.at.len() { classes[s.at[p]] } else { s.after }
+        let settled = own
+        if previous == BIDI_L && next == BIDI_L { settled = BIDI_L }
+        if backward(previous) && backward(next) { settled = BIDI_R }
+        for q in first..p { classes[s.at[q]] = settled }
+    }
+}
+
+/// Numbers count as right to left between neutrals.
+priv fn backward(c: u8) -> bool { c == BIDI_R || c == BIDI_AN || c == BIDI_EN }
+
+/// Marks on a bracket follow it.
+priv fn settle_marks(s: RunSequence, original: [u8], from: u64, settled: u8, mut classes: [u8]) {
+    for p in from..s.at.len() {
+        let i = s.at[p]
+        if original[i] != BIDI_NSM && classes[i] != BIDI_BN { return }
+        classes[i] = settled
+    }
+}
+
+@derive(Copy)
+priv struct OpenBracket { kind: u32, at: u64 }
+
+priv fn bracket_pairs(text: str, s: RunSequence, classes: [u8]) -> Vec<BracketPair> {
+    let pairs: Vec<BracketPair> = []
+    let open: Vec<OpenBracket> = []
+    let base: u64 = 0
+    for r in s.runs {
+        let i = r.start
+        while i < r.end {
+            let c = std.text.scalar_at(text, i)
+            let at = base + (i - r.start)
+            i += scalar_bytes(c)
+            if classes[r.start + (at - base)] != BIDI_ON { continue }
+            let .Some(b) = bracket(c) else { continue }
+            if b.opens {
+                if open.len() >= 63 { break }
+                open.push(OpenBracket { kind: b.kind, at })
+            } else {
+                let k = open.len()
+                while k > 0 {
+                    k -= 1
+                    if open[k].kind == b.kind {
+                        pairs.push(BracketPair { open: open[k].at, close: at })
+                        open.truncate(k)
+                        break
+                    }
+                }
+            }
+        }
+        base += r.end - r.start
+    }
+    pairs.sort_by_key({ p => s.at[p.open] })
+    pairs
+}
+
+@derive(Copy)
+priv struct Bracket { kind: u32, opens: bool }
+
+priv fn bracket(c: u32) -> Option<Bracket> {
+    let i: u64 = 0
+    while i < BIDI_BRACKETS.len() {
+        if BIDI_BRACKETS[i] == c { return .Some(Bracket { kind: BIDI_BRACKETS[i + 2], opens: true }) }
+        if BIDI_BRACKETS[i + 1] == c { return .Some(Bracket { kind: BIDI_BRACKETS[i + 2], opens: false }) }
+        i += 3
+    }
+    .None
+}
+
+/// The runs of one direction in line `start..end`, in the order they are drawn from the left.
+priv fn visual_runs(b: Bidi, text: str, p: BidiParagraph, start: u64, end: u64) -> Vec<Span> {
+    let levels: Vec<u8> = []
+    levels.push_bytes(b.levels[start..end])
+    settle_line_ends(text[start..end], b.classes[start..end], p.level, mut levels)
+    let runs: Vec<Span> = []
+    let from: u64 = 0
+    let lowest = levels[0]
+    let highest = levels[0]
+    for i in 1..levels.len() {
+        if levels[i] == levels[from] { continue }
+        runs.push(Span { start: from, end: i })
+        from = i
+        lowest = std.num.min(lowest, levels[i])
+        highest = std.num.max(highest, levels[i])
+    }
+    runs.push(Span { start: from, end: levels.len() })
+    lowest = lowest | 1
+    while highest >= lowest {
+        let at: u64 = 0
+        while at < runs.len() {
+            if levels[runs[at].start] < highest {
+                at += 1
+                continue
+            }
+            let stop = at + 1
+            while stop < runs.len() && levels[runs[stop].start] >= highest { stop += 1 }
+            let low = at
+            let high = stop - 1
+            while low < high {
+                let kept = runs[low]
+                runs[low] = runs[high]
+                runs[high] = kept
+                low += 1
+                high -= 1
+            }
+            at = stop
+        }
+        highest -= 1
+    }
+    let placed: Vec<Span> = []
+    for r in runs { placed.push(Span { start: start + r.start, end: start + r.end }) }
+    placed
+}
+
+/// Spaces at the end of a line and before a tab go back to the paragraph's direction (rule L1).
+priv fn settle_line_ends(line: str, classes: [u8], level: u8, mut levels: [u8]) {
+    let from: Option<u64> = .Some(0)
+    let previous = level
+    let i: u64 = 0
+    while i < line.len() {
+        let size = scalar_bytes(std.text.scalar_at(line, i))
+        let class = classes[i]
+        let ends = class == BIDI_B || class == BIDI_S
+        if ends || class == BIDI_WS || isolate(class) || class == BIDI_PDI || removed(class) {
+            if from is .None { from = .Some(i) }
+            if removed(class) { for j in i..i + size { levels[j] = previous } }
+        } else {
+            from = .None
+        }
+        if ends && from is .Some(f) {
+            for j in f..i + size { levels[j] = level }
+            from = .None
+        }
+        previous = levels[i]
+        i += size
+    }
+    if from is .Some(f) { for j in f..levels.len() { levels[j] = level } }
+}

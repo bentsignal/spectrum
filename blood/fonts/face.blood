@@ -1,0 +1,138 @@
+namespace sp.fonts
+
+/// One face of a font file: its metrics, names, characters, and outlines.
+pub struct Face {
+    pub data: Vec<u8>
+    pub index: u32
+    pub units_per_em: u16
+    pub ascender: i16
+    pub descender: i16
+    pub line_gap: i16
+    pub glyph_count: u16
+    priv directory: u64
+    priv characters: Vec<CharacterMap>
+    priv outlines: OutlineSource
+}
+
+/// Reads face `index` of a TrueType or OpenType file; 0 unless it is a collection.
+pub fn Face.parse(move data: Vec<u8>, index: u32) -> Face fails { sp.base.Fault } {
+    read_face(move data, index) catch { Absent {} => fail sp.base.Fault.new("this is not a supported OpenType font") }
+}
+
+priv fn read_face(move data: Vec<u8>, index: u32) -> Face fails { Absent } {
+    let p = face_parts(data, index)?
+    let outlines = outline_source(data, p.directory, p.glyph_count, p.long_offsets)
+    Face {
+        data: move data
+        index
+        units_per_em: p.units_per_em
+        ascender: p.lines.ascender
+        descender: p.lines.descender
+        line_gap: p.lines.line_gap
+        glyph_count: p.glyph_count
+        directory: p.directory
+        characters: move p.characters
+        outlines: move outlines
+    }
+}
+
+/// What a file must have to count as a font.
+priv struct FaceParts {
+    directory: u64
+    units_per_em: u16
+    long_offsets: bool
+    glyph_count: u16
+    lines: LineMetrics
+    characters: Vec<CharacterMap>
+}
+
+priv fn face_parts(data: [u8], index: u32) -> FaceParts fails { Absent } {
+    let dir = directory(data, index)?
+    let head = needed_table(data, dir, b"head")?
+    let hhea = needed_table(data, dir, b"hhea")?
+    let maxp = needed_table(data, dir, b"maxp")?
+    if head.end - head.start < 54 || hhea.end - hhea.start < 36 { fail Absent {} }
+    let units_per_em = u16_at(data, head.start + 18)?
+    let location_format = u16_at(data, head.start + 50)?
+    if units_per_em < 16 || units_per_em > 16384 || location_format > 1 { fail Absent {} }
+    need(data[maxp.start..maxp.end], 0, 6)?
+    let version = u32_at(data, maxp.start)?
+    let glyph_count = u16_at(data, maxp.start + 4)?
+    if (version != 0x5000 && version != 0x10000) || glyph_count == 0 { fail Absent {} }
+    let lines = line_metrics(data, hhea, os2_table(data, dir))?
+    let characters: Vec<CharacterMap> = []
+    if table(data, dir, b"cmap") is .Some(t) { characters = character_maps(data, t) }
+    FaceParts { directory: dir, units_per_em, long_offsets: location_format == 1, glyph_count, lines, characters: move characters }
+}
+
+priv fn needed_table(data: [u8], dir: u64, name: [u8; 4]) -> Span fails { Absent } {
+    let .Some(t) = table(data, dir, name) else { fail Absent {} }
+    t
+}
+
+@derive(Copy)
+priv struct LineMetrics { ascender: i16, descender: i16, line_gap: i16 }
+
+/// The `OS/2` table, when it is as long as its version says.
+priv fn os2_table(data: [u8], dir: u64) -> Option<Span> {
+    let .Some(t) = table(data, dir, b"OS/2") else { return .None }
+    let version = u16_at(data[t.start..t.end], 0) catch { Absent {} => return .None }
+    if version > 5 { return .None }
+    let least: u64 = if version == 0 { 78 } else if version == 1 { 86 } else if version < 5 { 96 } else { 100 }
+    if t.end - t.start < least { .None } else { .Some(t) }
+}
+
+/// Line metrics as FreeType chooses them: `hhea` unless the font asks for its typographic ones or
+/// `hhea` leaves them zero.
+priv fn line_metrics(data: [u8], hhea: Span, os2: Option<Span>) -> LineMetrics fails { Absent } {
+    let ascender = i16_at(data, hhea.start + 4)?
+    let descender = i16_at(data, hhea.start + 6)?
+    let line_gap = i16_at(data, hhea.start + 8)?
+    let .Some(t) = os2 else { return LineMetrics { ascender, descender, line_gap } }
+    let typo = LineMetrics {
+        ascender: i16_at(data, t.start + 68)?
+        descender: i16_at(data, t.start + 70)?
+        line_gap: i16_at(data, t.start + 72)?
+    }
+    if u16_at(data, t.start)? >= 4 && u16_at(data, t.start + 62)? & 0x80 != 0 { return typo }
+    let m = LineMetrics { ascender, descender, line_gap }
+    if ascender == 0 { m.ascender = if typo.ascender != 0 { typo.ascender } else { i16_at(data, t.start + 74)? } }
+    if descender == 0 {
+        let below = i16_at(data, t.start + 76)?
+        m.descender = if typo.descender != 0 { typo.descender } else if below == -32768 { below } else { 0 - below }
+    }
+    if ascender == 0 || descender == 0 {
+        m.line_gap = if typo.ascender != 0 || typo.descender != 0 { typo.line_gap } else { 0 }
+    }
+    m
+}
+
+priv fn outline_source(data: [u8], dir: u64, glyph_count: u16, long: bool) -> OutlineSource {
+    if table(data, dir, b"loca") is .Some(offsets) && table(data, dir, b"glyf") is .Some(glyphs) {
+        let width: u64 = if long { 4 } else { 2 }
+        let count = (offsets.end - offsets.start) / width
+        if count <= 0xFFFF {
+            count = std.num.min(count, std.num.min(glyph_count.to_u64() + 1, 0xFFFF))
+            return .TrueType { offsets: Span { start: offsets.start, end: offsets.start + count * width }, long, glyphs }
+        }
+    }
+    if table(data, dir, b"gvar") is .Some(_) { return .Nowhere }
+    if table(data, dir, b"CFF ") is .Some(t) {
+        let font = try read_compact(data[t.start..t.end], t)
+        if move font is .Ok(f) { return .Compact(move f) }
+    }
+    if table(data, dir, b"CFF2") is .Some(t) {
+        let font = try read_compact2(data[t.start..t.end], t, axis_count(data, dir))
+        if move font is .Ok(f) { return .Compact(move f) }
+    }
+    .Nowhere
+}
+
+/// How many axes the font varies along; none for an ordinary font.
+priv fn axis_count(data: [u8], dir: u64) -> u64 {
+    let .Some(t) = table(data, dir, b"fvar") else { return 0 }
+    let s = data[t.start..t.end]
+    let count = (u16_at(s, 8) ?? 0).to_u64()
+    let at = (u16_at(s, 4) ?? 0).to_u64()
+    if (u32_at(s, 0) ?? 0) != 0x10000 || at + count * 20 > s.len() { 0 } else { count }
+}

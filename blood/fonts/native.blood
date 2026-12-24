@@ -1,0 +1,20 @@
+namespace sp.fonts
+
+/// HarfBuzz and the built-in font, from `harfbuzz.cc`.
+pub shareable extern service Native {
+    fn shape(
+        font: [u8], face: u32, units_per_em: i32,
+        text: [u8], start: u32, length: u32,
+        right_to_left: u32, script: u32, language: [u8],
+        mut out: [i32],
+    ) -> i64 = "sp_hb_shape"
+    fn bundled(mut out: [u8]) -> u64 = "sp_bundled_font"
+}
+
+/// The bytes of Ubuntu Light, the font text uses when a layer names none.
+pub fn bundled_font() -> Vec<u8> needs { Native } {
+    let none: Vec<u8> = []
+    let bytes: Vec<u8> = Vec.filled(Native.bundled(mut none), 0u8)
+    let _ = Native.bundled(mut bytes)
+    bytes
+}

@@ -1,0 +1,84 @@
+namespace sp.fonts
+
+/// The value a table of `start << 8 | value` ranges gives scalar `c`.
+priv fn class_of(table: [u32], c: u32) -> u8 {
+    let key = (c << 8) | 0xFF
+    let low: u64 = 0
+    let high = table.len()
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if table[middle] <= key { low = middle } else { high = middle }
+    }
+    (table[low] & 0xFF).to_u8()
+}
+
+priv fn scalar_bytes(c: u32) -> u64 {
+    if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+}
+
+/// Where each extended grapheme cluster of `text[start..end]` ends, in order.
+priv fn grapheme_ends(text: str, start: u64, end: u64) -> Vec<u64> {
+    let part = text[start..end]
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    while at < part.len() {
+        at = std.text.next_grapheme(part, at)
+        ends.push(start + at)
+    }
+    ends
+}
+
+/// Somewhere a line may end, or has to.
+@derive(Copy)
+priv struct Break { at: u64, forced: bool }
+
+/// Every place in `text` where a line may end, by the Unicode line-breaking rules, the end included.
+priv fn line_breaks(text: str) -> Vec<Break> {
+    let found: Vec<Break> = []
+    let state: u64 = 44
+    let after_joiner = false
+    let at: u64 = 0
+    while true {
+        let done = at >= text.len()
+        let c: u32 = if done { 0 } else { std.text.scalar_at(text, at) }
+        let class: u8 = if done { 43 } else { class_of(BREAK_CLASSES, c) }
+        let next = BREAK_PAIRS[state * 44 + class.to_u64()]
+        let forced = next & 0x40 != 0
+        if next & 0x80 != 0 && (!after_joiner || forced) { found.push(Break { at, forced }) }
+        if done { break }
+        state = (next & 0x3F).to_u64()
+        after_joiner = class == BREAK_ZWJ
+        at += scalar_bytes(c)
+    }
+    found
+}
+
+/// The script of a grapheme: that of its first character that belongs to one.
+priv fn grapheme_script(text: str, start: u64, end: u64) -> u8 {
+    let at = start
+    while at < end {
+        let c = std.text.scalar_at(text, at)
+        let script = class_of(SCRIPTS, c)
+        if script != SCRIPT_COMMON && script != SCRIPT_INHERITED { return script }
+        at += scalar_bytes(c)
+    }
+    SCRIPT_COMMON
+}
+
+/// Gives punctuation, spaces, and digits the script before them, or the one after when nothing
+/// comes before.
+priv fn resolve_scripts(mut scripts: [u8]) {
+    let known: Option<u8> = .None
+    let leading: u64 = 0
+    for i in 0..scripts.len() {
+        if scripts[i] != SCRIPT_COMMON && scripts[i] != SCRIPT_INHERITED {
+            if known is .None { for j in 0..leading { scripts[j] = scripts[i] } }
+            known = .Some(scripts[i])
+        } else if known is .Some(k) {
+            scripts[i] = k
+        } else {
+            leading = i + 1
+        }
+    }
+    if known is .None { for j in 0..scripts.len() { scripts[j] = SCRIPT_LATIN } }
+}

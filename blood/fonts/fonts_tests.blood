@@ -1,0 +1,216 @@
+namespace sp.fonts
+
+// The sizes, places, and pixel hashes here come from images the Rust Spectrum exported, with the
+// colour of fully clear pixels set to zero.
+
+/// One layout and what Rust draws for it.
+priv struct Drawn { text: str, font: str = "", style: TextStyle, color: [u8; 4] = [255, 255, 255, 255], size: (u32, u32), ink: (f32, f32, f32, f32), hash: str }
+
+priv fn check_drawn(d: Drawn) needs { std.sys.Fs, Native } fails { sp.base.Fault } {
+    let chosen: Option<Face> = .None
+    if d.font != "" {
+        let bytes = std.sys.Fs.read("fonts/fixtures/${d.font}") catch { e => fail sp.base.io(e, "no fixture ${d.font}") }
+        chosen = .Some(Face.parse(move bytes, 0)?)
+    }
+    let fonts = TextFonts.new(move chosen)?
+    let layout = layout_text(d.text, d.style, fonts)?
+    let g = layout.geometry
+    if (g.width, g.height) != d.size { fail sp.base.Fault.new("${d.text}: is ${g.width}x${g.height}") }
+    if (g.visual_left, g.visual_top, g.visual_width, g.visual_height) != d.ink {
+        fail sp.base.Fault.new("${d.text}: ink at ${g.visual_left},${g.visual_top} of ${g.visual_width}x${g.visual_height}")
+    }
+    let cache = GlyphCache.new()
+    let whole = layout.render(fonts, d.color, mut cache)?
+    let digest: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(whole.data, mut digest)
+    let hash = std.enc.hex_32(digest)
+    if hash != d.hash { fail sp.base.Fault.new("${d.text}: pixels are $hash") }
+    // Drawn in pieces it is the same image.
+    let y: u32 = 0
+    while y < g.height {
+        let x: u32 = 0
+        while x < g.width {
+            let part = Region { x, y, width: std.num.min(61, g.width - x), height: std.num.min(47, g.height - y) }
+            let piece = layout.render_region(fonts, d.color, part, mut cache)?
+            for row in 0..part.height {
+                let from = ((y + row).to_u64() * g.width.to_u64() + x.to_u64()) * 4
+                let at = row.to_u64() * part.width.to_u64() * 4
+                let length = part.width.to_u64() * 4
+                if whole.data[from..from + length] != piece.data[at..at + length] { fail sp.base.Fault.new("${d.text}: the piece at $x,$y differs") }
+            }
+            x += part.width
+        }
+        y += std.num.min(47, g.height - y)
+    }
+}
+
+test "the built-in font draws as Rust draws it" {
+    provide { std.sys.Host, Native } {
+        check_drawn(Drawn {
+            text: "Office AVAST fi ffl To. Wave", style: TextStyle { size: 72.0 }, size: (878, 104), ink: (3.0, 10.0, 872.0, 60.0)
+            hash: "90c402be0488edcf372bf75ca9ec3fa29738f223b927b9f9ee1d7ca618db9efb"
+        })?
+        check_drawn(Drawn {
+            text: "The quick brown fox jumps over the lazy dog 0123456789", style: TextStyle { size: 9.0 }, size: (232, 13), ink: (0.0, 0.0, 232.0, 11.0)
+            hash: "a7a127e6fe5c6bd036515bd0d46dde65f75bcfbd3c2904b02ce567c5b55aa18b"
+        })?
+        check_drawn(Drawn {
+            text: "ÀÉîöüç Ñandú ǅ Žluťoučký Ελληνικά Кириллица", style: TextStyle { size: 40.0 }, size: (872, 59), ink: (0.0, 0.0, 870.0, 47.0)
+            hash: "73c38f6db62774a47ae425285462b88cf40700f37f7572f3b244b9d07fdeefc2"
+        })?
+    }
+}
+
+test "chosen fonts draw as Rust draws them, in either outline format and by language" {
+    provide { std.sys.Host, Native } {
+        check_drawn(Drawn {
+            text: "Office AVA éä To Ta ffi fl & @ § Ж", font: "noto-sans-cff.otf", style: TextStyle { size: 64.0 }, size: (959, 109), ink: (2.0, 18.0, 957.0, 57.0)
+            hash: "3c6e0de371a330e2ede13182478058a26389898b6989bf306c218ec231c8a5b4"
+        })?
+        check_drawn(Drawn {
+            text: "AVffiÅ", font: "noto-sans-layout.ttf", style: TextStyle { size: 64.0 }, size: (180, 109), ink: (0.0, 11.0, 180.0, 59.0)
+            hash: "fc9bd64ff7c98ddbf3268ac4fca4a4e27b95cba960d9fdfd817b11b14b721a02"
+        })?
+        check_drawn(Drawn {
+            text: "бгдпт", font: "noto-sans-locl.ttf", style: TextStyle { size: 64.0, language: "sr" }, size: (183, 109), ink: (1.0, 18.0, 180.0, 67.0)
+            hash: "7189396906d6170ae085f4ec4f52b7f43e5568b162020e2639b4e59297f7d587"
+        })?
+        check_drawn(Drawn {
+            text: "бгдпт", font: "noto-sans-locl.ttf", style: TextStyle { size: 64.0, language: "ru" }, size: (194, 109), ink: (2.0, 18.0, 189.0, 52.0)
+            hash: "ad84aed7105717ad4c4c6bcd7fee8b555adc57c71bc22e879fc8a3afd3abb301"
+        })?
+    }
+}
+
+test "wrapping, alignment, tracking, outlines, and shadows match Rust" {
+    provide { std.sys.Host, Native } {
+        check_drawn(Drawn {
+            text: "The quick brown fox jumps over the lazy dog, again-and-again: state-of-the-art (really) $$12.50!"
+            style: TextStyle { size: 28.0, box_width: .Some(300.0) }, size: (303, 205), ink: (0.0, 3.0, 284.0, 191.0)
+            hash: "b8ed0fef24391523b1a4c099bd2ed518189b4c189325c27a085e98494ea44a64"
+        })?
+        check_drawn(Drawn {
+            text: "The quick brown fox jumps over the lazy dog"
+            style: TextStyle { size: 33.0, box_width: .Some(222.5), alignment: .Center, tracking: 1.5, line_height: 1.4 }
+            size: (223, 216), ink: (15.0, 4.0, 192.0, 196.0), hash: "672baae480472cc9cf4f21e7cac57d853bc7f93689ab541f827bee5d5beec4bd"
+        })?
+        check_drawn(Drawn {
+            text: "Tight office", style: TextStyle { size: 60.0, tracking: -4.25 }, size: (261, 87), ink: (0.0, 8.0, 258.0, 60.0)
+            hash: "7cfcedb0d62181d728f8051e67e0f8479b72436aaffaecc2e0f5dfbe8b58986e"
+        })?
+        let effects = TextEffects {
+            outline_width: 5.5, outline_color: sp.imaging.Rgba { r: 200, g: 100, b: 50, a: 140 }
+            shadow_offset_x: 12.0, shadow_offset_y: 9.0, shadow_color: sp.imaging.Rgba { r: 0, g: 0, b: 255, a: 128 }
+        }
+        check_drawn(Drawn {
+            text: "Both 8&\nlines", style: TextStyle { size: 80.0, alignment: .Center, effects }, color: [250, 240, 30, 128]
+            size: (301, 230), ink: (0.0, 5.0, 301.0, 196.0), hash: "3b4f485594964ca38595c2cd6b680ae5133974e1dc3531cfde45c1f15109b37f"
+        })?
+    }
+}
+
+test "text that cannot be set says why" {
+    provide { Native } {
+        let fonts = TextFonts.new(.None)?
+        for size in [0.0f32, -1.0, 0.0 / 0.0] {
+            let .Err(e) = try layout_text("a", TextStyle { size }, fonts) else {
+                assert false
+                return
+            }
+            assert e.message == "text font size must be a positive finite number"
+        }
+        assert (try Face.parse([1, 2, 3], 0)) is .Err(_)
+    }
+}
+
+test "a font file's own names and permissions are read" {
+    provide { std.sys.Host } {
+        let font = FontSource.read("fonts/fixtures/noto-sans-cff.otf")?
+        assert font.family == "Noto Sans"
+        assert font.style == "Regular"
+        assert font.weight == 400
+        assert font.slant == .Normal
+        assert font.embedding == .Installable
+        assert font.subset_allowed
+        assert font.content_hash.len() == 64
+        assert (try FontSource.read("fonts/../fonts/fixtures/noto-sans-cff.otf")) is .Err(_)
+        assert (try FontSource.read("fonts/fixtures/OFL.txt")) is .Err(_)
+        assert (try FontSource.read("fonts/fixtures")) is .Err(_)
+        assert (try FontSource.from_bytes([], "nothing")) is .Err(_)
+    }
+}
+
+test "mixed directions are drawn in reading order" {
+    // "abc ", three Hebrew letters, a space, and "12": the number is drawn left of the Hebrew.
+    let text = "abc אבג 12"
+    let b = bidi_of(text)
+    assert b.paragraphs.len() == 1
+    assert b.paragraphs[0].level == 0
+    let runs = visual_runs(b, text, b.paragraphs[0], 0, text.len())
+    assert runs.len() == 3
+    assert (runs[0].start, runs[0].end) == (0, 4)
+    assert (runs[1].start, runs[1].end) == (11, 13)
+    assert (runs[2].start, runs[2].end) == (4, 11)
+    assert bidi_of("אבג abc").paragraphs[0].level == 1
+}
+
+test "characters stay whole and lines break where they may" {
+    let family = "👨‍👩‍👧"
+    let text = "e\u{301}${family}x"
+    assert grapheme_ends(text, 0, text.len()) == [3, 3 + family.len(), 4 + family.len()]
+    let at: Vec<u64> = []
+    let forced: Vec<u64> = []
+    for b in line_breaks("a b-c\nd 1.5") {
+        at.push(b.at)
+        if b.forced { forced.push(b.at) }
+    }
+    assert at == [2, 4, 6, 8, 11]
+    assert forced == [6, 11]
+}
+
+test "the character tables are whole and in order" {
+    for table in [BIDI_CLASSES[0..BIDI_CLASSES.len()], BREAK_CLASSES[0..BREAK_CLASSES.len()], SCRIPTS[0..SCRIPTS.len()]] {
+        assert table[0] >> 8 == 0
+        for i in 1..table.len() { assert table[i - 1] >> 8 < table[i] >> 8 }
+    }
+    for entry in BIDI_CLASSES { assert entry & 0xFF <= 22 }
+    for entry in BREAK_CLASSES { assert entry & 0xFF < 43 }
+    for entry in SCRIPTS { assert (entry & 0xFF).to_u64() < SCRIPT_TAGS.len() }
+    // A row of 44 classes for each state.
+    assert BREAK_PAIRS.len() == 53 * 44
+    for next in BREAK_PAIRS { assert (next & 0x3F).to_u64() < 53 }
+}
+
+test "languages get their canonical spelling" {
+    let spelled = [
+        ("EN-us", "en-US"), ("und", ""), ("zh-hans-cn", "zh-Hans-CN"), ("iw", "he"), ("sh", "sr-Latn"), ("sr-CS", "sr-RS"), ("hy-SU", "hy-AM")
+        ("sgn-US", "ase"), ("art-lojban", "jbo"), ("en-u-rg-uk", "en-u-rg-uk"), ("ja-Latn-hepburn-heploc", "ja-Latn-alalc97")
+        ("de-x-Private-a-T-m0-true", "de-x-private-a-t-m0-true")
+    ]
+    for (tag, wanted) in spelled { assert canonical_language(tag)? == wanted }
+    for tag in ["", "e", "english", "en_US", "en-", "en-u", "en-a", "en-1996-1996", "é", "en-t-é0"] { assert (try canonical_language(tag)) is .Err(_) }
+}
+
+priv fn face(style: str, weight: u16, italic: bool) -> SystemFont {
+    SystemFont { family: "F", style: style.clone(), weight, italic, path: "", latin: true }
+}
+
+test "styles are named and the plain face opens first" {
+    assert style_name(400, false) == "Regular"
+    assert style_name(400, true) == "Italic"
+    assert style_name(700, true) == "Bold Italic"
+    let faces: Vec<SystemFont> = [face("Black", 900, false), face("Italic", 400, true), face("Medium Wide", 500, false), face("Medium", 500, false)]
+    assert regular_face(faces) is .Some(f) && f.style == "Medium"
+    faces.push(face("regular", 450, true))
+    assert regular_face(faces) is .Some(f) && f.style == "regular"
+    assert regular_face([]) is .None
+}
+
+test "a search finds fonts by every word, in any case" {
+    assert font_matches("Noto Sans", "Bold Italic", 700, .Italic, "noto  700 ITALIC")
+    assert font_matches("Noto Sans", "Bold", 700, .Normal, "")
+    assert !font_matches("Noto Sans", "Bold", 700, .Normal, "noto light")
+    assert is_bundled_family("ubuntu")
+    assert is_bundled_family("Spectrum sans")
+    assert !is_bundled_family("Hack")
+}

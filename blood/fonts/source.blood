@@ -1,0 +1,125 @@
+namespace sp.fonts
+
+/// The largest font file a canvas holds.
+pub const MAX_FONT_BYTES: u64 = 33_554_432
+
+/// A font file and what a canvas records about it.
+pub struct FontSource {
+    pub bytes: Vec<u8>
+    pub family: str
+    pub style: str
+    pub weight: u16
+    pub slant: Slant
+    pub embedding: Embedding
+    /// Whether the font's metadata allows storing only part of it. Not legal advice.
+    pub subset_allowed: bool
+    /// SHA-256 of the bytes, in lowercase hex.
+    pub content_hash: str
+}
+
+/// Checks a font file's bytes; `label` names it in errors.
+pub fn FontSource.from_bytes(move bytes: Vec<u8>, label: str) -> FontSource fails { sp.base.Fault } {
+    if bytes.len() == 0 { fail sp.base.Fault.new("font data cannot be empty") }
+    if bytes.len() > MAX_FONT_BYTES { fail sp.base.Fault.new("font exceeds Spectrum's 32 MiB embedded-font limit") }
+    let digest: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(bytes, mut digest)
+    let f = read_face(move bytes, 0) catch { Absent {} => fail sp.base.Fault.new("$label is not a supported OpenType font") }
+    let rules = os2_rules(f.data, f.directory)
+    let .Some(embedding) = rules.embedding else {
+        fail sp.base.Fault.new("OpenType embedding metadata is missing or malformed; Spectrum cannot safely determine whether this font may be embedded")
+    }
+    let names = name_records(f.data, f.directory)
+    let family = font_name(f.data, names, [WHOLE_FAMILY, FAMILY]) ?? "Imported Font"
+    let style = font_name(f.data, names, [WHOLE_STYLE, STYLE]) ?? "Regular"
+    FontSource {
+        bytes: move f.data
+        family: move family
+        style: move style
+        weight: rules.weight
+        slant: rules.slant
+        embedding
+        subset_allowed: rules.subset_allowed && embedding != .Restricted
+        content_hash: std.enc.hex_32(digest)
+    }
+}
+
+/// What the `OS/2` table says; without one, a font is regular and may not be embedded.
+@derive(Copy)
+priv struct Os2Rules { weight: u16, slant: Slant, embedding: Option<Embedding>, subset_allowed: bool }
+
+priv fn os2_rules(data: [u8], dir: u64) -> Os2Rules {
+    let none = Os2Rules { weight: 400, slant: .Normal, embedding: .None, subset_allowed: false }
+    let .Some(t) = os2_table(data, dir) else { return none }
+    let s = data[t.start..t.end]
+    let version = std.bytes.load_u16_be(s, 0)
+    let kind = std.bytes.load_u16_be(s, 8)
+    let selection = std.bytes.load_u16_be(s, 62)
+    // Up to version 2 several bits may be set and the most generous counts; after it exactly one may.
+    let embedding: Option<Embedding> = .None
+    let bits = kind & 0xF
+    if bits == 0 {
+        embedding = .Some(.Installable)
+    } else if bits == 8 || (version <= 2 && bits & 8 != 0) {
+        embedding = .Some(.Editable)
+    } else if bits == 4 || (version <= 2 && bits & 4 != 0) {
+        embedding = .Some(.PreviewAndPrint)
+    } else if bits == 2 || version <= 2 {
+        embedding = .Some(.Restricted)
+    }
+    Os2Rules {
+        weight: std.bytes.load_u16_be(s, 4)
+        slant: if selection & 1 != 0 { .Italic } else if version >= 4 && selection & 0x200 != 0 { .Oblique } else { .Normal }
+        embedding
+        // One bit forbids subsetting, the other storing anything but bitmaps.
+        subset_allowed: version < 2 || kind & 0x300 == 0
+    }
+}
+
+/// Reads and checks a font file. Links are refused, so the file read is the one the path names.
+pub fn FontSource.read(path: str) -> FontSource needs { std.sys.Fs } fails { sp.base.Fault } {
+    refuse_links(path)?
+    let before = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not open the font") }
+    if before.kind != .File { fail sp.base.Fault.new("font source $path is not a regular file") }
+    if before.len == 0 { fail sp.base.Fault.new("font data cannot be empty") }
+    if before.len > MAX_FONT_BYTES { fail sp.base.Fault.new("font exceeds Spectrum's 32 MiB embedded-font limit") }
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read the font") }
+    let after = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not open the font") }
+    if bytes.len() != before.len || after.len != before.len || after.modified != before.modified
+        || after.inode != before.inode || after.inode_hi != before.inode_hi || after.dev != before.dev {
+        fail sp.base.Fault.new("font source changed while reading $path")
+    }
+    FontSource.from_bytes(move bytes, path)?
+}
+
+/// Refuses a path that steps back up or goes through a link.
+priv fn refuse_links(path: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let windows = std.os.target_os() == 2
+    let at: u64 = 0
+    // The drive, or a server and share, is not a step that can be a link.
+    if windows {
+        if path.starts_with("\\\\?\\") { at = 4 }
+        if path.len() >= at + 2 && path.byte(at + 1) == 58 {
+            at += 2
+        } else if at == 0 && path.starts_with("\\\\") {
+            at = part_end(path, part_end(path, 2, true) + 1, true)
+        }
+    }
+    while at < path.len() {
+        let end = part_end(path, at, windows)
+        let part = path[at..end]
+        if part == ".." { fail sp.base.Fault.new("font source path cannot contain parent-directory traversal") }
+        if part != "" && part != "." {
+            let step = path[0..end]
+            let s = std.sys.Fs.stat(step) catch { e => fail sp.base.io(e, "could not open the font") }
+            if s.kind == .Symlink { fail sp.base.Fault.new("refusing reparse-point font path $step") }
+        }
+        at = end + 1
+    }
+}
+
+/// Where the part of `path` starting at `at` ends.
+priv fn part_end(path: str, at: u64, windows: bool) -> u64 {
+    let end = at
+    while end < path.len() && path.byte(end) != 47 && !(windows && path.byte(end) == 92) { end += 1 }
+    end
+}

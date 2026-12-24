@@ -1,0 +1,222 @@
+namespace sp.fonts
+
+// Fills an outline with antialiasing: each pixel is sampled on four rows of four columns.
+
+/// The coverage of `o` drawn at `scale`, one byte a pixel, with a pixel of margin around it.
+priv fn rasterize(o: Outline, scale: f32, width: u32, height: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64(), 0u8)
+    let left = o.x_min.to_f32()
+    let top = o.y_max.to_f32()
+    let place = Affine { a: scale, b: 0.0, c: 0.0, d: scale, e: left, f: top }
+    let edges: Vec<Edge> = []
+    let box = Extent {}
+    let start = Spot { x: 0.0, y: 0.0 }
+    let at = start
+    let open = false
+    for s in o.segments {
+        match s {
+            .Move(x, y) => {
+                if open { add_line(mut edges, at, start) }
+                open = false
+                start = placed(place, x, y, mut box)
+                at = start
+            }
+            .Line(x, y) => {
+                let p = placed(place, x, y, mut box)
+                add_line(mut edges, at, p)
+                at = p
+                open = true
+            }
+            .Quad(x1, y1, x, y) => {
+                let b = placed(place, x1, y1, mut box)
+                let p = placed(place, x, y, mut box)
+                add_bent_quad(mut edges, at, b, p)
+                at = p
+                open = true
+            }
+            .Cubic(x1, y1, x2, y2, x, y) => {
+                let b = placed(place, x1, y1, mut box)
+                let c = placed(place, x2, y2, mut box)
+                let p = placed(place, x, y, mut box)
+                add_bent_cubic(mut edges, at, b, c, p)
+                at = p
+                open = true
+            }
+            .Close => {
+                if open { add_line(mut edges, at, start) }
+                open = false
+                at = start
+            }
+        }
+    }
+    if open { add_line(mut edges, at, start) }
+    let thin: f32 = 1.0 / 4096.0
+    if edges.len() < 2 || box.right - box.left <= thin || box.bottom - box.top <= thin { return out }
+    let first = std.num.max(std.f32.floor(box.top).to_i64(), 0)
+    let last = std.num.min(std.f32.ceil(box.bottom).to_i64(), height.to_i64())
+    if first < last { fill(move edges, first, last, width.to_u64(), mut out) }
+    out
+}
+
+priv struct Extent {
+    left: f32 = 3.4028235e38
+    top: f32 = 3.4028235e38
+    right: f32 = LOWEST
+    bottom: f32 = LOWEST
+}
+
+@inline
+priv fn placed(t: Affine, x: f32, y: f32, mut box: Extent) -> Spot {
+    let p = Spot { x: (x - t.e) * t.a + 1.0, y: (t.f - y) * t.d + 1.0 }
+    box.left = std.f32.min(box.left, p.x)
+    box.top = std.f32.min(box.top, p.y)
+    box.right = std.f32.max(box.right, p.x)
+    box.bottom = std.f32.max(box.bottom, p.y)
+    p
+}
+
+/// Fills rows `first..last`. Edges are kept in a linked list ordered by where they cross the row.
+priv fn fill(move edges: Vec<Edge>, first: i64, last: i64, width: u64, mut out: [u8]) {
+    edges.sort_by { a, b => if a.first_y == b.first_y { a.x.cmp(b.x) } else { a.first_y.cmp(b.first_y) } }
+    let count = edges.len()
+    let list: Vec<Edge> = Vec.with_capacity(count + 2)
+    list.push(Edge { next: 1, x: -2147483648, first_y: -2147483648 })
+    for i in 0..count {
+        let e = edges[i]
+        e.prev = i.to_u32()
+        e.next = (i + 2).to_u32()
+        list.push(e)
+    }
+    list.push(Edge { prev: count.to_u32(), first_y: 2147483647 })
+
+    let row: Vec<u8> = Vec.filled(width, 0u8)
+    let y = first << SAMPLE_SHIFT
+    let stop = last << SAMPLE_SHIFT
+    let right = width.to_i64() << SAMPLE_SHIFT
+    loop {
+        let winding: i32 = 0
+        let left: i64 = 0
+        let prev_x = list[0].x
+        let at = list[0].next.to_u64()
+        while list[at].first_y <= y {
+            let x = (list[at].x + 0x8000) >> 16
+            if winding == 0 { left = x }
+            winding += list[at].winding
+            if winding == 0 { cover_span(left, x, y, right, mut row) }
+            let next = list[at].next.to_u64()
+            let stays = true
+            if list[at].last_y == y {
+                stays = list[at].kind is .Quad | .Cubic && advance(mut list[at])
+            } else {
+                list[at].x = list[at].x + list[at].dx
+            }
+            if !stays {
+                unlink(mut list, at)
+            } else if list[at].x < prev_x {
+                move_back(mut list, at)
+            } else {
+                prev_x = list[at].x
+            }
+            at = next
+        }
+        if winding != 0 { cover_span(left, right, y, right, mut row) }
+        y += 1
+        if y & 3 == 0 {
+            let to = ((y >> SAMPLE_SHIFT) - 1).to_u64() * width
+            for i in 0..width {
+                out[to + i] = row[i]
+                row[i] = 0
+            }
+        }
+        if y >= stop { break }
+        link_new(mut list, at, y)
+    }
+}
+
+/// Adds sample columns `from..to` of sample row `y` to the pixels they fall in.
+@inline
+priv fn cover_span(from: i64, to: i64, y: i64, right: i64, mut row: [u8]) {
+    let start = std.num.max(from, 0).to_u64()
+    let end = std.num.min(to, right)
+    if end <= start.to_i64() { return }
+    let stop = end.to_u64()
+    let first = start >> 2
+    let last = stop >> 2
+    if first == last {
+        add_cover(mut row, first, (stop - start).to_u32() * 16)
+        return
+    }
+    let whole = first
+    if start & 3 != 0 {
+        add_cover(mut row, first, (4 - (start & 3)).to_u32() * 16)
+        whole += 1
+    }
+    // Four full rows would come to 256.
+    let full: u32 = if y & 3 == 3 { 63 } else { 64 }
+    for i in whole..last { add_cover(mut row, i, full) }
+    if stop & 3 != 0 { add_cover(mut row, last, (stop & 3).to_u32() * 16) }
+}
+
+@inline
+priv fn add_cover(mut row: [u8], i: u64, amount: u32) {
+    let sum = row[i].to_u32() + amount
+    row[i] = (sum - (sum >> 8)).to_u8()
+}
+
+priv fn unlink(mut list: Vec<Edge>, at: u64) {
+    let prev = list[at].prev
+    let next = list[at].next
+    list[prev.to_u64()].next = next
+    list[next.to_u64()].prev = prev
+}
+
+priv fn link_after(mut list: Vec<Edge>, at: u64, after: u64) {
+    let next = list[after].next
+    list[at].prev = after.to_u32()
+    list[at].next = next
+    list[next.to_u64()].prev = at.to_u32()
+    list[after].next = at.to_u32()
+}
+
+/// Moves an edge that crossed its neighbors back to its place.
+priv fn move_back(mut list: Vec<Edge>, at: u64) {
+    let x = list[at].x
+    let prev = list[at].prev.to_u64()
+    while prev != 0 && list[prev].x > x { prev = list[prev].prev.to_u64() }
+    if list[prev].next != at {
+        unlink(mut list, at)
+        link_after(mut list, at, prev)
+    }
+}
+
+/// Puts the edges that begin on row `y`, starting with `at`, in order among those already there.
+priv fn link_new(mut list: Vec<Edge>, first: u64, y: i64) {
+    let at = first
+    if list[at].first_y != y { return }
+    let prev = list[at].prev.to_u64()
+    if list[prev].x <= list[at].x { return }
+    while prev != 0 {
+        prev = list[prev].prev.to_u64()
+        if list[prev].x <= list[at].x { break }
+    }
+    loop {
+        let next = list[at].next.to_u64()
+        let keep = false
+        loop {
+            let after = list[prev].next.to_u64()
+            if after == at {
+                keep = true
+                break
+            }
+            if list[after].x >= list[at].x { break }
+            prev = after
+        }
+        if !keep {
+            unlink(mut list, at)
+            link_after(mut list, at, prev)
+        }
+        prev = at
+        at = next
+        if list[at].first_y != y { break }
+    }
+}
