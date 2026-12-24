@@ -50,6 +50,27 @@ pub fn Photo.pixels(move p: Photo) -> sp.imaging.Pixels {
     sp.imaging.Pixels { width: p.width, height: p.height, data: move out }
 }
 
+/// Region `r` of the photo in the form Spectrum works on.
+pub fn Photo.part(p: Photo, r: sp.imaging.PixelRegion) -> sp.imaging.Pixels {
+    let width = r.width.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(width * r.height.to_u64() * 4)
+    for row in 0..r.height.to_u64() {
+        let first = (r.y.to_u64() + row) * p.width.to_u64() + r.x.to_u64()
+        if p.channels == 4 && p.depth == .Eight {
+            out.push_bytes(p.data[first * 4..(first + width) * 4])
+        } else if p.channels == 1 && p.depth == .Eight {
+            for v in p.data[first..first + width] { out.push(v); out.push(v); out.push(v); out.push(255) }
+        } else {
+            let gray = p.channels < 3
+            for i in first..first + width {
+                for c in 0..3u64 { out.push(p.byte(i * p.channels + if gray { 0 } else { c })) }
+                out.push(if p.channels % 2 == 0 { p.byte(i * p.channels + p.channels - 1) } else { 255 })
+            }
+        }
+    }
+    sp.imaging.Pixels { width: r.width, height: r.height, data: move out }
+}
+
 /// A finished picture with 8 bits a sample, its alpha only when it has a use.
 pub fn Photo.of(move p: sp.imaging.Pixels, alpha: bool) -> Photo {
     if alpha { return Photo { width: p.width, height: p.height, channels: 4, depth: .Eight, data: move p.data } }
@@ -61,9 +82,9 @@ pub fn Photo.of(move p: sp.imaging.Pixels, alpha: bool) -> Photo {
 
 /// Reads a photo of any kind but camera RAW with all its samples.
 pub fn read_photo(bytes: [u8]) -> Photo fails { sp.base.Fault } {
-    if is_tiff(bytes) { return tiff_photo(bytes)? }
+    if is_tiff(bytes) { return tiff_photo(bytes, PHOTO_LIMITS)? }
     let alpha = true
-    if image.probe(bytes, caps()) is .Some(h) { alpha = h.has_alpha }
+    if sp.codecs.probe(bytes, caps()) is .Some(h) { alpha = h.has_alpha }
     Photo.of(decode(bytes)?, alpha)
 }
 
