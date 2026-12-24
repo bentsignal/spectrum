@@ -1,0 +1,291 @@
+namespace sp.raw
+
+// The rest of the JPEG decoder: progressive files, and turning rows of units into pixels.
+
+/// Reads a JPEG whose picture gets sharper with each scan. Damage ends the reading; what came
+/// before it is still shown.
+pub fn Jpeg.read_passes(mut j: Jpeg, src: [u8]) fails { sp.base.Fault } {
+    let whole: Vec<Vec<i16>> = Vec.new()
+    for p in j.parts { whole.push(Vec.filled(j.units_across * 64 * p.down * p.across * j.units_down, 0)) }
+    let bits = JpegBits { at: j.at }
+    j.aim(mut bits)
+    let fine = true
+    j.read_pass(src, mut bits, mut whole) catch { _ => fine = false }
+    if fine {
+        let m = bits.marker
+        bits.marker = 0
+        if m == 0 { fail jpeg_damaged() }
+        let scans: u64 = 1
+        while m != 0xd9 {
+            if m == 0xda {
+                j.segment_in(src, m, mut bits)?
+                j.aim(mut bits)
+                j.read_pass(src, mut bits, mut whole) catch { _ => fine = false }
+                if !fine { break }
+                m = next_marker(src, mut bits) catch { _ => break }
+                scans += 1
+                if scans > 100 { fail jpeg_damaged() }
+                bits.reset()
+                continue
+            }
+            if m >= 0xd0 && m <= 0xd7 { j.start_over(mut bits) } else { j.segment_in(src, m, mut bits)? }
+            m = next_marker(src, mut bits) catch { _ => break }
+        }
+    }
+    j.show_passes(whole)?
+}
+
+priv fn Jpeg.aim(j: Jpeg, mut bits: JpegBits) {
+    bits.low = (1u32 << j.low).to_i32()
+    bits.first = j.first
+    bits.last = j.last
+}
+
+priv fn Jpeg.read_pass(mut j: Jpeg, src: [u8], mut bits: JpegBits, mut whole: Vec<Vec<i16>>) fails { sp.base.Fault } {
+    bits.reset()
+    for i in 0..j.parts.len() { j.parts[i].pred = 0 }
+    j.todo = if j.restart != 0 { j.restart } else { u64.MAX }
+    if j.scanned > whole.len() { fail jpeg_damaged() }
+    if j.scanned > 1 { return j.read_starts(src, mut bits, mut whole)? }
+    if j.last != 0 && j.first == 0 { fail jpeg_damaged() }
+    let k = j.scan[0]
+    let dc = j.parts[k].dc & 3
+    let ac = j.parts[k].ac
+    let blocks = j.parts[k].stride / 8
+    let across = (j.width * j.parts[k].across + j.across * 8 - 1) / (j.across * 8)
+    let down = (j.height * j.parts[k].down + j.down * 8 - 1) / (j.down * 8)
+    for y in 0..down { for x in 0..across {
+        if j.first != 0 && j.high == 0 && bits.run > 0 { bits.run -= 1 }
+        else {
+            let at = 64 * (x + y * blocks)
+            if at + 64 > whole[k].len() { fail jpeg_damaged() }
+            if j.first == 0 {
+                if !j.dc[dc].made { fail jpeg_damaged() }
+                let pred = j.parts[k].pred
+                read_start(src, mut bits, j.dc[dc], j.high, mut pred, mut whole[k][at])?
+                j.parts[k].pred = pred
+            } else {
+                if ac > 3 || !j.ac[ac].made { fail jpeg_damaged() }
+                if j.high == 0 { bits.first_pass(src, j.ac[ac], mut whole[k][at..at + 64])? }
+                else { bits.next_pass(src, j.ac[ac], mut whole[k][at..at + 64])? }
+            }
+        }
+        j.count_down()
+        j.restart_if_due(src, mut bits)?
+    } }
+}
+
+/// One bit or the whole of a block's first coefficient.
+@overflow(wrap)
+priv fn read_start(src: [u8], mut bits: JpegBits, table: JpegTable, high: u32, mut pred: i32, mut out: i16) fails { sp.base.Fault } {
+    if high == 0 {
+        bits.dc(src, table, mut pred)?
+        out = (pred * bits.low).to_i16()
+        return
+    }
+    if bits.left < 1 {
+        bits.fill(src)?
+        if bits.left < 1 { fail jpeg_damaged() }
+    }
+    if bits.one() { out = (out.to_i32() + bits.low).to_i16() }
+}
+
+/// Reads the first coefficients of several parts, which come unit by unit.
+priv fn Jpeg.read_starts(mut j: Jpeg, src: [u8], mut bits: JpegBits, mut whole: Vec<Vec<i16>>) fails { sp.base.Fault } {
+    if j.last != 0 { fail jpeg_damaged() }
+    for i in 0..j.scanned { if j.parts[j.scan[i]].dc > 3 || !j.dc[j.parts[j.scan[i]].dc].made { fail jpeg_damaged() } }
+    for y in 0..j.units_down { for x in 0..j.units_across {
+        for i in 0..j.scanned {
+            let k = j.scan[i]
+            let table = j.parts[k].dc
+            for v in 0..j.parts[k].down { for h in 0..j.parts[k].across {
+                let at = 64 * (x * j.parts[k].across + h + (y * j.parts[k].down + v) * j.parts[k].stride / 8)
+                if at >= whole[k].len() { fail jpeg_damaged() }
+                let pred = j.parts[k].pred
+                read_start(src, mut bits, j.dc[table], j.high, mut pred, mut whole[k][at])?
+                j.parts[k].pred = pred
+            } }
+        }
+        j.count_down()
+        j.restart_if_due(src, mut bits)?
+    } }
+}
+
+@overflow(wrap)
+priv fn Jpeg.show_passes(mut j: Jpeg, whole: Vec<Vec<i16>>) fails { sp.base.Fault } {
+    for i in 0..j.units_down {
+        for k in 0..j.parts.len() {
+            let blocks = j.parts[k].stride / 8
+            let quant = j.parts[k].quant
+            let step = whole[k].len() / j.units_down
+            for v in 0..j.parts[k].down { for x in 0..blocks {
+                let at = i * step + (v * blocks + x) * 64
+                let block: [i32; 64] = [0; 64]
+                let any: i32 = 0
+                for c in 0..64u64 {
+                    block[c] = whole[k][at + c].to_i32() * quant[c]
+                    if c > 0 { any = any | block[c] }
+                }
+                write_block(block, if any == 0 { 1 } else { 64 }, mut j.parts[k].raw, v * 8 * j.parts[k].stride + x * 8, j.parts[k].stride)?
+            } }
+        }
+        j.finish_row(i)?
+    }
+}
+
+/// Turns the row of units just read into rows of pixels. Where colors are thinned out downwards,
+/// the last rows wait for the next row of units, which they lean towards.
+pub fn Jpeg.finish_row(mut j: Jpeg, i: u64) fails { sp.base.Fault } {
+    if !j.woven { return j.show_rows(8, .Raw)? }
+    let leaning = false
+    for p in j.parts { if p.growth.down == 2 && p.growth.across <= 2 { leaning = true } }
+    for k in 0..j.parts.len() { j.parts[k].grow(i, j.units_down, leaning)? }
+    if leaning {
+        if i > 0 { j.show_rows(j.down, .Held)? }
+        for k in 0..j.parts.len() { j.parts[k].hold() }
+    }
+    j.show_rows((if leaning && i + 1 != j.units_down { 7 } else { 8 }) * j.down, .Grown)?
+}
+
+/// Brings a part's samples to the picture's size.
+priv fn JpegPart.grow(mut p: JpegPart, i: u64, units: u64, leaning: bool) fails { sp.base.Fault } {
+    let wide = p.stride * p.growth.across
+    if p.growth.down == 2 && p.growth.across <= 2 {
+        if p.down != 1 { fail jpeg_damaged() }
+        let half: Vec<i16> = Vec.filled(p.stride, 0)
+        if i > 0 {
+            lean(p.row, p.row_above, mut half)
+            put_wide(half, mut p.held[0..wide])
+            lean(p.row, p.raw[0..p.stride], mut half)
+            put_wide(half, mut p.held[wide..wide * 2])
+        }
+        for y in 0..8u64 {
+            if y == 7 && i + 1 != units { break }
+            let near = p.raw[y * p.stride..(y + 1) * p.stride]
+            if y > 0 { lean(near, p.raw[(y - 1) * p.stride..y * p.stride], mut half) }
+            else if i > 0 { lean(near, p.row, mut half) }
+            else { lean(near, near, mut half) }
+            put_wide(half, mut p.grown[y * 2 * wide..(y * 2 + 1) * wide])
+            if y < 7 { lean(near, p.raw[(y + 1) * p.stride..(y + 2) * p.stride], mut half) } else { lean(near, near, mut half) }
+            put_wide(half, mut p.grown[(y * 2 + 1) * wide..(y * 2 + 2) * wide])
+        }
+        std.slice.copy_from(mut p.row_above, p.raw[6 * p.stride..7 * p.stride])
+        std.slice.copy_from(mut p.row, p.raw[7 * p.stride..8 * p.stride])
+        return
+    }
+    if p.growth.across == 1 && p.growth.down == 1 { return }
+    let rows = p.raw.len() / p.stride
+    if p.growth.across == 2 && p.growth.down == 1 {
+        if leaning {
+            let from = p.grown.len() - p.held.len()
+            std.slice.copy_from(mut p.held, p.grown[from..])
+        }
+        for y in 0..rows { widen(p.raw[y * p.stride..(y + 1) * p.stride], mut p.grown[y * wide..(y + 1) * wide]) }
+        return
+    }
+    for y in 0..rows * p.growth.down {
+        for x in 0..wide { p.grown[y * wide + x] = p.raw[y / p.growth.down * p.stride + x / p.growth.across] }
+    }
+}
+
+priv fn put_wide(half: [i16], mut to: [i16]) {
+    if to.len() == half.len() { let _ = std.slice.copy_from(mut to, half) } else { widen(half, mut to) }
+}
+
+/// Keeps the last rows of a part that needs no widening until the others catch up.
+priv fn JpegPart.hold(mut p: JpegPart) {
+    if p.growth.across != 1 || p.growth.down != 1 { return }
+    let from = p.raw.len() - p.held.len()
+    let _ = std.slice.copy_from(mut p.held, p.raw[from..])
+}
+
+priv enum Shown { Raw, Grown, Held }
+
+/// Writes the next `count` rows of the picture, or as many as it still lacks.
+priv fn Jpeg.show_rows(mut j: Jpeg, count: u64, from: Shown) fails { sp.base.Fault } {
+    let row = j.width * j.out_parts
+    let wide = (j.width + j.across * 8 - 1) / (j.across * 8) * j.across * 8
+    for y in 0..count {
+        if j.done + row > j.out.len() { return }
+        for k in 0..j.parts.len() { if (y + 1) * wide > j.parts[k].rows(from).len() { fail jpeg_damaged() } }
+        let a = j.parts[0].rows(from)[y * wide..(y + 1) * wide]
+        let b = if j.parts.len() > 1 { j.parts[1].rows(from)[y * wide..(y + 1) * wide] } else { a }
+        let c = if j.parts.len() > 2 { j.parts[2].rows(from)[y * wide..(y + 1) * wide] } else { a }
+        let d = if j.parts.len() > 3 { j.parts[3].rows(from)[y * wide..(y + 1) * wide] } else { a }
+        color_row(j.tones, a, b, c, d, mut j.out[j.done..j.done + row])
+        j.done += row
+    }
+}
+
+priv fn JpegPart.rows(p: JpegPart, from: Shown) -> [i16] {
+    match from {
+        .Raw => p.raw,
+        .Held => p.held,
+        .Grown => if p.growth.across == 1 && p.growth.down == 1 { p.raw } else { p.grown },
+    }
+}
+
+/// Decodes a JPEG file as a picture.
+pub fn jpeg_picture(src: [u8]) -> Picture fails { sp.base.Fault } {
+    let i = jpeg_image(src)?
+    let n = i.width * i.height
+    let rgba: Vec<u8> = Vec.filled(n * 4, 255)
+    let gray = i.parts == 1
+    for at in 0..n {
+        let from = if gray { at } else { at * 3 }
+        rgba[at * 4] = i.data[from]
+        rgba[at * 4 + 1] = i.data[if gray { from } else { from + 1 }]
+        rgba[at * 4 + 2] = i.data[if gray { from } else { from + 2 }]
+    }
+    Picture { width: i.width, height: i.height, rgba: move rgba }
+}
+
+/// The colors of a JPEG file as samples.
+pub fn jpeg_samples(src: [u8]) -> Vec<u16> fails { sp.base.Fault } {
+    let i = jpeg_image(src)?
+    let out: Vec<u16> = Vec.with_capacity(i.width * i.height * 3)
+    for v in i.data { for _ in 0..(if i.parts == 1 { 3u64 } else { 1u64 }) { out.push(v.to_u16()) } }
+    move out
+}
+
+pub fn jxl_samples(src: [u8], bits: u32, width: u64, rows: u64) -> Vec<u16> fails { sp.base.Fault } {
+    fail unknown_packing()
+}
+
+/// The tables a frame of an AVI video leaves out because every decoder knows them.
+pub fn Jpeg.usual_tables(mut j: Jpeg) fails { sp.base.Fault } {
+    for i in 0..2u64 {
+        if !j.dc[i].made {
+            let values: [u8; 256] = [0; 256]
+            for v in 0..12u64 { values[v] = v.to_u8() }
+            j.dc[i] = JpegTable.new(if i == 0 { USUAL_DC } else { USUAL_DC_COLOR }, values, true)?
+        }
+        if !j.ac[i].made {
+            let values: [u8; 256] = [0; 256]
+            let from = if i == 0 { USUAL_AC_VALUES } else { USUAL_AC_COLOR_VALUES }
+            for v in 0..162u64 { values[v] = from[v] }
+            j.ac[i] = JpegTable.new(if i == 0 { USUAL_AC } else { USUAL_AC_COLOR }, values, false)?
+        }
+    }
+}
+
+priv const USUAL_DC: [u8; 17] = [0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+priv const USUAL_DC_COLOR: [u8; 17] = [0, 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0]
+priv const USUAL_AC: [u8; 17] = [0, 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125]
+priv const USUAL_AC_COLOR: [u8; 17] = [0, 0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119]
+priv const USUAL_AC_VALUES: [u8; 162] = [
+    1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177,
+    193, 21, 82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53, 54, 55,
+    56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106,
+    115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163,
+    164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211,
+    212, 213, 214, 215, 216, 217, 218, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250
+]
+priv const USUAL_AC_COLOR_VALUES: [u8; 162] = [
+    0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193,
+    9, 35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54,
+    55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105,
+    106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154,
+    162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202,
+    210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250
+]

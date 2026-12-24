@@ -7,7 +7,7 @@ namespace sp.raw
 pub enum Size { Thumbnail, Preview, Full }
 
 @derive(std.Copy, std.Eq)
-priv enum Form { Dng, Arw }
+priv enum Form { Dng, Arw, Cr2 }
 
 /// A file as its maker's reader needs it.
 priv struct File { form: Form, root: Ifd }
@@ -16,10 +16,14 @@ priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
     let root = read_tiff(d, [])?
     if root.root_get(0xc612) is .Some(_) { return File { form: .Dng, root: move root } }
     let make = if root.root_get(0x010f) is .Some(e) { (e.text() ?? "").trim_end() } else { "" }
+    if root.root_get(0x0110) is .Some(e) && (e.text() ?? "").trim_end() == "DCS560C" { make = "Canon" }
     let form: Form = match make {
         "SONY" => .Arw
+        "Canon" => .Cr2
         _ => { fail sp.base.Fault.new("Spectrum does not know RAW files of this kind (make \"$make\")") }
     }
+    // Some makers keep more directories under a tag of their own.
+    if form == .Cr2 { root = read_tiff(d, [33424])? }
     File { form, root: move root }
 }
 
@@ -29,6 +33,7 @@ pub fn decode(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails 
     match f.form {
         .Dng => dng_image(d, f.root, dummy)?
         .Arw => arw_image(d, f.root, dummy)?
+        .Cr2 => cr2_image(d, f.root, dummy)?
     }
 }
 
@@ -37,6 +42,7 @@ priv fn notes_of(d: [u8]) -> Notes needs { std.tasks.Tasks } fails { sp.base.Fau
     match f.form {
         .Dng => dng_notes(f.root)?
         .Arw => arw_notes(d, f.root)?
+        .Cr2 => cr2_notes(d, f.root)?
     }
 }
 
@@ -45,6 +51,7 @@ priv fn made_picture(d: [u8], f: File, size: Size) -> Option<Picture> needs { st
     match f.form {
         .Dng => dng_picture(d, f.root, size)?
         .Arw => arw_picture(d, f.root, size)?
+        .Cr2 => cr2_picture(d, f.root, size)?
     }
 }
 

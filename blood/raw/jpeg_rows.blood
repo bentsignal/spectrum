@@ -1,0 +1,153 @@
+namespace sp.raw
+
+// From coefficients to rows of pixels: the inverse transform, widening of thinned-out colors, and
+// color conversion, rounded as in Spectrum's Rust version.
+
+
+priv struct EightRows { r: [simd<i32, 8>; 8] }
+
+/// One direction of the inverse transform.
+@inline(always)
+@overflow(wrap)
+priv fn transform(b: EightRows, round: i32, shift: i32) -> EightRows {
+    let p1 = (b.r[2] + b.r[6]) * std.simd.i32x8.splat(2217)
+    let t2 = p1 + b.r[6] * std.simd.i32x8.splat(-7567)
+    let t3 = p1 + b.r[2] * std.simd.i32x8.splat(3135)
+    let add = std.simd.i32x8.splat(round)
+    let t0 = (b.r[0] + b.r[4]) * std.simd.i32x8.splat(4096) + add
+    let t1 = (b.r[0] - b.r[4]) * std.simd.i32x8.splat(4096) + add
+    let x0 = t0 + t3
+    let x3 = t0 - t3
+    let x1 = t1 + t2
+    let x2 = t1 - t2
+    let q3 = b.r[7] + b.r[3]
+    let q4 = b.r[5] + b.r[1]
+    let q5 = (q3 + q4) * std.simd.i32x8.splat(4816)
+    let a1 = q5 + (b.r[7] + b.r[1]) * std.simd.i32x8.splat(-3685)
+    let a2 = q5 + (b.r[5] + b.r[3]) * std.simd.i32x8.splat(-10497)
+    let a3 = q3 * std.simd.i32x8.splat(-8034)
+    let a4 = q4 * std.simd.i32x8.splat(-1597)
+    let u3 = b.r[1] * std.simd.i32x8.splat(6149) + a1 + a4
+    let u2 = b.r[3] * std.simd.i32x8.splat(12586) + a2 + a3
+    let u1 = b.r[5] * std.simd.i32x8.splat(8410) + a2 + a4
+    let u0 = b.r[7] * std.simd.i32x8.splat(1223) + a1 + a3
+    let by = std.simd.i32x8.splat(shift)
+    EightRows { r: [(x0 + u3) >> by, (x1 + u2) >> by, (x2 + u1) >> by, (x3 + u0) >> by, (x3 - u0) >> by, (x2 - u1) >> by, (x1 - u2) >> by, (x0 - u3) >> by] }
+}
+
+@inline(always)
+priv fn turned(b: EightRows) -> EightRows {
+    let v: [i32; 64] = [0; 64]
+    for i in 0..8u64 { std.simd.i32x8.store_slice(b.r[i], mut v, i * 8) }
+    let out = b
+    for i in 0..8u64 { out.r[i] = std.simd.i32x8.from_array([v[i], v[i + 8], v[i + 16], v[i + 24], v[i + 32], v[i + 40], v[i + 48], v[i + 56]]) }
+    out
+}
+
+/// Writes the 8 × 8 samples of a block at `at`; with `set` of 0 or 1 only the first coefficient counts.
+@overflow(wrap)
+pub fn write_block(block: [i32; 64], set: u64, mut out: [i16], at: u64, stride: u64) fails { sp.base.Fault } {
+    if at + 7 * stride + 8 > out.len() { fail jpeg_damaged() }
+    if set <= 1 {
+        let v = (block[0] + 1028) >> 3
+        let flat = (if v < 0 { 0 } else if v > 255 { 255 } else { v }).to_i16()
+        for y in 0..8u64 { for x in 0..8u64 { out[at + y * stride + x] = flat } }
+        return
+    }
+    let zero = std.simd.i32x8.splat(0)
+    let b = EightRows { r: [zero; 8] }
+    for i in 0..8u64 { b.r[i] = std.simd.i32x8.load_slice(block, i * 8) }
+    b = transform(b, 512, 10)
+    b = transform(turned(b), 512 + 65536 + (128 << 17), 17)
+    b = turned(b)
+    let most = std.simd.i32x8.splat(255)
+    for y in 0..8u64 {
+        let v = b.r[y]
+        let low = std.simd.i32x8.select(v < zero, zero, v)
+        let clamped = std.simd.i32x8.to_array(std.simd.i32x8.select(low > most, most, low))
+        for x in 0..8u64 { out[at + y * stride + x] = clamped[x].to_i16() }
+    }
+}
+
+/// Doubles a row's width: each sample leans a quarter towards the one beside it.
+@overflow(wrap)
+pub fn widen(from: [i16], mut to: [i16]) {
+    let n = from.len()
+    if n == 0 || to.len() < n * 2 { return }
+    to[0] = from[0]
+    to[n * 2 - 1] = from[n - 1]
+    for i in 0..n - 1 {
+        let a = from[i].to_i32()
+        let b = from[i + 1].to_i32()
+        to[i * 2 + 1] = ((a * 3 + b + 2) >> 2).to_i16()
+        to[i * 2 + 2] = ((b * 3 + a + 2) >> 2).to_i16()
+    }
+}
+
+/// A row between two others: three parts of `near` and one of `far`.
+@overflow(wrap)
+pub fn lean(near: [i16], far: [i16], mut to: [i16]) {
+    let n = near.len()
+    if far.len() < n || to.len() < n { return }
+    let three = std.simd.i16x16.splat(3)
+    let two = std.simd.i16x16.splat(2)
+    let at: u64 = 0
+    while at + 16 <= n {
+        let v = std.simd.i16x16.load_slice(near, at) * three + two + std.simd.i16x16.load_slice(far, at)
+        std.simd.i16x16.store_slice(v >> two, mut to, at)
+        at += 16
+    }
+    while at < n {
+        to[at] = ((near[at].to_i32() * 3 + 2 + far[at].to_i32()) >> 2).to_i16()
+        at += 1
+    }
+}
+
+/// What a JPEG's parts hold.
+@derive(std.Copy, std.Eq)
+pub enum Tones { Gray, Rgb, Cmyk, Ycck, Ycc, Unknown }
+
+@inline(always)
+@overflow(wrap)
+priv fn clamped(v: i32) -> u8 { (if v < 0 { 0 } else if v > 255 { 255 } else { v }).to_u8() }
+
+@inline(always)
+@overflow(wrap)
+priv fn scaled(a: u8, b: u8) -> u8 {
+    let t = a.to_u32() * b.to_u32() + 128
+    ((t + (t >> 8)) >> 8).to_u8()
+}
+
+/// Turns a row of each part into a row of gray or red, green, and blue bytes.
+@overflow(wrap)
+pub fn color_row(tones: Tones, a: [i16], b: [i16], c: [i16], d: [i16], mut out: [u8]) {
+    if tones == .Gray {
+        for x in 0..out.len() { out[x] = a[x].to_u8() }
+        return
+    }
+    let n = out.len() / 3
+    match tones {
+        .Rgb => for x in 0..n {
+            out[x * 3] = a[x].to_u8()
+            out[x * 3 + 1] = b[x].to_u8()
+            out[x * 3 + 2] = c[x].to_u8()
+        },
+        .Cmyk => for x in 0..n {
+            let k = d[x].to_u8()
+            out[x * 3] = scaled(a[x].to_u8(), k)
+            out[x * 3 + 1] = scaled(b[x].to_u8(), k)
+            out[x * 3 + 2] = scaled(c[x].to_u8(), k)
+        },
+        _ => {
+            for x in 0..n {
+                let y = a[x].to_i32() * 16384 + 8191
+                let blue = b[x].to_i32() - 128
+                let red = c[x].to_i32() - 128
+                out[x * 3] = clamped((y + red * 22970) >> 14)
+                out[x * 3 + 1] = clamped((y - red * 11700 - blue * 5638) >> 14)
+                out[x * 3 + 2] = clamped((y + blue * 29032) >> 14)
+            }
+            if tones == .Ycck { for x in 0..n { for i in 0..3u64 { out[x * 3 + i] = scaled(255 - out[x * 3 + i], d[x].to_u8()) } } }
+        },
+    }
+}

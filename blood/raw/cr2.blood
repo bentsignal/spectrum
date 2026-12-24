@@ -1,0 +1,288 @@
+namespace sp.raw
+
+// Canon's CR2.
+
+const CANON_SETTINGS: u32 = 0x0001
+const CANON_COLORS: u32 = 0x4001
+const STRIPS: u32 = 0x0111
+const LENS_MODEL: u32 = 0xa434
+
+/// The camera, its notes, and the directory with how the photo was taken.
+priv struct Canon { camera: Camera, notes: Option<Ifd> }
+
+priv fn cr2_open(d: [u8], root: Ifd) -> Canon fails { sp.base.Fault } {
+    let notes: Option<Ifd> = .None
+    let exif = root.sub(EXIF_IFD) ?? root
+    if exif.get(MAKER_NOTE) is .Some(e) { notes = .Some(Ifd.read(d, e.offset, 0, 0, exif.big, [])?) }
+    let mode = ""
+    if notes is .Some(n) && n.get(CANON_SETTINGS) is .Some(e) {
+        if e.kind != SHORT { fail unknown_packing() }
+        if e.count > 46 { match e.u32(46) { 0 => {}, 1 => { mode = "sRaw1" }, 2 => { mode = "sRaw2" }, _ => { fail unknown_packing() } } }
+    }
+    let camera = named_camera(root, mode)?
+    if root.get(0x02bc) is .Some(e) && e.kind != BYTE { fail unknown_packing() }
+    Canon { camera: move camera, notes: move notes }
+}
+
+/// White balance and levels, which sit at another place in each of the many versions of this table.
+pub struct CanonColors { pub wb: [f32; 4], pub black: Option<[u32; 4]>, pub white: Option<u32> }
+
+pub fn canon_colors(e: Entry) -> CanonColors fails { sp.base.Fault } {
+    let unknown = sp.base.Fault.new("the photo's color table is of a version Spectrum does not know")
+    if e.kind != SHORT && e.kind != UNDEFINED { fail move unknown }
+    let many = if e.kind == SHORT { e.count } else { e.data.len() / 2 }
+    let places: (u64, u64, u64) = if e.kind == UNDEFINED { canon_places(canon_value(e, 0), 0) } else { canon_places(canon_value(e, 0), many) }
+    let (wb, black, white) = places
+    if wb == 0 || wb + 4 > many || (black > 0 && black + 4 > many) || white >= many { fail move unknown }
+    let out = CanonColors { wb: [0.0; 4], black: .None, white: .None }
+    for i in 0..4u64 { out.wb[i] = canon_value(e, wb + i).to_f32() }
+    if black > 0 { out.black = .Some([canon_value(e, black), canon_value(e, black + 1), canon_value(e, black + 2), canon_value(e, black + 3)]) }
+    if white > 0 { out.white = .Some(canon_value(e, white)) }
+    out
+}
+
+priv fn canon_value(e: Entry, i: u64) -> u32 { if e.kind == SHORT { e.u32(i) } else { le16(e.data, i * 2) } }
+
+/// Where a version keeps white balance, black, and white; 0 for what it lacks. `many` counts the
+/// values, or is 0 in files that keep them as plain bytes.
+priv fn canon_places(version: u32, many: u64) -> (u64, u64, u64) {
+    match many {
+        0 => return match version { 0xfffc => (0x47, 0x14d, 0x56a), 0xfffd => (0x47, 0x108, 0), _ => (0, 0, 0) },
+        582 => return (0x19, 0, 0),
+        653 => return (0x22, 0, 0),
+        796 => return (0x3f, 0xc4, 0),
+        _ => {},
+    }
+    match version {
+        1 => (63, 196, 0),
+        2 | 3 => (0x3f, 0xe7, 0),
+        4 | 5 => (0x3f, 0x2b4, 0x2b9),
+        6 | 7 => (0x3f, 0x2cb, 0x2d0),
+        9 => (0x3f, 0x2cf, 0x2d4),
+        0xfffc => (0x47, 0x14d, 0x56a),
+        0xfffd => (0x47, 0x108, 0),
+        10 => if many == 1273 || many == 1275 { (0x3f, 0x1df, 0x1e4) } else { (0x3f, 0x1f8, 0x1fd) },
+        11 => (0x3f, 0x2d8, 0x2dd),
+        12 | 13 | 15 => (0x3f, 0x30a, 0x30f),
+        14 => (0x3f, 0x22c, 0x231),
+        16 | 17 | 18 | 19 => (0x47, 0x149, 0x31d),
+        32 | 33 => (0x55, 0x157, 0x32b),
+        34 => (0x69, 0x16b, 0x281),
+        48 => (0x69, 0x16b, 0x282),
+        64 | 66 => (0x69, 0x17f, 0x295),
+        _ => (0, 0, 0),
+    }
+}
+
+/// Canon's four levels as rawler scales them: by the first green, with both greens averaged.
+pub fn canon_balance(wb: [f32; 4]) -> [f32; 4] {
+    let w: [f32; 4] = [0.0; 4]
+    for i in 0..4u64 { w[i] = if wb[i] == 0.0 { 0.0 } else { wb[i] / wb[1] } }
+    [w[0], (w[1] + w[2]) / 2.0, w[3], NO_WB]
+}
+
+pub fn cr2_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let c = cr2_open(d, root)?
+    let camera = c.camera
+    let holder = root.first_with(0xc5d8) ?? root.first_with(0x828e) ?? root
+    let start: u64 = 0
+    if root.first_with(0xc5d8) is .Some(_) || root.first_with(0x828e) is .Some(_) { start = holder.need(STRIPS)?.uint(0) }
+    else if c.notes is .Some(n) && n.get(0x0081) is .Some(e) { start = e.uint(0) }
+    else { fail unknown_packing() }
+    let src = rest(d, start)?
+    let j = LJpeg.open(src, false, false)?
+    let line = j.width()
+    let width = line
+    let height = j.height
+    let cpp: u64 = if j.across == 2 { 3 } else { 1 }
+    check_size(width, height)?
+    let data: Vec<u16> = if dummy { [] } else { j.all(src)? }
+    if !dummy && camera.hint("linearization") {
+        let e = holder.need(0x0123)?
+        let curve: Vec<u16> = []
+        for i in 0..4096u64 { curve.push(e.u16(i).to_u16()) }
+        let table = Dither.new(curve, 0)?
+        let random = if data.is_empty() { 0u32 } else { data[0].to_u32() }
+        for i in 0..data.len() {
+            if data[i] >= 4096 { fail misfit() }
+            data[i] = table.at(data[i].to_u64(), mut random)
+        }
+    }
+    if cpp == 3 {
+        if holder.get(0x0100) is .Some(w) {
+            width = w.uint(0) * cpp
+            height = holder.need(0x0101)?.uint(0)
+        } else if width / cpp < height {
+            let turned = height * cpp
+            height = width / cpp
+            width = turned
+        }
+    } else if camera.hint("double_line") { width = width / 2; height = height * 2 }
+    check_size(width, height)?
+    let widths: [u64; 3] = [0; 3]
+    if holder.get(0xc640) is .Some(e) { for i in 0..3u64 { widths[i] = e.uint(i) } }
+    if widths[0] != 0 && !dummy { data = cr2_slices(data, widths, j, line, width, height, cpp)? }
+    if (widths[0] == 0 || !dummy) && width * height != (if dummy { line * j.height } else { data.len() }) { fail misfit() }
+    if width == 0 { fail misfit() }
+    if cpp == 3 && !dummy && holder.has(0xc640) { cr2_colors(c, j, width, mut data)? }
+    let wb = cr2_balance(root, c)?
+    let black: Option<Black> = .None
+    let white: Option<Vec<u32>> = .None
+    if c.notes is .Some(n) && n.get(CANON_COLORS) is .Some(e) {
+        let t = canon_colors(e)?
+        if t.black is .Some(b) {
+            if cpp == 3 { black = .Some(Black.flat(((b[0] + b[1] + b[2] + b[3]) & 0xffff) / 4, 3)) } else { black = .Some(cfa_black(camera, b)?) }
+        }
+        if t.white is .Some(w) { white = .Some(Vec.filled(cpp, w)) }
+    }
+    let out = RawImage.new(camera, Samples { width, height, data: move data }, cpp, wb, if cpp == 3 { .Linear } else { .Mosaic }, Cfa.new(camera.cfa)?, move black, move white, dummy)?
+    if c.notes is .Some(n) && n.get(0x00e0) is .Some(e) {
+        if e.kind != SHORT || e.count < 9 || out.crop is .Some(_) { fail misfit() }
+        out.crop = .Some(Rect.between(e.uint(6), e.uint(5), e.uint(8) + 1, e.uint(7) + 1)?)
+    }
+    if cpp == 3 { out.active = out.crop }
+    move out
+}
+
+/// Four black levels, for a filter that repeats after two rows and columns.
+pub fn cfa_black(camera: Camera, b: [u32; 4]) -> Black fails { sp.base.Fault } {
+    let cfa = Cfa.new(camera.cfa)?
+    Black.new([b[0].to_f32(), b[1].to_f32(), b[2].to_f32(), b[3].to_f32()], cfa.width, cfa.height, 1)?
+}
+
+/// Canon packs a photo as upright slices, one after the other: `widths` holds how many come before
+/// the last one, their width, and the last one's width.
+priv fn cr2_slices(data: Vec<u16>, widths: [u64; 3], j: LJpeg, line: u64, width: u64, height: u64, cpp: u64) -> Vec<u16> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if width == 0 || height == 0 || widths[0] > 1000 || widths[1] == 0 { fail misfit() }
+    let out: Vec<u16> = Vec.filled(width * height, 0u16)
+    if j.down == 2 {
+        // Two rows at a time, in steps of a whole pixel.
+        let from: u64 = 0
+        for s in 0..widths[0] + 1 {
+            for y in 0..(height + 1) / 2 {
+                let x: u64 = 0
+                while x < widths[1] {
+                    let to = y * 2 * width + s * widths[1] + x
+                    if to + width + 3 > out.len() || from + line + 3 > data.len() { fail misfit() }
+                    for c in 0..3u64 { out[to + c] = data[from + c]; out[to + width + c] = data[from + line + c] }
+                    from += 3
+                    if from % line == 0 { from += line }
+                    x += 3
+                }
+            }
+        }
+        return move out
+    }
+    let across = std.num.max(j.across, 1).to_u64()
+    let wide = widths[1] / across * cpp
+    let last = widths[2] / across * cpp
+    let count = widths[0]
+    if count * wide + last > width || (count * wide + last) * height > data.len() { fail misfit() }
+    std.tasks.par_for_chunks_mut(mut out, width) { y, mut row =>
+        for s in 0..count + 1 {
+            let n = if s == count { last } else { wide }
+            let from = s * wide * height + y * n
+            let _ = std.slice.copy_from(mut row[s * wide..s * wide + n], data[from..from + n])
+        }
+    }
+    move out
+}
+
+priv fn cr2_balance(root: Ifd, c: Canon) -> [f32; 4] fails { sp.base.Fault } {
+    if c.notes is .Some(n) && n.get(CANON_COLORS) is .Some(e) { return canon_balance(canon_colors(e)?.wb) }
+    if root.root_get(0x0029) is .Some(e) { return [e.raw32(3).to_f32(), e.raw32(2).to_f32(), e.raw32(4).to_f32(), NO_WB] }
+    if root.root_get(0x00a4) is .Some(e) { return [e.f32(0), e.f32(1), e.f32(2), NO_WB] }
+    [NO_WB; 4]
+}
+
+/// Canon's small RAW sizes hold light and color differences, with white balance still to apply.
+@overflow(wrap)
+priv fn cr2_colors(c: Canon, j: LJpeg, width: u64, mut data: Vec<u16>) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (across, down) = (j.across, j.down)
+    std.tasks.par_for_chunks_mut(mut data, width * 3) { _, mut rows => spread_colors(across, down, width, mut rows) }
+    let k: [f32; 3] = [NO_WB; 3]
+    let version: u32 = 0
+    let id: u32 = 0
+    if c.notes is .Some(n) {
+        if n.get(CANON_COLORS) is .Some(e) { k = [e.raw16(78).to_f32(), (e.raw16(79).to_f32() + e.raw16(80).to_f32()) / 2.0, e.raw16(81).to_f32()] }
+        if n.get(0x0010) is .Some(e) { id = e.u32(0) }
+        if n.get(0x0007) is .Some(e) && e.kind == ASCII { version = cr2_firmware(e.data)? }
+    }
+    if c.camera.hint("invert_sraw_wb") { k = [1024.0 * 1024.0 / k[0], k[1], 1024.0 * 1024.0 / k[2]] }
+    let (red, green, blue) = (k[0].to_i32(), k[1].to_i32(), k[2].to_i32())
+    let area = across * down
+    let hue = if id == 0 { 0i32 } else if id >= 0x8000_0281 || (id == 0x8000_0218 && version > 1000006) { ((area - 1) >> 1).to_i32() } else { area.to_i32() }
+    let first = c.camera.hint("sraw_40d")
+    let plain = first || c.camera.hint("sraw_new")
+    std.tasks.par_for_chunks_mut(mut data, 3 * 16384) { _, mut run =>
+        for p in 0..run.len() / 3 {
+            let y = run[p * 3].to_i32()
+            let cb = run[p * 3 + 1].to_i32() - 16383
+            let cr = run[p * 3 + 2].to_i32() - 16383
+            if plain {
+                if first { y -= 512 }
+                run[p * 3] = clamped16((red * (y + cr)) >> 8)
+                run[p * 3 + 1] = clamped16((green * (y + ((-778 * cb - cr * 2048) >> 12))) >> 8)
+                run[p * 3 + 2] = clamped16((blue * (y + cb)) >> 8)
+            } else {
+                cb = cb * 4 + hue
+                cr = cr * 4 + hue
+                run[p * 3] = clamped16((red * (y + ((50 * cb + 22929 * cr) >> 14))) >> 8)
+                run[p * 3 + 1] = clamped16((green * (y + ((-5640 * cb - 11751 * cr) >> 14))) >> 8)
+                run[p * 3 + 2] = clamped16((blue * (y + ((29040 * cb - 101 * cr) >> 14))) >> 8)
+            }
+        }
+    }
+}
+
+@inline(always)
+pub fn clamped16(v: i32) -> u16 { (if v < 0 { 0 } else if v > 65535 { 65535 } else { v }).to_u16() }
+
+/// "Firmware Version 1.0.6" as 1000006.
+@overflow(wrap)
+priv fn cr2_firmware(t: [u8]) -> u32 fails { sp.base.Fault } {
+    let whole: u32 = 0
+    let now: u32 = 0
+    let any = false
+    for b in t {
+        if b == 0 { break }
+        if b >= 48 && b <= 57 { now = now * 10 + (b - 48).to_u32(); any = true; if now > 255 { fail misfit() } }
+        else if b == 46 { if !any { fail misfit() }; whole = (whole + now) * 1000; now = 0; any = false }
+    }
+    if !any { fail misfit() }
+    whole + now
+}
+
+pub fn cr2_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
+    let c = cr2_open(d, root)?
+    let exif = Exif.read(root)
+    let lens: Option<Lens> = .None
+    if c.notes is .Some(n) && n.get(CANON_SETTINGS) is .Some(e) && e.kind == SHORT {
+        if e.count < 23 { fail cut_short() }
+        let q = LensQuery.camera(c.camera)
+        if q.key.is_empty() && (root.sub(EXIF_IFD) ?? root).get(LENS_MODEL) is .Some(l) && l.kind == ASCII { q.key = l.text() ?? "" }
+        q.id = .Some((e.u32(22), 0))
+        q.mounts = ["cn-mount", "ef-mount"]
+        if n.get(0x0002) is .Some(f) && f.kind == SHORT && f.count > 1 { q.focal = .Some(Rational { n: f.u32(1), d: 1 }) }
+        lens = find_lens(q)
+    }
+    Notes { camera: c.camera.clone(), exif: move exif, lens: move lens }
+}
+
+pub fn cr2_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> fails { sp.base.Fault } {
+    let _ = cr2_open(d, root)?
+    if size != .Full { return .None }
+    let src = one_strip(d, root)?
+    if root.need(COMPRESSION)?.uint(0) != 1 { return .Some(jpeg_picture(src)?) }
+    let (width, height) = (root.need(0x0100)?.uint(0), root.need(0x0101)?.uint(0))
+    check_size(width, height)?
+    if src.len() < width * height * 3 { fail cut_short() }
+    .Some(with_opacity(src, 3, width, height))
+}
+
+/// The data of a picture kept in one strip.
+pub fn one_strip(d: [u8], ifd: Ifd) -> [u8] from { d } fails { sp.base.Fault } {
+    let at = ifd.need(STRIPS)?
+    if at.count != 1 { fail misfit() }
+    part(d, ifd.base.to_u64() + at.uint(0), ifd.need(0x0117)?.uint(0))?
+}

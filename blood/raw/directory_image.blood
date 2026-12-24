@@ -50,7 +50,11 @@ pub fn sheet_of(d: [u8], ifd: Ifd, dummy: bool) -> Sheet needs { std.tasks.Tasks
     }
     if float != (coder == .Deflate) && !(float && coder == .Plain) { fail unknown_packing() }
     let p = pieces_of(d, ifd, coder, bits, parts, width, height)?
-    if dummy { return Sheet { width: line, height, data: [], floats: [] } }
+    if dummy {
+        // Headers are read even now, so that a file that cannot be decoded is refused early.
+        if coder == .Lossless { for at in p.places { let _ = LJpeg.open(d[at.0..at.0 + at.1], false, false)? } }
+        return Sheet { width: line, height, data: [], floats: [] }
+    }
     if float {
         let out: Vec<f32> = Vec.filled(line * height, 0.0f32)
         if coder == .Deflate && p.across == 0 { fail unknown_packing() }
