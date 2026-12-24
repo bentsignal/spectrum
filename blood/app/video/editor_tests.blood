@@ -4,6 +4,8 @@ namespace sp.app
 priv layer TestDesk(): Desk {
     fn flag(f: Flag) -> u64 { 0 }
     fn tell(move d: Done) {}
+    fn pictures(token: u64) -> sp.canvas.Pictures { sp.canvas.Pictures.new() }
+    fn turn_to(token: u64) {}
 }
 
 /// An app with an empty video of a library in `folder` open, 640 by 360 at 30 frames a second.

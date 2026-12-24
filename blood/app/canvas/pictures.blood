@@ -62,9 +62,9 @@ pub fn ask_whole(mut a: App, move whole: Whole, move scene: CanvasScene) {
     a.send(.Now, .Canvas(.DrawAll { token: a.canvas.token, whole, scene }))
 }
 
-priv fn draw_piece(root: str, piece: ArtPiece, move scene: CanvasScene, clip: Option<sp.canvas.Box>) -> LayerPicture needs { Away } fails { sp.base.Fault } {
-    if piece is .Part { .. } && clip is .Some(area) { return draw_area(root, move scene, area)? }
-    let made = draw_alone(root, move scene, clip)?
+priv fn draw_piece(root: str, piece: ArtPiece, move scene: CanvasScene, clip: Option<sp.canvas.Box>, kept: sp.canvas.Pictures) -> LayerPicture needs { Away } fails { sp.base.Fault } {
+    if piece is .Part { .. } && clip is .Some(area) { return draw_area(root, move scene, area, kept)? }
+    let made = draw_alone(root, move scene, clip, kept)?
     if piece is .Layer(_) { made.alpha = opaqueness(made.pixels) }
     made
 }
