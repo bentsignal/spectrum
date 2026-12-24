@@ -78,8 +78,10 @@ priv fn curve_editor(l: Look, mut v: ui.View<Msg>) {
             _ => .Pass
         }
     }
-    v.text("hint", "Click to add a point, drag to move it.", v.style(small(FAINT)))
-    v.text("hint2", "Double-click a point to remove it.", v.style(small(FAINT)))
+    v.col("hints", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("add", "Click to add a point, drag to move it.", v.style(small(FAINT)))
+        v.text("remove", "Double-click a point to remove it.", v.style(small(FAINT)))
+    }
 }
 
 /// The room the open picture has, inside its margins.

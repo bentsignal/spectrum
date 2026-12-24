@@ -10,8 +10,8 @@ priv fn columns(v: ui.View<Msg>, item: f32) -> u64 {
     std.f32.max((room + GAP) / (item + GAP), 1.0).to_u64()
 }
 
-/// A picture in a card, outlined while picked.
-priv fn frame(mut v: ui.View<Msg>, image: ui.ImageId, w: f32, picked: bool) {
+/// A picture in a card, outlined while picked. `mark` stands in for a picture that is not there.
+priv fn frame(mut v: ui.View<Msg>, image: ui.ImageId, mark: ui.ImageId, w: f32, picked: bool) {
     let ring = ui.Style {
         radius: 11.0, border_w: 2.0, inherit_hover: true
         border: .Some(if picked { color(0xd6d6d6) } else { color(BACKGROUND) })
@@ -19,7 +19,7 @@ priv fn frame(mut v: ui.View<Msg>, image: ui.ImageId, w: f32, picked: bool) {
     }
     v.row("ring", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.all(4.0), style: v.style(ring) }) { mut v =>
         if image == ui.ImageId.none() {
-            v.rect("blank", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * 0.75 }, style: v.style(filled(SURFACE, 7.0)) })
+            v.row("blank", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * 0.75 }, align: .Center, justify: .Center, style: v.style(filled(SURFACE, 7.0)) }) { mut v => v.image("mark", ui.Size { w: 24.0, h: 24.0 }, mark) }
         } else {
             v.image_styled("picture", ui.Size { w, h: w * 0.75 }, image, v.style(ui.Style { radius: 7.0 }))
         }
@@ -51,7 +51,7 @@ pub fn grid(s: App, mut v: ui.View<Msg>) {
                     let i = shown[k]
                     let detail = if s.cards[i].detail != "" { s.cards[i].detail.clone() } else { s.cards[i].kind.label() }
                     v.col_ix(k, ui.Box { w: .Fixed { pt: CARD + 8.0 }, gap: 6.0 }) { mut v =>
-                        frame(mut v, s.cards[i].thumb, CARD, s.is_picked(s.cards[i].id))
+                        frame(mut v, s.cards[i].thumb, s.icon(s.cards[i].kind.icon(), false), CARD, s.is_picked(s.cards[i].id))
                         caption(mut v, s.cards[i].name, detail, CARD + 8.0)
                     }
                     // One click picks; two open.
@@ -81,7 +81,7 @@ pub fn projects(s: App, mut v: ui.View<Msg>) {
                     let i = shown[k]
                     v.col_ix(k, ui.Box { w: .Fixed { pt: COVER + 8.0 }, gap: 6.0 }) { mut v =>
                         v.on_click(.EnterProject(i))
-                        frame(mut v, s.projects[i].image, COVER, false)
+                        frame(mut v, s.projects[i].image, s.icon(.Folder, false), COVER, false)
                         caption(mut v, s.projects[i].name, plural(s.projects[i].count, "asset"), COVER + 8.0)
                     }
                 }

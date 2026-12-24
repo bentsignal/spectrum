@@ -142,13 +142,8 @@ pub fn fact(mut v: ui.View<Msg>, ix: u64, label: str, value: str) {
 
 /// A search or name field, showing its label while empty.
 pub fn field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: |move str| -> Msg) {
-    let look = ui.Style { bg: .Some(color(SURFACE)), border_w: 1.0, border: .Some(color(0x2e2e2e)), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0), ..body(TEXT) }
-    v.stack(key, ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
-        v.field("field", label, value, ui.FieldSpec { style: v.style(look) }, send)
-        if value == "" {
-            v.row("hint", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => v.text("words", label, v.style(body(FAINT))) }
-        }
-    }
+    let look = ui.Style { bg: .Some(color(SURFACE)), border_w: 1.0, border: .Some(color(0x2e2e2e)), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), ..body(if value == "" { FAINT } else { TEXT }) }
+    v.field(key, label, value, ui.FieldSpec { style: v.style(look) }, send)
 }
 
 /// What an empty place says, in its middle.

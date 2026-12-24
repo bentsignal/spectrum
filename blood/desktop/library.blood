@@ -64,6 +64,7 @@ pub fn draw_a_thumb(mut s: App, mut desk: Desk, mut sh: ui.Window) -> bool needs
     try {
         let path = desk.service.thumbnail(id_of(next)?, THUMB_SOURCE)?
         let pixels = covering(read_picture(path)?, THUMB_WIDTH, THUMB_HEIGHT)
+        round_corners(mut pixels, 14)
         let old = if desk.spare.is_empty() { ui.ImageId.none() } else { desk.spare[desk.spare.len() - 1] }
         desk.spare.truncate(std.num.max(desk.spare.len(), 1) - 1)
         let image = show(mut sh, old, pixels)

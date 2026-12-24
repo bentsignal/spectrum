@@ -52,6 +52,15 @@ pub fn Kind.label(k: Kind) -> str {
     }
 }
 
+pub fn Kind.icon(k: Kind) -> Icon {
+    match k {
+        .Image => .Picture
+        .Canvas => .Layers
+        .Footage | .Video => .Film
+        .Audio | .Music => .Volume
+    }
+}
+
 /// An asset as a grid shows it.
 pub struct Card { pub id: str, pub name: str, pub kind: Kind, pub thumb: ui.ImageId, pub detail: str = "" }
 

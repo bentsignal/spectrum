@@ -22,6 +22,24 @@ pub fn covering(image: sp.imaging.Pixels, width: u32, height: u32) -> sp.imaging
     sp.imaging.Pixels { width, height, data: move data }
 }
 
+/// Fades the corners out along a circle. The UI package draws pictures with square corners whatever
+/// their style says.
+pub fn round_corners(mut image: sp.imaging.Pixels, radius: u32) {
+    let r = std.num.min(radius, std.num.min(image.width, image.height) / 2)
+    for y in 0..r {
+        for x in 0..r {
+            let dx = r.to_f32() - x.to_f32() - 0.5
+            let dy = r.to_f32() - y.to_f32() - 0.5
+            let cover = std.f32.clamp(r.to_f32() - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0)
+            if cover == 1.0 { continue }
+            for (at_x, at_y) in [(x, y), (image.width - 1 - x, y), (x, image.height - 1 - y), (image.width - 1 - x, image.height - 1 - y)] {
+                let i = image.at(at_x, at_y) + 3
+                image.data[i] = std.f32.round(image.data[i].to_f32() * cover).to_u8()
+            }
+        }
+    }
+}
+
 /// How often each level appears in each channel, drawn as overlapping lights.
 pub fn histogram(image: sp.imaging.Pixels, width: u32, height: u32) -> sp.imaging.Pixels {
     let counts: Vec<u32> = std.Vec.filled(768, 0)

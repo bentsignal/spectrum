@@ -27,14 +27,15 @@ priv fn start(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
     let app = App { library: root, icons: load_icons(mut sh)?, jobs: [.Load] }
     if option(args, "--open") is .Some(id) { app.jobs.push(.Open(id.clone())) }
     let w = ui.Scene.open<Msg>(64, WIDTH, HEIGHT)
-    let text = ui.OutlineText { advance: 8.5 }
+    // Only stands in while the system resizes the window; every frame here measures the real fonts.
+    let text = ui.OutlineText { advance: 7.5 }
     if option(args, "--screenshot") is .Some(path) {
         run_jobs(mut app, mut desk, mut player, mut sh)
         choose(mut app, option(args, "--mode") ?? "", option(args, "--section") ?? "")
         run_jobs(mut app, mut desk, mut player, mut sh)
         while draw_a_thumb(mut app, mut desk, mut sh) {}
         for _ in 0..3u32 {
-            let kind = w.step_with(app, mut sh, text, draw)
+            let kind = w.step_host_with(app, mut sh, draw)
             let _ = sh.present_offscreen(mut w, kind, w.wants_frame())
         }
         if !sh.screenshot(path) { fail sp.base.Fault.new("could not write $path") }
@@ -48,7 +49,7 @@ priv fn start(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
         save_typing(mut app, mut desk)
         run_jobs(mut app, mut desk, mut player, mut sh)
         let busy = keep_playing(mut app, mut desk, mut player, mut sh) || draw_a_thumb(mut app, mut desk, mut sh)
-        let kind = w.step_with(app, mut sh, text, draw)
+        let kind = w.step_host_with(app, mut sh, draw)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, EVENTS)
         open = sh.poll_inputs_with(if busy { 0 } else { 12 }, mut into, mut w, mut app, text, draw, on)
