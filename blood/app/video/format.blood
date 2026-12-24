@@ -1,0 +1,61 @@
+/// The Video tab (the video's own size, frame rate, and background) and the Export tab (format,
+/// size, frame rate, bitrate, sound, and range).
+namespace sp.app
+
+/// A size's shape, as people say it: 16:9, 4:5, or 1.90:1.
+pub fn shape_of(width: u32, height: u32) -> str {
+    let (d, rest) = (width, height)
+    while rest != 0 { (d, rest) = (rest, d % rest) }
+    d = std.num.max(d, 1)
+    if width / d <= 32 && height / d <= 32 { "${width / d}:${height / d}" } else { "${fixed(width.to_f32() / std.num.max(height, 1).to_f32(), 2)}:1" }
+}
+
+priv fn hint(move s: str) -> El { div().text_xs().text_color(rgb(FAINT)).say(s) }
+
+priv fn small_field(ui: Ui, f: FormatField) -> El { field(ui, .Video(.Format(f)), FieldLook { size: .Small }) }
+
+priv fn size_fields(ui: Ui, w: FormatField, h: FormatField) -> El {
+    div().flex().items_center().gap(u(2.0))
+        .child(div().flex_1().child(small_field(ui, w)))
+        .child(div().text_sm().text_color(rgb(FAINT)).say("×"))
+        .child(div().flex_1().child(small_field(ui, h)))
+}
+
+pub fn video_format_sidebar(a: App) -> El {
+    let .Some(v) = a.video else { return div() }
+    let (w, h) = (v.doc.width, v.doc.height)
+    div().flex().flex_col().gap(u(7.0))
+        .child(group("Size", .None).gap(u(2.0))
+            .child(select(a.ui, "video-size"))
+            .child(size_fields(a.ui, .Width, .Height))
+            .child(toggle("video-aspect", "Keep the shape", v.forms.video_locked).on_click(.Video(.Format(.KeepShape))))
+            .child(hint("$w × $h is ${shape_of(w, h)}")))
+        .child(group("Frame rate", .None).gap(u(2.0)).child(select(a.ui, "video-rate")).child(small_field(a.ui, .Fps)))
+        .child(hint("The background shows wherever no clip covers the frame."))
+}
+
+pub fn video_export_sidebar(a: App) -> El {
+    let .Some(v) = a.video else { return div() }
+    let marked = v.in_point.is_some() || v.out_point.is_some()
+    let to_out = v.forms.in_to_out
+    let range = group("Range", .None).gap(u(2.0)).child(div().flex().gap(u(2.0))
+        .child(chip("export-all", "Whole video", !to_out).on_click(.Video(.Format(.InToOut(false)))))
+        .child(chip("export-marked", "In to Out", to_out).on_click(.Video(.Format(.InToOut(true))))))
+    if to_out && !marked { range = range.child(hint("Press I and O on the timeline to mark In and Out.")) }
+    let writing = a.playback.exporting
+    div().flex().flex_col().gap(u(7.0))
+        .child(group("Format", .None).child(select(a.ui, "export-codec")))
+        .child(group("Size", .None).gap(u(2.0))
+            .child(select(a.ui, "export-size"))
+            .child(size_fields(a.ui, .ExportWidth, .ExportHeight))
+            .child(toggle("export-aspect", "Keep the video's shape", v.forms.export_locked).on_click(.Video(.Format(.KeepExportShape))))
+            .child(hint("The video is ${shape_of(v.doc.width, v.doc.height)}")))
+        .child(group("Frame rate", .None).gap(u(2.0)).child(select(a.ui, "export-rate")).child(small_field(a.ui, .ExportFps)))
+        .child(group("Bitrate (Mb/s)", .None).gap(u(2.0)).child(small_field(a.ui, .Bitrate))
+            .child(hint("Empty picks one from the size and frame rate. ProRes ignores it.")))
+        .child(range)
+        .child(toggle("export-sound", "Include sound", v.forms.sound).on_click(.Video(.Format(.Sound))))
+        .child(button("export-video").primary().loading(writing.is_some())
+            .label(if writing is .Some(share) { "Exporting ${fixed(share * 100.0, 0)}%…" } else { "Export…" })
+            .on_click(.Video(.ChooseExport)).el().w_full())
+}

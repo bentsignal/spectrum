@@ -13,8 +13,4 @@ Package {
         Dep { name: "sp.assets", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
         Dep { name: "svg", source: .Blood }
     ]
-    ffi: Ffi {
-        symbols: ["waveOut*"]
-        windows: Link { libs: ["winmm"] }
-    }
 }

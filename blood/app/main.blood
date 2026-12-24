@@ -82,7 +82,17 @@ priv fn worker(root: str, jobs: std.sync.Channel<Work>, done: std.sync.Channel<D
     }
 }
 
+/// Runs the app beside the playback engine. Scripts play without sound.
 priv fn run(mut a: App, move script: Option<Script>) needs { Outside, std.sys.Process } {
+    let root = a.root.clone()
+    let output: sp.program.Output = if script.is_some() { .Silent } else { .Speakers }
+    let held = move script
+    provide { sp.program.Wave, sp.assets.LibraryFiles(root) } {
+        sp.program.run(sp.program.Options { output }) { mut engine => run_loop(mut a, mut engine, std.mem.take(mut held)) }
+    }
+}
+
+priv fn run_loop(mut a: App, mut engine: sp.program.Engine, move script: Option<Script>) needs { Outside, std.sys.Process } {
     let done: std.sync.Channel<Done> = std.sync.Channel.unbounded<Done>()
     let lanes: Vec<std.sync.Channel<Work>> = Vec.new_linear<std.sync.Channel<Work>>()
     for _ in WORKERS { lanes.push_linear(std.sync.Channel.unbounded<Work>()) }
@@ -94,23 +104,8 @@ priv fn run(mut a: App, move script: Option<Script>) needs { Outside, std.sys.Pr
             for _ in 0..WORKERS[i].1 { crew.push_linear(fork { worker(root, lanes[i], done, flags) }) }
         }
         let wait = 0u32
-        while !a.ui.closing {
-            let events = a.ui.win.poll(if a.ui.stale || a.ui.moving { 0 } else { wait })
-            a.ui.now = std.sys.Clock.now().to_i64()
-            a.ui.wall = std.sys.Clock.wall().ns / 1000000000
-            for e in move events { handle(mut a, move e) }
-            let now = std.mem.take(mut script)
-            if move now is .Some(s) {
-                if !s.step(mut a) { a.ui.closing = true }
-                script = .Some(s)
-            }
-            while done.try_recv() is .Ok(d) { on_done(mut a, move d) }
-            let next = run_timers(mut a)
-            wait = if script.is_some() { std.num.min(next, 5) } else { next }
-            hand_out(mut a, lanes, flags)
-            if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() { draw(mut a) }
-            hand_out(mut a, lanes, flags)
-        }
+        while !a.ui.closing { turn(mut a, mut engine, mut script, lanes, done, flags, mut wait) }
+        finish_saving(mut a, lanes, done, flags)
         for i in 0..lanes.len_linear() { lanes[i].close() }
         // Work still under way, such as an export, ends here, as it does when any app is closed.
         std.sys.Process.exit(0)
@@ -118,6 +113,46 @@ priv fn run(mut a: App, move script: Option<Script>) needs { Outside, std.sys.Pr
     }
     Vec.drain_with(move lanes) { move c => c.release() }
     done.release()
+}
+
+/// One turn of the loop: what happened in the window and in other threads, what is due, a pass of
+/// the engine, and a frame if anything changed. `wait` is how long the next turn may wait for
+/// something to happen, in milliseconds.
+priv fn turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, lanes: Vec<std.sync.Channel<Work>>, done: std.sync.Channel<Done>, flags: Flags, mut wait: u32) needs { Outside } {
+    let events = a.ui.win.poll(if a.ui.stale || a.ui.moving { 0 } else { wait })
+    a.ui.now = std.sys.Clock.now().to_i64()
+    a.ui.wall = std.sys.Clock.wall().ns / 1000000000
+    for e in move events { handle(mut a, move e) }
+    let now = std.mem.take(mut script)
+    if move now is .Some(s) {
+        if !s.step(mut a) { a.ui.closing = true }
+        script = .Some(s)
+    }
+    while done.try_recv() is .Ok(d) { on_done(mut a, move d) }
+    let next = run_timers(mut a)
+    wait = std.num.min(next, run_stage(mut a, mut engine))
+    if script.is_some() { wait = std.num.min(wait, 5) }
+    hand_out(mut a, lanes, flags)
+    if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() { draw(mut a) }
+    hand_out(mut a, lanes, flags)
+}
+
+/// Saves a video's last edits before the app goes, waiting a little for a save under way.
+priv fn finish_saving(mut a: App, lanes: Vec<std.sync.Channel<Work>>, done: std.sync.Channel<Done>, flags: Flags) needs { Outside } {
+    let until = std.sys.Clock.now() + 3000000000
+    let saving = if a.video is .Some(v) { v.saving } else { false }
+    close_video(mut a)
+    while (saving || !a.parting.is_empty()) && std.sys.Clock.now() < until {
+        hand_out(mut a, lanes, flags)
+        match done.try_recv() {
+            .Ok(d) => {
+                if d is .Video(_) { saving = false }
+                on_done(mut a, move d)
+                if !a.parting.is_empty() || !a.outbox.is_empty() { saving = true }
+            }
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
 }
 
 priv fn hand_out(mut a: App, lanes: Vec<std.sync.Channel<Work>>, flags: Flags) {

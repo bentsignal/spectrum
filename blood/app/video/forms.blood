@@ -1,0 +1,173 @@
+/// The fields and lists of the Video and Export tabs, and what is typed and chosen in them.
+namespace sp.app
+
+/// What those tabs keep beside their fields.
+pub struct VideoForms {
+    pub sound: bool = true
+    pub in_to_out: bool = false
+    /// Sizes keep the video's shape as either side is typed.
+    pub export_locked: bool = true
+    pub video_locked: bool = true
+}
+
+/// One of their fields: the video's own size and rate, and the export's.
+@derive(Copy, std.Eq, std.Hash)
+pub enum FormatField { Width, Height, Fps, ExportWidth, ExportHeight, ExportFps, Bitrate }
+
+pub enum FormatMsg {
+    /// A choice was made in a list.
+    SizePicked
+    RatePicked
+    ExportSizePicked
+    KeepShape
+    KeepExportShape
+    InToOut(bool)
+    Sound
+}
+
+priv const SAME: str = "Same as the video"
+
+pub struct NamedSize { pub name: str, pub w: u32, pub h: u32 }
+
+priv const VIDEO_SIZES: [NamedSize; 10] = [
+    NamedSize { name: "3840 × 2160 · 4K UHD", w: 3840, h: 2160 }
+    NamedSize { name: "4096 × 2160 · DCI 4K", w: 4096, h: 2160 }
+    NamedSize { name: "2560 × 1440 · QHD", w: 2560, h: 1440 }
+    NamedSize { name: "1920 × 1080 · Full HD", w: 1920, h: 1080 }
+    NamedSize { name: "1280 × 720 · HD", w: 1280, h: 720 }
+    NamedSize { name: "854 × 480 · SD", w: 854, h: 480 }
+    NamedSize { name: "1080 × 1920 · Vertical", w: 1080, h: 1920 }
+    NamedSize { name: "2160 × 3840 · Vertical 4K", w: 2160, h: 3840 }
+    NamedSize { name: "1080 × 1080 · Square", w: 1080, h: 1080 }
+    NamedSize { name: "1080 × 1350 · Portrait 4:5", w: 1080, h: 1350 }
+]
+
+priv const VIDEO_RATES: [str; 10] = ["23.976", "24", "25", "29.97", "30", "48", "50", "59.94", "60", "120"]
+
+priv const VIDEO_CODECS: [(sp.media.VideoCodec, str); 3] = [
+    (.H264, "H.264 · MP4 (plays everywhere)")
+    (.Hevc, "HEVC (H.265) · MP4 (smaller)")
+    (.ProRes, "ProRes 422 HQ · MOV (for more editing)")
+]
+
+priv fn add_format_fields(mut a: App) {
+    a.ui.add_field(.Video(.Format(.Width)), "Width")
+    a.ui.add_field(.Video(.Format(.Height)), "Height")
+    a.ui.add_field(.Video(.Format(.Fps)), "Or type: 47.952, 30000/1001")
+    a.ui.add_field(.Video(.Format(.ExportWidth)), "Width")
+    a.ui.add_field(.Video(.Format(.ExportHeight)), "Height")
+    a.ui.add_field(.Video(.Format(.ExportFps)), "Or type: 47.952, 30000/1001")
+    a.ui.add_field(.Video(.Format(.Bitrate)), "Automatic")
+}
+
+/// Starts the tabs afresh for a video that opens.
+priv fn open_video_forms(mut a: App) needs { Outside } {
+    for f in [FormatField.Fps, .ExportWidth, .ExportHeight, .ExportFps, .Bitrate] { a.ui.set_value(.Video(.Format(f)), "") }
+    let codecs: Vec<str> = []
+    for c in VIDEO_CODECS { codecs.push(c.1.clone()) }
+    let sizes: Vec<str> = []
+    for s in VIDEO_SIZES { sizes.push(s.name.clone()) }
+    let rates: Vec<str> = []
+    for r in VIDEO_RATES { rates.push("$r fps") }
+    let export_sizes: Vec<str> = [SAME.clone()]
+    for s in sizes { export_sizes.push(s.clone()) }
+    let export_rates: Vec<str> = [SAME.clone()]
+    for r in rates { export_rates.push(r.clone()) }
+    a.ui.new_select("export-codec", codecs, .Some(0), .Nothing)
+    a.ui.new_select("export-size", export_sizes, .Some(0), .Video(.Format(.ExportSizePicked)))
+    a.ui.new_select("export-rate", export_rates, .Some(0), .Nothing)
+    a.ui.new_select("video-size", sizes, .Some(3), .Video(.Format(.SizePicked)))
+    a.ui.new_select("video-rate", rates, .Some(4), .Video(.Format(.RatePicked)))
+    sync_video_settings(mut a)
+}
+
+/// Shows the video's own settings in both tabs' fields.
+pub fn sync_video_settings(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let (w, h) = ("${v.doc.width}", "${v.doc.height}")
+    a.ui.set_value(.Video(.Format(.Width)), w)
+    a.ui.set_value(.Video(.Format(.Height)), h)
+    // An export starts at the video's size until a size is chosen.
+    if a.ui.value(.Video(.Format(.ExportWidth))) == "" { a.ui.set_value(.Video(.Format(.ExportWidth)), w) }
+    if a.ui.value(.Video(.Format(.ExportHeight))) == "" { a.ui.set_value(.Video(.Format(.ExportHeight)), h) }
+}
+
+/// The size a list's choice names.
+priv fn picked_size(ui: Ui, list: str) -> Option<(u32, u32)> {
+    let .Some(name) = ui.choice(list) else { return .None }
+    for s in VIDEO_SIZES { if s.name == name { return .Some((s.w, s.h)) } }
+    .None
+}
+
+priv fn format_update(mut a: App, move m: FormatMsg) needs { Outside } {
+    match m {
+        .SizePicked => { if picked_size(a.ui, "video-size") is .Some(size) { set_video_format(mut a, .Some(size), .None) } }
+        .RatePicked => { if (try sp.time.FrameRate.from_text(a.ui.choice("video-rate") ?? "")).ok() is .Some(rate) { set_video_format(mut a, .None, .Some(rate)) } }
+        .ExportSizePicked => {
+            let .Some(v) = a.video else { return }
+            let (w, h) = picked_size(a.ui, "export-size") ?? (v.doc.width, v.doc.height)
+            a.ui.set_value(.Video(.Format(.ExportWidth)), "$w")
+            a.ui.set_value(.Video(.Format(.ExportHeight)), "$h")
+        }
+        .KeepShape => a.with_video() { mut v => v.forms.video_locked = !v.forms.video_locked }
+        .KeepExportShape => a.with_video() { mut v => v.forms.export_locked = !v.forms.export_locked }
+        .InToOut(on) => a.with_video() { mut v => v.forms.in_to_out = on }
+        .Sound => a.with_video() { mut v => v.forms.sound = !v.forms.sound }
+    }
+}
+
+priv fn format_field(mut a: App, f: FormatField, what: FieldEvent) needs { Outside } {
+    let entered = what is .Enter { .. }
+    if !entered && what != .Blur { return }
+    match f {
+        .Fps => {
+            if !entered { return }
+            set_focus(mut a, .Workspace)
+            if (try sp.time.FrameRate.from_text(a.ui.value(.Video(.Format(.Fps))))).ok() is .Some(rate) { set_video_format(mut a, .None, .Some(rate)) }
+        }
+        .Width | .Height | .ExportWidth | .ExportHeight => {
+            // Leaving the field applies it.
+            if entered { set_focus(mut a, .Workspace) } else { typed_size(mut a, f) }
+        }
+        .ExportFps | .Bitrate => {}
+    }
+}
+
+/// A typed size: an even number of pixels, 2 to 16384.
+priv fn typed_pixels(s: str) -> Option<u32> {
+    let n = std.num.parse_u64(s.trim()) catch { _ => return .None }
+    if n < 2 || n > 16384 { .None } else { .Some((n / 2 * 2).to_u32()) }
+}
+
+/// The other side of a size that keeps a shape, as an even number of pixels.
+priv fn other_side(typed: u32, times: f64) -> u32 { std.num.max(std.f64.round(typed.to_f64() * times).to_u32(), 2) / 2 * 2 }
+
+/// A width or height was typed: with the shape kept, the other side follows. The Video tab then
+/// applies the size.
+priv fn typed_size(mut a: App, f: FormatField) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let ours = f == .Width || f == .Height
+    let wide = f == .Width || f == .ExportWidth
+    let (w_key, h_key) = if ours { (FieldKey.Video(.Format(.Width)), FieldKey.Video(.Format(.Height))) } else { (FieldKey.Video(.Format(.ExportWidth)), FieldKey.Video(.Format(.ExportHeight))) }
+    let ratio = v.doc.width.to_f64() / std.num.max(v.doc.height, 1).to_f64()
+    let w = typed_pixels(a.ui.value(w_key))
+    let h = typed_pixels(a.ui.value(h_key))
+    if (if ours { v.forms.video_locked } else { v.forms.export_locked }) {
+        if wide { h = if w is .Some(n) { .Some(other_side(n, 1.0 / ratio)) } else { .None } } else { w = if h is .Some(n) { .Some(other_side(n, ratio)) } else { .None } }
+        if w is .Some(x) && h is .Some(y) {
+            a.ui.set_value(w_key, "$x")
+            a.ui.set_value(h_key, "$y")
+        }
+    }
+    if !ours { return }
+    if w is .Some(x) && h is .Some(y) { set_video_format(mut a, .Some((x, y)), .None) } else { sync_video_settings(mut a) }
+}
+
+/// Changes the video's size or frame rate, keeping the rest.
+priv fn set_video_format(mut a: App, size: Option<(u32, u32)>, rate: Option<sp.time.FrameRate>) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let (width, height) = size ?? (v.doc.width, v.doc.height)
+    let to = rate ?? v.doc.rate
+    if width != v.doc.width || height != v.doc.height || to != v.doc.rate { video_commands(mut a, [.SetFormat { width, height, rate: to }]) }
+    sync_video_settings(mut a)
+}

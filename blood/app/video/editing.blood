@@ -1,0 +1,105 @@
+/// What the timeline can be doing: its tools, a drag under way, and what a menu is for.
+namespace sp.app
+
+/// The timeline's tools, with Premiere's keys.
+@derive(Copy, std.Eq)
+pub enum VideoTool {
+    /// V: select, move, and trim.
+    Select
+    /// C: cut clips where clicked.
+    Razor
+    /// B: trims that move what follows.
+    Ripple
+    /// N: move the cut between two clips.
+    Roll
+    /// Y: show another part of a clip's source in place.
+    Slip
+    /// U: move a clip between its neighbors.
+    Slide
+}
+
+pub const VIDEO_TOOLS: [VideoTool; 6] = [.Select, .Razor, .Ripple, .Roll, .Slip, .Slide]
+
+pub fn VideoTool.label(t: VideoTool) -> str {
+    match t {
+        .Select => "Select"
+        .Razor => "Razor"
+        .Ripple => "Ripple edit"
+        .Roll => "Rolling edit"
+        .Slip => "Slip"
+        .Slide => "Slide"
+    }
+}
+
+/// What the tool does, in a line.
+pub fn VideoTool.description(t: VideoTool) -> str {
+    match t {
+        .Select => "Select, move, and trim clips"
+        .Razor => "Cut a clip where you click"
+        .Ripple => "Trim a clip and move what follows, so no gap opens"
+        .Roll => "Move the cut between two clips; together they keep their length"
+        .Slip => "Show another part of a clip's source in the same place"
+        .Slide => "Move a clip between its neighbors, which trim to fit"
+    }
+}
+
+pub fn VideoTool.key(t: VideoTool) -> str {
+    match t { .Select => "v", .Razor => "c", .Ripple => "b", .Roll => "n", .Slip => "y", .Slide => "u" }
+}
+
+/// A drag on the timeline: the edit as it was when the drag began, and what the drag does.
+pub struct TimelineDrag {
+    pub base: sp.video.Video
+    pub kind: TimelineDragKind
+    /// Where the pointer went down, in timeline seconds and points down the timeline.
+    pub from: (f64, f32)
+    /// The command the drag makes so far.
+    pub command: Option<sp.video.Command> = .None
+    /// Commands applied first, such as keeping a speed as the keyframes of the view being edited.
+    pub prefix: Vec<sp.video.Command> = []
+    /// A keyframe drag starts from this speed (with any keyframe it added).
+    pub start: Option<sp.video.Speed> = .None
+    /// The clip pressed: a click on one clip of a larger selection selects just it when no drag
+    /// follows.
+    pub clicked: Option<u64> = .None
+    /// When the button went down, as `ui.now` counts.
+    pub started: i64
+}
+
+/// Every command the drag makes, in order.
+pub fn TimelineDrag.commands(d: TimelineDrag) -> Vec<sp.video.Command> {
+    let all = d.prefix.clone()
+    if d.command is .Some(c) { all.push(c.clone()) }
+    all
+}
+
+@derive(Copy, std.Eq)
+pub enum TimelineDragKind {
+    Playhead
+    Move
+    Trim { clip: u64, edge: sp.video.Edge, ripple: bool }
+    Roll { clip: u64 }
+    Slip { clip: u64 }
+    Slide { clip: u64 }
+    /// A speed keyframe of a clip.
+    Key { clip: u64, index: u64 }
+    /// A track's row by its top edge, from the height it had and the scroll there was.
+    Resize { track: u64, height: f32, scroll: f32 }
+    /// A track by its name, to another place in the list.
+    TrackOrder { track: u64 }
+    /// In or Out on the ruler.
+    Mark { out: bool }
+    /// A clip's fade in or out, by its handle.
+    Fade { clip: u64, out: bool }
+    /// The grip above the ruler, from the timeline's height.
+    Panel { height: f32 }
+}
+
+/// What a right-click was on, for the menu it opens.
+@derive(Copy, std.Eq)
+pub enum TimelineTarget {
+    Timeline
+    Clip(u64)
+    Key { clip: u64, index: u64 }
+    Track(u64)
+}

@@ -1,0 +1,82 @@
+/// In and Out, and preview renders: a stretch of the edit rendered ahead, then played from memory
+/// so it plays perfectly however heavy it is.
+namespace sp.app
+
+/// I: In at the playhead, dropping an Out at or before it.
+pub fn set_in_point(mut a: App) {
+    let now = a.playhead()
+    a.with_video() { mut v =>
+        v.in_point = .Some(now)
+        if v.out_point is .Some(out) && out <= now { v.out_point = .None }
+    }
+}
+
+/// O: Out at the playhead, dropping an In at or after it.
+pub fn set_out_point(mut a: App) {
+    let now = a.playhead()
+    a.with_video() { mut v =>
+        v.out_point = .Some(now)
+        if v.in_point is .Some(start) && start >= now { v.in_point = .None }
+    }
+}
+
+pub fn clear_in_out(mut a: App) {
+    a.with_video() { mut v =>
+        v.in_point = .None
+        v.out_point = .None
+    }
+}
+
+/// Changes the open video's editor, if there is one.
+pub fn App.with_video(mut a: App, does: (mut VideoEditor) -> ()) {
+    let held = std.mem.take(mut a.video)
+    if move held is .Some(v) {
+        does(mut v)
+        a.video = .Some(v)
+        a.ui.stale = true
+    }
+}
+
+/// Enter: renders In to Out (or the whole edit) ahead, at the monitor's size.
+pub fn render_video_preview(mut a: App) {
+    let .Some(v) = a.video else { return }
+    let frames = sp.program.range_frames(v.doc, v.in_point, v.out_point)
+    a.playback.asks.push(.Render { video: v.doc.clone(), frames })
+    a.playback.rendering = .Some(0.0)
+}
+
+pub fn stop_preview(mut a: App) { a.playback.asks.push(.StopRender) }
+
+/// The rendered stretches across the ruler, as left and right points of the timeline, kept until
+/// the edit, the view, or the frames change. The loop fills them in (`stage.blood`), since only
+/// the engine knows which frames are rendered.
+pub struct RenderedStrip {
+    pub runs: Vec<(f32, f32)> = []
+    priv stamp: u64 = 0
+}
+
+/// How finely the strip shows what is rendered, in points.
+priv const STRIP_STEP: f32 = 3.0
+
+/// Finds the rendered stretches again if anything they come from changed.
+pub fn RenderedStrip.settle(mut s: RenderedStrip, v: VideoEditor, width: f32, size: u32, rendered: u64, has: i64 -> bool) {
+    if rendered == 0 { s.runs = []; s.stamp = 0; return }
+    let hash = std.hash.Xxh64.new(0)
+    hash.update("$rendered ${v.zoom} ${v.scroll} $width $size ")
+    hash.update(std.json.encode(v.doc))
+    let stamp = hash.finish()
+    if stamp == s.stamp { return }
+    s.stamp = stamp
+    let last = sp.program.frame_count(v.doc)
+    let runs: Vec<(f32, f32)> = []
+    let x = TIMELINE_HEADER
+    while x < width {
+        let index = v.doc.rate.frame_at(sp.time.Time.from_seconds(v.scroll + ((x - TIMELINE_HEADER) / v.zoom).to_f64()))
+        if index < last && has(index) {
+            let n = runs.len()
+            if n > 0 && runs[n - 1].1 >= x - STRIP_STEP - 0.5 { runs[n - 1] = (runs[n - 1].0, x + STRIP_STEP) } else { runs.push((x, x + STRIP_STEP)) }
+        }
+        x += STRIP_STEP
+    }
+    s.runs = runs
+}
