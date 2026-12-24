@@ -50,6 +50,7 @@ priv fn rearranged(image: Pixels, degrees: i32, flip_x: bool, flip_y: bool, crop
     let out_h = if turned { image.width } else { image.height }
     let keep = PixelRegion { x: 0, y: 0, width: out_w, height: out_h }
     if crop is .Some(c) { keep = c.pixels(out_w, out_h) }
+    if degrees == 0 && !flip_x && !flip_y { return if crop.is_none() { image.clone() } else { image.cropped(keep) } }
     let out = Pixels.new(keep.width, keep.height)
     let stride = keep.width.to_u64() * 4
     std.tasks.par_for_chunks_mut(mut out.data, stride * 8) { index, mut chunk =>
