@@ -55,7 +55,7 @@ priv fn edge_beside(n: u32, f: SizeField, ratio: f32) -> u32 {
     sp.imaging.clamp(std.f32.round(v), 1.0, LARGEST_EDGE.to_f32()).to_u32()
 }
 
-priv fn typed_size(a: App) -> Option<(u32, u32)> {
+priv fn typed_canvas_size(a: App) -> Option<(u32, u32)> {
     let .Some(w) = typed_edge(a.ui.value(.CanvasSize(.Width))) else { return .None }
     let .Some(h) = typed_edge(a.ui.value(.CanvasSize(.Height))) else { return .None }
     .Some((w, h))
@@ -63,7 +63,7 @@ priv fn typed_size(a: App) -> Option<(u32, u32)> {
 
 priv fn flip_keep_proportions(mut a: App) {
     a.canvas_ui.keep_proportions = !a.canvas_ui.keep_proportions
-    if typed_size(a) is .Some((w, h)) { a.canvas_ui.size_ratio = w.to_f32() / h.to_f32() }
+    if typed_canvas_size(a) is .Some((w, h)) { a.canvas_ui.size_ratio = w.to_f32() / h.to_f32() }
 }
 
 priv fn open_canvas_sizes(mut a: App) needs { Outside } {
@@ -74,7 +74,7 @@ priv fn open_canvas_sizes(mut a: App) needs { Outside } {
 
 /// The dialog's button: it stays open while a size makes no sense.
 priv fn resize_canvas(mut a: App, mut ev: Ev) needs { Outside } {
-    let .Some((width, height)) = typed_size(a) else { ev.stop = true; return }
+    let .Some((width, height)) = typed_canvas_size(a) else { ev.stop = true; return }
     let background = a.canvas.doc.background
     canvas_commands(mut a, [.SetCanvas { width, height, background }])
 }

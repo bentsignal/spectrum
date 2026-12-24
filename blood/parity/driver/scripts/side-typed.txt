@@ -1,0 +1,51 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-2
+click 100 327
+key ctrl-3
+wait 300
+click 260 500
+wait 300
+click 330 757
+key ctrl-a
+text 3080c0
+wait 300
+shot typed
+key ctrl-a
+text rgb(20 200 40 / 50%)
+wait 300
+shot typed-rgb
+key ctrl-a
+text nonsense
+wait 300
+shot typed-wrong
+key enter
+wait 300
+shot typed-enter
+key ctrl-a
+text ffcc00
+key enter
+wait 300
+shot entered
+click 100 640
+wait 200
+shot outside
+# The pipette waits for a click on the canvas.
+click 260 500
+wait 300
+click 455 723
+wait 300
+shot sampling
+move 780 300
+wait 300
+shot sampling-over
+click 780 300
+wait 500
+move 700 5
+wait 200
+shot sampled
+key escape
+wait 300
+shot escaped
