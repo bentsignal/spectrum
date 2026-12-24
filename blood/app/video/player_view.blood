@@ -51,7 +51,7 @@ pub fn media_info_sidebar(a: App) -> El {
             .child(fact("Color", "${v.bit_depth}-bit ${chroma(v.pixel_format)}"))
             .child(fact("Range", match v.transfer { "arib-std-b67" => "HLG", "smpte2084" => "PQ (HDR10)", _ => "Standard" }))
             .child(fact("Playback", from))
-            .child(fact("Decoding", a.playback.hardware ?? "Software")))
+            .child(fact("Decoding", if a.playback.hardware is .Some(name) { name.clone() } else { "Software" })))
     }
     if info.audio.is_empty() { return e }
     let tracks = group("Sound", .None).gap(u(1.0))
@@ -60,7 +60,7 @@ pub fn media_info_sidebar(a: App) -> El {
         let one = div().id_of("track", t.track).px(u(2.0)).py(u(1.5)).rounded_md().flex().flex_col().gap(u(0.5)).hover(lit(HOVER))
         if a.playback.track == t.track { one = one.bg(rgb(HOVER)) }
         tracks = tracks.child(one
-            .child(div().text_sm().say(t.title ?? "Track ${t.track + 1}"))
+            .child(div().text_sm().say(if t.title is .Some(name) { name.clone() } else { "Track ${t.track + 1}" }))
             .child(div().text_xs().text_color(rgb(FAINT)).say("${codec_name(t.codec)} · ${thousands(t.sample_rate)} kHz · $kind"))
             .on_click(.Video(.ChooseTrack(t.track))))
     }

@@ -35,7 +35,7 @@ priv fn transport(a: App, scrub: bool) -> El {
 }
 
 /// How much of what is open lies before the playhead.
-priv fn App.played_share(a: App) -> f32 {
+pub fn App.played_share(a: App) -> f32 {
     let long = std.f64.max(a.playback.timing.duration.seconds(), 0.000000001)
     std.num.clamp((a.playhead().seconds() / long).to_f32(), 0.0f32, 1.0f32)
 }
