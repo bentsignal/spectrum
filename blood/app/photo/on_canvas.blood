@@ -1,0 +1,39 @@
+/// Where the photo editor's controls meet the canvas: the selected layer's color, and the header's
+/// zoom. The canvas editor fills these in.
+namespace sp.app
+
+/// What Color edits on a canvas: the selected layer.
+pub struct ColorLayer {
+    pub id: u64
+    pub name: str
+    /// The image it shows, for an image layer.
+    pub image: Option<sp.revisions.Id> = .None
+    /// Edits change that image everywhere instead of only this layer.
+    pub everywhere: bool = false
+    pub adjustments: sp.imaging.Adjustments = sp.imaging.Adjustments {}
+}
+
+/// The selected layer, if there is one.
+pub fn App.color_layer(a: App) -> Option<ColorLayer> { .None }
+
+/// Whether edits to the selected image layer change its image everywhere.
+pub fn set_color_everywhere(mut a: App, yes: bool) needs { Outside } {}
+
+/// Gives a layer its adjustments, shown and saved as every other canvas edit.
+pub fn color_a_layer(mut a: App, id: u64, edits: sp.imaging.Adjustments) needs { Outside } {}
+
+/// Shows an image behind the canvas's layers with `edits` before they are saved; `None` once its new
+/// look can be read from the library again.
+pub fn show_shared_edits(mut a: App, image: sp.revisions.Id, edits: Option<sp.imaging.Adjustments>) needs { Outside } {}
+
+/// The canvas's zoom where it is going, and whether it shows whole.
+pub fn App.canvas_zoom(a: App) -> (f32, bool) { (1.0, true) }
+
+/// Steps to the next zoom in or out.
+pub fn canvas_zoom_step(mut a: App, steps: i32) needs { Outside } {}
+
+/// Zooms smoothly to `scale`, or to fit.
+pub fn canvas_zoom_to(mut a: App, scale: Option<f32>) needs { Outside } {}
+
+/// Draws the layers showing an image again, now that its full picture is in the library.
+pub fn show_full_preview(mut a: App, image: sp.revisions.Id) needs { Outside } {}

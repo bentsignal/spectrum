@@ -1,0 +1,45 @@
+/// Crop: the whole frame with a box to drag over it, and its controls in the sidebar.
+namespace sp.app
+
+pub fn crop_sidebar(a: App) -> El {
+    let shapes = div().flex().flex_wrap().gap(u(1.5))
+    for i in 0..CROP_SHAPES.len() { shapes = shapes.child(chip(CROP_SHAPES[i], CROP_SHAPES[i], i == a.image.shape).on_click(.Image(.Shape(i)))) }
+    let reset = button("reset-crop").ghost().xsmall().label("Reset").on_click(.Image(.Turn(.Reset))).el().text_color(rgb(MUTED))
+    let straighten = a.image.adjust.straighten
+    div().flex().flex_col().gap(u(7.0))
+        .child(group("Aspect", .None).child(shapes))
+        .child(group("Transform", .Some(reset))
+            .child(div().flex().gap(u(2.0)).child(turning("rotate-left", .Undo2, "Rotate", .Left)).child(turning("rotate-right", .Redo2, "Rotate", .Right)))
+            .child(div().flex().gap(u(2.0)).child(turning("flip-h", .ArrowRight, "Flip", .FlipAcross)).child(turning("flip-v", .ArrowDown, "Flip", .FlipDown)))
+            .child(slider_row(a, "Straighten", "${fixed(straighten, 1)}°", Slide { id: "straighten", value: straighten, min: -45.0, max: 45.0, step: 0.1, on: .Image(.Straighten) })))
+        .child(div().text_xs().text_color(rgb(FAINT)).say("Drag the box to move it, or a corner to resize it."))
+}
+
+priv fn turning(name: str, i: Icon, label: str, how: CropTurn) -> El { button(name).small().icon(i).label(label.clone()).on_click(.Image(.Turn(how))).el().flex_1() }
+
+/// The whole frame with the crop box over it.
+pub fn crop_view(a: App) -> El {
+    let area = a.photo_box()
+    let frame = a.frame_rect()
+    let (fx, fy, fw, fh) = (frame.x - area.x, frame.y - area.y, frame.w, frame.h)
+    let c = a.crop_box()
+    let (bx, by, bw, bh) = (fx + fw * c.x, fy + fh * c.y, fw * c.width, fh * c.height)
+    let inside = div().id("crop-area").absolute().left(PHOTO_PAD).top(PHOTO_PAD).right(PHOTO_PAD).bottom(PHOTO_PAD_BOTTOM)
+    if a.image.preview is .Some(p) && p.picture is .Some(s) {
+        // A cropped picture still on screen, just come from another mode, is drawn where its crop
+        // is until the whole frame arrives.
+        let shown = sp.imaging.CropRect {}
+        if p.displayed is .Some(d) { shown = d.crop ?? shown }
+        inside = inside.child(img(s.image, s.w.to_f32(), s.h.to_f32()).absolute().left(fx + fw * shown.x).top(fy + fh * shown.y).w(fw * shown.width).h(fh * shown.height).object_fit(.Fill))
+    }
+    inside = inside.child(dim(fx, fy, fw, by - fy)).child(dim(fx, by + bh, fw, fy + fh - by - bh))
+        .child(dim(fx, by, bx - fx, bh)).child(dim(bx + bw, by, fx + fw - bx - bw, bh))
+        .child(div().absolute().left(bx).top(by).w(bw).h(bh).border_1().border_color(white(0.85)))
+        .child(corner(bx, by)).child(corner(bx + bw, by)).child(corner(bx, by + bh)).child(corner(bx + bw, by + bh))
+        .on_mouse_down(.Left, .Image(.CropDown)).on_mouse_move(.Image(.CropMove)).on_release(.Left, .Image(.CropUp))
+    div().relative().size_full().child(div().absolute().size_full().mark("image-area")).child(inside)
+}
+
+priv fn dim(x: f32, y: f32, w: f32, h: f32) -> El { div().absolute().left(x).top(y).w(w).h(h).bg(black(0.55)) }
+
+priv fn corner(x: f32, y: f32) -> El { div().absolute().left(x - 5.0).top(y - 5.0).size(10.0).rounded_sm().bg(rgb(0xf4f4f4)) }

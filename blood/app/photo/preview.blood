@@ -1,0 +1,356 @@
+/// The open photo, drawn in memory from decoded pixels kept while it is open, so that edits show on
+/// every frame of a drag. Only the newest edits are drawn, and saving waits until edits pause. A
+/// drag shows the largest pictures this computer draws within a 60 Hz frame for these edits, and the
+/// full-size picture follows as soon as the drag pauses.
+namespace sp.app
+
+/// Longest edges of the pictures a drag may use, the largest first. The first fills a sharp screen.
+pub const LEVELS: [u32; 3] = [2560, 1280, 853]
+/// The longest a picture may take during a drag: one 60 Hz frame.
+priv const FRAME_TIME: i64 = 16 * MS
+/// Edits closer together than this are one drag.
+priv const DRAG_GAP: i64 = 250 * MS
+/// Quiet time after a drag before its full-size picture is drawn, and the most it grows to when
+/// drags go on before those pictures are in.
+priv const SHARP_AFTER: i64 = 60 * MS
+priv const SHARP_AFTER_MOST: i64 = 180 * MS
+
+/// A picture the graphics card holds.
+@derive(Copy)
+pub struct Shown { pub image: sp.window.ImageId, pub w: u32, pub h: u32 }
+
+/// The other view's last full-size picture (the whole frame while not cropping, the cropped one
+/// while cropping), so that switching between Crop and the other modes shows it at once.
+pub struct OtherView { pub edits: sp.imaging.Adjustments, pub shown: Shown, pub pixels: sp.imaging.Pixels }
+
+pub struct Preview {
+    pub id: sp.revisions.Id
+    /// Tells this opening of the photo from an earlier one whose work is still coming in.
+    pub turn: u64
+    /// The decoded photo at each of `LEVELS`, those that no thread is drawing from. The largest has
+    /// two copies: a drag's next picture never waits for a full-size one being drawn.
+    priv sources: Vec<Vec<sp.imaging.StagedRender>> = []
+    pub picture: Option<Shown> = .None
+    /// The bytes of `picture`, to cut a crop from.
+    priv pixels: Option<sp.imaging.Pixels> = .None
+    /// The edits last drawn or being drawn.
+    pub drawing: Option<sp.imaging.Adjustments> = .None
+    /// The edits `picture` shows.
+    pub displayed: Option<sp.imaging.Adjustments> = .None
+    pub other: Option<OtherView> = .None
+    /// Whether the last picture drawn is full size.
+    pub sharp: bool = false
+    /// The edits full-size pictures after a drag are being drawn for.
+    priv sharpening: Vec<sp.imaging.Adjustments> = []
+    priv sharp_after: i64 = SHARP_AFTER
+    /// How long the last picture at each level took.
+    priv costs: [Option<i64>; 3] = [.None, .None, .None]
+    /// The newest edits asked for, when, and the time between them and the ones before.
+    priv requested: Option<sp.imaging.Adjustments> = .None
+    pub last_edit: Option<i64> = .None
+    priv edit_gap: i64 = std.i64.MAX
+    /// The photo without edits, for Compare.
+    pub original: Option<Shown> = .None
+    pub histogram: Option<Histogram> = .None
+    pub failed: bool = false
+    pub rendering: bool = false
+    /// A timer will look again whether to draw full size.
+    priv waiting: bool = false
+    /// When the oldest edit not yet on screen was made.
+    priv unseen: Option<i64> = .None
+}
+
+/// One picture to draw on another thread. The source goes along and comes back with the picture.
+pub struct PhotoToDraw {
+    pub turn: u64
+    pub level: u64
+    pub source: sp.imaging.StagedRender
+    pub edits: sp.imaging.Adjustments
+    /// Drawn after a drag, beside the pictures of the next one.
+    pub after: bool
+    /// When the oldest edit it shows was made.
+    pub since: Option<i64>
+}
+
+pub struct DrawnPhoto { pub from: PhotoToDraw, pub pixels: sp.imaging.Pixels, pub histogram: Histogram, pub cost: i64 }
+
+pub fn draw_photo(move d: PhotoToDraw) -> DrawnPhoto needs { std.sys.Clock, std.tasks.Tasks } {
+    let began = std.sys.Clock.now().to_i64()
+    let pixels = d.source.render(d.edits)
+    let histogram = Histogram.of(pixels)
+    DrawnPhoto { from: d, pixels, histogram, cost: std.sys.Clock.now().to_i64() - began }
+}
+
+/// What to do next about the picture on screen.
+pub enum NextPicture { Nothing, Draw(PhotoToDraw), Wait(u32) }
+
+/// The largest level whose pictures are drawn within `FRAME_TIME`, from what each last took or, when
+/// it has not been timed, from a timed one by its area.
+priv fn drag_level(costs: [Option<i64>; 3]) -> u64 {
+    for level in 0..LEVELS.len() {
+        let cost = costs[level]
+        if cost.is_none() {
+            for timed in 0..LEVELS.len() {
+                if costs[timed] is .Some(c) && cost.is_none() {
+                    let scale = LEVELS[level].to_f32() / LEVELS[timed].to_f32()
+                    cost = .Some((c.to_f32() * (scale * scale)).to_i64())
+                }
+            }
+        }
+        if cost is .Some(c) && c > FRAME_TIME { continue }
+        return level
+    }
+    LEVELS.len() - 1
+}
+
+/// Notes what a picture took. A new full-size one makes the smaller ones guessed again, as edits may
+/// have become lighter or heavier since they were timed.
+priv fn Preview.record(mut p: Preview, level: u64, cost: i64) {
+    if level == 0 { p.costs = [.None, .None, .None] }
+    p.costs[level] = .Some(cost)
+}
+
+/// Decides what to draw for `wanted`. One picture for new edits is drawn at a time; the next takes
+/// the newest edits when it is in.
+pub fn Preview.next(mut p: Preview, wanted: sp.imaging.Adjustments, now: i64) -> NextPicture {
+    if p.requested != .Some(wanted.clone()) {
+        p.edit_gap = if p.last_edit is .Some(last) { now - last } else { std.i64.MAX }
+        p.last_edit = .Some(now)
+        p.requested = .Some(wanted.clone())
+    }
+    if p.drawing != .Some(wanted.clone()) {
+        if p.unseen.is_none() { p.unseen = .Some(now) }
+        if p.rendering { return .Nothing }
+        let level = if p.edit_gap < DRAG_GAP { drag_level(p.costs) } else { 0 }
+        let .Some(source) = p.take(level) else { return .Nothing }
+        p.rendering = true
+        p.drawing = .Some(wanted.clone())
+        let since = std.mem.take(mut p.unseen)
+        return .Draw(PhotoToDraw { turn: p.turn, level, source, edits: wanted.clone(), after: false, since })
+    }
+    // One full-size picture at a time: one for edits since replaced is let go when it comes in.
+    if p.sharp || !p.sharpening.is_empty() || p.rendering { return .Nothing }
+    let quiet = if p.last_edit is .Some(last) { now - last } else { p.sharp_after }
+    if quiet < p.sharp_after {
+        if p.waiting { return .Nothing }
+        p.waiting = true
+        return .Wait(((p.sharp_after - quiet) / MS).to_u32() + 1)
+    }
+    let .Some(source) = p.take(0) else { return .Nothing }
+    p.sharpening.push(wanted.clone())
+    .Draw(PhotoToDraw { turn: p.turn, level: 0, source, edits: wanted.clone(), after: true, since: .None })
+}
+
+priv fn Preview.take(mut p: Preview, level: u64) -> Option<sp.imaging.StagedRender> { if level < p.sources.len() { (try p.sources[level].pop()).ok() } else { .None } }
+
+/// Takes in a picture. The answer is false when it is for edits that are out of date and must not
+/// show.
+pub fn Preview.arrived(mut p: Preview, d: PhotoToDraw, cost: i64) -> bool {
+    p.record(d.level, cost)
+    if !d.after {
+        p.rendering = false
+        // The view may have been switched to a picture made before.
+        if p.drawing != .Some(d.edits.clone()) { return false }
+        p.sharp = d.level == 0
+        return true
+    }
+    p.sharpening.clear()
+    if p.drawing == .Some(d.edits.clone()) && p.requested == .Some(d.edits.clone()) {
+        p.sharp_after = SHARP_AFTER
+        p.sharp = true
+        return true
+    }
+    p.sharp_after = std.num.min(p.sharp_after * 2, SHARP_AFTER_MOST)
+    false
+}
+
+/// Whether the picture shows `wanted` at full size.
+pub fn Preview.settled(p: Preview, wanted: sp.imaging.Adjustments) -> bool { p.picture.is_some() && p.sharp && !p.rendering && p.drawing == .Some(wanted.clone()) }
+
+/// A photo read from its file: its unedited pixels at each of `LEVELS`, the largest twice.
+pub struct Opened { pub turn: u64, pub sources: Vec<Vec<sp.imaging.StagedRender>>, pub wrong: str = "" }
+
+pub fn open_photo(root: str, id: sp.revisions.Id, turn: u64) -> Opened needs { Away } {
+    match try decode_levels(root, id) {
+        .Ok(sources) => Opened { turn, sources }
+        .Err(e) => Opened { turn, sources: [], wrong: e.message.clone() }
+    }
+}
+
+priv fn decode_levels(root: str, id: sp.revisions.Id) -> Vec<Vec<sp.imaging.StagedRender>> needs { Away } fails { sp.base.Fault } {
+    let full = sp.assets.Service.open(root)?.image(id)?.pixels(true)?
+    let first = if full.width > LEVELS[0] || full.height > LEVELS[0] { sp.imaging.downscale(full, LEVELS[0]) } else { full }
+    let out: Vec<Vec<sp.imaging.StagedRender>> = []
+    for level in 1..LEVELS.len() { out.push([sp.imaging.StagedRender.new(sp.imaging.downscale(first, LEVELS[level]), 0)]) }
+    let largest: Vec<sp.imaging.StagedRender> = [sp.imaging.StagedRender.new(first.clone(), 0), sp.imaging.StagedRender.new(first, 0)]
+    let _ = try out.insert(0, largest)
+    out
+}
+
+/// What the main area shows: the whole frame while cropping.
+pub fn App.view_edits(a: App) -> sp.imaging.Adjustments {
+    let out = a.image.adjust.clone()
+    if a.mode == .Crop { out.crop = .None }
+    out
+}
+
+/// Lends the open photo's preview, if there is one.
+priv fn App.with_preview(mut a: App, does: (mut Preview) -> ()) {
+    let held = std.mem.take(mut a.image.preview)
+    if move held is .Some(p) {
+        does(mut p)
+        a.image.preview = .Some(p)
+    }
+}
+
+/// Reads the open photo when it is not the one read last.
+priv fn ensure_preview(mut a: App) needs { sp.window.Native } {
+    let .Image(id) = a.open else { return }
+    if a.store.is_none() { return }
+    if a.image.preview is .Some(p) && p.id == id { return }
+    drop_preview(mut a)
+    a.image.view = PhotoView {}
+    a.image.turn += 1
+    let turn = a.image.turn
+    a.image.preview = .Some(Preview { id, turn })
+    a.send(.Now, .Image(.Open { id, turn }))
+}
+
+/// Forgets the open photo's pictures.
+priv fn drop_preview(mut a: App) needs { sp.window.Native } {
+    let held = std.mem.take(mut a.image.preview)
+    if a.image.view.detail is .Some(d) { a.ui.win.free_image(d.shown.image) }
+    a.image.view.detail = .None
+    let .Some(p) = held else { return }
+    if p.picture is .Some(s) && !p.shares_picture() { a.ui.win.free_image(s.image) }
+    if p.original is .Some(s) { a.ui.win.free_image(s.image) }
+    if p.other is .Some(o) { a.ui.win.free_image(o.shown.image) }
+}
+
+/// The graphics card started over and holds none of the photo's pictures: it is read again.
+pub fn forget_photo(mut a: App) {
+    a.image.preview = .None
+    a.image.view.detail = .None
+}
+
+priv fn photo_opened(mut a: App, move o: Opened) needs { Outside } {
+    let fits = if a.image.preview is .Some(p) { p.turn == o.turn } else { false }
+    if !fits { return }
+    if o.wrong != "" {
+        a.with_preview() { mut p => p.failed = true }
+        return
+    }
+    let sources = o.sources
+    let source = sources[0][0].source
+    let original = Shown { image: a.ui.win.image(source.data.view_of(), source.width, source.height), w: source.width, h: source.height }
+    a.with_preview() { mut p =>
+        p.original = .Some(original)
+        p.sources = std.mem.take(mut sources)
+    }
+    render_preview(mut a)
+}
+
+/// Draws the photo's edits unless they are on screen or on their way.
+pub fn render_preview(mut a: App) needs { Outside } {
+    let wanted = a.view_edits()
+    let now = std.sys.Clock.now().to_i64()
+    let next = NextPicture.Nothing
+    a.with_preview() { mut p => next = p.next(wanted, now) }
+    match move next {
+        .Nothing => {}
+        .Draw(d) => a.send(.Now, .Image(.Draw(d)))
+        .Wait(ms) => { let _ = a.ui.after(ms, .Image(.Sharpen)) }
+    }
+}
+
+/// The quiet time after a drag has passed, unless the drag went on.
+priv fn sharpen(mut a: App) needs { Outside } {
+    a.with_preview() { mut p => p.waiting = false }
+    render_preview(mut a)
+}
+
+priv fn photo_drawn(mut a: App, move d: DrawnPhoto) needs { Outside } {
+    let DrawnPhoto { from, pixels, histogram, cost } = move d
+    let held = std.mem.take(mut a.image.preview)
+    let .Some(p) = move held else { return }
+    if p.turn != from.turn {
+        a.image.preview = .Some(p)
+        return
+    }
+    a.record_value(if from.level == 0 { "image_preview_render" } else { "image_draft_render" }, cost.to_f64() / MS.to_f64())
+    let shows = p.arrived(from, cost)
+    let PhotoToDraw { level, source, edits, since, .. } = move from
+    p.sources[level].push(source)
+    if shows {
+        let old: Option<Shown> = if p.shares_picture() { .None } else { p.picture }
+        p.picture = .Some(put_picture(mut a.ui, old, pixels))
+        p.pixels = .Some(pixels)
+        p.displayed = .Some(edits)
+        p.histogram = .Some(histogram)
+        // The oldest edit this picture shows was made this long ago.
+        if since is .Some(at) { a.record_since("image_edit_to_screen", at) }
+        if level == 0 && p.requested == p.displayed && p.last_edit is .Some(at) { a.record_since("image_sharp", at) }
+    }
+    a.image.preview = .Some(p)
+    render_preview(mut a)
+    // Zoomed in, the part on screen is drawn sharp for these edits.
+    if shows && level == 0 { refresh_detail(mut a) }
+}
+
+/// Hands the graphics card a picture, in the place of the one before.
+pub fn put_picture(mut ui: Ui, old: Option<Shown>, p: sp.imaging.Pixels) -> Shown needs { sp.window.Native } {
+    if old is .Some(s) {
+        ui.win.replace_image(s.image, p.data.view_of(), p.width, p.height)
+        return Shown { image: s.image, w: p.width, h: p.height }
+    }
+    Shown { image: ui.win.image(p.data.view_of(), p.width, p.height), w: p.width, h: p.height }
+}
+
+/// Switching to or from Crop changes whether the view shows the whole frame. What can show at once
+/// does: the other view's last picture if it still fits, or else, coming back from Crop with a new
+/// crop, that crop cut from the whole frame on screen. The exact picture comes after. The crop view
+/// draws a cropped picture where its crop is until the whole frame arrives.
+pub fn switch_image_view(mut a: App) needs { Outside } {
+    let wanted = a.view_edits()
+    let held = std.mem.take(mut a.image.preview)
+    let .Some(p) = move held else { return }
+    if p.displayed != .Some(wanted.clone()) { switch_picture(mut a.ui, mut p, wanted) }
+    a.image.preview = .Some(p)
+    render_preview(mut a)
+    a.ui.stale = true
+}
+
+priv fn switch_picture(mut ui: Ui, mut p: Preview, wanted: sp.imaging.Adjustments) needs { sp.window.Native } {
+    let shared = p.shares_picture()
+    let stored = std.mem.take(mut p.other)
+    let shown = p.picture
+    let sharp = p.sharp
+    let fits = if stored is .Some(o) { o.edits == wanted } else { false }
+    let whole = wanted.clone()
+    whole.crop = .None
+    let cut: Option<sp.imaging.Pixels> = .None
+    if !fits && p.displayed == .Some(whole) && wanted.crop is .Some(c) && p.pixels is .Some(all) { cut = .Some(all.cropped(c.pixels(all.width, all.height))) }
+    let moves = fits || cut.is_some()
+    // Only a full-size picture is kept to show sharp later.
+    if sharp && p.displayed is .Some(edits) && shown is .Some(s) && p.pixels is .Some(all) {
+        p.other = .Some(OtherView { edits: edits.clone(), shown: s, pixels: all.clone() })
+    } else if moves && shown is .Some(s) && !shared { ui.win.free_image(s.image) }
+    if fits {
+        if move stored is .Some(o) {
+            p.picture = .Some(o.shown)
+            p.pixels = .Some(o.pixels)
+        }
+        p.requested = .Some(wanted.clone())
+    } else {
+        if stored is .Some(o) && !shared { ui.win.free_image(o.shown.image) }
+        if cut is .Some(c) { p.picture = .Some(put_picture(mut ui, .None, c)) }
+        if cut.is_some() { p.pixels = cut }
+    }
+    if !moves { return }
+    p.displayed = .Some(wanted.clone())
+    p.drawing = .Some(wanted.clone())
+    p.sharp = fits
+}
+
+/// Whether the picture on screen is also the one kept for the other view.
+priv fn Preview.shares_picture(p: Preview) -> bool { if p.other is .Some(o) && p.picture is .Some(s) { o.shown.image == s.image } else { false } }

@@ -1,0 +1,35 @@
+namespace sp.app
+
+test "the zoom keys step through round zooms and the one that fits" {
+    assert next_zoom(0.31, 0.31, true) == .Some(0.3333)
+    assert next_zoom(0.31, 0.31, false) == .Some(0.25)
+    assert next_zoom(0.3333, 0.31, false) == .Some(0.31)
+    assert next_zoom(1.0, 0.31, true) == .Some(2.0)
+    assert next_zoom(16.0, 0.31, true).is_none()
+}
+
+test "a zoom moves about the point that stays put and ends in place" {
+    // Zooming in twice about 100, 50.
+    let z = ZoomAnim { from: rect(0.0, 0.0, 200.0, 100.0), scale: 1.0, since: 0 }
+    let to = rect(-100.0, -50.0, 400.0, 200.0)
+    let (began, first) = z.at(to, 2.0, 0)
+    assert same_spot(began.x, 0.0) && same_spot(began.w, 200.0) && same_spot(first, 1.0)
+    let (half, scale) = z.at(to, 2.0, 40 * MS)
+    assert scale > 1.0 && scale < 2.0
+    assert same_spot((100.0 - half.x) / half.w, 0.5) && same_spot((50.0 - half.y) / half.h, 0.5)
+    let (last, end) = z.at(to, 2.0, 140 * MS)
+    assert same_spot(last.x, -100.0) && same_spot(last.h, 200.0) && same_spot(end, 2.0)
+    assert z.done(140 * MS) && !z.done(139 * MS)
+}
+
+test "a curve's points stay between their neighbors, and its ends at the edges" {
+    let points: Vec<sp.imaging.CurvePoint> = [
+        sp.imaging.CurvePoint { x: 0.0, y: 0.0 }, sp.imaging.CurvePoint { x: 0.5, y: 0.5 }, sp.imaging.CurvePoint { x: 1.0, y: 1.0 }
+    ]
+    assert moved_point(points, 0, 0.4, 0.2) == sp.imaging.CurvePoint { x: 0.0, y: 0.2 }
+    assert moved_point(points, 2, 0.4, 0.9) == sp.imaging.CurvePoint { x: 1.0, y: 0.9 }
+    assert same_spot(moved_point(points, 1, 1.0, 0.9).x, 0.99) && same_spot(moved_point(points, 1, 0.0, 0.9).x, 0.01)
+    let plot = rect(10.0, 10.0, 100.0, 100.0)
+    assert curve_hit(points, plot, 63.0, 58.0) == .Some(1)
+    assert curve_hit(points, plot, 80.0, 90.0).is_none()
+}

@@ -1,0 +1,139 @@
+/// The tone curve: click to add a point, drag to move it, and double-click or right-click to remove
+/// it. The first and last points stay at the edges.
+namespace sp.app
+
+pub const CURVE_CHANNELS: [str; 4] = ["RGB", "Red", "Green", "Blue"]
+/// How close to a point a press takes it.
+priv const CURVE_HIT: f32 = 12.0
+/// Room around the plot, so points at its edges are easy to take.
+priv const CURVE_PAD: f32 = 10.0
+
+priv fn curve_color(channel: u64) -> sp.window.Color {
+    match channel {
+        1 => sp.window.Color.hsla(0.0, 0.75, 0.62, 1.0)
+        2 => sp.window.Color.hsla(0.36, 0.6, 0.55, 1.0)
+        3 => sp.window.Color.hsla(0.6, 0.75, 0.66, 1.0)
+        _ => sp.window.Color.hsla(0.0, 0.0, 0.92, 1.0)
+    }
+}
+
+pub fn ImageEditor.curve(e: ImageEditor) -> Vec<sp.imaging.CurvePoint> {
+    let c = e.adjust.curves
+    match e.channel { 1 => c.red.points.clone(), 2 => c.green.points.clone(), 3 => c.blue.points.clone(), _ => c.master.points.clone() }
+}
+
+priv fn set_curve(mut e: ImageEditor, move points: Vec<sp.imaging.CurvePoint>) {
+    match e.channel {
+        1 => e.adjust.curves.red.points = points
+        2 => e.adjust.curves.green.points = points
+        3 => e.adjust.curves.blue.points = points
+        _ => e.adjust.curves.master.points = points
+    }
+}
+
+/// The plot inside the editor's padding.
+priv fn curve_plot(at: sp.window.Rect) -> sp.window.Rect { rect(at.x + CURVE_PAD, at.y + CURVE_PAD, at.w - CURVE_PAD * 2.0, at.h - CURVE_PAD * 2.0) }
+
+/// A place in the window on the curve's own scale, 0 to 1 with up as more.
+priv fn curve_place(plot: sp.window.Rect, x: f32, y: f32) -> (f32, f32) {
+    let size = std.f32.max(plot.w, 1.0)
+    (sp.imaging.clamp((x - plot.x) / size, 0.0, 1.0), sp.imaging.clamp(1.0 - (y - plot.y) / size, 0.0, 1.0))
+}
+
+/// The nearest point within reach, so that close neighbors can both be taken.
+priv fn curve_hit(points: [sp.imaging.CurvePoint], plot: sp.window.Rect, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let nearest = CURVE_HIT
+    for i in 0..points.len() {
+        let dx = plot.x + points[i].x * plot.w - x
+        let dy = plot.y + (1.0 - points[i].y) * plot.w - y
+        let away = std.f32.sqrt(dx * dx + dy * dy)
+        if away < nearest || away == nearest && best.is_none() {
+            best = .Some(i)
+            nearest = away
+        }
+    }
+    best
+}
+
+pub fn curve_down(mut a: App, right: bool, ev: Ev) needs { Outside } {
+    let plot = curve_plot(ev.at)
+    let points = a.image.curve()
+    let hit = curve_hit(points, plot, ev.x, ev.y)
+    if right || ev.clicks == 2 {
+        if hit is .Some(i) && i != 0 && i + 1 != points.len() {
+            let _ = try points.remove(i)
+            set_curve(mut a.image, points)
+            a.image.curve_drag = .None
+            color_edited(mut a)
+        }
+        return
+    }
+    if hit is .Some(i) {
+        a.image.curve_drag = .Some(i)
+        return
+    }
+    if points.len() >= sp.imaging.MAX_CURVE_POINTS { return }
+    let (x, y) = curve_place(plot, ev.x, ev.y)
+    let i = 0u64
+    while i < points.len() && points[i].x <= x { i += 1 }
+    let _ = try points.insert(i, sp.imaging.CurvePoint { x, y })
+    set_curve(mut a.image, points)
+    a.image.curve_drag = .Some(i)
+    color_edited(mut a)
+}
+
+pub fn curve_move(mut a: App, ev: Ev) needs { Outside } {
+    let .Some(i) = a.image.curve_drag else { return }
+    if ev.held != .Some(.Left) {
+        a.image.curve_drag = .None
+        return
+    }
+    let points = a.image.curve()
+    if i >= points.len() { return }
+    let (x, y) = curve_place(curve_plot(ev.at), ev.x, ev.y)
+    points[i] = moved_point(points, i, x, y)
+    set_curve(mut a.image, points)
+    color_edited(mut a)
+}
+
+/// A point keeps its place between its neighbors, and the ends keep to the edges.
+priv fn moved_point(points: [sp.imaging.CurvePoint], i: u64, x: f32, y: f32) -> sp.imaging.CurvePoint {
+    if i == 0 { return sp.imaging.CurvePoint { x: 0.0, y } }
+    if i + 1 == points.len() { return sp.imaging.CurvePoint { x: 1.0, y } }
+    sp.imaging.CurvePoint { x: sp.imaging.clamp(x, points[i - 1].x + 0.01, points[i + 1].x - 0.01), y }
+}
+
+pub fn curve_editor(a: App, size: f32) -> El {
+    let e = div().id("curve-editor").size(size).rounded_md().bg(rgb(SURFACE)).child(canvas(.Image(.Curve)).size_full())
+        .on_mouse_down(.Left, .Image(.CurveDown(false))).on_mouse_down(.Right, .Image(.CurveDown(true)))
+    // A drag is followed anywhere in the window.
+    if a.image.curve_drag.is_some() { e = e.on(.AnyMove, .Image(.CurveMove)).on(.AnyUp, .Image(.CurveUp)) }
+    e
+}
+
+priv fn paint_curve(e: ImageEditor, at: sp.window.Rect, mut pen: Pen) {
+    let (ox, oy) = (at.x + CURVE_PAD, at.y + CURVE_PAD)
+    let s = at.w - CURVE_PAD * 2.0
+    for i in 1..4u32 {
+        let t = i.to_f32() / 4.0
+        pen.fill(rect(ox + t * s, oy, 1.0, s), white(0.07))
+        pen.fill(rect(ox, oy + (1.0 - t) * s, s, 1.0), white(0.07))
+    }
+    let diagonal = sp.window.PathBuilder.stroke(1.0)
+    diagonal.move_to(ox, oy + s)
+    diagonal.line_to(ox + s, oy)
+    pen.path(diagonal.build(), white(0.12))
+    let points = e.curve()
+    let color = curve_color(e.channel)
+    let line = sp.window.PathBuilder.stroke(1.5)
+    for i in 0..points.len() {
+        let (x, y) = (ox + points[i].x * s, oy + (1.0 - points[i].y) * s)
+        if i == 0 { line.move_to(x, y) } else { line.line_to(x, y) }
+    }
+    pen.path(line.build(), color)
+    for i in 0..points.len() {
+        let r: f32 = if e.curve_drag == .Some(i) { 5.0 } else { 4.0 }
+        pen.quad(rect(ox + points[i].x * s - r, oy + (1.0 - points[i].y) * s - r, r * 2.0, r * 2.0), round(r), .Solid(color), NO_SIDES, CLEAR)
+    }
+}
