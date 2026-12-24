@@ -1,0 +1,244 @@
+/// A layer's effects: shadows, glows, outlines, and overlays, and their part of the Style sidebar.
+namespace sp.desktop
+
+@derive(Copy, std.Eq)
+pub enum Effect { DropShadow, InnerShadow, OuterGlow, InnerGlow, Outline, Overlay, Gradient, Bevel, Satin }
+
+pub const EFFECTS: [Effect; 9] = [.DropShadow, .InnerShadow, .OuterGlow, .InnerGlow, .Outline, .Overlay, .Gradient, .Bevel, .Satin]
+
+pub fn Effect.label(e: Effect) -> str {
+    match e {
+        .DropShadow => "Drop shadow"
+        .InnerShadow => "Inner shadow"
+        .OuterGlow => "Outer glow"
+        .InnerGlow => "Inner glow"
+        .Outline => "Stroke"
+        .Overlay => "Color overlay"
+        .Gradient => "Gradient overlay"
+        .Bevel => "Bevel"
+        .Satin => "Satin"
+    }
+}
+
+pub fn has_effect(s: sp.canvas.LayerStyle, e: Effect) -> bool {
+    match e {
+        .DropShadow => s.drop_shadow.is_some()
+        .InnerShadow => s.inner_shadow.is_some()
+        .OuterGlow => s.outer_glow.is_some()
+        .InnerGlow => s.inner_glow.is_some()
+        .Outline => s.stroke.is_some()
+        .Overlay => s.color_overlay.is_some()
+        .Gradient => s.gradient_overlay.is_some()
+        .Bevel => s.bevel.is_some()
+        .Satin => s.satin.is_some()
+    }
+}
+
+/// Puts an effect on as it first looks.
+pub fn turn_on(mut s: sp.canvas.LayerStyle, e: Effect) {
+    match e {
+        .DropShadow => { s.drop_shadow = .Some(sp.canvas.DropShadow {}) }
+        .InnerShadow => { s.inner_shadow = .Some(sp.canvas.DropShadow {}) }
+        .OuterGlow => { s.outer_glow = .Some(sp.canvas.Glow {}) }
+        .InnerGlow => { s.inner_glow = .Some(sp.canvas.Glow {}) }
+        .Outline => { s.stroke = .Some(sp.canvas.LayerStroke {}) }
+        .Overlay => { s.color_overlay = .Some(sp.canvas.ColorOverlay {}) }
+        .Gradient => { s.gradient_overlay = .Some(sp.canvas.GradientOverlay { gradient: sp.imaging.Gradient {} }) }
+        .Bevel => { s.bevel = .Some(sp.canvas.BevelEmboss {}) }
+        .Satin => { s.satin = .Some(sp.canvas.Satin {}) }
+    }
+}
+
+pub fn turn_off(mut s: sp.canvas.LayerStyle, e: Effect) {
+    match e {
+        .DropShadow => { s.drop_shadow = .None }
+        .InnerShadow => { s.inner_shadow = .None }
+        .OuterGlow => { s.outer_glow = .None }
+        .InnerGlow => { s.inner_glow = .None }
+        .Outline => { s.stroke = .None }
+        .Overlay => { s.color_overlay = .None }
+        .Gradient => { s.gradient_overlay = .None }
+        .Bevel => { s.bevel = .None }
+        .Satin => { s.satin = .None }
+    }
+}
+
+priv fn strength(c: sp.imaging.Rgba) -> f32 { std.f32.round(c.a.to_f32() / 2.55) }
+
+priv fn at_strength(c: sp.imaging.Rgba, percent: f32) -> sp.imaging.Rgba {
+    sp.imaging.Rgba.new(c.r, c.g, c.b, std.f32.round(std.f32.clamp(percent, 0.0, 100.0) * 2.55).to_u8())
+}
+
+priv const DEGREES: f32 = 57.29578
+
+/// Where a shadow's light comes from, 0 from the right and 90 from above, and how far it falls.
+priv fn fall(d: sp.canvas.DropShadow) -> (f32, f32) {
+    let away = std.f32.sqrt(d.offset_x * d.offset_x + d.offset_y * d.offset_y)
+    if away == 0.0 { return (135.0, 0.0) }
+    let up = std.f32.acos(std.f32.clamp(-d.offset_x / away, -1.0, 1.0)) * DEGREES
+    (std.f32.round(if d.offset_y < 0.0 { 360.0 - up } else { up }), std.f32.round(away * 10.0) / 10.0)
+}
+
+priv fn shadow_value(d: sp.canvas.DropShadow, key: Key) -> f32 {
+    match key { .FxStrength => strength(d.color), .FxSize => d.blur_radius, .FxDistance => fall(d).1, .FxAngle => fall(d).0, _ => 0.0 }
+}
+
+priv fn with_shadow_value(d: sp.canvas.DropShadow, key: Key, value: f32) -> sp.canvas.DropShadow {
+    let out = d
+    let (angle, away) = fall(d)
+    match key {
+        .FxStrength => { out.color = at_strength(d.color, value); return out }
+        .FxSize => { out.blur_radius = value; return out }
+        .FxDistance => { away = value }
+        .FxAngle => { angle = value }
+        _ => return out
+    }
+    out.offset_x = -std.f32.cos(angle / DEGREES) * away
+    out.offset_y = std.f32.sin(angle / DEGREES) * away
+    out
+}
+
+priv fn glow_value(g: sp.canvas.Glow, key: Key) -> f32 {
+    match key { .FxStrength => strength(g.color), .FxSize => g.size, .FxSpread => g.spread * 100.0, _ => 0.0 }
+}
+
+priv fn with_glow_value(g: sp.canvas.Glow, key: Key, value: f32) -> sp.canvas.Glow {
+    let out = g
+    match key { .FxStrength => { out.color = at_strength(g.color, value) }, .FxSize => { out.size = value }, .FxSpread => { out.spread = value / 100.0 }, _ => {} }
+    out
+}
+
+pub fn read_effect(s: sp.canvas.LayerStyle, e: Effect, key: Key) -> f32 {
+    match e {
+        .DropShadow => if s.drop_shadow is .Some(d) { shadow_value(d, key) } else { 0.0 }
+        .InnerShadow => if s.inner_shadow is .Some(d) { shadow_value(d, key) } else { 0.0 }
+        .OuterGlow => if s.outer_glow is .Some(g) { glow_value(g, key) } else { 0.0 }
+        .InnerGlow => if s.inner_glow is .Some(g) { glow_value(g, key) } else { 0.0 }
+        .Outline => if s.stroke is .Some(o) { if key == .FxSize { o.size } else { strength(o.color) } } else { 0.0 }
+        .Overlay => if s.color_overlay is .Some(o) { strength(o.color) } else { 0.0 }
+        .Gradient => if s.gradient_overlay is .Some(o) { o.gradient.angle } else { 0.0 }
+        .Bevel => if s.bevel is .Some(b) { match key { .FxSize => b.size, .FxDepth => b.depth * 100.0, .FxAngle => b.angle, _ => 0.0 } } else { 0.0 }
+        .Satin => if s.satin is .Some(t) { match key { .FxStrength => strength(t.color), .FxSize => t.size, .FxDistance => t.distance, .FxAngle => t.angle, _ => 0.0 } } else { 0.0 }
+    }
+}
+
+pub fn write_effect(mut s: sp.canvas.LayerStyle, e: Effect, key: Key, value: f32) {
+    match e {
+        .DropShadow => { if s.drop_shadow is .Some(d) { s.drop_shadow = .Some(with_shadow_value(d, key, value)) } }
+        .InnerShadow => { if s.inner_shadow is .Some(d) { s.inner_shadow = .Some(with_shadow_value(d, key, value)) } }
+        .OuterGlow => { if s.outer_glow is .Some(g) { s.outer_glow = .Some(with_glow_value(g, key, value)) } }
+        .InnerGlow => { if s.inner_glow is .Some(g) { s.inner_glow = .Some(with_glow_value(g, key, value)) } }
+        .Outline => {
+            if s.stroke is .Some(o) {
+                let next = o
+                if key == .FxSize { next.size = value } else { next.color = at_strength(o.color, value) }
+                s.stroke = .Some(next)
+            }
+        }
+        .Overlay => { if s.color_overlay is .Some(o) { s.color_overlay = .Some(sp.canvas.ColorOverlay { color: at_strength(o.color, value) }) } }
+        .Gradient => {
+            if s.gradient_overlay is .Some(o) {
+                let gradient = o.gradient.clone()
+                gradient.angle = value
+                s.gradient_overlay = .Some(sp.canvas.GradientOverlay { gradient: move gradient, blend_mode: o.blend_mode })
+            }
+        }
+        .Bevel => {
+            if s.bevel is .Some(b) {
+                let next = b
+                match key { .FxSize => { next.size = value }, .FxDepth => { next.depth = value / 100.0 }, .FxAngle => { next.angle = value }, _ => {} }
+                s.bevel = .Some(next)
+            }
+        }
+        .Satin => {
+            if s.satin is .Some(t) {
+                let next = t
+                match key { .FxStrength => { next.color = at_strength(t.color, value) }, .FxSize => { next.size = value }, .FxDistance => { next.distance = value }, .FxAngle => { next.angle = value }, _ => {} }
+                s.satin = .Some(next)
+            }
+        }
+    }
+}
+
+/// Gives an effect a color at the strength it has. A gradient's `which` is 0 for its start, 1 for its
+/// end; a bevel's is 0 for its light, 1 for its shade.
+pub fn ink_effect(mut s: sp.canvas.LayerStyle, e: Effect, which: u64, ink: sp.imaging.Rgba) {
+    match e {
+        .DropShadow => { if s.drop_shadow is .Some(d) { let next = d; next.color = tinted(ink, d.color); s.drop_shadow = .Some(next) } }
+        .InnerShadow => { if s.inner_shadow is .Some(d) { let next = d; next.color = tinted(ink, d.color); s.inner_shadow = .Some(next) } }
+        .OuterGlow => { if s.outer_glow is .Some(g) { let next = g; next.color = tinted(ink, g.color); s.outer_glow = .Some(next) } }
+        .InnerGlow => { if s.inner_glow is .Some(g) { let next = g; next.color = tinted(ink, g.color); s.inner_glow = .Some(next) } }
+        .Outline => { if s.stroke is .Some(o) { let next = o; next.color = tinted(ink, o.color); s.stroke = .Some(next) } }
+        .Overlay => { if s.color_overlay is .Some(o) { s.color_overlay = .Some(sp.canvas.ColorOverlay { color: tinted(ink, o.color) }) } }
+        .Satin => { if s.satin is .Some(t) { let next = t; next.color = tinted(ink, t.color); s.satin = .Some(next) } }
+        .Bevel => {
+            if s.bevel is .Some(b) {
+                let next = b
+                if which == 0 { next.highlight = tinted(ink, b.highlight) } else { next.shadow = tinted(ink, b.shadow) }
+                s.bevel = .Some(next)
+            }
+        }
+        .Gradient => {
+            if s.gradient_overlay is .Some(o) && o.gradient.stops.len() > 0 {
+                let gradient = o.gradient.clone()
+                let i = if which == 0 { 0 } else { gradient.stops.len() - 1 }
+                gradient.stops[i].color = tinted(ink, gradient.stops[i].color)
+                s.gradient_overlay = .Some(sp.canvas.GradientOverlay { gradient: move gradient, blend_mode: o.blend_mode })
+            }
+        }
+    }
+}
+
+@inline
+priv fn tinted(ink: sp.imaging.Rgba, was: sp.imaging.Rgba) -> sp.imaging.Rgba { sp.imaging.Rgba.new(ink.r, ink.g, ink.b, was.a) }
+
+/// The sliders of an effect.
+pub fn effect_fields(e: Effect) -> Vec<Field> {
+    let strong = sized(.FxStrength, "Strength, %", 0.0, 100.0, 1.0, 100.0)
+    let size = sized(.FxSize, "Size", 0.0, 128.0, 1.0, 10.0)
+    let away = sized(.FxDistance, "Distance", 0.0, 200.0, 1.0, 12.0)
+    let angle = sized(.FxAngle, "Angle", 0.0, 360.0, 1.0, 135.0)
+    match e {
+        .DropShadow | .InnerShadow => [move strong, move size, move away, move angle]
+        .OuterGlow | .InnerGlow => [move strong, move size, sized(.FxSpread, "Spread, %", 0.0, 100.0, 1.0, 0.0)]
+        .Outline => [move strong, sized(.FxSize, "Width", 0.0, 100.0, 0.5, 3.0)]
+        .Overlay => [move strong]
+        .Gradient => [move angle]
+        .Bevel => [move size, sized(.FxDepth, "Depth, %", 0.0, 1000.0, 10.0, 100.0), move angle]
+        .Satin => [move strong, move size, move away, move angle]
+    }
+}
+
+/// The list of effects. Clicking one puts it on and opens its controls.
+pub fn effects(b: Board, style: sp.canvas.LayerStyle, mut v: ui.View<Msg>) {
+    v.col("effects", ui.Box { gap: 4.0 }) { mut v =>
+        heading(mut v, "heading", "Effects", "", .Dismiss)
+        for i in 0..EFFECTS.len() {
+            let e = EFFECTS[i]
+            let on = has_effect(style, e)
+            let open = b.effect is .Some(shown) && shown == e
+            v.col_ix(i, ui.Box { gap: 12.0 }) { mut v =>
+                v.row("line", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(color(HOVER)), pad: ui.Insets { left: 10.0, top: 0.0, right: 2.0, bottom: 0.0 } }) }) { mut v =>
+                    v.on_click(.Board(.Effect(e)))
+                    v.text("name", e.label(), v.style(body(if on { TEXT } else { FAINT })))
+                    v.space()
+                    if on { quiet(mut v, "remove", "Remove", false, .Board(.NoEffect(e))) }
+                }
+                if open && on {
+                    v.col("controls", ui.Box { gap: 14.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 14.0 } }) { mut v =>
+                        let all = effect_fields(e)
+                        for n in 0..all.len() { slider(mut v, n, all[n], read_effect(style, e, all[n].key), b.held) }
+                        v.row("inks", ui.Box { gap: 8.0 }) { mut v =>
+                            if e == .Gradient || e == .Bevel {
+                                framed(mut v, "first", if e == .Bevel { "Color the light" } else { "Color the start" }, false, .Board(.EffectInk(0)))
+                                framed(mut v, "last", if e == .Bevel { "Color the shade" } else { "Color the end" }, false, .Board(.EffectInk(1)))
+                            } else {
+                                framed(mut v, "ink", "Use the picked color", false, .Board(.EffectInk(0)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

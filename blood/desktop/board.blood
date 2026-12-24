@@ -60,6 +60,10 @@ pub struct Board {
     pub brush: f32 = 48.0
     pub hardness: f32 = 0.8
     pub held: Option<Key> = .None
+    /// The selected layer's color adjustments, in Color mode.
+    pub look: Look = Look {}
+    /// The effect whose controls are open.
+    pub effect: Option<Effect> = .None
     /// The list of blend modes is open.
     pub blending: bool = false
     /// Text was typed that is not saved yet.

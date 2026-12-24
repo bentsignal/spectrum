@@ -3,51 +3,52 @@ namespace sp.desktop
 priv const CURVE_PAD: f32 = 10.0
 priv const CURVE_PLOT: f32 = 236.0
 
-pub fn color_panel(e: Editor, mut v: ui.View<Msg>) {
+/// The histogram, when there is one, then the sections and their controls.
+pub fn color_panel(l: Look, histogram: Option<ui.ImageId>, mut v: ui.View<Msg>) {
     v.col("color", ui.Box { gap: 20.0 }) { mut v =>
-        v.image_styled("histogram", ui.Size { w: CONTENT, h: 72.0 }, e.histogram, v.style(ui.Style { radius: 7.0 }))
+        if histogram is .Some(image) { v.image_styled("histogram", ui.Size { w: CONTENT, h: 72.0 }, image, v.style(ui.Style { radius: 7.0 })) }
         v.col("sections", ui.Box { gap: 6.0 }) { mut v =>
             for r in 0..2u64 {
                 v.row_ix(r, ui.Box { gap: 6.0 }) { mut v =>
-                    for i in r * 3..r * 3 + 3 { chip(mut v, i, SECTIONS[i].label(), SECTIONS[i] == e.section, .Section(SECTIONS[i])) }
+                    for i in r * 3..r * 3 + 3 { chip(mut v, i, SECTIONS[i].label(), SECTIONS[i] == l.section, .Section(SECTIONS[i])) }
                 }
             }
         }
         v.col("controls", ui.Box { gap: 16.0 }) { mut v =>
-            heading(mut v, "heading", e.section.label(), "Reset", .ResetSection)
-            match e.section {
-                .Curves => curve_editor(e, mut v)
-                .Mixer => band_picker(e, mut v)
-                .Grading => segments(mut v, "range", RANGES, e.aim.range) { i => .Range(i) }
+            heading(mut v, "heading", l.section.label(), "Reset", .ResetSection)
+            match l.section {
+                .Curves => curve_editor(l, mut v)
+                .Mixer => band_picker(l, mut v)
+                .Grading => segments(mut v, "range", RANGES, l.aim.range) { i => .Range(i) }
                 _ => {}
             }
             let all = fields()
-            for i in 0..all.len() { if all[i].section == e.section { slider(mut v, i, all[i], read(e.a, all[i].key, e.aim), e.held) } }
+            for i in 0..all.len() { if all[i].section == l.section { slider(mut v, i, all[i], read(l.a, all[i].key, l.aim), l.held) } }
         }
     }
 }
 
-priv fn band_picker(e: Editor, mut v: ui.View<Msg>) {
+priv fn band_picker(l: Look, mut v: ui.View<Msg>) {
     v.row("bands", ui.Box { justify: .SpaceBetween }) { mut v =>
         for i in 0..8u64 {
-            let ring = ui.Style { radius: 13.0, border_w: 2.0, border: .Some(color(if i == e.aim.band { TEXT } else { SIDEBAR })) }
+            let ring = ui.Style { radius: 13.0, border_w: 2.0, border: .Some(color(if i == l.aim.band { TEXT } else { SIDEBAR })) }
             v.row_ix(i, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: v.style(ring) }) { mut v =>
                 v.on_click(.Band(i))
                 v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(filled(BAND_COLORS[i], 8.0)) })
             }
         }
     }
-    v.text("band", BANDS[e.aim.band], v.style(body(MUTED)))
+    v.text("band", BANDS[l.aim.band], v.style(body(MUTED)))
 }
 
 @inline
 priv fn plotted(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(CURVE_PAD + x * CURVE_PLOT, CURVE_PAD + (1.0 - y) * CURVE_PLOT) }
 
 /// Click to add a point, drag to move it, double-click to remove it.
-priv fn curve_editor(e: Editor, mut v: ui.View<Msg>) {
-    segments(mut v, "channel", CHANNELS, e.channel) { i => .Channel(i) }
-    let points = curve(e.a, e.channel).points
-    let ink = color(CHANNEL_COLORS[e.channel])
+priv fn curve_editor(l: Look, mut v: ui.View<Msg>) {
+    segments(mut v, "channel", CHANNELS, l.channel) { i => .Channel(i) }
+    let points = curve(l.a, l.channel).points
+    let ink = color(CHANNEL_COLORS[l.channel])
     v.stack("curve", ui.Box { w: .Fixed { pt: CONTENT }, h: .Fixed { pt: CONTENT }, style: v.style(filled(SURFACE, 7.0)) }) { mut v =>
         v.canvas("plot", ui.Size { w: CONTENT, h: CONTENT }) { mut c, _ =>
             let faint = ui.canvas.StrokeStyle { width: 1.0, ink: faded(0xffffff, 0.07) }
@@ -62,7 +63,7 @@ priv fn curve_editor(e: Editor, mut v: ui.View<Msg>) {
             }
             for i in 0..points.len() {
                 let p = plotted(points[i].x, points[i].y)
-                let held = e.grabbed is .Some(g) && g == i
+                let held = l.grabbed is .Some(g) && g == i
                 c.line(p, ui.canvas.Pt.new(p.x + 0.01, p.y), ui.canvas.StrokeStyle { width: if held { 10.0 } else { 8.0 }, ink, caps: ui.CAP_ROUND })
             }
         }
@@ -72,7 +73,7 @@ priv fn curve_editor(e: Editor, mut v: ui.View<Msg>) {
         let y = std.f32.clamp(1.0 - (ev.y - CURVE_PAD) / CURVE_PLOT, 0.0, 1.0)
         match ev.kind {
             .Down { button: .Left, clicks } => if clicks >= 2 { .Send(.RemovePoint { x, y }) } else { .Send(.Point { kind: .Start, x, y }) }
-            .Move => if e.grabbed.is_some() { .Send(.Point { kind: .Move, x, y }) } else { .Pass }
+            .Move => if l.grabbed.is_some() { .Send(.Point { kind: .Move, x, y }) } else { .Pass }
             .Up { .. } => .Send(.Point { kind: .End, x, y })
             _ => .Pass
         }
@@ -178,7 +179,7 @@ pub fn crop_panel(e: Editor, mut v: ui.View<Msg>) {
             heading(mut v, "heading", "Aspect", "", .Dismiss)
             for r in 0..2u64 {
                 v.row_ix(r, ui.Box { gap: 6.0 }) { mut v =>
-                    for i in r * 3..r * 3 + 3 { chip(mut v, i, ASPECT_NAMES[i], i == 0 && e.a.crop.is_none(), .Aspect(ASPECTS[i])) }
+                    for i in r * 3..r * 3 + 3 { chip(mut v, i, ASPECT_NAMES[i], i == 0 && e.look.a.crop.is_none(), .Aspect(ASPECTS[i])) }
                 }
             }
         }
@@ -192,7 +193,7 @@ pub fn crop_panel(e: Editor, mut v: ui.View<Msg>) {
                 framed(mut v, "x", "Flip across", false, .FlipX)
                 framed(mut v, "y", "Flip down", false, .FlipY)
             }
-            slider(mut v, 0, straighten(), e.a.straighten, e.held)
+            slider(mut v, 0, straighten(), e.look.a.straighten, e.look.held)
         }
         v.text("hint", "Drag the box, or a corner to resize it.", v.style(small(FAINT)))
     }

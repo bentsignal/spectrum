@@ -130,7 +130,7 @@ priv fn sidebar(s: App, mut v: ui.View<Msg>) {
                     .Crop => crop_panel(e, mut v)
                     .Info => info_panel(e, mut v)
                     .History => history_panel(e.steps, "Reset all", mut v)
-                    _ => color_panel(e, mut v)
+                    _ => color_panel(e.look, .Some(e.histogram), mut v)
                 }
             } else if s.cut is .Some(c) {
                 match s.mode {
@@ -142,6 +142,7 @@ priv fn sidebar(s: App, mut v: ui.View<Msg>) {
             } else if s.board is .Some(b) {
                 match s.mode {
                     .Style => style_panel(s, b, mut v)
+                    .Color => layer_color_panel(b, mut v)
                     .Info => board_info(b, mut v)
                     .History => history_panel(b.steps, "", mut v)
                     _ => layers_panel(s, b, mut v)

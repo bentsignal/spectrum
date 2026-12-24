@@ -23,6 +23,12 @@ pub enum BoardMsg {
     Blending
     Blend(sp.canvas.BlendMode)
     Outline
+    /// Opens or closes an effect's controls, turning it on when it is off.
+    Effect(Effect)
+    /// Takes an effect off.
+    NoEffect(Effect)
+    /// Gives the open effect the pickers' color: the start or end of a gradient, or its only one.
+    EffectInk(u64)
     Swatch(u32)
     Text(str)
     AddPicture
@@ -62,6 +68,26 @@ pub fn on_board(mut b: Board, move msg: BoardMsg, mut jobs: Vec<Job>) {
                 stroke.enabled = !stroke.enabled
                 stroke.color = b.ink.rgba()
                 b.commit(mut jobs, [.SetShapeStroke { id: b.doc.layers[i].id, stroke }])
+            }
+        }
+        .Effect(e) => {
+            let .Some(i) = b.chosen() else { return }
+            if b.effect is .Some(open) && open == e { b.effect = .None; return }
+            b.effect = .Some(e)
+            if !has_effect(b.doc.layers[i].style, e) { turn_on(mut b.doc.layers[i].style, e); jobs.push(.Draw); save_layer(mut b, mut jobs) }
+        }
+        .NoEffect(e) => {
+            let .Some(i) = b.chosen() else { return }
+            turn_off(mut b.doc.layers[i].style, e)
+            if b.effect is .Some(open) && open == e { b.effect = .None }
+            jobs.push(.Draw)
+            save_layer(mut b, mut jobs)
+        }
+        .EffectInk(which) => {
+            if b.chosen() is .Some(i) && b.effect is .Some(e) {
+                ink_effect(mut b.doc.layers[i].style, e, which, b.ink.rgba())
+                jobs.push(.Draw)
+                save_layer(mut b, mut jobs)
             }
         }
         .Swatch(rgb) => {
@@ -108,7 +134,26 @@ pub fn Board.save_text(mut b: Board, mut jobs: Vec<Job>) {
 priv fn select(mut b: Board, id: Option<u64>) {
     b.selected = id
     b.blending = false
+    b.effect = .None
     if b.chosen() is .Some(i) && layer_color(b.doc.layers[i]) is .Some(c) { b.ink = Hsv.of(c) }
+    read_look(mut b)
+}
+
+/// Shows the selected layer's adjustments in Color mode.
+pub fn read_look(mut b: Board) {
+    b.look.a = if b.chosen() is .Some(i) { b.doc.layers[i].adjustments.clone() } else { sp.imaging.Adjustments {} }
+    b.look.held = .None
+    b.look.grabbed = .None
+}
+
+/// Color mode's sidebar, changing the selected layer.
+pub fn tune_layer(mut b: Board, msg: Msg, mut jobs: Vec<Job>) {
+    if tune(mut b.look, msg) is .Some(done) && b.chosen() is .Some(i) {
+        b.held = b.look.held
+        b.doc.layers[i].adjustments = b.look.a.clone()
+        jobs.push(.Draw)
+        if done { save_layer(mut b, mut jobs) }
+    }
 }
 
 priv fn sample(x: f32, y: f32) -> sp.canvas.BrushSample { sp.canvas.BrushSample { x, y, pressure: 1.0 } }
@@ -261,6 +306,7 @@ priv fn set_layer_value(mut b: Board, key: Key, value: f32) {
         .Opacity => { b.doc.layers[i].opacity = value / 100.0 }
         .Rotation => { b.doc.layers[i].transform.rotation = value }
         .Outline => { b.doc.layers[i].stroke.width = value }
+        .FxStrength | .FxSize | .FxDistance | .FxAngle | .FxSpread | .FxDepth => { if b.effect is .Some(e) { write_effect(mut b.doc.layers[i].style, e, key, value) } }
         _ => {
             match b.doc.layers[i].kind {
                 .Text { text, font_size, color: c, typography } => {
@@ -300,6 +346,8 @@ priv fn save_layer(mut b: Board, mut jobs: Vec<Job>) {
         if l.transform != old.transform { commands.push(.SetTransform { id, transform: l.transform }) }
         if l.opacity != old.opacity { commands.push(.SetOpacity { id, opacity: l.opacity }) }
         if l.stroke != old.stroke { commands.push(.SetShapeStroke { id, stroke: l.stroke }) }
+        if l.style != old.style { commands.push(.SetLayerStyle { id, style: l.style.clone() }) }
+        if l.adjustments != old.adjustments { commands.push(.SetLayerAdjustments { id, adjustments: l.adjustments.clone() }) }
         if commands.len() > 0 { jobs.push(.Commit { id: b.id.clone(), commands: move commands }) }
         return
     }

@@ -219,7 +219,7 @@ pub fn draw_open(mut s: App, mut desk: Desk, mut sh: ui.Window) needs { ui.Windo
     let work = std.mem.take(mut desk.staged)
     if move held is .Some(e) {
         if move work is .Some(staged) {
-            let a = e.a.clone()
+            let a = e.look.a.clone()
             if s.mode == .Crop { a.crop = .None }
             let edited = staged.render(a)
             e.shown = Drawn { image: show(mut sh, e.shown.image, edited), width: edited.width, height: edited.height }

@@ -26,6 +26,8 @@ pub enum Key {
     Opacity, Rotation, Size, LineHeight, Tracking, Corner, Outline
     Hue, Vividness, Brightness, BrushSize, BrushHardness
     Gain, Pace, FadeIn, FadeOut
+    /// The open effect's.
+    FxStrength, FxSize, FxDistance, FxAngle, FxSpread, FxDepth
 }
 
 pub struct Field {

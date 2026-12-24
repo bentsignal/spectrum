@@ -34,6 +34,7 @@ priv fn take_canvas(mut b: Board, desk: Desk, doc: sp.canvas.Document) needs { s
     b.doc = doc.clone()
     b.saved = doc.clone()
     if b.chosen().is_none() { b.selected = .None }
+    read_look(mut b)
     b.steps = steps(desk, b.id)?
 }
 
@@ -44,6 +45,7 @@ pub fn commit(mut b: Board, desk: Desk, commands: Vec<sp.canvas.Command>) needs 
     take_canvas(mut b, desk, done.view.canvas)?
     for l in b.doc.layers { if l.id >= before { b.selected = .Some(l.id) } }
     if b.chosen() is .Some(i) && layer_color(b.doc.layers[i]) is .Some(c) && Hsv.rgba(b.ink) != c { b.ink = Hsv.of(c) }
+    read_look(mut b)
 }
 
 pub fn step_board(mut b: Board, desk: Desk, back: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {

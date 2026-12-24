@@ -85,7 +85,7 @@ pub fn open_image(mut s: App, mut desk: Desk, id: str) needs { std.sys.Fs, std.s
     let view = desk.service.open_image(asset)?
     let source = read_picture(view.image.path)?
     let e = Editor {
-        id: id.clone(), name: desk.service.asset(asset)?.name, a: view.image.adjustments.clone(), saved: view.image.adjustments.clone()
+        id: id.clone(), name: desk.service.asset(asset)?.name, look: Look { a: view.image.adjustments.clone() }, saved: view.image.adjustments.clone()
         width: view.image.width, height: view.image.height, format: view.image.format.upper(), facts: camera_facts(view.image.metadata)
         shown: Drawn { image: desk.shown }, original: Drawn { image: desk.original }, histogram: desk.histogram, can_undo: view.can_undo, can_redo: view.can_redo
         steps: steps(desk, id)?
@@ -127,7 +127,7 @@ pub fn steps(desk: Desk, id: str) -> Vec<Step> needs { std.sys.Fs, std.sys.Clock
 
 /// Shows `view` in the editor: its edits, and where they are in the history.
 priv fn take_view(mut e: Editor, desk: Desk, view: sp.assets.ImageView) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
-    e.a = view.image.adjustments.clone()
+    e.look.a = view.image.adjustments.clone()
     e.saved = view.image.adjustments.clone()
     e.can_undo = view.can_undo
     e.can_redo = view.can_redo
@@ -136,8 +136,8 @@ priv fn take_view(mut e: Editor, desk: Desk, view: sp.assets.ImageView) needs { 
 
 /// Saves the edits on screen as one revision, if they changed.
 pub fn save(mut e: Editor, desk: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
-    if e.a == e.saved { return }
-    let done = desk.service.edit_image(id_of(e.id)?, [.SetAdjustments { adjustments: e.a.clone() }])?
+    if e.look.a == e.saved { return }
+    let done = desk.service.edit_image(id_of(e.id)?, [.SetAdjustments { adjustments: e.look.a.clone() }])?
     take_view(mut e, desk, done.view)?
 }
 

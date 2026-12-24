@@ -8,7 +8,7 @@ priv fn image_app() -> App {
     App {
         mode: .Color
         editor: .Some(Editor {
-            id: "a", name: "Lake", a: sp.imaging.Adjustments {}, saved: sp.imaging.Adjustments {}, width: 6000, height: 4000
+            id: "a", name: "Lake", saved: sp.imaging.Adjustments {}, width: 6000, height: 4000
             shown: none, original: none, histogram: ui.ImageId.none()
         })
     }
@@ -72,10 +72,10 @@ test "a slider follows the pointer while it is dragged and saves once when it is
     assert track.w == 256.0
     let y = track.y + 10.0
     b.send(.Move { x: track.x + 200.0, y })
-    assert b.app.editor is .Some(e) && e.a.exposure == 0.0
+    assert b.app.editor is .Some(e) && e.look.a.exposure == 0.0
     b.send(.Down { x: track.x + 128.0, y })
     b.send(.Move { x: track.x + 200.0, y })
-    assert b.app.editor is .Some(e) && e.a.exposure > 1.0
+    assert b.app.editor is .Some(e) && e.look.a.exposure > 1.0
     assert saves(b.app.jobs) == 0
     b.send(.Up { x: track.x + 200.0, y })
     assert saves(b.app.jobs) == 1
@@ -131,10 +131,10 @@ test "a curve point is added, moved, and removed" {
     let _ = on(mut app, .Point { kind: .Start, x: 0.5, y: 0.6 }, ui.Cmds.new())
     let _ = on(mut app, .Point { kind: .Move, x: 0.4, y: 0.7 }, ui.Cmds.new())
     let _ = on(mut app, .Point { kind: .End, x: 0.4, y: 0.7 }, ui.Cmds.new())
-    assert app.editor is .Some(e) && e.a.curves.master.points.len() == 3 && e.a.curves.master.points[1].x == 0.4
+    assert app.editor is .Some(e) && e.look.a.curves.master.points.len() == 3 && e.look.a.curves.master.points[1].x == 0.4
     assert saves(app.jobs) == 1
     let _ = on(mut app, .RemovePoint { x: 0.41, y: 0.69 }, ui.Cmds.new())
-    assert app.editor is .Some(f) && f.a.curves.master.points.len() == 2
+    assert app.editor is .Some(f) && f.look.a.curves.master.points.len() == 2
 }
 
 test "files picked together come back as whole paths" {
@@ -358,4 +358,40 @@ test "marks on the ruler are far enough apart to read" {
 
 test "samples become signed words" {
     assert sound_word(0.0) == 0 && sound_word(1.0) == 32767 && sound_word(-1.0) == 32769 && sound_word(5.0) == 32767
+}
+
+test "a shadow's angle and distance read back as they were set" {
+    let s = sp.canvas.LayerStyle {}
+    turn_on(mut s, .DropShadow)
+    assert read_effect(s, .DropShadow, .FxAngle) == 135.0
+    for angle in [0.0f32, 30.0f32, 90.0f32, 200.0f32, 315.0f32] {
+        write_effect(mut s, .DropShadow, .FxDistance, 40.0)
+        write_effect(mut s, .DropShadow, .FxAngle, angle)
+        assert read_effect(s, .DropShadow, .FxAngle) == angle && read_effect(s, .DropShadow, .FxDistance) == 40.0
+    }
+}
+
+test "every effect goes on, changes, and comes off" {
+    for e in EFFECTS {
+        let s = sp.canvas.LayerStyle {}
+        turn_on(mut s, e)
+        assert has_effect(s, e)
+        for f in effect_fields(e) {
+            write_effect(mut s, e, f.key, 20.0)
+            assert read_effect(s, e, f.key) == 20.0
+        }
+        turn_off(mut s, e)
+        assert s.is_empty()
+    }
+}
+
+test "Color mode changes the selected canvas layer and saves it once" {
+    let app = board_app()
+    let _ = on(mut app, .Board(.Select(1)), ui.Cmds.new())
+    app.mode = .Color
+    let _ = on(mut app, .Slide { key: .Exposure, value: 1.0, done: false }, ui.Cmds.new())
+    let _ = on(mut app, .Slide { key: .Exposure, value: 1.5, done: true }, ui.Cmds.new())
+    let sent: u64 = 0
+    for j in app.jobs { if j is .Commit { commands, .. } { sent += 1; assert commands.len() == 1 && commands[0] is .SetLayerAdjustments { adjustments, .. } && adjustments.exposure == 1.5 } }
+    assert sent == 1
 }

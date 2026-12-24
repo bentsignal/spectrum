@@ -107,7 +107,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Slide { key, value, done } => {
             let held = std.mem.take(mut s.board)
             if move held is .Some(b) {
-                slide_board(mut b, key, value, done, mut s.jobs)
+                if s.mode == .Color { tune_layer(mut b, .Slide { key, value, done }, mut s.jobs) } else { slide_board(mut b, key, value, done, mut s.jobs) }
                 s.board = .Some(move b)
             }
             let cut = std.mem.take(mut s.cut)
@@ -117,7 +117,14 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             }
             edit_open(mut s, .Slide { key, value, done })
         }
-        other => edit_open(mut s, move other)
+        other => {
+            let held = std.mem.take(mut s.board)
+            if move held is .Some(b) {
+                if s.mode == .Color { tune_layer(mut b, other, mut s.jobs) }
+                s.board = .Some(move b)
+            }
+            edit_open(mut s, move other)
+        }
     }
     move cmds
 }
@@ -153,36 +160,33 @@ priv fn pick(mut s: App, i: u64) {
 }
 
 priv fn edit(mut e: Editor, move msg: Msg, mut jobs: Vec<Job>) {
+    if tune(mut e.look, msg) is .Some(done) {
+        jobs.push(.Draw)
+        if done { jobs.push(.Save) }
+        return
+    }
     let save = true
     match move msg {
-        .Section(section) => { e.section = section; return }
-        .Band(i) => { e.aim.band = i; return }
-        .Range(i) => { e.aim.range = i; return }
-        .Channel(i) => { e.channel = i; e.grabbed = .None; return }
         .Compare => { e.compare = !e.compare; jobs.push(.Draw); return }
-        .Slide { key, value, done } => { write(mut e.a, key, e.aim, value); e.held = if done { .None } else { .Some(key) }; save = done }
-        .Point { kind, x, y } => { save = drag_point(mut e, kind, x, y) }
-        .RemovePoint { x, y } => remove_point(mut e, x, y)
-        .ResetSection => reset_section(mut e.a, e.section, e.aim)
         .ResetCrop => {
-            e.a.rotation = 0
-            e.a.flip_horizontal = false
-            e.a.flip_vertical = false
-            e.a.straighten = 0.0
-            e.a.crop = .None
+            e.look.a.rotation = 0
+            e.look.a.flip_horizontal = false
+            e.look.a.flip_vertical = false
+            e.look.a.straighten = 0.0
+            e.look.a.crop = .None
         }
-        .ResetAll => { e.a = sp.imaging.Adjustments {} }
-        .Turn(degrees) => { e.a.rotation = (e.a.rotation + degrees) % 360 }
-        .FlipX => { e.a.flip_horizontal = !e.a.flip_horizontal }
-        .FlipY => { e.a.flip_vertical = !e.a.flip_vertical }
+        .ResetAll => { e.look.a = sp.imaging.Adjustments {} }
+        .Turn(degrees) => { e.look.a.rotation = (e.look.a.rotation + degrees) % 360 }
+        .FlipX => { e.look.a.flip_horizontal = !e.look.a.flip_horizontal }
+        .FlipY => { e.look.a.flip_vertical = !e.look.a.flip_vertical }
         .Crop { corner, kind, dx, dy } => {
-            if kind is .Start { e.crop_from = e.crop() } else { e.a.crop = .Some(moved(e.crop_from, corner, dx, dy)) }
+            if kind is .Start { e.crop_from = e.crop() } else { e.look.a.crop = .Some(moved(e.crop_from, corner, dx, dy)) }
             save = kind is .End
             // The box moves over a picture that stays the same.
             if save { jobs.push(.Save) }
             return
         }
-        .Aspect(ratio) => { e.a.crop = if ratio > 0.0 { .Some(e.centered(ratio)) } else { .None } }
+        .Aspect(ratio) => { e.look.a.crop = if ratio > 0.0 { .Some(e.centered(ratio)) } else { .None } }
         _ => return
     }
     jobs.push(.Draw)
@@ -190,13 +194,13 @@ priv fn edit(mut e: Editor, move msg: Msg, mut jobs: Vec<Job>) {
 }
 
 pub fn Editor.crop(e: Editor) -> sp.imaging.CropRect {
-    if e.a.crop is .Some(c) { return c }
+    if e.look.a.crop is .Some(c) { return c }
     sp.imaging.CropRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }
 }
 
 /// The largest centered crop with `ratio`, width over height, in the turned frame.
 pub fn Editor.centered(e: Editor, ratio: f32) -> sp.imaging.CropRect {
-    let turned = e.a.rotation == 90 || e.a.rotation == 270
+    let turned = e.look.a.rotation == 90 || e.look.a.rotation == 270
     let w = if turned { e.height } else { e.width }.to_f32()
     let h = if turned { e.width } else { e.height }.to_f32()
     let width = std.f32.min(h * ratio / w, 1.0)
@@ -228,59 +232,4 @@ pub fn moved(from: sp.imaging.CropRect, corner: Corner, dx: f32, dy: f32) -> sp.
     if on_left { left = std.f32.max(std.f32.min(left, right - SMALLEST), 0.0) } else { right = std.f32.min(std.f32.max(right, left + SMALLEST), 1.0) }
     if on_top { top = std.f32.max(std.f32.min(top, bottom - SMALLEST), 0.0) } else { bottom = std.f32.min(std.f32.max(bottom, top + SMALLEST), 1.0) }
     sp.imaging.CropRect { x: left, y: top, width: right - left, height: bottom - top }
-}
-
-/// How near a click must be to take hold of a curve point, as a share of the plot.
-priv const REACH: f32 = 0.05
-
-priv fn nearest(points: Vec<sp.imaging.CurvePoint>, x: f32, y: f32) -> Option<u64> {
-    let best: Option<u64> = .None
-    let away = REACH * REACH
-    for i in 0..points.len() {
-        let dx = points[i].x - x
-        let dy = points[i].y - y
-        let d = dx * dx + dy * dy
-        if d <= away { away = d; best = .Some(i) }
-    }
-    best
-}
-
-/// Takes hold of the point under the pointer, or adds one, then moves it. True once it is let go.
-priv fn drag_point(mut e: Editor, kind: ui.DragKind, x: f32, y: f32) -> bool {
-    let c = curve(e.a, e.channel)
-    if kind is .Start {
-        e.grabbed = nearest(c.points, x, y)
-        if e.grabbed.is_none() && c.points.len() < sp.imaging.MAX_CURVE_POINTS {
-            let points: Vec<sp.imaging.CurvePoint> = []
-            for p in c.points {
-                if e.grabbed.is_none() && p.x > x {
-                    e.grabbed = .Some(points.len())
-                    points.push(sp.imaging.CurvePoint { x, y })
-                }
-                points.push(p)
-            }
-            c.points = move points
-        }
-    } else if e.grabbed is .Some(i) {
-        let last = c.points.len() - 1
-        // The ends stay at the edges, and points never pass each other.
-        let at = if i == 0 { 0.0 } else if i == last { 1.0 } else { std.f32.max(std.f32.min(x, c.points[i + 1].x - 0.01), c.points[i - 1].x + 0.01) }
-        c.points[i] = sp.imaging.CurvePoint { x: at, y }
-    }
-    set_curve(mut e.a, e.channel, move c)
-    let over = kind is .End || kind is .Cancel
-    if over { e.grabbed = .None }
-    over
-}
-
-priv fn remove_point(mut e: Editor, x: f32, y: f32) {
-    let c = curve(e.a, e.channel)
-    if nearest(c.points, x, y) is .Some(i) {
-        if i == 0 || i == c.points.len() - 1 { return }
-        let points: Vec<sp.imaging.CurvePoint> = []
-        for k in 0..c.points.len() { if k != i { points.push(c.points[k]) } }
-        c.points = move points
-        set_curve(mut e.a, e.channel, move c)
-        e.grabbed = .None
-    }
 }

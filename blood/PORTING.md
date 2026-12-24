@@ -33,6 +33,7 @@ Package `sp.<name>` lives in `<name>/`. Dependencies point down this list.
 | `canvas` | spectrum-canvas | the canvas document, commands, and renderer |
 | `media` | spectrum-media | footage and audio through FFmpeg's C API |
 | `video` | spectrum-video | the video document, commands, and timeline |
+| `program` | the desktop's playback and spectrum-assets' video export | a video's frames and sound, drawn from its files |
 | `revisions` | spectrum-revisions | the `.spectrum` revision store |
 | `document` | spectrum-document | a document with undo, sessions, and files |
 | `library` | spectrum-library | the library index |
@@ -57,7 +58,12 @@ cd blood
 blood check imaging --all-errors
 blood test imaging
 blood build sp.parity.main --release --lto thin -o out/parity.exe   # never --lto full
+blood build sp.desktop.main --release -o out/spectrum-desktop.exe
 ```
+
+Packages over FFmpeg link with `LINK="/LIBPATH:$FFMPEG_DIR\lib"`. The app draws itself
+without a window for checks: `spectrum-desktop --headless-daemon --library <throwaway dir>
+--screenshot out.png [--open ASSET] [--mode MODE] [--section SECTION]`.
 
 When several people work at once, each adds `--db .blood/<name>` so their
 builds do not wait on each other.
@@ -86,6 +92,23 @@ Learned porting to 0.0.22. The compiler's hints are good: read them.
 - 128-bit math: `std.u64.mul_wide`, `std.u64.div_rem_wide`.
 - Parallel loops: `std.tasks.par_for_chunks_mut(mut data, n) { index, mut chunk => ... }`.
 - `bsqlite` writers hold the file until closed: open, write, close.
+- No `use`: names are written in full. Test files share the package's namespace.
+- A guard on any `match` arm makes every arm's payload borrowed. To move payloads
+  out, match without guards and test inside the arm.
+- To change a value held in an optional field, `std.mem.take` it, change it, and
+  put it back: pattern bindings cannot be `mut`.
+- Closures only exist as call arguments. They cannot be stored.
+- `.Some(x)` needs an expected type; annotate the `let`.
+- Two arguments may not reach the same `mut` owner: copy the read side to a
+  local first (`let at = c.at; c.seek(at)`).
+- FFI structs are `@repr(C) @derive(Copy)`; `mut s: S` passes `S*`. There is no
+  pointer to a Blood buffer, so C that keeps memory needs memory from C.
+- `ui.desktop` does not build on Windows in 0.0.22 (`__asm__ is not allowed on
+  MSVC x86 targets`, from `windows.h`); file dialogs here call comdlg32 instead.
+- Uncaptured `Move` events reach `on_input` while the pointer only hovers, so
+  drags need their own held state.
+- The app takes `--headless-daemon --screenshot OUT.png`; see
+  `desktop/main.blood`.
 
 The language source, standard library, and packages are readable in a clone of
 the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the

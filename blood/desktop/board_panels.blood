@@ -105,6 +105,10 @@ priv fn canvas_style(b: Board, mut v: ui.View<Msg>) {
     framed(mut v, "background", "Use as background", false, .Board(.Background))
 }
 
+pub fn layer_color_panel(b: Board, mut v: ui.View<Msg>) {
+    if b.chosen().is_some() { color_panel(b.look, .None, mut v) } else { v.text("none", "Pick a layer to change its color.", v.style(body(FAINT))) }
+}
+
 priv fn layer_style(s: App, b: Board, l: sp.canvas.Layer, mut v: ui.View<Msg>) {
     v.col("layer", ui.Box { gap: 14.0 }) { mut v =>
         heading(mut v, "heading", l.name, "", .Dismiss)
@@ -120,13 +124,14 @@ priv fn layer_style(s: App, b: Board, l: sp.canvas.Layer, mut v: ui.View<Msg>) {
         slider(mut v, 4, sized(.Opacity, "Opacity", 0.0, 100.0, 1.0, 100.0), l.opacity * 100.0, b.held)
         slider(mut v, 5, sized(.Rotation, "Rotation", -180.0, 180.0, 1.0, 0.0), if l.transform.rotation > 180.0 { l.transform.rotation - 360.0 } else { l.transform.rotation }, b.held)
     }
-    if layer_color(l).is_some() { color_picker(b, mut v) }
+    if layer_color(l).is_some() || b.effect.is_some() { color_picker(b, mut v) }
     if l.kind.is_shape() {
         v.col("outline", ui.Box { gap: 14.0 }) { mut v =>
             heading(mut v, "heading", "Outline", if l.stroke.enabled { "Remove" } else { "Add" }, .Board(.Outline))
             if l.stroke.enabled { slider(mut v, 0, sized(.Outline, "Width", 0.5, 100.0, 0.5, 4.0), l.stroke.width, b.held) }
         }
     }
+    effects(b, l.style, mut v)
     v.col("align", ui.Box { gap: 6.0 }) { mut v =>
         heading(mut v, "heading", "Align to canvas", "", .Dismiss)
         let across: [(str, sp.canvas.Alignment); 3] = [("Left", .Left), ("Center", .HorizontalCenter), ("Right", .Right)]

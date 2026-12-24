@@ -1,0 +1,85 @@
+/// Color adjustments being made, and what their sidebar shows. An image has one set; a canvas has
+/// one for each layer.
+namespace sp.desktop
+
+pub struct Look {
+    pub a: sp.imaging.Adjustments = sp.imaging.Adjustments {}
+    pub section: Section = .Light
+    pub aim: Aim = Aim {}
+    pub channel: u64 = 0
+    /// The curve point being dragged.
+    pub grabbed: Option<u64> = .None
+    /// The slider being dragged.
+    pub held: Option<Key> = .None
+}
+
+/// Takes a message meant for the sidebar. `.Some` when the adjustments changed: true once the
+/// change is finished, false while it is still being dragged.
+pub fn tune(mut l: Look, msg: Msg) -> Option<bool> {
+    match msg {
+        .Section(section) => { l.section = section; .None }
+        .Band(i) => { l.aim.band = i; .None }
+        .Range(i) => { l.aim.range = i; .None }
+        .Channel(i) => { l.channel = i; l.grabbed = .None; .None }
+        .Slide { key, value, done } => { write(mut l.a, key, l.aim, value); l.held = if done { .None } else { .Some(key) }; .Some(done) }
+        .Point { kind, x, y } => .Some(drag_point(mut l, kind, x, y))
+        .RemovePoint { x, y } => { remove_point(mut l, x, y); .Some(true) }
+        .ResetSection => { reset_section(mut l.a, l.section, l.aim); .Some(true) }
+        _ => .None
+    }
+}
+
+/// How near a click must be to take hold of a curve point, as a share of the plot.
+priv const REACH: f32 = 0.05
+
+priv fn nearest(points: Vec<sp.imaging.CurvePoint>, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let away = REACH * REACH
+    for i in 0..points.len() {
+        let dx = points[i].x - x
+        let dy = points[i].y - y
+        let d = dx * dx + dy * dy
+        if d <= away { away = d; best = .Some(i) }
+    }
+    best
+}
+
+/// Takes hold of the point under the pointer, or adds one, then moves it. True once it is let go.
+priv fn drag_point(mut l: Look, kind: ui.DragKind, x: f32, y: f32) -> bool {
+    let c = curve(l.a, l.channel)
+    if kind is .Start {
+        l.grabbed = nearest(c.points, x, y)
+        if l.grabbed.is_none() && c.points.len() < sp.imaging.MAX_CURVE_POINTS {
+            let points: Vec<sp.imaging.CurvePoint> = []
+            for p in c.points {
+                if l.grabbed.is_none() && p.x > x {
+                    l.grabbed = .Some(points.len())
+                    points.push(sp.imaging.CurvePoint { x, y })
+                }
+                points.push(p)
+            }
+            c.points = move points
+        }
+    } else if l.grabbed is .Some(i) {
+        let last = c.points.len() - 1
+        // The ends stay at the edges, and points never pass each other.
+        let at = if i == 0 { 0.0 } else if i == last { 1.0 } else { std.f32.max(std.f32.min(x, c.points[i + 1].x - 0.01), c.points[i - 1].x + 0.01) }
+        c.points[i] = sp.imaging.CurvePoint { x: at, y }
+    }
+    set_curve(mut l.a, l.channel, move c)
+    let over = kind is .End || kind is .Cancel
+    if over { l.grabbed = .None }
+    over
+}
+
+priv fn remove_point(mut l: Look, x: f32, y: f32) {
+    let c = curve(l.a, l.channel)
+    if nearest(c.points, x, y) is .Some(i) {
+        if i == 0 || i == c.points.len() - 1 { return }
+        let points: Vec<sp.imaging.CurvePoint> = []
+        for k in 0..c.points.len() { if k != i { points.push(c.points[k]) } }
+        c.points = move points
+        set_curve(mut l.a, l.channel, move c)
+        l.grabbed = .None
+    }
+}
