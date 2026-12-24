@@ -39,13 +39,16 @@ pub fn Service.history(s: Service, id: sp.revisions.Id) -> sp.document.History n
 }
 
 /// Where a person's or an agent's session is in an asset's history.
-pub fn Service.session_place(s: Service, id: sp.revisions.Id, session: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+pub fn Service.session_place(s: Service, id: sp.revisions.Id, session: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } { s.session_places(id, [session])?[0] }
+
+/// Where each of several sessions is, all at one moment.
+pub fn Service.session_places(s: Service, id: sp.revisions.Id, sessions: [sp.revisions.Id]) -> Vec<sp.revisions.Id> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     let asset = s.index.get(id)?
     let path = s.index.path(asset)?
     match asset.kind {
-        .Image => sp.document.cursor_of(ImageModel {}, path, session)?
-        .Canvas => sp.document.cursor_of(CanvasModel {}, path, session)?
-        .Video => sp.document.cursor_of(VideoModel {}, path, session)?
+        .Image => sp.document.cursors_of(ImageModel {}, path, sessions)?
+        .Canvas => sp.document.cursors_of(CanvasModel {}, path, sessions)?
+        .Video => sp.document.cursors_of(VideoModel {}, path, sessions)?
         _ => fail no_history(asset.kind)
     }
 }

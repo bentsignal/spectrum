@@ -146,10 +146,16 @@ pub fn Service.rename(s: Service, id: sp.revisions.Id, name: str) -> sp.library.
 /// The last change of an asset's document file (in nanoseconds since 1970) and its length. They
 /// change whenever anyone saves the asset, so comparing them tells whether to look for new work.
 pub fn Service.document_stamp(s: Service, id: sp.revisions.Id) -> Option<(i64, u64)> needs { std.sys.Fs, std.sys.Clock } {
-    let found = try {
-        let path = s.index.path(s.index.get(id)?)?
-        std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not read $path") }
-    }
+    let .Ok(path) = try s.document_file(id) else { return .None }
+    file_stamp(path)
+}
+
+/// The document file of a live asset, which stays the same for as long as the asset lives.
+pub fn Service.document_file(s: Service, id: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.path(s.index.get(id)?)? }
+
+/// `document_stamp` of a document whose file is known, which does not ask the library.
+pub fn file_stamp(path: str) -> Option<(i64, u64)> needs { std.sys.Fs } {
+    let found = try std.sys.Fs.stat(path)
     if found is .Ok(st) { .Some((st.modified.ns, st.len)) } else { .None }
 }
 
