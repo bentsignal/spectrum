@@ -9,4 +9,3 @@ priv fn zoom_toggle(mut a: App, mut e: sp.program.Engine, w: Works, name: str) -
 priv fn text_size(mut a: App, mut e: sp.program.Engine, w: Works, id: u64) -> Outcome needs { Outside } { none_yet("text_size") }
 priv fn brush_undo(mut a: App, mut e: sp.program.Engine, w: Works, name: str) -> Outcome needs { Outside } { none_yet(name) }
 priv fn canvas_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } { none_yet("canvas_tools") }
-pub fn App.canvas_drawn(a: App) -> bool { false }
