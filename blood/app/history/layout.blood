@@ -1,0 +1,117 @@
+/// Where each revision of a history sits: one column for each step from the first revision, and one
+/// row for each branch. A revision's first change continues its row; later changes start rows below,
+/// after all of the first one's own branches, so no two lines cross.
+namespace sp.app
+
+pub struct HistoryNode {
+    pub id: sp.revisions.Id
+    /// Its place among the nodes.
+    pub parent: Option<u64>
+    /// Steps from the first revision: the column.
+    pub depth: u32 = 0
+    pub row: u32 = 0
+    /// What the edit did, as the engine describes it.
+    pub label: Option<str>
+    pub actor: str
+    pub agent: bool
+    /// Unix milliseconds.
+    pub at_ms: i64
+    pub name: Option<str>
+}
+
+/// A revision with no later ones, and what its branch is called: the newest name on its own part,
+/// since it forked.
+pub struct HistoryBranch { pub tip: u64, pub name: Option<str> }
+
+pub struct HistoryLayout {
+    pub nodes: Vec<HistoryNode> = []
+    pub index: Map<sp.revisions.Id, u64> = Map.new()
+    pub branches: Vec<HistoryBranch> = []
+    pub rows: u32 = 0
+    pub depth: u32 = 0
+}
+
+/// Where a revision is among the nodes.
+pub fn HistoryLayout.find(l: HistoryLayout, id: sp.revisions.Id) -> Option<u64> { l.index.get_cloned(id) }
+
+/// The branch whose row a revision is on.
+pub fn HistoryLayout.branch_at(l: HistoryLayout, id: sp.revisions.Id) -> Option<u64> {
+    let .Some(at) = l.find(id) else { return .None }
+    let row = l.nodes[at].row
+    l.branches.find_index({ b => l.nodes[b.tip].row == row })
+}
+
+/// What a branch is called: its name, or who made its newest revision.
+pub fn HistoryLayout.title(l: HistoryLayout, branch: u64) -> str {
+    let b = l.branches[branch]
+    if b.name is .Some(name) { return name.clone() }
+    let tip = l.nodes[b.tip]
+    if tip.agent { "${tip.actor}'s branch" } else { "Your branch" }
+}
+
+/// No row chosen yet.
+priv const NEW_ROW: u32 = std.u32.MAX
+
+@derive(Copy)
+priv struct Visit { at: u64, depth: u32, row: u32 }
+
+pub fn lay_out_history(h: sp.document.History) -> HistoryLayout {
+    let count = h.revisions.len()
+    let out = HistoryLayout {}
+    let names: Map<sp.revisions.Id, str> = Map.new()
+    for n in h.names { names.insert(n.revision, n.name.clone()) }
+    for i in 0..count { out.index.insert(h.revisions[i].id, i) }
+    // Each revision's later ones, oldest first: revisions come in the order they were made.
+    let later: Vec<Vec<u64>> = Vec.with_capacity(count)
+    for _ in 0..count { later.push([]) }
+    for i in 0..count {
+        let r = h.revisions[i]
+        let parent: Option<u64> = if r.parent_id is .Some(p) { out.index.get_cloned(p) } else { .None }
+        if parent is .Some(p) { later[p].push(i) }
+        out.nodes.push(HistoryNode { id: r.id, parent, label: r.label.clone(), actor: r.actor.display_name.clone(), agent: r.actor.kind != .Human, at_ms: r.created_at_ms, name: names.get_cloned(r.id) })
+    }
+    out.place(later)
+    for tip in 0..count { if later[tip].is_empty() { out.branches.push(HistoryBranch { tip, name: out.name_back_from(tip, later) }) } }
+    out
+}
+
+/// Gives every node its column and row, depth first and without recursion: a history can be
+/// thousands deep.
+priv fn HistoryLayout.place(mut l: HistoryLayout, later: Vec<Vec<u64>>) {
+    let waiting: Vec<Visit> = []
+    for back in 0..l.nodes.len() {
+        let at = l.nodes.len() - 1 - back
+        if l.nodes[at].parent.is_none() { waiting.push(Visit { at, depth: 0, row: NEW_ROW }) }
+    }
+    while waiting.len() > 0 {
+        let v = waiting[waiting.len() - 1]
+        waiting.truncate(waiting.len() - 1)
+        let row = v.row
+        if row == NEW_ROW {
+            row = l.rows
+            l.rows += 1
+        }
+        l.nodes[v.at].depth = v.depth
+        l.nodes[v.at].row = row
+        l.depth = std.num.max(l.depth, v.depth)
+        // The first change continues this row; the rest take new rows when they come up, after
+        // everything the first one leads to.
+        let n = later[v.at].len()
+        for back in 0..n {
+            let k = n - 1 - back
+            waiting.push(Visit { at: later[v.at][k], depth: v.depth + 1, row: if k == 0 { row } else { NEW_ROW } })
+        }
+    }
+}
+
+/// Back from a branch's tip to where it forked, taking the newest name on the way.
+priv fn HistoryLayout.name_back_from(l: HistoryLayout, tip: u64, later: Vec<Vec<u64>>) -> Option<str> {
+    let at = tip
+    while true {
+        if l.nodes[at].name is .Some(name) { return .Some(name.clone()) }
+        let .Some(parent) = l.nodes[at].parent else { return .None }
+        if later[parent][0] != at { return .None }
+        at = parent
+    }
+    .None
+}

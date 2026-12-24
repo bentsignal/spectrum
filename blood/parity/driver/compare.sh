@@ -5,6 +5,7 @@
 #   ONLY=blood   keeps Rust's pictures of the last run
 #   EXE, RUST    the two apps; out/app.exe and out/driver/spectrum-rust.exe unless given
 #   DEMO         the library to copy; out/demo unless given
+#   BESIDE       a program of this folder to run meanwhile, given the library and the app's log
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/../.."
@@ -20,9 +21,12 @@ run() { # rust|blood command...
   cp -r "$DEMO" "$base/lib-$who/$name/library"
   python "$here/slow.py" "$here/scripts/$name.txt" "$base/$who/$name" > "$base/$who/$name/script.txt"
   local library; library="$(cygpath -w "$PWD/$base/lib-$who/$name/library")"
+  local beside=
+  if [ -n "${BESIDE:-}" ]; then python "$here/$BESIDE" "$library" "$base/$who/$name/log.txt" & beside=$!; fi
   SPECTRUM_LIBRARY="$library" SPECTRUM_CACHE="$(cygpath -w "$PWD/$base/cache-$who")" \
     timeout "${T:-300}" "$@" --library "$library" --script "$base/$who/$name/script.txt" \
     > "$base/$who/$name/log.txt" 2>&1 || { echo "$who failed:"; tail -8 "$base/$who/$name/log.txt"; }
+  if [ -n "$beside" ]; then kill "$beside"; wait "$beside" 2>/dev/null; fi
 }
 
 [ "${ONLY:-}" = blood ] || run rust "$RUST"

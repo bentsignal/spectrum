@@ -1,0 +1,85 @@
+/// The sidebar: finding a branch, Back and Forward, the revision the person is on (a sharp preview
+/// of all of it, what it did, who and when), the name of their branch, and the agents they can watch.
+namespace sp.app
+
+/// How wide the sidebar's content is.
+priv const HISTORY_WIDTH: f32 = SIDEBAR_WIDTH - 30.0
+/// The tallest the large preview grows; a tall picture narrows instead.
+priv const HISTORY_PREVIEW_HEIGHT: f32 = 300.0
+
+/// "just now", "5 min ago", "3 h ago", or days. `now` is in seconds, `at_ms` in milliseconds.
+pub fn ago(now: i64, at_ms: i64) -> str {
+    let s = std.num.max(now * 1000 - at_ms, 0) / 1000
+    if s < 60 { "just now" } else if s < 3600 { "${s / 60} min ago" } else if s < 86400 { "${s / 3600} h ago" } else { "${s / 86400} days ago" }
+}
+
+/// A picture's size fitted to the sidebar's width, or to the most height, keeping its shape.
+pub fn history_preview_size(w: f32, h: f32) -> (f32, f32) {
+    let ratio = h / std.f32.max(w, 1.0)
+    let tall = HISTORY_WIDTH * ratio
+    if tall <= HISTORY_PREVIEW_HEIGHT { (HISTORY_WIDTH, tall) } else { (HISTORY_PREVIEW_HEIGHT / ratio, HISTORY_PREVIEW_HEIGHT) }
+}
+
+priv fn who_dot(color: u32) -> El { div().size(8.0).flex_shrink_0().rounded_full().bg(rgb(color)) }
+
+pub fn history_sidebar(a: App) -> El {
+    let e = div().flex().flex_col().gap(u(6.0))
+    if a.history.watching.is_some() { e = e.child(watching_line(a.history.watched.name)) }
+    e = e.child(find_branch(a)).child(back_and_forward(a.history))
+    let .Some(s) = a.history.shown else { return e }
+    if s.layout.find(s.current) is .Some(at) { e = e.child(you_are_here(a, s.layout.nodes[at])) }
+    e = e.child(group("Branch", .None).child(field(a.ui, .HistoryName, FieldLook {}).w(FIELD_WIDTH)))
+    let agents: Vec<El> = []
+    for one in s.sessions { if one.actor.kind != .Human && !is_reader(one) { agents.push(agent_row(a, one)) } }
+    if !agents.is_empty() { e = e.child(group("Agents", .None).child(div().flex().flex_col().gap(u(2.0)).children(agents))) }
+    e
+}
+
+priv fn watching_line(name: str) -> El {
+    div().flex().items_center().justify_between().gap(u(2.0)).px(u(3.0)).py(u(2.0)).rounded(6.0).bg(rgb(SURFACE)).text_sm()
+        .child(div().flex().items_center().gap(u(2.0)).child(who_dot(AGENT_COLOR)).say("Watching $name"))
+        .child(button("stop-watching").ghost().xsmall().label("Stop").on_click(.History(.StopWatching)).el())
+}
+
+/// The branch the person is on, as the canvas shows its tool: a button that opens the finder.
+priv fn find_branch(a: App) -> El {
+    let label = "Branches"
+    if a.history.shown is .Some(s) && s.layout.branch_at(s.current) is .Some(b) { label = s.layout.title(b) }
+    div().id("find-branch").h(34.0).px(u(3.0)).flex().items_center().gap(u(2.5)).rounded_md().border_1().border_color(rgb(BORDER)).bg(rgb(SURFACE))
+        .hover(lit(HOVER)).cursor_pointer()
+        .child(icon(.History).text_color(rgb(MUTED)))
+        .child(div().flex_1().min_w(0.0).truncate().text_sm().say(label))
+        .child(div().text_xs().text_color(rgb(FAINT)).say(if std.os.target() is .MacOs { "⌘P" } else { "Ctrl+P" }))
+        .on_click(.History(.FindBranch))
+}
+
+priv fn back_and_forward(h: HistoryView) -> El {
+    div().flex().gap(u(2.0))
+        .child(button("history-back").small().label("Back").disabled(h.back.is_empty()).on_click(.History(.Back)).el().flex_1())
+        .child(button("history-forward").small().label("Forward").disabled(h.forward.is_empty()).on_click(.History(.Forward)).el().flex_1())
+}
+
+priv fn you_are_here(a: App, n: HistoryNode) -> El {
+    // The last preview stays until this one's is ready.
+    let picture = a.history.previews.large
+    let (w, h) = if picture is .Some(p) { history_preview_size(p.w, p.h) } else { (HISTORY_WIDTH, HISTORY_WIDTH * 0.66) }
+    let frame = div().w(w).h(h).rounded(4.0).bg(rgb(SURFACE)).overflow_hidden()
+    if picture is .Some(p) { frame = frame.child(img(p.image, p.w, p.h).size_full().object_fit(.Fill)) }
+    group("You are here", .None)
+        .child(div().w_full().flex().justify_center().child(frame))
+        .child(div().text_sm().say(n.label.clone() ?? "Edit"))
+        .child(div().flex().items_center().gap(u(2.0)).text_xs().text_color(rgb(MUTED))
+            .child(who_dot(if n.agent { AGENT_COLOR } else { TEXT })).say("${n.actor} · ${ago(a.ui.wall, n.at_ms)}"))
+}
+
+/// An agent working on this asset, to watch as it works.
+priv fn agent_row(a: App, s: sp.revisions.Session) -> El {
+    let name = s.actor.display_name.clone()
+    let watching = a.history.watching == .Some(s.id)
+    let does: Msg = if watching { .History(.StopWatching) } else { .History(.Watch { session: s.id, name: name.clone() }) }
+    div().flex().items_center().gap(u(2.0)).child(who_dot(AGENT_COLOR))
+        .child(div().flex_1().min_w(0.0).flex().flex_col()
+            .child(div().text_sm().truncate().say(name))
+            .child(div().text_xs().text_color(rgb(MUTED)).say(ago(a.ui.wall, s.updated_at_ms))))
+        .child(button_for("watch", "${s.id}").xsmall().ghost().label(if watching { "Stop" } else { "Watch" }).on_click(does).el())
+}

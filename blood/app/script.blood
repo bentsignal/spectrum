@@ -95,8 +95,8 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
         }
         "wheel" => {
             handle(mut a, .Move { x, y, mods, pressed: .None })
-            // A notch is three lines, unless Windows is told otherwise.
-            if amount(w, 3) != 0.0 { handle(mut a, .Wheel { x, y, dx: amount(w, 3) * 3.0, dy: 0.0, lines: true, mods, phase: .Moved }) }
+            // A notch is three lines, unless Windows is told otherwise; to the right, what is seen moves left.
+            if amount(w, 3) != 0.0 { handle(mut a, .Wheel { x, y, dx: -amount(w, 3) * 3.0, dy: 0.0, lines: true, mods, phase: .Moved }) }
             if amount(w, 4) != 0.0 { handle(mut a, .Wheel { x, y, dx: 0.0, dy: amount(w, 4) * 3.0, lines: true, mods, phase: .Moved }) }
             0
         }

@@ -1,0 +1,215 @@
+/// What the interaction benchmark allows: the Rust app's budgets, which are never raised here.
+namespace sp.app
+
+/// A limit on one statistic of one measurement in one scenario.
+priv struct Budget { scenario: str, metric: str, stat: str, interactive: f64, software: f64 }
+
+priv fn budget(scenario: str, metric: str, stat: str, interactive: f64, software: f64) -> Budget {
+    Budget { scenario: scenario.clone(), metric: metric.clone(), stat: stat.clone(), interactive, software }
+}
+
+/// How much slower shared CI machines may be than the software profile.
+priv const CI_SLOWDOWN: f64 = 3.0
+
+/// The limit for whoever's computer this is. On CI, counts, and how far a dragged layer usually
+/// trails, stay strict; times, and the first frames of a drag (they trail while its parts render),
+/// allow slower machines.
+priv fn limit_of(b: Budget, p: BenchProfile) -> f64 {
+    match p {
+        .Interactive => b.interactive
+        .Software => b.software
+        .Ci => if b.stat == "count" || (b.metric == "drag_lag" && b.stat != "max") { b.software } else { b.software * CI_SLOWDOWN }
+    }
+}
+
+/// Every budget, in milliseconds or counts. An edit reaches the screen within two or three frames, a
+/// drag never stalls the main thread, and opening or zooming finishes in a fraction of a second, for a
+/// 24-megapixel photo, a 45-megapixel one with every tab edited, and canvases from one photo to
+/// twelve. Tighten these as Spectrum gets faster; never loosen one to let a slower change in.
+priv fn budgets() -> Vec<Budget> { [
+    budget("image_open", "elapsed", "max", 500.0, 600.0)
+    budget("image_open", "main_thread_lag", "max", 60.0, 150.0)
+    budget("image_scrub", "image_edit_to_screen", "p95", 40.0, 60.0)
+    budget("image_scrub", "image_edit_to_screen", "max", 100.0, 200.0)
+    budget("image_scrub", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("image_scrub", "main_thread_lag", "max", 50.0, 150.0)
+    // Saves run in the background beside the preview's renders, so a single
+    // one can wait for a core; the typical save is held tight.
+    budget("image_scrub", "image_save", "p50", 60.0, 80.0)
+    budget("image_scrub", "image_save", "max", 1000.0, 1000.0)
+    // A drag's sharp frame shows soon after the drag pauses.
+    budget("image_scrub", "image_sharp", "max", 200.0, 300.0)
+    budget("image_scrub", "follow_check", "count", 2.0, 2.0)
+    budget("image_scrub", "error_shown", "count", 0.0, 0.0)
+    // A larger photo with every tab edited, as after a full editing pass.
+    budget("edited_open", "elapsed", "max", 600.0, 700.0)
+    budget("edited_open", "main_thread_lag", "max", 60.0, 150.0)
+    budget("edited_scrub", "image_edit_to_screen", "p95", 40.0, 60.0)
+    budget("edited_scrub", "image_edit_to_screen", "max", 100.0, 250.0)
+    budget("edited_scrub", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("edited_scrub", "main_thread_lag", "max", 50.0, 150.0)
+    budget("edited_scrub", "image_sharp", "max", 200.0, 300.0)
+    budget("edited_scrub", "image_save", "p50", 60.0, 80.0)
+    budget("edited_scrub", "image_save", "max", 1000.0, 1000.0)
+    budget("edited_scrub", "error_shown", "count", 0.0, 0.0)
+    budget("canvas_open", "elapsed", "max", 500.0, 600.0)
+    budget("canvas_open", "main_thread_lag", "max", 60.0, 150.0)
+    budget("canvas_open", "error_shown", "count", 0.0, 0.0)
+    budget("canvas_drag", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("canvas_drag", "main_thread_lag", "max", 50.0, 150.0)
+    budget("canvas_drag", "settle", "max", 200.0, 300.0)
+    // The dragged layer's pixels stay under its outline, in points.
+    budget("canvas_drag", "drag_lag", "max", 1.0, 1.0)
+    budget("canvas_drag", "error_shown", "count", 0.0, 0.0)
+    budget("canvas_zoom", "settle", "p95", 300.0, 600.0)
+    budget("canvas_zoom", "main_thread_lag", "max", 60.0, 150.0)
+    budget("canvas_zoom", "error_shown", "count", 0.0, 0.0)
+    budget("text_size", "canvas_edit_to_screen", "p95", 40.0, 80.0)
+    budget("text_size", "settle", "max", 250.0, 400.0)
+    budget("text_size", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("text_size", "error_shown", "count", 0.0, 0.0)
+    budget("brush_undo", "settle", "max", 150.0, 300.0)
+    budget("brush_undo", "main_thread_lag", "max", 60.0, 150.0)
+    budget("brush_undo", "error_shown", "count", 0.0, 0.0)
+    // A stroke shows as it is painted: points not on screen yet.
+    budget("brush_undo", "stroke_lag", "p95", 4.0, 6.0)
+    // The same on a canvas drawn as one image.
+    budget("poster_brush", "stroke_lag", "p95", 8.0, 12.0)
+    budget("poster_brush", "settle", "max", 300.0, 450.0)
+    budget("poster_brush", "main_thread_lag", "max", 60.0, 150.0)
+    budget("poster_brush", "error_shown", "count", 0.0, 0.0)
+    // A heavy canvas: twelve photos, text with effects, and shapes.
+    budget("heavy_open", "elapsed", "max", 1200.0, 1500.0)
+    budget("heavy_open", "main_thread_lag", "max", 60.0, 150.0)
+    budget("heavy_open", "error_shown", "count", 0.0, 0.0)
+    budget("heavy_drag", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("heavy_drag", "main_thread_lag", "max", 50.0, 150.0)
+    budget("heavy_drag", "settle", "max", 300.0, 400.0)
+    budget("heavy_drag", "drag_lag", "max", 1.0, 1.0)
+    budget("heavy_drag", "error_shown", "count", 0.0, 0.0)
+    budget("heavy_zoom", "settle", "p95", 300.0, 600.0)
+    budget("heavy_zoom", "main_thread_lag", "max", 60.0, 150.0)
+    budget("heavy_zoom", "error_shown", "count", 0.0, 0.0)
+    // A canvas drawn as one image, as blend modes need.
+    budget("blend_open", "elapsed", "max", 500.0, 600.0)
+    budget("blend_open", "main_thread_lag", "max", 60.0, 150.0)
+    budget("blend_open", "error_shown", "count", 0.0, 0.0)
+    budget("blend_zoom", "settle", "p95", 300.0, 600.0)
+    budget("blend_zoom", "main_thread_lag", "max", 60.0, 150.0)
+    budget("blend_zoom", "error_shown", "count", 0.0, 0.0)
+    // A poster: the photo, edited, clipped inside a frame under a title.
+    budget("poster_open", "elapsed", "max", 500.0, 600.0)
+    budget("poster_open", "main_thread_lag", "max", 60.0, 150.0)
+    budget("poster_open", "error_shown", "count", 0.0, 0.0)
+    budget("poster_drag", "drag_lag", "p95", 1.0, 1.0)
+    // The first frames of a drag can trail a little while the layer's parts
+    // are drawn apart; after that the layer stays under its outline.
+    budget("poster_drag", "drag_lag", "max", 6.0, 6.0)
+    budget("poster_drag", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("poster_drag", "main_thread_lag", "max", 50.0, 150.0)
+    budget("poster_drag", "settle", "max", 200.0, 300.0)
+    budget("poster_drag", "error_shown", "count", 0.0, 0.0)
+    // The same zoomed in to 100%, where the poster renders at a capped size.
+    budget("poster_zoom_drag", "drag_lag", "p95", 2.0, 4.0)
+    // Zoomed in, a frame's move covers more of the screen, so the first
+    // frames trail a little further.
+    budget("poster_zoom_drag", "drag_lag", "max", 12.0, 16.0)
+    budget("poster_zoom_drag", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("poster_zoom_drag", "main_thread_lag", "max", 50.0, 150.0)
+    budget("poster_zoom_drag", "settle", "max", 300.0, 450.0)
+    budget("poster_zoom_drag", "error_shown", "count", 0.0, 0.0)
+    // The header's zoom from fit to 100% and back arrives sharp.
+    budget("poster_zoom", "settle", "p95", 300.0, 600.0)
+    budget("poster_zoom", "main_thread_lag", "max", 60.0, 150.0)
+    budget("poster_zoom", "error_shown", "count", 0.0, 0.0)
+    // The image editor's zoom to 100% and pan show sharp.
+    budget("image_zoom", "settle", "p95", 400.0, 700.0)
+    budget("image_zoom", "main_thread_lag", "max", 60.0, 150.0)
+    budget("image_zoom", "error_shown", "count", 0.0, 0.0)
+    // Every tool, layer control, and image slider works, is saved, and
+    // undoes; each is drawn and saved quickly.
+    // Each is timed from the release or click to drawn sharply, then to
+    // saved, which waits for a 300 ms pause in editing by design.
+    budget("canvas_tools", "feature_shown", "max", 300.0, 400.0)
+    budget("canvas_tools", "feature_saved", "max", 700.0, 900.0)
+    budget("canvas_tools", "main_thread_lag", "max", 60.0, 150.0)
+    budget("canvas_tools", "error_shown", "count", 0.0, 0.0)
+    budget("image_sliders", "feature_shown", "max", 250.0, 300.0)
+    budget("image_sliders", "feature_saved", "max", 650.0, 700.0)
+    budget("image_sliders", "main_thread_lag", "max", 60.0, 150.0)
+    budget("image_sliders", "error_shown", "count", 0.0, 0.0)
+    // The History mode on 1,200 revisions: open, previews, going to another
+    // branch, and a watched agent's edit arriving; pans and zooms stay smooth.
+    // Crop and Color switch without showing the other view's frame (a
+    // problem fails the run); the full-size frame of the 45-megapixel,
+    // fully edited photo then renders and the crop saves.
+    budget("crop_switch", "settle", "max", 500.0, 650.0)
+    budget("crop_switch", "main_thread_lag", "max", 60.0, 150.0)
+    budget("crop_switch", "error_shown", "count", 0.0, 0.0)
+    budget("history", "settle", "max", 300.0, 400.0)
+    budget("history", "preview", "max", 500.0, 700.0)
+    budget("history", "jump", "max", 300.0, 400.0)
+    budget("history", "watch", "max", 400.0, 500.0)
+    budget("history", "main_thread_lag", "max", 60.0, 150.0)
+    budget("history", "error_shown", "count", 0.0, 0.0)
+    // 4K 10-bit 4:2:2 HEVC at 59.94 fps, as a camera records it, readied
+    // with its playback copy: the first frame shows promptly, a scrub's
+    // picture follows the pointer and lands on its frame, and playback
+    // (forward and backward) keeps every frame in sync with the sound.
+    budget("footage_open", "elapsed", "max", 150.0, 200.0)
+    budget("footage_open", "main_thread_lag", "max", 60.0, 150.0)
+    budget("footage_open", "error_shown", "count", 0.0, 0.0)
+    budget("footage_scrub", "player_frame_to_screen", "p95", 40.0, 60.0)
+    budget("footage_scrub", "player_frame_to_screen", "max", 100.0, 150.0)
+    budget("footage_scrub", "caught_up", "max", 100.0, 150.0)
+    // After the scrub stops, the original redraws the paused frame.
+    budget("footage_scrub", "sharp", "max", 800.0, 1000.0)
+    budget("footage_scrub", "main_thread_lag", "max", 60.0, 150.0)
+    budget("footage_scrub", "error_shown", "count", 0.0, 0.0)
+    budget("footage_play", "player_frames_behind", "p95", 1.0, 1.0)
+    budget("footage_play", "player_catch_up", "count", 0.0, 0.0)
+    budget("footage_play", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("footage_play", "main_thread_lag", "max", 50.0, 150.0)
+    budget("footage_play", "error_shown", "count", 0.0, 0.0)
+    // A 4K edit of camera footage with cuts, a photo, and a song: opens,
+    // scrubs, and plays across its cuts, trims under the pointer, and every
+    // tool works, is saved, and undoes.
+    budget("video_open", "elapsed", "max", 300.0, 400.0)
+    budget("video_open", "main_thread_lag", "max", 60.0, 150.0)
+    budget("video_open", "error_shown", "count", 0.0, 0.0)
+    budget("video_scrub", "player_frame_to_screen", "p95", 60.0, 80.0)
+    budget("video_scrub", "caught_up", "max", 150.0, 200.0)
+    budget("video_scrub", "main_thread_lag", "max", 60.0, 150.0)
+    budget("video_scrub", "error_shown", "count", 0.0, 0.0)
+    budget("video_play", "player_frames_behind", "p95", 1.0, 1.0)
+    budget("video_play", "player_catch_up", "count", 0.0, 0.0)
+    budget("video_play", "main_thread_lag", "max", 50.0, 150.0)
+    budget("video_play", "error_shown", "count", 0.0, 0.0)
+    budget("video_trim", "video_edit_to_screen", "p95", 60.0, 80.0)
+    budget("video_trim", "main_thread_lag", "p99", 20.0, 60.0)
+    budget("video_trim", "main_thread_lag", "max", 50.0, 150.0)
+    budget("video_trim", "error_shown", "count", 0.0, 0.0)
+    // Through a speed ramp to a quarter and into reverse, every frame stays
+    // in step with the sound; a paused slow-motion frame, made by following
+    // the motion between source frames, shows promptly.
+    budget("video_speed", "player_frames_behind", "p95", 1.0, 1.0)
+    budget("video_speed", "player_catch_up", "count", 0.0, 0.0)
+    budget("video_speed", "slow_frame", "max", 250.0, 350.0)
+    budget("video_speed", "main_thread_lag", "max", 60.0, 150.0)
+    budget("video_speed", "error_shown", "count", 0.0, 0.0)
+    // A second rendered ahead plays from memory in step, and renders in
+    // about the time it lasts.
+    budget("video_preview", "preview_render", "max", 2000.0, 2500.0)
+    budget("video_preview", "player_frames_behind", "p95", 1.0, 1.0)
+    budget("video_preview", "player_catch_up", "count", 0.0, 0.0)
+    budget("video_preview", "main_thread_lag", "max", 60.0, 150.0)
+    budget("video_preview", "error_shown", "count", 0.0, 0.0)
+    budget("video_tools", "feature_shown", "max", 300.0, 400.0)
+    budget("video_tools", "feature_saved", "max", 700.0, 900.0)
+    budget("video_tools", "main_thread_lag", "max", 60.0, 150.0)
+    budget("video_tools", "error_shown", "count", 0.0, 0.0)
+    // A song opens with its waveform drawn and plays.
+    budget("audio_play", "elapsed", "max", 300.0, 400.0)
+    budget("audio_play", "main_thread_lag", "max", 60.0, 150.0)
+    budget("audio_play", "error_shown", "count", 0.0, 0.0)
+] }

@@ -107,6 +107,7 @@ test "a disabled button hears nothing and stops the press" {
         assert a.ui.focus == .Field(.Search)
         a.show(button("go").label("Go").loading(true).on_click(ok.clone()).el().w(100.0))
         a.click(50.0, 10.0)
+        assert loader_turn(0) == 0.0 && std.f32.abs(loader_turn(400 * MS) - std.f32.PI) < 0.001 && loader_turn(100 * MS) < loader_turn(200 * MS)
         assert a.ui.notices.len() == 1
         a.show(button("go").label("Go").on_click(ok).el().w(100.0))
         a.click(50.0, 10.0)
