@@ -15,8 +15,10 @@ one does everything it does. What Spectrum should be is unchanged; see
   with real output from the Rust CLI, not with what the code seems to say.
 - **Never touch the user's library.** Always pass `--library <throwaway dir>` or
   set `SPECTRUM_LIBRARY`. This version's own default library is separate.
-- Leave out what only existed to work around Rust or GPUI. Port behavior, not
-  structure: the Rust types, builders, and trait layers need no counterpart.
+- Leave out what only existed to work around Rust or GPUI. Port behavior and
+  looks, not structure: Rust types, builders, and trait layers need no counterpart.
+- C is allowed only in FFmpeg and in the small window layer (`window/`), because
+  Blood's own UI library is built on C there. Everything else is Blood.
 - What is not ported fails with a message saying so. Nothing is quietly wrong.
 
 ## Packages
@@ -118,25 +120,32 @@ The language source, standard library, and packages are readable in a clone of
 the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the
 language and its traps.
 
-## Left to port
-
-- Images: Camera RAW and TIFF decoding.
-- Canvas screen: masks, clipping, guides, the font browser, copy and paste, and
-  editing a gradient's stops. The engine has these; only their controls are
-  missing.
-- Timeline screen: an editor for speed curves, in and out points, moving
-  tracks, and making playback copies.
-- History drawn as a tree, edits by several people and agents at once in the
-  app, and dragging files into the window.
-- Music documents, zoom in the image editor, and updates.
-- Hardware video decoding, and Motion interpolation, which falls back to Blend.
-- Writing while another program holds the library open. SQLite here needs a file
-  to itself on Windows, so an edit fails with a message while the Rust app is
-  open on the same library; the Rust app's own edits still work.
-- Mac and Linux: file dialogs and sound output call Windows directly.
-
 ## Done when
 
-- Everything above works, and the Rust CLI and this one give the same results
-  on the same library.
-- The interaction benchmark's cases run against this app within its budgets.
+The Rust app is the specification: same screens, same controls, same words,
+same behavior. Nothing is redesigned, left out, or put off as "remaining".
+Windows comes first, then macOS. The Windows version is done when all of these
+hold, and not before:
+
+1. **Every screen matches side by side.** Both apps are opened on the same
+   library in the same window size, and their pictures are compared: layout,
+   sizes, colors, words, icons, and states (hover, selected, open menus).
+   Only the anti-aliasing of letters may differ.
+2. **Every feature and shortcut in the Rust app works**, including Camera RAW,
+   TIFF, updates, right-click menus, dragging files in, and history as a tree.
+3. **The interaction benchmark passes**: every scenario in
+   `apps/spectrum-desktop/src/benchmark` runs against this app, within its
+   `interactive` budgets. Budgets are never raised.
+4. **It was used with real clicks, typing, drags, and sound** in a real window.
+5. The Rust CLI and this one give the same results on the same library, and
+   both apps can have one library open and edit it at once.
+
+Do not report it finished, or stop, while any of these is open.
+
+## Parity
+
+One line per Rust source file in `apps/spectrum-desktop/src` as it is matched
+and checked against the running Rust app. A file not listed is not done.
+
+| Rust file | Blood file | Checked |
+| --- | --- | --- |
