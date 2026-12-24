@@ -132,7 +132,7 @@ pub struct App {
 
     pub image: ImageEditor = ImageEditor {}
     pub canvas_ui: CanvasControls = CanvasControls {}
-    pub canvas: Option<CanvasState> = .None
+    pub canvas: CanvasState = CanvasState {}
     pub player: Option<Player> = .None
     pub video: Option<VideoEditor> = .None
     pub history: HistoryView = HistoryView {}

@@ -37,7 +37,7 @@ pub fn header(a: App) -> El {
     if a.open is .Image(_) && !in_history {
         row = row.child(button("compare").ghost().small().label("Compare").selected(a.image.compare).on_click(.Image(.ToggleCompare)).el())
     }
-    if a.open is .Canvas(_) && a.canvas.is_some() && !in_history {
+    if a.open is .Canvas(_) && a.canvas.is_open() && !in_history {
         row = row.child(zoom_control(a))
             .child(button("snapping").ghost().small().label("Snap").selected(a.is_snapping())
                 .tooltip("Snapping (⌘⇧;)").on_click(.Canvas(.ToggleSnapping)).el())

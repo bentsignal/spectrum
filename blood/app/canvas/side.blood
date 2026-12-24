@@ -1,0 +1,44 @@
+/// The canvas's sidebars: the list of layers, the selected layer's style, text, and fonts, the
+/// canvas's own settings, and the colors new layers take. `state` says how to change the canvas.
+namespace sp.app
+
+pub fn style_sidebar(a: App) -> El { div() }
+pub fn canvas_settings(a: App) -> El { div() }
+pub fn layers_sidebar(a: App) -> El { div() }
+
+/// Makes the sidebar's fields and pickers show the selected layer. Runs after an edit, a reload,
+/// and whenever another layer is selected; a field being typed in is left alone.
+pub fn sync_layer_controls(mut a: App) needs { Outside } {}
+pub fn load_layer_color(mut a: App) needs { Outside } {}
+
+/// The selected layer's kind as an icon.
+pub fn layer_icon(k: sp.canvas.LayerKind) -> Icon {
+    match k { .Text { .. } => .ALargeSmall, .Raster { .. } => .Frame, _ => .LayoutDashboard }
+}
+
+pub fn rename_layer(mut a: App, id: u64, name: str) needs { Outside } {}
+/// What follows the pointer while a row is dragged.
+pub fn layer_ghost(a: App, row: LayerRow) -> El { div() }
+/// Moves a dragged row to where the list marks.
+pub fn drop_layer(mut a: App, row: LayerRow) needs { Outside } {}
+
+pub fn add_side_fields(mut a: App) {}
+/// The selected layer's text, in the sidebar and under the layer while it is edited on the canvas.
+pub fn text_field(mut a: App, what: FieldEvent) needs { Outside } {}
+pub fn font_field(mut a: App, what: FieldEvent) needs { Outside } {}
+/// Keys the sidebar's lists take before the shortcuts, such as the arrows in the font browser.
+pub fn side_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
+
+/// Sets the foreground color, or the background color, and what its well shows.
+pub fn set_default_color(mut a: App, c: sp.imaging.Rgba, background: bool) needs { Outside } {
+    if background { a.canvas_ui.back = c } else { a.canvas_ui.fore = c }
+    a.ui.stale = true
+}
+/// The foreground and background colors with a button that swaps them.
+pub fn color_pair(a: App) -> El { div() }
+/// A color as text, in the format chosen in the pickers.
+pub fn color_code(a: App, c: sp.imaging.Rgba) -> str { "" }
+/// Whether a color picker waits for a color from the canvas.
+pub fn App.is_sampling(a: App) -> bool { false }
+/// Gives a color from the canvas to the picker that waits for one. Says whether one did.
+pub fn take_sampled(mut a: App, c: sp.imaging.Rgba) -> bool needs { Outside } { false }
