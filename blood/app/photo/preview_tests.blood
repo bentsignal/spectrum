@@ -89,3 +89,22 @@ test "drag pictures are the largest that fit in a frame" {
     // Too slow even so: the smallest there is.
     assert drag_level([.Some(400 * MS), .Some(100 * MS), .Some(50 * MS)]) == 2
 }
+
+test "a graphics card that starts over gets the photo's pictures again, and the zoom stays" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+        let a = widgets_screen()
+        let p = tiny_preview()
+        let dot = p.sources[0][0].source.clone()
+        let s = put_picture(mut a.ui, .None, dot)
+        p.picture = .Some(s)
+        p.pixels = .Some(dot.clone())
+        p.other = .Some(OtherView { edits: exposure(0.0), shown: s, pixels: dot })
+        a.image.preview = .Some(p)
+        a.image.view.zoom = .Some(2.0)
+        give_photo_again(mut a)
+        show_original(mut a)
+        assert a.image.view.zoom == .Some(2.0)
+        let .Some(q) = a.image.preview else { assert false; return }
+        assert q.original.is_some() && q.shares_picture()
+    }
+}

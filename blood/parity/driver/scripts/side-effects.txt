@@ -13,32 +13,58 @@ wait 300
 move 700 5
 wait 200
 shot shadow
-click 37 306
+# Its three sliders, and its color.
+click 200 660
+click 150 714
+click 60 769
+move 700 5
 wait 300
-click 100 306
+shot shadow-moved
+click 260 602
+wait 300
+shot shadow-color
+click 311 670
+wait 300
+shot shadow-picked
+click 100 480
+wait 300
 move 700 5
 wait 200
-shot stroke
-click 100 340
+shot closed
+click 37 307
+wait 300
+shot switched
+click 37 273
+wait 300
+move 700 5
+wait 200
+shot off
+click 100 307
+click 142 697
+move 700 5
+wait 200
+shot stroke-inside
+click 100 341
 move 700 5
 wait 200
 shot outer-glow
-click 100 441
+click 100 442
 move 700 5
 wait 200
 shot bevel
-click 100 475
+wheel 100 700 0 -10
+wait 300
+shot bevel-more
+wheel 100 700 0 10
+wait 300
+click 100 476
 move 700 5
 wait 200
 shot satin
-click 100 508
+click 100 509
 move 700 5
 wait 200
 shot overlay
-click 100 542
-move 700 5
-wait 200
-shot gradient
 click 100 374
 move 700 5
 wait 200

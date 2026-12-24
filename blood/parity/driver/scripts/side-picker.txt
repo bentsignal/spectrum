@@ -10,3 +10,81 @@ shot look
 click 260 500
 wait 300
 shot open
+# A drag in the field, out of it, and back.
+move 400 600
+down 400 600
+wait 200
+shot press
+drag 420 610
+wait 60
+drag 600 400
+wait 200
+shot drag-out
+drag 602 402
+wait 200
+shot drag-out-2
+drag 300 640
+wait 60
+up 300 640
+wait 300
+shot field
+# Hues.
+move 380 695
+down 380 695
+drag 420 700
+wait 100
+shot hue-drag
+up 420 700
+wait 300
+move 700 5
+wait 200
+shot hue
+click 310 723
+wait 200
+shot formats
+move 330 660
+wait 200
+shot formats-over
+click 330 660
+wait 300
+shot format-2
+click 310 723
+wait 200
+click 330 690
+wait 300
+shot format-3
+click 310 723
+wait 200
+shot formats-3
+click 330 630
+wait 300
+shot format-1
+# Swatches, a gray keeping its hue, and typed colors.
+click 311 785
+move 700 5
+wait 200
+shot swatch-gray
+click 440 785
+move 480 723
+wait 700
+shot swatch
+key escape
+wait 300
+move 700 5
+shot closed
+key ctrl-z
+wait 300
+shot undone
+click 260 500
+wait 300
+shot undone-open
+key ctrl-z
+wait 300
+shot undone-open-2
+key ctrl-shift-z
+wait 300
+shot redone-open
+# Outside a press closes it.
+click 100 640
+wait 200
+shot outside

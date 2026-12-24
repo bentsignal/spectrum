@@ -58,10 +58,10 @@ shot inside-menu
 key escape
 wait 200
 key ctrl-z
-wait 300
+wait 1000
 shot undone
 key ctrl-shift-z
-wait 300
+wait 1000
 shot redone
 # Drag it out again.
 move 100 289

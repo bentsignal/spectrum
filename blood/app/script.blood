@@ -6,6 +6,7 @@
 /// `key ctrl-shift-z`, `text WORDS`, `wait MS`, `shot PATH`.
 /// Here only, for what the Rust app's driver cannot do: `export PATH` exports the open video as the
 /// Export tab says, and `state` prints where playing is.
+/// `bring X Y` and `drop X Y PATH` carry a file from another program, in this app only.
 /// Pointer commands take `ctrl`, `shift`, `alt`, `right`, and `middle` after the numbers.
 namespace sp.app
 
@@ -125,6 +126,9 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
             if amount(w, 4) != 0.0 { handle(mut a, .Wheel { x, y, dx: 0.0, dy: amount(w, 4) * 3.0, lines: true, mods, phase: .Moved }) }
             0
         }
+        // Files from another program, which only this app's scripts can bring.
+        "bring" => { handle(mut a, .FilesOver { x, y, count: 1 }); 0 }
+        "drop" => { handle(mut a, .Dropped { paths: [line[line.find(w[3]) ?? 0..].clone()], x, y }); 0 }
         "hold" => { handle(mut a, .Mods(mods)); 0 }
         "key" => { handle(mut a, stroke(w[1])); 60 }
         "text" => {

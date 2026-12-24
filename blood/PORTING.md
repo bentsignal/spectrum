@@ -31,7 +31,8 @@ Package `sp.<name>` lives in `<name>/`. Dependencies point down this list.
 | `time` | spectrum-time | flicks, frame rates, timecode |
 | `imaging` | spectrum-imaging | pixels, adjustments, the develop pipeline |
 | `fonts` | spectrum-fonts, harfbuzz | font files, shaping, glyph outlines |
-| `image` | spectrum-image | codecs, the image document, its commands |
+| `raw` | rawler, jxl-oxide | Camera RAW: every format rawler reads, its camera tables, and developing |
+| `image` | spectrum-image | codecs (TIFF is `tiff*.blood` and `fax.blood`), the image document, its commands |
 | `canvas` | spectrum-canvas | the canvas document, commands, and renderer |
 | `media` | spectrum-media | footage and audio through FFmpeg's C API |
 | `video` | spectrum-video | the video document, commands, and timeline |
@@ -136,6 +137,32 @@ Learned porting to 0.0.22. The compiler's hints are good: read them.
   A closure given to a function that `needs { std.tasks.Tasks }` may only use
   `shareable` services, unless that function is `@inline`.
 
+- A closure cannot change something `mut` that it captures when it is handed to
+  one of our own functions. Return a `Vec` and loop over it instead.
+- `if` and `match` arms must have one type: a `Vec` and an array do not mix,
+  even where either would do. A helper returning `Vec` settles it.
+- `needs { ... }` comes before `fails { ... }`. A field's default must be a
+  closed value, not a call or arithmetic.
+- `std.slice.copy_within` takes the destination first. A shift's amount has the
+  type of the value it shifts.
+- Two free functions of a package may not share a name, even in two files.
+  "no impl of the required trait" can also mean a wrong argument type.
+- `a * b + c` is never fused; `std.simd.f32x8.fma` rounds once, as Rust's
+  `mul_add` does. Matching Rust to the last bit needs the same choice in each
+  place, and constants Rust computes in `f32` must be written as that result.
+
+## Camera RAW
+
+`sp.raw.decode` gives the samples, `develop` a picture, `info` the metadata, and
+`thumbnail` and `preview` what the camera stored. Files pick their reader by
+content, as in rawler. Everything else opens photos through `Image.photo`,
+`Image.pixels`, and `Image.proxy` in `sp.image`, which know RAW from the rest;
+`read_picture` with a path does not.
+
+Results equal rawler's to the last bit. rawler's own threads race on X-Trans
+photos and lossy 16-bit Phase One files, so it can give two answers for one
+file; ours is the one it gives on a single thread.
+
 ## Playing, previewing, and exporting video
 
 `sp.program.run` starts the engine's threads and lends the app's loop an
@@ -185,3 +212,12 @@ and checked against the running Rust app. A file not listed is not done.
 
 | Rust file | Blood file | Checked |
 | --- | --- | --- |
+| color.rs, color_fields.rs | photo/color, color_sidebar, color_table | photo-sections, photo-sliders, photo-mixer |
+| curves.rs | photo/curves | photo-curves |
+| histogram.rs | photo/histogram | every photo script |
+| compare.rs | photo/view | photo-sections, photo-more, photo-small, photo-large |
+| crop.rs | photo/crop, crop_view | photo-crop |
+| preview.rs | photo/preview, saves | photo-sliders, photo-more; timed with photo-drag, photo-drag-heavy |
+| image_zoom.rs, gesture.rs | photo/zoom, zoom_control, zoom_anim, detail, gesture | photo-zoom; two-finger scrolls only by tests |
+| info.rs | photo/info | photo-more, photo-small, photo-large |
+| export.rs | export/area | photo-export, photo-grid; not the system's save dialog |

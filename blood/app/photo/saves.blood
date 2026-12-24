@@ -90,6 +90,9 @@ pub fn save_now(mut a: App) needs { Outside } {
     next_durable(mut a)
 }
 
+/// Whether every photo's edits are in the library, an image's edited on a canvas too.
+pub fn App.photos_saved(a: App) -> bool { a.image.edits.idle() && !a.image.shared_busy }
+
 /// Does what is queued in order, one at a time, away from the screen.
 priv fn next_durable(mut a: App) {
     if a.store.is_none() || a.image.edits.busy || a.image.edits.queue.is_empty() { return }

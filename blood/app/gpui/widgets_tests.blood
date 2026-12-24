@@ -341,6 +341,17 @@ test "a tooltip goes after the pointer, or before it at the window's edge" {
     assert near(beside(30.0, 50.0, 60.0), 0.0)
 }
 
+test "a field in a popover hears the keyboard before the shortcuts do" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.add_field(.Color(.Hex), "")
+        open_panel(mut a, 7, .Nothing)
+        set_focus(mut a, .Field(.Color(.Hex)))
+        for c in ["f", "0", "a"] { key_down(mut a, KeyIn { key: c.clone(), text: c.clone() }) }
+        assert a.ui.value(.Color(.Hex)) == "f0a"
+    }
+}
+
 test "moving from one tooltip to the next element makes that one's wait at once" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()

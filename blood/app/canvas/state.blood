@@ -368,6 +368,15 @@ priv fn save_canvas(mut a: App) {
     a.send(.Now, .Canvas(.Save { token: a.canvas.token, id, base: a.canvas.revision, commands }))
 }
 
+/// Saves the commands waiting at once: the app is closing.
+pub fn save_canvas_now(mut a: App) {
+    a.canvas.changed_at = .None
+    save_canvas(mut a)
+}
+
+/// Whether every canvas's edits are in the library, those of one just closed too.
+pub fn App.canvases_saved(a: App) -> bool { !a.canvas.saving && a.canvas.queue.is_empty() && a.canvas_ui.parting.is_empty() }
+
 priv fn write_canvas(root: str, id: sp.revisions.Id, base: Option<sp.revisions.Id>, commands: Vec<sp.canvas.Command>) -> SavedCanvas needs { Away } fails { sp.base.Fault } {
     let from = std.sys.Clock.now().to_i64()
     let service = sp.assets.Service.open(root)?
