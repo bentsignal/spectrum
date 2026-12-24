@@ -318,6 +318,17 @@ pub fn Ifd.find(ifd: view Ifd, tag: u32) -> Option<view Entry> {
     .None
 }
 
+/// This directory or the first one below it that has `tag`.
+pub fn Ifd.holder(ifd: view Ifd, tag: u32) -> Option<view Ifd> {
+    if ifd.has(tag) { return .Some(ifd) }
+    for i in 0..ifd.subs.len() {
+        for j in 0..ifd.subs[i].ifds.len() {
+            if ifd.subs[i].ifds[j].holder(tag) is .Some(h) { return .Some(h) }
+        }
+    }
+    .None
+}
+
 /// The value of `tag` in the root directories, first to last.
 pub fn Ifd.root_get(root: view Ifd, tag: u32) -> Option<view Entry> {
     if root.get(tag) is .Some(e) { return .Some(e) }

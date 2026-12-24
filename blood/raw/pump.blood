@@ -21,11 +21,10 @@ pub struct Bits {
     over: bool = false
 }
 
-/// The next `n` bits, 1 to 32, left in place.
+/// The next `n` bits, 1 to 32, left in place. Past the end they are zeros; only taking those is too much.
 @inline(always)
 pub fn Bits.peek(mut p: Bits, src: [u8], n: u32) -> u32 {
     if p.count < n { refill(mut p, src) }
-    if p.count < n { p.over = true }
     (p.bits >> (64 - n)).to_u32()
 }
 

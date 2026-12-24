@@ -44,6 +44,13 @@ priv fn part(d: [u8], at: u64, len: u64) -> [u8] from { d } fails { sp.base.Faul
     d[at..at + len]
 }
 
+/// Like `part`, with up to 16 bytes more. Decoders may look a little past the end of their data, and
+/// samples there count when a file gives its data's length too short.
+priv fn roomy(d: [u8], at: u64, len: u64) -> [u8] from { d } fails { sp.base.Fault } {
+    let _ = part(d, at, len)?
+    d[at..std.num.min(at + len + 16, d.len())]
+}
+
 /// Everything from `at` on.
 priv fn rest(d: [u8], at: u64) -> [u8] from { d } fails { sp.base.Fault } {
     if at > d.len() { fail cut_short() }

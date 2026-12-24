@@ -1,0 +1,431 @@
+namespace sp.raw
+
+// Nikon's NEF and NRW.
+
+/// Codes for differences: how many there are of each length, the bits each stands for, and how far
+/// those are shifted. For 12 and then 14 bits: lossy, lossy after the split, and lossless.
+priv const NIKON_CODES: [[[u8; 16]; 3]; 6] = [
+    [
+        [0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0, 0],
+        [5, 4, 3, 6, 2, 7, 1, 0, 8, 9, 11, 10, 12, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ],
+    [
+        [0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0, 0],
+        [6, 5, 5, 5, 5, 5, 4, 3, 2, 1, 0, 11, 12, 12, 0, 0],
+        [3, 5, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ],
+    [
+        [0, 0, 1, 4, 2, 3, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0],
+        [5, 4, 6, 3, 7, 2, 8, 1, 9, 0, 10, 11, 12, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ],
+    [
+        [0, 0, 1, 4, 3, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0, 0],
+        [5, 6, 4, 7, 8, 3, 9, 2, 1, 0, 10, 11, 12, 13, 14, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ],
+    [
+        [0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0],
+        [8, 7, 7, 7, 7, 7, 6, 5, 4, 3, 2, 1, 0, 13, 14, 0],
+        [0, 5, 4, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ],
+    [
+        [0, 0, 1, 4, 2, 2, 3, 1, 2, 0, 0, 0, 0, 0, 0, 0],
+        [7, 6, 8, 5, 9, 4, 10, 3, 11, 12, 2, 0, 1, 13, 14, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ],
+]
+
+/// What Nikon scrambles white balance and lens data with, picked by serial number and shot count.
+priv const NIKON_SERIALS: [u8; 256] = [
+    0xc1, 0xbf, 0x6d, 0x0d, 0x59, 0xc5, 0x13, 0x9d, 0x83, 0x61, 0x6b, 0x4f, 0xc7, 0x7f, 0x3d, 0x3d,
+    0x53, 0x59, 0xe3, 0xc7, 0xe9, 0x2f, 0x95, 0xa7, 0x95, 0x1f, 0xdf, 0x7f, 0x2b, 0x29, 0xc7, 0x0d,
+    0xdf, 0x07, 0xef, 0x71, 0x89, 0x3d, 0x13, 0x3d, 0x3b, 0x13, 0xfb, 0x0d, 0x89, 0xc1, 0x65, 0x1f,
+    0xb3, 0x0d, 0x6b, 0x29, 0xe3, 0xfb, 0xef, 0xa3, 0x6b, 0x47, 0x7f, 0x95, 0x35, 0xa7, 0x47, 0x4f,
+    0xc7, 0xf1, 0x59, 0x95, 0x35, 0x11, 0x29, 0x61, 0xf1, 0x3d, 0xb3, 0x2b, 0x0d, 0x43, 0x89, 0xc1,
+    0x9d, 0x9d, 0x89, 0x65, 0xf1, 0xe9, 0xdf, 0xbf, 0x3d, 0x7f, 0x53, 0x97, 0xe5, 0xe9, 0x95, 0x17,
+    0x1d, 0x3d, 0x8b, 0xfb, 0xc7, 0xe3, 0x67, 0xa7, 0x07, 0xf1, 0x71, 0xa7, 0x53, 0xb5, 0x29, 0x89,
+    0xe5, 0x2b, 0xa7, 0x17, 0x29, 0xe9, 0x4f, 0xc5, 0x65, 0x6d, 0x6b, 0xef, 0x0d, 0x89, 0x49, 0x2f,
+    0xb3, 0x43, 0x53, 0x65, 0x1d, 0x49, 0xa3, 0x13, 0x89, 0x59, 0xef, 0x6b, 0xef, 0x65, 0x1d, 0x0b,
+    0x59, 0x13, 0xe3, 0x4f, 0x9d, 0xb3, 0x29, 0x43, 0x2b, 0x07, 0x1d, 0x95, 0x59, 0x59, 0x47, 0xfb,
+    0xe5, 0xe9, 0x61, 0x47, 0x2f, 0x35, 0x7f, 0x17, 0x7f, 0xef, 0x7f, 0x95, 0x95, 0x71, 0xd3, 0xa3,
+    0x0b, 0x71, 0xa3, 0xad, 0x0b, 0x3b, 0xb5, 0xfb, 0xa3, 0xbf, 0x4f, 0x83, 0x1d, 0xad, 0xe9, 0x2f,
+    0x71, 0x65, 0xa3, 0xe5, 0x07, 0x35, 0x3d, 0x0d, 0xb5, 0xe9, 0xe5, 0x47, 0x3b, 0x9d, 0xef, 0x35,
+    0xa3, 0xbf, 0xb3, 0xdf, 0x53, 0xd3, 0x97, 0x53, 0x49, 0x71, 0x07, 0x35, 0x61, 0x71, 0x2f, 0x43,
+    0x2f, 0x11, 0xdf, 0x17, 0x97, 0xfb, 0x95, 0x3b, 0x7f, 0x6b, 0xd3, 0x25, 0xbf, 0xad, 0xc7, 0xc5,
+    0xc5, 0xb5, 0x8b, 0xef, 0x2f, 0xd3, 0x07, 0x6b, 0x25, 0x49, 0x95, 0x25, 0x49, 0x6d, 0x71, 0xc7,
+]
+
+priv const NIKON_SHOTS: [u8; 256] = [
+    0xa7, 0xbc, 0xc9, 0xad, 0x91, 0xdf, 0x85, 0xe5, 0xd4, 0x78, 0xd5, 0x17, 0x46, 0x7c, 0x29, 0x4c,
+    0x4d, 0x03, 0xe9, 0x25, 0x68, 0x11, 0x86, 0xb3, 0xbd, 0xf7, 0x6f, 0x61, 0x22, 0xa2, 0x26, 0x34,
+    0x2a, 0xbe, 0x1e, 0x46, 0x14, 0x68, 0x9d, 0x44, 0x18, 0xc2, 0x40, 0xf4, 0x7e, 0x5f, 0x1b, 0xad,
+    0x0b, 0x94, 0xb6, 0x67, 0xb4, 0x0b, 0xe1, 0xea, 0x95, 0x9c, 0x66, 0xdc, 0xe7, 0x5d, 0x6c, 0x05,
+    0xda, 0xd5, 0xdf, 0x7a, 0xef, 0xf6, 0xdb, 0x1f, 0x82, 0x4c, 0xc0, 0x68, 0x47, 0xa1, 0xbd, 0xee,
+    0x39, 0x50, 0x56, 0x4a, 0xdd, 0xdf, 0xa5, 0xf8, 0xc6, 0xda, 0xca, 0x90, 0xca, 0x01, 0x42, 0x9d,
+    0x8b, 0x0c, 0x73, 0x43, 0x75, 0x05, 0x94, 0xde, 0x24, 0xb3, 0x80, 0x34, 0xe5, 0x2c, 0xdc, 0x9b,
+    0x3f, 0xca, 0x33, 0x45, 0xd0, 0xdb, 0x5f, 0xf5, 0x52, 0xc3, 0x21, 0xda, 0xe2, 0x22, 0x72, 0x6b,
+    0x3e, 0xd0, 0x5b, 0xa8, 0x87, 0x8c, 0x06, 0x5d, 0x0f, 0xdd, 0x09, 0x19, 0x93, 0xd0, 0xb9, 0xfc,
+    0x8b, 0x0f, 0x84, 0x60, 0x33, 0x1c, 0x9b, 0x45, 0xf1, 0xf0, 0xa3, 0x94, 0x3a, 0x12, 0x77, 0x33,
+    0x4d, 0x44, 0x78, 0x28, 0x3c, 0x9e, 0xfd, 0x65, 0x57, 0x16, 0x94, 0x6b, 0xfb, 0x59, 0xd0, 0xc8,
+    0x22, 0x36, 0xdb, 0xd2, 0x63, 0x98, 0x43, 0xa1, 0x04, 0x87, 0x86, 0xf7, 0xa6, 0x26, 0xbb, 0xd6,
+    0x59, 0x4d, 0xbf, 0x6a, 0x2e, 0xaa, 0x2b, 0xef, 0xe6, 0x78, 0xb6, 0x4e, 0xe0, 0x2f, 0xdc, 0x7c,
+    0xbe, 0x57, 0x19, 0x32, 0x7e, 0x2a, 0xd0, 0xb8, 0xba, 0x29, 0x00, 0x3c, 0x52, 0x7d, 0xa8, 0x49,
+    0x3b, 0x2d, 0xeb, 0x25, 0x49, 0xfa, 0xa3, 0xaa, 0x39, 0xa7, 0xc5, 0xa7, 0x50, 0x11, 0x36, 0xfb,
+    0xc6, 0x67, 0x4a, 0xf5, 0xa5, 0x12, 0x65, 0x7e, 0xb0, 0xdf, 0xaf, 0x4e, 0xb3, 0x61, 0x7f, 0x2f,
+]
+
+priv const NIKON_PACKING: u32 = 0x0093
+
+/// The photo's directory, the camera, and its notes.
+priv struct Nikon { camera: Camera, notes: Ifd }
+
+priv fn nef_raw(root: view Ifd) -> view Ifd fails { sp.base.Fault } {
+    if root.first_with(0x828e) is .Some(r) { return r }
+    if root.first_where(0x00fe, 0) is .Some(r) { return r }
+    fail sp.base.Fault.new("the file holds no photo Spectrum can find")
+}
+
+priv fn nef_open(d: [u8], root: Ifd) -> Nikon fails { sp.base.Fault } {
+    let raw = nef_raw(root)?
+    let bits = raw.need(0x0102)?.uint(0)
+    let camera = named_camera(root, "${bits}bit")?
+    let missing_note = sp.base.Fault.new("the photo lacks the camera's own notes")
+    let exif = root.first_with(MAKER_NOTE) ?? { fail move missing_note }
+    match move exif.maker_note(d, false, [])? {
+        .Some(notes) => Nikon { camera: move camera, notes: move notes }
+        .None => { fail move missing_note }
+    }
+}
+
+pub fn nef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let n = nef_open(d, root)?
+    let raw = nef_raw(root)?
+    let camera = n.camera
+    let width = raw.need(0x0100)?.uint(0)
+    let height = raw.need(0x0101)?.uint(0)
+    let depth = raw.need(0x0102)?
+    let bits = depth.uint(0)
+    let cpp = depth.count
+    let packing = raw.need(COMPRESSION)?.uint(0)
+    let kind: Option<u32> = .None
+    if n.notes.get(0x0051) is .Some(e) { kind = .Some(le16(e.data, 10)) } else if n.notes.get(NIKON_PACKING) is .Some(e) { kind = .Some(e.u16(0)) }
+    if kind is .Some(k) {
+        if k == 13 || k == 14 { fail sp.base.Fault.new("Nikon's High Efficiency RAW is not supported") }
+        if k == 0 || k > 14 || k == 11 || k == 12 { fail unknown_packing() }
+    }
+    check_size(width, height)?
+    if width == 0 || height == 0 { fail misfit() }
+    let sizes = raw.need(0x0117)?
+    let size = sizes.uint(0)
+    let whole = size
+    let per_strip = if raw.need(0x0116)?.number(0) is .Some(v) { v.to_u64() } else { height }
+    if per_strip != height {
+        if sizes.kind != LONG { fail unknown_packing() }
+        whole = 0
+        for i in 0..sizes.count { whole += sizes.raw32(i).to_u64() }
+    }
+    let src = roomy(d, raw.need(STRIPS)?.uint(0), whole)?
+    let wb = nef_balance(camera, n.notes)?
+    if root.big != n.notes.big { fail misfit() }
+    let low = (!root.big || camera.hint("little_endian")) && !camera.hint("big_endian")
+    let samples = if camera.model == "NIKON D100" {
+        width = 3040
+        unpack12_control(src, true, width, height, dummy)?
+    } else if camera.hint("coolpixsplit") {
+        unpack12_fields(src, (height + 1) / 2 * width * 12 / 8, width, height, dummy)?
+    } else if camera.hint("msb32") { unpack_run(src, .Be12InWords32, width, height, dummy)? }
+    else if camera.hint("unpacked") { unpack16(src, !low, width, height, dummy)? }
+    else if row_padding(width, height, bits, packing, size) is .Some(more) {
+        match bits {
+            16 => unpack16(src, root.big, width * cpp, height, dummy)?
+            14 => if low && kind is .Some(10) { unpack(src, .Le14, width, height, width * 14 / 8 + more, dummy)? }
+                else { unpack(src, if low { .Le14Low } else { .Be14Low }, width, height, width * 2, dummy)? }
+            12 => if low { unpack(src, .Le12, width, height, width * 12 / 8 + more, dummy)? } else { unpack12(src, true, width, height, dummy)? }
+            _ => { fail unknown_packing() }
+        }
+    } else if size == width * height * 3 {
+        cpp = 3
+        nef_small(src, wb, width, height, dummy)?
+    } else if packing == 34713 {
+        let table = if n.notes.get(0x0096) is .Some(e) { e } else { n.notes.need(0x008c)? }
+        nef_packed(src, table.data, n.notes.big, width, height, bits.to_u32(), dummy)?
+    } else { fail unknown_packing() }
+    if samples.width != width * cpp || (cpp != 1 && cpp != 3) { fail misfit() }
+    let black: Option<Black> = .None
+    if n.notes.get(0x003d) is .Some(e) {
+        let b: [u32; 4] = [e.u16(0), e.u16(1), e.u16(2), e.u16(3)]
+        if bits == 12 { for i in 0..4u64 { b[i] = b[i] >> 2 } }
+        black = .Some(cfa_black(camera, b)?)
+    }
+    let out = RawImage.new(camera, move samples, cpp, wb, if cpp == 3 { .Linear } else { .Mosaic }, Cfa.new(camera.cfa)?, move black, .None, dummy)?
+    if n.notes.get(0x0045) is .Some(e) {
+        out.crop = .Some(Rect { x: e.u16(0).to_u64(), y: e.u16(1).to_u64(), w: e.u16(2).to_u64(), h: e.u16(3).to_u64() })
+    }
+    if cpp == 3 {
+        out.black = Black.flat(0, 1)
+        out.white = [65535, 65535, 65535]
+    }
+    move out
+}
+
+/// How many bytes more than its samples need each row has, when the photo is not packed.
+priv fn row_padding(width: u64, height: u64, bits: u64, packing: u64, size: u64) -> Option<u64> {
+    if packing == 1 || size == width * height * bits / 8 { return .Some(0) }
+    let need = (width * height * bits + 7) / 8
+    if size < need || (size - need) % height != 0 || (size - need) / height >= 16 { return .None }
+    .Some((size - need) / height)
+}
+
+/// Undoes the scrambling of `src`.
+@overflow(wrap)
+priv fn nikon_clear(src: [u8], notes: Ifd) -> Vec<u8> fails { sp.base.Fault } {
+    let serial: u32 = 0
+    for b in notes.need(0x001d)?.data {
+        if b == 0 { break }
+        serial = serial * 10 + (if b >= 48 && b <= 57 { b - 48 } else { b % 10 }).to_u32()
+    }
+    let shots = notes.need(0x00a7)?.u32(0)
+    let key = (shots ^ (shots >> 8) ^ (shots >> 16) ^ (shots >> 24)) & 0xff
+    let by = NIKON_SERIALS[(serial & 0xff).to_u64()].to_u32()
+    let sum = NIKON_SHOTS[key.to_u64()].to_u32()
+    let step: u32 = 0x60
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    for b in src {
+        sum += by * step
+        step += 1
+        out.push(b ^ sum.to_u8())
+    }
+    move out
+}
+
+/// Four digits as one number, a digit in each 4 bits.
+@overflow(wrap)
+priv fn nikon_version(d: [u8]) -> u32 fails { sp.base.Fault } {
+    if d.len() < 4 { fail cut_short() }
+    let v: u32 = 0
+    for i in 0..4u64 { v = (v << 4) + (d[i] - 48).to_u32() }
+    v
+}
+
+@overflow(wrap)
+priv fn nef_balance(camera: Camera, notes: Ifd) -> [f32; 4] fails { sp.base.Fault } {
+    let w: [f32; 4] = [1.0; 4]
+    if camera.hint("nowb") { return [NO_WB; 4] }
+    if notes.get(0x000c) is .Some(e) { w = [e.f32(0), 1.0, 1.0, e.f32(1)] }
+    else if notes.get(0x0014) is .Some(e) {
+        if e.data.len() < 1252 { fail cut_short() }
+        if has_at(e.data, 0, b"NRW") {
+            let at: u64 = if has_at(e.data, 4, b"0100") { 1556 } else { 56 }
+            if at + 16 > e.data.len() { fail cut_short() }
+            let green = (le32(e.data, at + 4) + le32(e.data, at + 8)).to_f32()
+            w = [(le32(e.data, at) << 2).to_f32(), green, green, (le32(e.data, at + 12) << 2).to_f32()]
+        } else { w = [be16(e.data, 1248).to_f32(), 256.0, 256.0, be16(e.data, 1250).to_f32()] }
+    } else if notes.get(0x0097) is .Some(e) {
+        let version = nikon_version(e.data)?
+        let at: [u64; 4] = match version {
+            0x100 => [36, 38, 38, 37]
+            0x102 => [5, 6, 6, 8]
+            0x103 => [10, 11, 11, 12]
+            0x204 => [3, 4, 5, 6]
+            0x205 => [7, 8, 9, 10]
+            _ => { fail sp.base.Fault.new("the photo's white balance is of a version Spectrum does not know") }
+        }
+        let own: Vec<u8> = []
+        if version >= 0x204 {
+            own = nikon_clear(part(e.data, if version == 0x204 { 284 } else { 4 }, 280)?, notes)?
+        } else { own = e.data.clone() }
+        if own.len() < 78 { fail cut_short() }
+        for i in 0..4u64 { w[i] = be16(own, at[i] * 2).to_f32() }
+    }
+    canon_balance(w)
+}
+
+/// Nikon's packing: differences to the samples two to the left, and through a curve.
+@overflow(wrap)
+pub fn nef_packed(src: [u8], table: [u8], big: bool, width: u64, height: u64, bits: u32, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    if table.len() < 12 || width & 1 == 1 || (bits != 12 && bits != 14) { fail unknown_packing() }
+    let (v0, v1) = (table[0], table[1])
+    let at: u64 = 2
+    if v0 == 73 || v1 == 88 { at += 2110 }
+    if table.len() < at + 10 { fail cut_short() }
+    let codes: u64 = if v0 == 70 { 2 } else { 0 }
+    if bits == 14 { codes += 3 }
+    let up: [[i32; 2]; 2] = [[0; 2]; 2]
+    for i in 0..2u64 { for k in 0..2u64 { up[k][i] = read16(table, at + i * 4 + k * 2, big).to_i32() } }
+    let real = if v0 == 68 && v1 == 64 { bits - 2 } else { bits }
+    let most = 1u64 << real
+    let count = read16(table, at + 8, big).to_u64()
+    at += 10
+    let curve: Vec<u16> = Vec.filled(65536u64, 0u16)
+    for i in 0..65536u64 { curve[i] = i.to_u16() }
+    let split: u64 = 0
+    let step = if count > 1 { most / (count - 1) } else { 0 }
+    let used = most
+    if v0 == 68 && (v1 == 32 || v1 == 64) && step > 0 {
+        if table.len() < at + count * 2 || table.len() < 564 { fail cut_short() }
+        for i in 0..count { curve[i * step] = read16(table, at + i * 2, big).to_u16() }
+        for i in 0..most {
+            let part = i % step
+            let (a, b) = (curve[i - part].to_u64(), curve[i - part + step].to_u64())
+            curve[i] = (((step - part) * a + part * b) / step).to_u16()
+        }
+        split = read16(table, 562, big).to_u64()
+    } else if v0 != 70 && count <= 0x4001 {
+        if table.len() < at + count * 2 { fail cut_short() }
+        for i in 0..count { curve[i] = read16(table, at + i * 2, big).to_u16() }
+        used = count
+    }
+    let light = Dither.new(curve[0..used], 0)?
+    let huff = nikon_huff(codes)?
+    let bits_in = Bits {}
+    let random = bits_in.peek(src, 24)
+    let top = most.to_i32() - 1
+    for row in 0..height {
+        if split > 0 && row == split { huff = nikon_huff(codes + 1)? }
+        let k = row & 1
+        let line = row * width
+        let a = up[k][0] + huff.next(mut bits_in, src)
+        let b = up[k][1] + huff.next(mut bits_in, src)
+        up[k] = [a, b]
+        let col: u64 = 0
+        loop {
+            let (x, y) = (nikon_within(a, top), nikon_within(b, top))
+            if std.num.max(x, y) >= used { fail misfit() }
+            s.data[line + col] = light.at(x, mut random)
+            s.data[line + col + 1] = light.at(y, mut random)
+            col += 2
+            if col >= width { break }
+            a += huff.next(mut bits_in, src)
+            b += huff.next(mut bits_in, src)
+        }
+        if bits_in.over { fail cut_short() }
+    }
+    move s
+}
+
+@inline(always)
+priv fn nikon_within(v: i32, top: i32) -> u64 { (if v < 0 { 0 } else if v > top { top } else { v }).to_u64() }
+
+priv fn nikon_huff(n: u64) -> Huff fails { sp.base.Fault } {
+    let t: [[u32; 17]; 3] = [[0; 17]; 3]
+    for i in 0..3u64 { for k in 0..15u64 { t[i][k] = NIKON_CODES[n][i][k].to_u32() } }
+    Huff.new(t[0], t[1], t[2], false)?
+}
+
+/// Nikon's small RAW: for each two pixels, two of light and two shared color differences, with white
+/// balance and a screen's curve already on them, which this takes off again.
+@overflow(wrap)
+priv fn nef_small(src: [u8], wb: [f32; 4], width: u64, height: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let s = Samples.new(width * 3, height, dummy)?
+    if dummy { return move s }
+    let line = width * 3
+    if src.len() < line * height || line < 6 { fail cut_short() }
+    let (red, blue) = ((1024.0 / wb[0]).to_i32(), (1024.0 / wb[2]).to_i32())
+    let curve: Vec<u16> = []
+    for i in 0..4096u64 {
+        let v = i.to_f32() / 4095.0
+        let light = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / (1.0f32 + 0.055)).to_f64().pow(2.4f32.to_f64()).to_f32() }
+        curve.push(clamped16((light * 65535.0 * 4.0).to_i32()))
+    }
+    let table = Dither.new(curve, 0)?
+    std.tasks.par_for_chunks_mut(mut s.data, line) { row, mut out =>
+        let from = src[row * line..(row + 1) * line]
+        let random = std.bytes.load_u32_be(from, 0)
+        for g in 0..line / 6 {
+            let v: [f32; 6] = [0.0; 6]
+            for i in 0..6u64 { v[i] = from[g * 6 + i].to_f32() }
+            let (b1, b4) = (from[g * 6 + 1].to_u32(), from[g * 6 + 4].to_u32())
+            let light: [f32; 2] = [(from[g * 6].to_u32() | ((b1 & 15) << 8)).to_f32(), ((b1 >> 4) | (from[g * 6 + 2].to_u32() << 4)).to_f32()]
+            let cb = (from[g * 6 + 3].to_u32() | ((b4 & 15) << 8)).to_f32() - 2048.0
+            let cr = ((b4 >> 4) | (from[g * 6 + 5].to_u32() << 4)).to_f32() - 2048.0
+            for i in 0..2u64 {
+                let y = light[i]
+                let r = table.at(nikon_within((y + 1.370705 * cr).to_i32(), 4095), mut random).to_i32()
+                let green = table.at(nikon_within((y - 0.337633 * cb - 0.698001 * cr).to_i32(), 4095), mut random)
+                let b = table.at(nikon_within((y + 1.732446 * cb).to_i32(), 4095), mut random).to_i32()
+                out[g * 6 + i * 3] = nikon_within((red * r + 512) >> 10, 32767).to_u16()
+                out[g * 6 + i * 3 + 1] = green
+                out[g * 6 + i * 3 + 2] = nikon_within((blue * b + 512) >> 10, 32767).to_u16()
+            }
+        }
+    }
+    move s
+}
+
+pub fn nef_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
+    let n = nef_open(d, root)?
+    let exif = Exif.read(root)
+    let lens = nikon_lens(n.camera, n.notes)?
+    Notes { camera: n.camera.clone(), exif: move exif, lens: move lens }
+}
+
+/// The lens, from scrambled bytes that sit at another place in each version.
+priv fn nikon_lens(camera: Camera, notes: Ifd) -> Option<Lens> fails { sp.base.Fault } {
+    let .Some(e) = notes.get(0x0098) else { return .None }
+    let version = nikon_version(e.data)?
+    let at: u64 = match version {
+        0x100 => 6
+        0x101 | 0x201 | 0x202 | 0x203 => 0x0b
+        0x204 => 0x0c
+        0x400 | 0x401 | 0x402 | 0x403 => 0
+        0x800 | 0x801 | 0x802 => 0x0d
+        _ => { fail sp.base.Fault.new("the photo's lens data is of a version Spectrum does not know") }
+    }
+    let data = e.data.clone()
+    if version > 0x101 {
+        if !notes.has(0x001d) || !notes.has(0x00a7) { return .None }
+        let clear = nikon_clear(data[4..], notes)?
+        let _ = std.slice.copy_from(mut data[4..], clear)
+    }
+    let q = LensQuery.camera(camera)
+    q.mounts = ["F-mount"]
+    if version >= 0x800 {
+        if data.len() < 50 { fail cut_short() }
+        if all_zero(data[4..20]) {
+            if all_zero(data[48..]) || !notes.has(0x0083) { return .None }
+            q.id = .Some((le16(data, 0x30), 0))
+            q.mounts = ["Z-mount"]
+            return find_lens(q)
+        }
+    }
+    if at > 0 && at + (if version == 0x100 { 7 } else { 8 }) > data.len() { return .None }
+    let .Some(kind) = notes.get(0x0083) else { return .None }
+    let name = ""
+    for i in 0..8u64 {
+        let v: u64 = if i == 7 { let k = kind.uint(0); if k > 255 { 0 } else { k } } else if at == 0 { 0 } else { data[at + i].to_u64() }
+        if i > 0 { name = "$name " }
+        name = "$name${hex2(v.to_u32())}"
+    }
+    q.nikon = move name
+    find_lens(q)
+}
+
+/// A byte as two digits.
+priv fn hex2(v: u32) -> str { "${HEX[(v >> 4).to_u64()]}${HEX[(v & 15).to_u64()]}" }
+
+priv const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+
+priv fn all_zero(d: [u8]) -> bool {
+    for b in d { if b != 0 { return false } }
+    true
+}
+
+pub fn nef_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let _ = nef_open(d, root)?
+    if size != .Full { return .None }
+    // The largest JPEG picture; of equal ones, the last.
+    let best: Option<u64> = .None
+    let len: u32 = 0
+    for i in 0..root.all_count() {
+        if root.all(i) is .Some(ifd) && ifd.get(0x00fe) is .Some(k) && k.u16(0) == 1 && ifd.get(0x0202) is .Some(e) && e.u32(0) >= len {
+            best = .Some(i)
+            len = e.u32(0)
+        }
+    }
+    if best is .Some(i) && root.all(i) is .Some(ifd) { return .Some(linked_jpeg(d, ifd)?) }
+    .Some(picture_of(d, root)?)
+}

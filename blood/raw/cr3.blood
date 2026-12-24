@@ -218,7 +218,8 @@ pub fn cr3_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
     Notes { camera: move camera, exif: move exif, lens: find_lens(q) }
 }
 
-pub fn cr3_picture(d: [u8], size: Size) -> Option<Picture> fails { sp.base.Fault } {
+pub fn cr3_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> fails { sp.base.Fault } {
+    let _ = cr3_camera(root, cr3_tiff(d, b"CMT3")?)?
     if size != .Full { return .None }
     .Some(jpeg_picture(cr3_sample(d, need_box(cr3_track(d, 0))?)?)?)
 }

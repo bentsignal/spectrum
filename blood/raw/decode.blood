@@ -7,12 +7,13 @@ namespace sp.raw
 pub enum Size { Thumbnail, Preview, Full }
 
 @derive(std.Copy, std.Eq)
-priv enum Form { Dng, Arw, Cr2, Cr3 }
+priv enum Form { Dng, Arw, Cr2, Cr3, Nef, Raf, Rw2 }
 
 /// A file as its maker's reader needs it.
 priv struct File { form: Form, root: Ifd }
 
 priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
+    if has_at(d, 0, b"FUJIFILM") { return File { form: .Raf, root: raf_root(d)? } }
     if is_cr3(d) { return File { form: .Cr3, root: cr3_root(d)? } }
     let root = read_tiff(d, [])?
     if root.root_get(0xc612) is .Some(_) { return File { form: .Dng, root: move root } }
@@ -21,6 +22,8 @@ priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
     let form: Form = match make {
         "SONY" => .Arw
         "Canon" => .Cr2
+        "NIKON" | "Nikon" | "NIKON CORPORATION" => .Nef
+        "Panasonic" | "LEICA" | "LEICA CAMERA AG" => .Rw2
         _ => { fail sp.base.Fault.new("Spectrum does not know RAW files of this kind (make \"$make\")") }
     }
     // Some makers keep more directories under a tag of their own.
@@ -36,6 +39,9 @@ pub fn decode(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails 
         .Arw => arw_image(d, f.root, dummy)?
         .Cr2 => cr2_image(d, f.root, dummy)?
         .Cr3 => cr3_image(d, f.root, dummy)?
+        .Nef => nef_image(d, f.root, dummy)?
+        .Raf => raf_image(d, f.root, dummy)?
+        .Rw2 => rw2_image(d, f.root, dummy)?
     }
 }
 
@@ -46,6 +52,9 @@ priv fn notes_of(d: [u8]) -> Notes needs { std.tasks.Tasks } fails { sp.base.Fau
         .Arw => arw_notes(d, f.root)?
         .Cr2 => cr2_notes(d, f.root)?
         .Cr3 => cr3_notes(d, f.root)?
+        .Nef => nef_notes(d, f.root)?
+        .Raf => raf_notes(d, f.root)?
+        .Rw2 => rw2_notes(f.root)?
     }
 }
 
@@ -55,7 +64,10 @@ priv fn made_picture(d: [u8], f: File, size: Size) -> Option<Picture> needs { st
         .Dng => dng_picture(d, f.root, size)?
         .Arw => arw_picture(d, f.root, size)?
         .Cr2 => cr2_picture(d, f.root, size)?
-        .Cr3 => cr3_picture(d, size)?
+        .Cr3 => cr3_picture(d, f.root, size)?
+        .Nef => nef_picture(d, f.root, size)?
+        .Raf => raf_picture(d, f.root, size)?
+        .Rw2 => rw2_picture(f.root, size)?
     }
 }
 
