@@ -17,7 +17,7 @@ pub fn needs_playback_copy(info: MediaInfo) -> bool {
 
 /// Writes a playback copy of `source`'s picture to `destination` (a Matroska file). `progress`
 /// hears the share done, from 0 to 1, and stops the copy by returning false.
-pub fn make_playback_copy(source: str, destination: str, progress: f32 -> bool) needs { Native, std.sys.Fs } fails { sp.base.Fault } {
+pub fn make_playback_copy(source: str, destination: str, progress: f32 -> bool) needs { Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let reader = FrameReader.open(source)?
     // Named for this attempt, so two processes making the same copy never write into each other's
     // file.
@@ -39,7 +39,7 @@ pub fn make_playback_copy(source: str, destination: str, progress: f32 -> bool) 
     }
 }
 
-priv fn write_copy(mut reader: FrameReader, path: str, progress: f32 -> bool) needs { Native } fails { sp.base.Fault } {
+priv fn write_copy(mut reader: FrameReader, path: str, progress: f32 -> bool) needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let first = picture_for_encoding(mut reader, 0)?
     let (width, height) = (peek_i32(first + FRAME_WIDTH), peek_i32(first + FRAME_HEIGHT))
     let (out_width, out_height) = fit(width, height, .Some(COPY_LONG_EDGE))
@@ -72,14 +72,14 @@ priv fn write_copy(mut reader: FrameReader, path: str, progress: f32 -> bool) ne
     let kept: Option<Scaler> = .None
     let failure: Option<sp.base.Fault> = .None
     try { copy_frames(mut reader, output, encoder, mut kept, key, progress)? } catch { e => { failure = .Some(e) } }
-    if kept is .Some(scaler) { Native.scaler_free(scaler.context) }
+    free_scaler(mut kept)
     Native.codec_free(mut encoder)
     close_output(move output) catch { e => { if failure is .None { failure = .Some(e) } } }
     if failure is .Some(e) { fail e.clone() }
     let _ = progress(1.0)
 }
 
-priv fn copy_frames(mut reader: FrameReader, output: Output, encoder: u64, mut kept: Option<Scaler>, key: ScalerKey, progress: f32 -> bool) needs { Native } fails { sp.base.Fault } {
+priv fn copy_frames(mut reader: FrameReader, output: Output, encoder: u64, mut kept: Option<Scaler>, key: ScalerKey, progress: f32 -> bool) needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let rate = reader.rate()
     let units = Ratio { num: rate.denominator.to_i32(), den: rate.numerator.to_i32() }
     add_stream(output, encoder, units, .Some(Ratio { num: units.den, den: units.num }))?
@@ -88,7 +88,7 @@ priv fn copy_frames(mut reader: FrameReader, output: Output, encoder: u64, mut k
     let frames = reader.frames()
     for index in 0..frames {
         let picture = picture_for_encoding(mut reader, index.to_i64())?
-        let converted = scale(scaler_for(mut kept, key)?, picture)?
+        let converted = scale(mut kept, key, picture)?
         poke_i64(converted + FRAME_PTS, index.to_i64())
         let sent = try { encode(output, encoder, 0, units, stored, converted)?; Option<sp.base.Fault>.None } catch { e => .Some(e) }
         Native.frame_free(mut converted)

@@ -167,7 +167,7 @@ pub fn Service.needs_playback_copy(s: Service, id: sp.revisions.Id) -> bool need
 
 /// Makes footage's playback copy if it needs one, returning it. `progress` hears the share done and
 /// stops the copy by returning false.
-pub fn Service.make_playback_copy(s: Service, id: sp.revisions.Id, progress: f32 -> bool) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+pub fn Service.make_playback_copy(s: Service, id: sp.revisions.Id, progress: f32 -> bool) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let view = s.open_media(id)?
     if !sp.media.needs_playback_copy(view.media.info) { return .None }
     let path = copy_path(s, view.media.file)
@@ -179,7 +179,7 @@ pub fn Service.make_playback_copy(s: Service, id: sp.revisions.Id, progress: f32
 }
 
 /// The frame of footage showing at `time`, at most `max_size` pixels on its long edge.
-pub fn Service.footage_frame(s: Service, id: sp.revisions.Id, time: sp.time.Time, max_size: Option<u32> = .None) -> sp.media.Frame needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+pub fn Service.footage_frame(s: Service, id: sp.revisions.Id, time: sp.time.Time, max_size: Option<u32> = .None) -> sp.media.Frame needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let view = s.open_media(id)?
     if !view.media.info.is_footage() { fail sp.base.Fault.new("audio has no picture") }
     let reader = sp.media.FrameReader.open(view.path)?
@@ -190,7 +190,7 @@ pub fn Service.footage_frame(s: Service, id: sp.revisions.Id, time: sp.time.Time
 /// A picture of footage or a waveform of audio, at most `max` pixels on its longest edge, as a PNG
 /// file in the library. Footage's is from a tenth of the way in, past any fade from black, but no
 /// later than two seconds.
-pub fn Service.media_thumbnail(s: Service, id: sp.revisions.Id, max: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+pub fn Service.media_thumbnail(s: Service, id: sp.revisions.Id, max: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let path = s.preview_path("$id-thumb-$max.png")
     if sp.revisions.exists(path) { return path }
     let view = media_view(s, s.index.lookup(id)?)?
@@ -205,7 +205,7 @@ pub fn Service.media_thumbnail(s: Service, id: sp.revisions.Id, max: u32) -> str
 
 /// The playback copy's frame at `time`, or the original's nearest keyframe: either decodes in a
 /// moment, so a grid of camera footage never takes the cores that editing needs.
-priv fn poster(file: str, copy: Option<str>, rotation: u16, time: sp.time.Time, max: u32) -> sp.imaging.Pixels needs { sp.media.Native } fails { sp.base.Fault } {
+priv fn poster(file: str, copy: Option<str>, rotation: u16, time: sp.time.Time, max: u32) -> sp.imaging.Pixels needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let reader = sp.media.FrameReader.open(copy ?? file)?
     defer sp.media.FrameReader.close(move reader)
     if copy.is_none() { return reader.keyframe_near(time, .Some(max))?.image }

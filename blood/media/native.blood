@@ -112,7 +112,10 @@ pub shareable extern service Native {
     priv fn scaler_alloc() -> u64 = "sws_alloc_context"
     priv fn scaler_init(context: u64, from: u64, to: u64) -> i32 = "sws_init_context"
     priv fn scaler_free(context: u64) = "sws_freeContext"
-    priv fn scale_frame(context: u64, to: u64, from: u64) -> i32 = "sws_scale_frame"
+    priv fn scale_start(context: u64, to: u64, from: u64) -> i32 = "sws_frame_start"
+    priv fn scale_source(context: u64, first: u32, rows: u32) -> i32 = "sws_send_slice"
+    priv fn scale_rows(context: u64, first: u32, rows: u32) -> i32 = "sws_receive_slice"
+    priv fn scale_end(context: u64) = "sws_frame_end"
     priv fn color_matrix(kind: i32) -> u64 = "sws_getCoefficients"
     priv fn scaler_colors(context: u64, matrix: u64, full: i32, out_matrix: u64, out_full: i32, brightness: i32, contrast: i32, saturation: i32) -> i32 = "sws_setColorspaceDetails"
 

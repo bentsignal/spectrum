@@ -233,7 +233,7 @@ priv fn on_audio(s: sp.assets.Service, command: Audio) -> str needs { std.sys.Fs
     }
 }
 
-priv fn on_footage(s: sp.assets.Service, command: Footage) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+priv fn on_footage(s: sp.assets.Service, command: Footage) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     match command {
         .List => listed(s, .Footage)?
         .Info { asset } => media_info(s, id_of(asset)?, .Footage)?

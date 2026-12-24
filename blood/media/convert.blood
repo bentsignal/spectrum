@@ -14,10 +14,15 @@ priv struct ScalerKey {
     output: i32
 }
 
-/// Converts decoded pictures to RGBA (for the screen) or YUV (for encoding) at a chosen size, on
-/// several threads, with the colors other players show. Whoever holds one frees it.
+/// Converts decoded pictures to RGBA (for the screen) or YUV (for encoding) at a chosen size, with
+/// the colors other players show. Each band of rows has a converter of its own, made when first
+/// used, and Spectrum's threads share the bands: FFmpeg's own threads start one after another,
+/// which on a busy machine takes longer than many conversions. Whoever holds one frees it.
+priv struct Scaler { key: ScalerKey, rows: u32, bands: Vec<Band> }
+
+/// A converter, 0 until it is made, and how its last band went.
 @derive(Copy)
-priv struct Scaler { key: ScalerKey, context: u64 }
+priv struct Band { context: u64 = 0, code: i32 = 0 }
 
 priv const SCALE_BILINEAR: i64 = 2
 priv const SCALE_FULL_CHROMA: i64 = 8192
@@ -25,7 +30,25 @@ priv const SCALE_ACCURATE: i64 = 262144
 priv const MATRIX_BT709: i32 = 1
 priv const MATRIX_BT601: i32 = 5
 
-priv fn new_scaler(key: ScalerKey) -> Scaler needs { Native } fails { sp.base.Fault } {
+/// Rows of a band are a multiple of this, as FFmpeg needs for pictures with fewer color rows.
+priv const BAND_ROWS: u32 = 16
+
+priv fn new_scaler(key: ScalerKey) -> Scaler needs { Native } {
+    // One for each quarter million pixels: sharing out less costs more than converting it.
+    let pixels = std.num.max(key.width.to_i64() * key.height.to_i64(), key.out_width.to_i64() * key.out_height.to_i64())
+    let shares = std.num.clamp((pixels / 250000).to_i32(), 1, std.num.clamp(Native.processors(), 1, 16)).to_u32()
+    let high = std.num.max(key.out_height, 1).to_u32()
+    let rows = ((high - 1) / shares / BAND_ROWS + 1) * BAND_ROWS
+    Scaler { key, rows, bands: Vec.filled(((high - 1) / rows + 1).to_u64(), Band {}) }
+}
+
+/// Frees what `kept` holds, if anything.
+priv fn free_scaler(mut kept: Option<Scaler>) needs { Native } {
+    let .Some(old) = std.mem.take(mut kept) else { return }
+    for band in old.bands { if band.context != 0 { Native.scaler_free(band.context) } }
+}
+
+priv fn new_context(key: ScalerKey) -> u64 needs { Native } fails { sp.base.Fault } {
     let context = Native.scaler_alloc()
     if context == 0 { fail sp.base.Fault.new("could not convert the picture's colors") }
     set_up(context, key) catch {
@@ -34,17 +57,14 @@ priv fn new_scaler(key: ScalerKey) -> Scaler needs { Native } fails { sp.base.Fa
             fail e
         }
     }
-    Scaler { key, context }
+    context
 }
 
 priv fn set_up(context: u64, key: ScalerKey) needs { Native } fails { sp.base.Fault } {
-    // One for each quarter million pixels: starting a thread takes longer than converting fewer.
-    let pixels = std.num.max(key.width.to_i64() * key.height.to_i64(), key.out_width.to_i64() * key.out_height.to_i64())
-    let threads = std.num.clamp((pixels / 250000).to_i32(), 1, std.num.clamp(Native.processors(), 1, 16))
     let options: Vec<(str, i64)> = [
         ("srcw", key.width.to_i64()), ("srch", key.height.to_i64()), ("src_format", key.format.to_i64())
         ("dstw", key.out_width.to_i64()), ("dsth", key.out_height.to_i64()), ("dst_format", key.output.to_i64())
-        ("sws_flags", SCALE_BILINEAR | SCALE_ACCURATE | SCALE_FULL_CHROMA), ("threads", threads.to_i64())
+        ("sws_flags", SCALE_BILINEAR | SCALE_ACCURATE | SCALE_FULL_CHROMA)
     ]
     for (name, value) in options {
         check(Native.set_int(context, zero_ended(name), value, 0), "could not set up color conversion ($name)")?
@@ -83,26 +103,64 @@ priv fn is_rgb(format: i32) -> bool needs { Native } {
     details != 0 && peek_i64(details + PIXEL_FLAGS) & PIXEL_IS_RGB != 0
 }
 
-/// Converts one decoded picture to a new frame, which the caller frees.
-priv fn scale(scaler: Scaler, decoded: u64) -> u64 needs { Native } fails { sp.base.Fault } {
-    let converted = picture_frame(scaler.key.output, scaler.key.out_width, scaler.key.out_height)?
-    let code = Native.scale_frame(scaler.context, converted, decoded)
-    if code < 0 {
+/// Converts one decoded picture to a new frame, which the caller frees, with the converter in
+/// `kept` or a new one when that is for something else.
+priv fn scale(mut kept: Option<Scaler>, key: ScalerKey, decoded: u64) -> u64 needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let scaler = match std.mem.take(mut kept) {
+        .Some(same) if same.key == key => same
+        other => {
+            let old = other
+            free_scaler(mut old)
+            new_scaler(key)
+        }
+    }
+    let converted = picture_frame(key.output, key.out_width, key.out_height) catch {
+        e => {
+            kept = .Some(move scaler)
+            fail e
+        }
+    }
+    let (rows, high) = (scaler.rows, key.out_height.to_u32())
+    // The first is made here, so what cannot be converted says why.
+    let failure: Option<sp.base.Fault> = .None
+    if scaler.bands[0].context == 0 { try { scaler.bands[0].context = new_context(key)? } catch { e => { failure = .Some(e) } } }
+    if failure is .None {
+        std.tasks.par_for_chunks_mut(mut scaler.bands, 1) { index, mut band =>
+            let first = index.to_u32() * rows
+            band[0].code = draw_band(mut band[0].context, key, decoded, converted, first, std.num.min(rows, high - first))
+        }
+        for band in scaler.bands { if band.code < 0 { failure = .Some(sp.base.Fault.new("could not convert the picture's colors: ${error_text(band.code)}")) } }
+    }
+    kept = .Some(move scaler)
+    if failure is .Some(e) {
         Native.frame_free(mut converted)
-        fail sp.base.Fault.new("could not convert the picture's colors: ${error_text(code)}")
+        fail e.clone()
     }
     converted
 }
 
+/// Converts `rows` rows of the new picture from `first` on. The answer is negative if it failed.
+priv fn draw_band(mut context: u64, key: ScalerKey, decoded: u64, converted: u64, first: u32, rows: u32) -> i32 needs { Native } {
+    if context == 0 { context = new_context(key) catch { _ => return ERROR_UNKNOWN } }
+    let code = Native.scale_start(context, converted, decoded)
+    if code < 0 { return code }
+    code = Native.scale_source(context, 0, key.height.to_u32())
+    if code >= 0 { code = Native.scale_rows(context, first, rows) }
+    Native.scale_end(context)
+    code
+}
+
+priv const ERROR_UNKNOWN: i32 = -1313558101
+
 /// Converts one decoded picture to packed RGBA or BGRA pixels.
-priv fn scaled_image(scaler: Scaler, decoded: u64) -> sp.imaging.Pixels needs { Native } fails { sp.base.Fault } {
-    let converted = scale(scaler, decoded)?
-    let (width, height) = (scaler.key.out_width, scaler.key.out_height)
+priv fn scaled_image(mut kept: Option<Scaler>, key: ScalerKey, decoded: u64) -> sp.imaging.Pixels needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let converted = scale(mut kept, key, decoded)?
+    let (width, height) = (key.out_width, key.out_height)
     let image = sp.imaging.Pixels.new(width.to_u32(), height.to_u32())
     let size = image.data.len().to_i32()
     let code = Native.image_to_buffer(
         mut image.data, size, converted + FRAME_DATA, converted + FRAME_STRIDES,
-        scaler.key.output, width, height, 1,
+        key.output, width, height, 1,
     )
     Native.frame_free(mut converted)
     check(code, "could not read the converted picture")?

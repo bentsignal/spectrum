@@ -279,7 +279,7 @@ priv fn Stage.next_playing(mut s: Stage, desk: std.sync.Shared<std.sync.Mutex<Pi
 
 /// Footage's frames up to `last`, as many as decode at once. Faster than real time, only every
 /// step-th frame shows.
-priv fn Stage.frames_back(mut s: Stage, last: i64, ask: Ask) -> Vec<Made> needs { sp.media.Native } fails { sp.base.Fault } {
+priv fn Stage.frames_back(mut s: Stage, last: i64, ask: Ask) -> Vec<Made> needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     let out: Vec<Made> = []
     s.open_footage()?
     let group = s.readers[0].frames_before(last, REVERSE_CHUNK, .Some(ask.size))?
