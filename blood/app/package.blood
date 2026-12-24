@@ -1,0 +1,5 @@
+/// The app: the Rust app's screens, drawn the way GPUI draws them.
+Package {
+    name: "sp.app"
+    deps: [Dep { name: "sp.flex" }, Dep { name: "sp.window" }]
+}

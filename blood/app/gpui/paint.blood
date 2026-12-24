@@ -1,0 +1,213 @@
+namespace sp.app
+
+/// Draws into the frame: what is cut off, how see-through things are, and shapes as GPUI draws
+/// them. `paint_canvas` gets one for each canvas.
+pub struct Pen {
+    pub scene: sp.window.Scene
+    pub text: Lettering
+    pub clip: sp.window.Rect = NOWHERE
+    pub opacity: f32 = 1.0
+    pub scale: f32 = 1.0
+    /// The cursor the last hovered element asked for.
+    pub cursor: Option<sp.window.Cursor> = .None
+}
+
+pub const NO_CORNERS: sp.window.Corners = sp.window.Corners { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 }
+pub const NO_SIDES: sp.window.Sides = sp.window.Sides { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 }
+
+pub fn round(n: f32) -> sp.window.Corners { sp.window.Corners { tl: n, tr: n, br: n, bl: n } }
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> sp.window.Rect { sp.window.Rect { x, y, w, h } }
+
+pub fn Pen.shade(p: Pen, c: sp.window.Color) -> sp.window.Color { if p.opacity >= 1.0 { c } else { c.alpha(c.a * p.opacity) } }
+
+priv fn Pen.shade_fill(p: Pen, f: sp.window.Fill) -> sp.window.Fill {
+    if p.opacity >= 1.0 { return f }
+    match f {
+        .Clear => .Clear
+        .Solid(c) => .Solid(p.shade(c))
+        .Gradient { angle, from, from_at, to, to_at } => .Gradient { angle, from: p.shade(from), from_at, to: p.shade(to), to_at }
+    }
+}
+
+pub fn Pen.fill(mut p: Pen, at: sp.window.Rect, c: sp.window.Color) { p.quad(at, NO_CORNERS, .Solid(c), NO_SIDES, CLEAR) }
+
+pub const CLEAR: sp.window.Color = sp.window.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+pub fn Pen.quad(mut p: Pen, at: sp.window.Rect, corners: sp.window.Corners, fill: sp.window.Fill, borders: sp.window.Sides, border: sp.window.Color) {
+    let shaded = p.shade_fill(fill)
+    let edge = p.shade(border)
+    p.scene.quad(at, p.clip, corners, shaded, borders, edge, false)
+}
+
+/// Only the edge of a box.
+pub fn Pen.outline(mut p: Pen, at: sp.window.Rect, n: f32, c: sp.window.Color) {
+    p.quad(at, NO_CORNERS, .Clear, sp.window.Sides { top: n, right: n, bottom: n, left: n }, c)
+}
+
+pub fn Pen.path(mut p: Pen, move path: sp.window.Path, c: sp.window.Color) {
+    let fill = sp.window.Fill.Solid(p.shade(c))
+    p.scene.path(move path, p.clip, fill)
+}
+
+pub fn Pen.path_fill(mut p: Pen, move path: sp.window.Path, f: sp.window.Fill) {
+    let fill = p.shade_fill(f)
+    p.scene.path(move path, p.clip, fill)
+}
+
+pub fn Pen.image(mut p: Pen, at: sp.window.Rect, corners: sp.window.Corners, id: sp.window.ImageId) {
+    p.scene.image(at, p.clip, corners, id, p.opacity, false)
+}
+
+/// Cuts everything `draw` draws to `to` as well.
+pub fn Pen.within(mut p: Pen, to: sp.window.Rect, draw: (mut Pen) -> ()) {
+    let was = p.clip
+    p.clip = overlap(was, to)
+    draw(mut p)
+    p.clip = was
+}
+
+/// Draws the frame. `a.ui` keeps its places while the app's own pictures are drawn from `a`.
+pub fn paint_frame(mut a: App) needs { sp.window.Native } {
+    let .Some(scene) = std.mem.take(mut a.ui.scene) else { return }
+    let pen = Pen { scene, text: std.mem.take(mut a.ui.text), scale: a.ui.scale }
+    pen.scene.clear(a.ui.scale)
+    pen.clip = rect(0.0, 0.0, a.ui.width, a.ui.height)
+    let whole = pen.clip
+    for root in a.ui.frame.roots {
+        pen.clip = whole
+        if root.rank < 0 { paint_spot(a, root.spot, mut pen) } else { paint_kids(a, root.spot, mut pen) }
+    }
+    let cursor = pen.cursor
+    let Pen { scene: drawn, text: letters, .. } = move pen
+    a.ui.scene = .Some(drawn)
+    a.ui.text = letters
+    if a.ui.carried is .Some(c) && c.cursor.is_some() { cursor = c.cursor }
+    a.ui.win.set_cursor(cursor ?? .Arrow)
+}
+
+priv fn paint_kids(a: App, i: u32, mut pen: Pen) needs { sp.window.Native } {
+    let end = a.ui.frame.spots[i.to_u64()].end
+    let k = i + 1
+    while k < end {
+        paint_spot(a, k, mut pen)
+        k = a.ui.frame.spots[k.to_u64()].end
+    }
+}
+
+priv fn paint_spot(a: App, i: u32, mut pen: Pen) needs { sp.window.Native } {
+    let s = a.ui.frame.spots[i.to_u64()]
+    match s.node.what {
+        .Deferred(_) => { return }
+        .Anchored { .. } => { paint_kids(a, i, mut pen); return }
+        _ => {}
+    }
+    if s.node.skin.hidden { return }
+    let over = s.hears && a.ui.is_over(i)
+    let look = shown(a.ui, s, over)
+    let was = (pen.clip, pen.opacity)
+    if look.opacity is .Some(o) { pen.opacity *= o }
+    let corners = clamped(s.node.skin.corners, s.at)
+    for sh in s.node.skin.shades {
+        let b = rect(s.at.x - sh.spread, s.at.y + sh.y - sh.spread, s.at.w + 2.0 * sh.spread, s.at.h + 2.0 * sh.spread)
+        let c = pen.shade(sp.window.Color { r: 0.0, g: 0.0, b: 0.0, a: sh.alpha })
+        pen.scene.shadow(b, pen.clip, corners, sh.blur, c)
+    }
+    if look.fill is .Some(f) && is_seen(f) { pen.quad(s.at, corners, f, NO_SIDES, unseen(f)) }
+    pen.clip = s.inner
+    if over && a.ui.carried.is_none() && s.node.skin.cursor is .Some(c) { pen.cursor = .Some(c) }
+    match s.node.what {
+        .Text(_) => paint_lines(a.ui, s, mut pen)
+        .Icon(icon) => pen.icon(s.at, icon, look.color ?? s.words.color)
+        .Image { id, w, h, fit } => {
+            let at = fitted(fit, s.at, w, h)
+            pen.image(at, clamped(s.node.skin.corners, at), id)
+        }
+        .Canvas(p) => paint_canvas(a, p, s.at, mut pen)
+        .Field(key) => paint_field(a.ui, key, s, mut pen)
+        _ => paint_kids(a, i, mut pen)
+    }
+    pen.clip = was.0
+    if look.border is .Some(c) && c.a > 0.0 { paint_border(s, corners, c, mut pen) }
+    pen.opacity = was.1
+}
+
+/// GPUI draws an edge as four cut pieces of one box, so what is inside stays clear of it.
+priv fn paint_border(s: Spot, corners: sp.window.Corners, c: sp.window.Color, mut pen: Pen) {
+    let b = sp.window.Sides { top: edge(s.node.style.border.top), right: edge(s.node.style.border.right), bottom: edge(s.node.style.border.bottom), left: edge(s.node.style.border.left) }
+    let thick = std.f32.max(std.f32.max(b.top, b.bottom), std.f32.max(b.left, b.right))
+    if thick <= 0.0 { return }
+    let deep = std.f32.max(thick, std.f32.max(std.f32.max(corners.tl, corners.tr), std.f32.max(corners.bl, corners.br)))
+    let at = s.at
+    let sides = [
+        rect(at.x, at.y, at.w, deep)
+        rect(at.x + at.w - thick, at.y + deep, thick, at.h - 2.0 * deep)
+        rect(at.x, at.y + at.h - deep, at.w, deep)
+        rect(at.x, at.y + deep, thick, at.h - 2.0 * deep)
+    ]
+    let color = pen.shade(c)
+    for side in sides {
+        let clip = overlap(pen.clip, side)
+        pen.scene.quad(at, clip, corners, .Solid(c.alpha(0.0)), b, color, s.node.skin.dashed)
+    }
+}
+
+priv fn edge(l: sp.flex.Len) -> f32 { if l is .Px(n) { n } else { 0.0 } }
+
+priv fn is_seen(f: sp.window.Fill) -> bool {
+    match f {
+        .Clear => false
+        .Solid(c) => c.a > 0.0
+        .Gradient { from, to, .. } => from.a > 0.0 || to.a > 0.0
+    }
+}
+
+priv fn unseen(f: sp.window.Fill) -> sp.window.Color {
+    match f {
+        .Clear => CLEAR
+        .Solid(c) => c.alpha(0.0)
+        .Gradient { from, .. } => from.alpha(0.0)
+    }
+}
+
+/// An element's look with what the pointer does to it.
+priv fn shown(ui: Ui, s: Spot, over: bool) -> Change {
+    let look = Change { fill: .Some(s.node.skin.fill), border: s.node.skin.border, color: s.node.words.color, opacity: s.node.skin.opacity }
+    if ui.carried is .Some(c) {
+        if over && s.node.over is .Some(o) && o.0 == c.what.kind() { look.add(o.1) }
+    } else if over && s.node.hover is .Some(c) { look.add(c) }
+    if s.node.active is .Some(c) && s.path != 0 && ui.active.contains(s.path) { look.add(c) }
+    look
+}
+
+priv fn Change.add(mut c: Change, more: Change) {
+    if more.fill is .Some(f) { c.fill = .Some(f) }
+    if more.border is .Some(b) { c.border = .Some(b) }
+    if more.color is .Some(k) { c.color = .Some(k) }
+    if more.opacity is .Some(o) { c.opacity = .Some(o) }
+}
+
+/// Corners no rounder than the box has room for.
+pub fn clamped(c: sp.window.Corners, at: sp.window.Rect) -> sp.window.Corners {
+    let most = std.f32.max(std.f32.min(at.w, at.h) / 2.0, 0.0)
+    sp.window.Corners { tl: std.f32.min(c.tl, most), tr: std.f32.min(c.tr, most), br: std.f32.min(c.br, most), bl: std.f32.min(c.bl, most) }
+}
+
+/// Where a picture goes in its box.
+pub fn fitted(fit: Fit, b: sp.window.Rect, w: f32, h: f32) -> sp.window.Rect {
+    if w <= 0.0 || h <= 0.0 { return b }
+    let wide = w / h
+    let box = b.w / b.h
+    let inside = if box > wide { (w * (b.h / h), b.h) } else { (b.w, h * (b.w / w)) }
+    let around = if box > wide { (b.w, h * (b.w / w)) } else { (w * (b.h / h), b.h) }
+    let (nw, nh) = match fit {
+        .Fill => (b.w, b.h)
+        .Contain => inside
+        .ScaleDown => if w > b.w || h > b.h { inside } else { (w, h) }
+        .Cover => around
+        .Natural => (w, h)
+    }
+    if fit == .Fill { return b }
+    if fit == .Natural { return rect(b.x, b.y, w, h) }
+    rect(b.x + (b.w - nw) / 2.0, b.y + (b.h - nh) / 2.0, nw, nh)
+}

@@ -1,0 +1,34 @@
+namespace sp.app
+
+/// What a listener does. Each area of the app has its own.
+pub enum Msg {
+    Nothing
+    /// Keeps a press or a wheel turn from reaching what is behind.
+    Stop
+}
+
+pub enum Drag { Nothing }
+
+@derive(Copy, Eq)
+pub enum DragKind { Nothing, Files }
+
+pub fn Drag.kind(d: Drag) -> DragKind { .Nothing }
+
+@derive(Copy, Eq, Hash)
+pub enum FieldKey { Search }
+
+@derive(Copy)
+pub enum Paint { Nothing }
+
+pub struct App { pub ui: Ui }
+
+pub bundle Outside = { sp.window.Native.Live }
+
+pub fn update(mut a: App, move msg: Msg, mut ev: Ev) needs { Outside } {
+    match msg {
+        .Nothing => {}
+        .Stop => ev.stop = true
+    }
+}
+
+pub fn paint_canvas(a: App, p: Paint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}

@@ -1,0 +1,327 @@
+namespace sp.app
+
+/// An element being described, as GPUI's `div()` and friends: a box in the layout with a look,
+/// what it does when used, and what is inside. Every method takes it and gives it back, so a
+/// screen reads as one expression. Moving one is cheap.
+pub struct El { pub n: Vec<Node> }
+
+/// What an element is besides a box.
+pub enum What {
+    Div
+    Text(str)
+    Icon(Icon)
+    Image { id: sp.window.ImageId, w: f32, h: f32, fit: Fit }
+    /// Drawn by `paint_canvas`, once its place is known.
+    Canvas(Paint)
+    /// The text of a field, with its caret and selection.
+    Field(FieldKey)
+    /// Hangs at a place in the window, kept inside it.
+    Anchored { at: Option<(f32, f32)>, corner: Corner, offset: (f32, f32), fit: Kept }
+    /// Drawn after everything else, over it. Higher numbers go last.
+    Deferred(i32)
+}
+
+/// How an image fills its box.
+@derive(Copy, Eq)
+pub enum Fit { Fill, Contain, Cover, ScaleDown, Natural }
+
+@derive(Copy, Eq)
+pub enum Corner { TopLeft, TopRight, BottomLeft, BottomRight }
+
+/// What an anchored element does at the window's edge.
+@derive(Copy)
+pub enum Kept { SwitchAnchor, Snap, SnapWithin(f32) }
+
+@derive(Copy)
+pub struct Shade { pub y: f32, pub blur: f32, pub spread: f32, pub alpha: f32 }
+
+/// How lines of text look. Elements inside inherit what is set.
+pub struct Words {
+    pub color: Option<sp.window.Color> = .None
+    pub size: Option<f32> = .None
+    pub leading: Option<Leading> = .None
+    pub weight: Option<u16> = .None
+    pub family: Option<str> = .None
+    pub italic: Option<bool> = .None
+    pub align: Option<sp.flex.TextAlign> = .None
+    pub wrap: Option<bool> = .None
+    pub ellipsis: Option<bool> = .None
+    pub clamp: Option<u32> = .None
+    pub underline: Option<bool> = .None
+}
+
+@derive(Copy)
+pub enum Leading { Px(f32), Times(f32) }
+
+/// The look of the box itself.
+pub struct Skin {
+    pub fill: sp.window.Fill = .Clear
+    pub border: Option<sp.window.Color> = .None
+    pub dashed: bool = false
+    pub corners: sp.window.Corners = sp.window.Corners { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 }
+    pub shades: Vec<Shade> = []
+    pub opacity: Option<f32> = .None
+    pub cursor: Option<sp.window.Cursor> = .None
+    pub hidden: bool = false
+}
+
+/// What changes while the pointer is over an element, presses it, or carries something over it.
+/// As in GPUI, the color of text inside is not among it: only an icon's own color is.
+@derive(Copy)
+pub struct Change {
+    pub fill: Option<sp.window.Fill> = .None
+    pub border: Option<sp.window.Color> = .None
+    pub color: Option<sp.window.Color> = .None
+    pub opacity: Option<f32> = .None
+}
+
+/// When a listener runs.
+@derive(Copy, Eq)
+pub enum When {
+    Down(sp.window.Button)
+    AnyDown
+    /// Pressed anywhere outside it, before anything else hears of it.
+    DownOut
+    Up(sp.window.Button)
+    /// Let go outside it, before anything else hears of it.
+    UpOut(sp.window.Button)
+    Move
+    Wheel
+    Click
+    /// The pointer came or went: `ev.over`.
+    Hover
+    /// Something being dragged moved, wherever it is.
+    DragMove(DragKind)
+    Drop(DragKind)
+    /// Files from another program were let go over it: `ev.paths`.
+    Files
+    /// The pointer moved or was let go anywhere, unless something above kept it.
+    AnyMove
+    AnyUp
+}
+
+pub struct On { pub when: When, pub msg: Msg }
+
+@derive(Copy, Eq)
+pub enum Block { No, Mouse, MouseNotWheel }
+
+pub struct Node {
+    pub what: What = .Div
+    pub style: sp.flex.Style = sp.flex.Style {}
+    pub words: Words = Words {}
+    pub skin: Skin = Skin {}
+    /// The name its state is kept under between frames, mixed with its parents'. 0 has none.
+    pub id: u64 = 0
+    /// Its place is remembered under this name, for `ui.at`.
+    pub mark: u64 = 0
+    pub hover: Option<Change> = .None
+    pub active: Option<Change> = .None
+    pub over: Option<(DragKind, Change)> = .None
+    pub on: Vec<On> = []
+    pub drag: Option<Drag> = .None
+    pub tooltip: str = ""
+    pub block: Block = .No
+    pub focus: Focus = .Nothing
+    /// Keeps where it is scrolled to under this name; 0 is by its id.
+    pub scroll: u64 = 0
+    pub kids: Vec<El> = []
+}
+
+pub fn div() -> El { El { n: [Node {}] } }
+
+priv fn made(move what: What) -> El { El { n: [Node { what }] } }
+
+/// A row whose children sit centered on it.
+pub fn h_flex() -> El { div().flex().items_center() }
+
+pub fn v_flex() -> El { div().flex().flex_col() }
+
+pub fn text(move s: str) -> El { made(.Text(s)) }
+
+/// An icon without a size or color of its own, as GPUI's `svg()`.
+pub fn svg_icon(i: Icon) -> El { made(.Icon(i)) }
+
+/// A picture of `w` by `h` pixels.
+pub fn img(id: sp.window.ImageId, w: f32, h: f32) -> El { made(.Image { id, w, h, fit: .Contain }) }
+
+/// A place `paint_canvas` draws into.
+pub fn canvas(p: Paint) -> El { made(.Canvas(p)) }
+
+pub fn anchored() -> El { made(.Anchored { at: .None, corner: .TopLeft, offset: (0.0, 0.0), fit: .SwitchAnchor }) }
+
+/// Draws `e` over everything drawn without it.
+pub fn deferred(move e: El) -> El { made(.Deferred(0)).child(move e) }
+
+pub fn El.child(move e: El, move kid: El) -> El {
+    e.n[0].kids.push(move kid)
+    e
+}
+
+/// Adds a line of text.
+pub fn El.say(move e: El, move s: str) -> El {
+    e.n[0].kids.push(text(move s))
+    e
+}
+
+pub fn El.children(move e: El, move kids: Vec<El>) -> El {
+    e.n[0].kids.append_move(move kids)
+    e
+}
+
+pub fn El.maybe(move e: El, move kid: Option<El>) -> El {
+    match kid {
+        .Some(k) => e.n[0].kids.push(move k)
+        .None => {}
+    }
+    e
+}
+
+/// Changes it only if `cond`.
+pub fn El.when(move e: El, cond: bool, change: (move El) -> El) -> El { if cond { change(move e) } else { e } }
+
+pub fn El.id(move e: El, name: str) -> El {
+    e.n[0].id = named(name)
+    e
+}
+
+/// For one of many: a name and which one.
+pub fn El.id_of(move e: El, name: str, which: u64) -> El {
+    e.n[0].id = mixed(named(name), which)
+    e
+}
+
+pub fn El.id_for(move e: El, name: str, which: str) -> El {
+    e.n[0].id = mixed(named(name), named(which))
+    e
+}
+
+/// Remembers where it was drawn, for `ui.at(name)`.
+pub fn El.mark(move e: El, name: str) -> El {
+    e.n[0].mark = named(name)
+    e
+}
+
+pub fn El.mark_of(move e: El, name: str, which: u64) -> El {
+    e.n[0].mark = mixed(named(name), which)
+    e
+}
+
+@overflow(wrap)
+pub fn named(name: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in 0..name.len() { h = (h ^ name.byte(i).to_u64()) * 1099511628211 }
+    if h == 0 { 1 } else { h }
+}
+
+@overflow(wrap)
+pub fn mixed(a: u64, b: u64) -> u64 {
+    let h = (a ^ (b + 0x9e3779b97f4a7c15)) * 0xbf58476d1ce4e5b9
+    h = (h ^ (h >> 27)) * 0x94d049bb133111eb
+    h ^ (h >> 31) | 1
+}
+
+pub fn El.on(move e: El, when: When, move msg: Msg) -> El {
+    e.n[0].on.push(On { when, msg })
+    e
+}
+
+pub fn El.on_click(move e: El, move msg: Msg) -> El { e.on(.Click, move msg) }
+
+pub fn El.on_mouse_down(move e: El, b: sp.window.Button, move msg: Msg) -> El { e.on(.Down(b), move msg) }
+
+pub fn El.on_mouse_up(move e: El, b: sp.window.Button, move msg: Msg) -> El { e.on(.Up(b), move msg) }
+
+/// Runs `msg` when the button is let go, over the element or anywhere else.
+pub fn El.on_release(move e: El, b: sp.window.Button, move msg: Msg) -> El {
+    e.on(.Up(b), msg.clone()).on(.UpOut(b), move msg)
+}
+
+pub fn El.on_mouse_move(move e: El, move msg: Msg) -> El { e.on(.Move, move msg) }
+
+pub fn El.on_wheel(move e: El, move msg: Msg) -> El { e.on(.Wheel, move msg) }
+
+pub fn El.on_hover(move e: El, move msg: Msg) -> El { e.on(.Hover, move msg) }
+
+pub fn El.on_drag(move e: El, move what: Drag) -> El {
+    e.n[0].drag = .Some(what)
+    e
+}
+
+pub fn El.on_drop(move e: El, kind: DragKind, move msg: Msg) -> El { e.on(.Drop(kind), move msg) }
+
+/// How it looks while the pointer is over it.
+pub fn El.hover(move e: El, c: Change) -> El {
+    e.n[0].hover = .Some(c)
+    e
+}
+
+/// How it looks while it is pressed.
+pub fn El.active(move e: El, c: Change) -> El {
+    e.n[0].active = .Some(c)
+    e
+}
+
+/// How it looks while something of `kind` is dragged over it.
+pub fn El.drag_over(move e: El, kind: DragKind, c: Change) -> El {
+    e.n[0].over = .Some((kind, c))
+    e
+}
+
+/// A line that shows once the pointer rests on it.
+pub fn El.tooltip(move e: El, move s: str) -> El {
+    e.n[0].tooltip = s
+    e
+}
+
+/// Keeps the mouse from anything behind it.
+pub fn El.occlude(move e: El) -> El {
+    e.n[0].block = .Mouse
+    e
+}
+
+/// Pressing it gives it the keyboard.
+pub fn El.track_focus(move e: El, f: Focus) -> El {
+    e.n[0].focus = f
+    e
+}
+
+/// Keeps its scrolling under a name the app can reach: `ui.scroll(name)`.
+pub fn El.track_scroll(move e: El, name: str) -> El {
+    e.n[0].scroll = named(name)
+    e
+}
+
+pub fn El.object_fit(move e: El, to: Fit) -> El {
+    if e.n[0].what is .Image { id, w, h, .. } { e.n[0].what = .Image { id, w, h, fit: to } }
+    e
+}
+
+pub fn El.anchor(move e: El, to: Corner) -> El {
+    e.with_anchor { at, _, offset, fit => What.Anchored { at, corner: to, offset, fit } }
+}
+
+pub fn El.position(move e: El, x: f32, y: f32) -> El {
+    e.with_anchor { _, corner, offset, fit => What.Anchored { at: .Some((x, y)), corner, offset, fit } }
+}
+
+pub fn El.anchor_offset(move e: El, x: f32, y: f32) -> El {
+    e.with_anchor { at, corner, _, fit => What.Anchored { at, corner, offset: (x, y), fit } }
+}
+
+pub fn El.snap_to_window(move e: El, margin: f32) -> El {
+    e.with_anchor { at, corner, offset, _ => What.Anchored { at, corner, offset, fit: if margin > 0.0 { .SnapWithin(margin) } else { .Snap } } }
+}
+
+priv fn El.with_anchor(move e: El, change: (Option<(f32, f32)>, Corner, (f32, f32), Kept) -> What) -> El {
+    if e.n[0].what is .Anchored { at, corner, offset, fit } {
+        let next = change(at, corner, offset, fit)
+        e.n[0].what = next
+    }
+    e
+}
+
+/// Which draws last among deferred elements.
+pub fn El.priority(move e: El, p: i32) -> El {
+    e.n[0].what = .Deferred(p)
+    e
+}

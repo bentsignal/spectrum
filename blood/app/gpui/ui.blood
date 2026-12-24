@@ -1,0 +1,162 @@
+namespace sp.app
+
+/// What has the keyboard.
+@derive(Copy, Eq)
+pub enum Focus { Nothing, Workspace, Field(FieldKey), On(u64) }
+
+/// Everything the screen keeps between frames that is not the app's own: where things are, what
+/// the pointer is doing, what is scrolled, and what is open over the rest.
+pub struct Ui {
+    pub win: sp.window.Window
+    pub text: Lettering
+    pub tree: sp.flex.Tree
+    /// Taken while a frame is drawn.
+    pub scene: Option<sp.window.Scene>
+    pub frame: Frame = Frame {}
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub turn: u64 = 0
+    /// The next frame differs from the one on screen.
+    pub stale: bool = true
+
+    pub mouse: (f32, f32) = ORIGIN
+    pub inside: bool = false
+    pub mods: sp.window.Mods = sp.window.Mods {}
+    /// The hitboxes under the pointer, the nearest first, and how many of them the pointer counts
+    /// as over; the rest only hear the wheel.
+    pub under: Vec<u32> = []
+    pub over: u64 = 0
+    /// Elements waiting to hear whether a press becomes a click.
+    pub pressed: Vec<Press> = []
+    /// Elements that look pressed.
+    pub active: Vec<u64> = []
+    /// Elements told that the pointer is over them.
+    pub hovered: Vec<u64> = []
+    pub carried: Option<Carried> = .None
+    /// What was just let go over the element a `.Drop` listener is on.
+    pub dropped: Option<Drag> = .None
+    pub tip: Tip = .Nothing
+
+    pub focus: Focus = .Workspace
+    pub fields: Map<FieldKey, Input> = Map.new()
+    pub scrolls: Map<u64, Scroll> = Map.new()
+    pub marks: Map<u64, sp.window.Rect> = Map.new()
+    pub slides: Map<u64, (f32, f32)> = Map.new()
+
+    pub timers: Vec<Timer> = []
+    pub next_timer: u64 = 1
+    pub now: i64 = 0
+
+    pub menu: Option<OpenMenu> = .None
+    pub dialogs: Vec<Dialog> = []
+    pub notices: Vec<Notice> = []
+}
+
+@derive(Copy)
+pub struct Press { pub path: u64, pub x: f32, pub y: f32, pub clicks: u32, pub mods: sp.window.Mods }
+
+/// Something being dragged.
+pub struct Carried { pub what: Drag, pub dx: f32, pub dy: f32, pub cursor: Option<sp.window.Cursor> }
+
+/// A tooltip: nothing, waiting for the pointer to rest, or showing.
+pub enum Tip {
+    Nothing
+    Waiting { path: u64, since: i64, text: str }
+    Showing { path: u64, text: str, x: f32, y: f32 }
+}
+
+pub struct Timer { pub id: u64, pub due: i64, pub msg: Msg }
+
+/// What a listener is told, and what it can answer.
+pub struct Ev {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub mods: sp.window.Mods = sp.window.Mods {}
+    pub clicks: u32 = 1
+    /// How far the wheel turned, in pixels.
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    /// Where the element is.
+    pub at: sp.window.Rect = NOWHERE
+    /// Whether the pointer came, for `.Hover`.
+    pub over: bool = false
+    /// The button held while the pointer moves.
+    pub held: Option<sp.window.Button> = .None
+    pub paths: Vec<str> = []
+    /// The new value of a slider or a switch.
+    pub value: f32 = 0.0
+    /// Set by a listener: nothing else hears of this.
+    pub stop: bool = false
+    /// Set by a listener: the usual does not happen, such as taking the keyboard.
+    pub prevent: bool = false
+}
+
+pub const ORIGIN: (f32, f32) = (0.0, 0.0)
+
+pub const MS: i64 = 1000000
+
+/// Where the element marked `name` was last drawn.
+pub fn Ui.at(ui: Ui, name: str) -> sp.window.Rect { ui.marks.get_cloned(named(name)) ?? NOWHERE }
+
+pub fn Ui.at_of(ui: Ui, name: str, which: u64) -> sp.window.Rect { ui.marks.get_cloned(mixed(named(name), which)) ?? NOWHERE }
+
+/// How far the element that tracks `name` is scrolled: at or below zero.
+pub fn Ui.scroll_at(ui: Ui, name: str) -> (f32, f32) { if ui.scrolls.get_view(named(name)) is .Some(s) { (s.x, s.y) } else { (0.0, 0.0) } }
+
+pub fn Ui.scroll_to(mut ui: Ui, name: str, x: f32, y: f32) {
+    let s = ui.scrolls.remove(named(name)) ?? Scroll {}
+    s.x = x
+    s.y = y
+    ui.scrolls.insert(named(name), s)
+    ui.stale = true
+}
+
+/// Brings the element's child `which` into view in the next frame.
+pub fn Ui.scroll_to_item(mut ui: Ui, name: str, which: u64) {
+    let s = ui.scrolls.remove(named(name)) ?? Scroll {}
+    s.show = .Some(which)
+    ui.scrolls.insert(named(name), s)
+    ui.stale = true
+}
+
+/// Sends `msg` after `ms` milliseconds. The answer cancels it.
+pub fn Ui.after(mut ui: Ui, ms: u32, move msg: Msg) -> u64 {
+    let id = ui.next_timer
+    ui.next_timer += 1
+    ui.timers.push(Timer { id, due: ui.now + ms.to_i64() * MS, msg })
+    id
+}
+
+pub fn Ui.cancel(mut ui: Ui, id: u64) { ui.timers.retain({ t => t.id != id }) }
+
+pub fn Ui.redraw(mut ui: Ui) { ui.stale = true }
+
+/// Whether the pointer is over a spot, with nothing in front keeping it.
+pub fn Ui.is_over(ui: Ui, spot: u32) -> bool {
+    for i in 0..ui.over { if ui.frame.hits[ui.under[i].to_u64()].spot == spot { return true } }
+    false
+}
+
+/// Whether a spot hears the wheel.
+pub fn Ui.hears_wheel(ui: Ui, spot: u32) -> bool {
+    for h in ui.under { if ui.frame.hits[h.to_u64()].spot == spot { return true } }
+    false
+}
+
+/// Finds what is under the pointer in the frame on screen.
+pub fn Ui.look_under(mut ui: Ui) {
+    ui.under.clear()
+    let counted: Option<u64> = .None
+    if ui.inside {
+        for back in 0..ui.frame.hits.len() {
+            let i = ui.frame.hits.len() - 1 - back
+            let h = ui.frame.hits[i]
+            if !contains(overlap(h.at, h.clip), ui.mouse.0, ui.mouse.1) { continue }
+            ui.under.push(i.to_u32())
+            if counted.is_none() && h.block == .MouseNotWheel { counted = .Some(ui.under.len()) }
+            if h.block == .Mouse { break }
+        }
+    }
+    ui.over = counted ?? ui.under.len()
+}

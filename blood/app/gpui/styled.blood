@@ -1,0 +1,171 @@
+namespace sp.app
+
+/// GPUI's spacing scale, where 1 is a quarter of the text size: `gap_2p5` is `gap(u(2.5))`.
+pub fn u(n: f32) -> f32 { n * 0.25 * REM }
+
+/// The size text has unless told otherwise, as gpui-component's theme sets it.
+pub const REM: f32 = 14.0
+
+pub fn rgb(hex: u32) -> sp.window.Color { sp.window.Color.hex(hex) }
+
+pub fn rgba(hex: u32, alpha: f32) -> sp.window.Color { sp.window.Color.hex(hex).alpha(alpha) }
+
+priv fn px(n: f32) -> sp.flex.Len { .Px(n) }
+
+pub fn El.flex(move e: El) -> El { e.n[0].style.display = .Flex; e }
+pub fn El.block(move e: El) -> El { e.n[0].style.display = .Block; e }
+pub fn El.flex_row(move e: El) -> El { e.n[0].style.direction = .Row; e }
+pub fn El.flex_col(move e: El) -> El { e.n[0].style.direction = .Column; e }
+pub fn El.flex_row_reverse(move e: El) -> El { e.n[0].style.direction = .RowReverse; e }
+pub fn El.flex_wrap(move e: El) -> El { e.n[0].style.wrap = .Wrap; e }
+/// Takes a share of the space left, whatever is inside.
+pub fn El.flex_1(move e: El) -> El {
+    e.n[0].style.grow = 1.0
+    e.n[0].style.shrink = 1.0
+    e.n[0].style.basis = .Part(0.0)
+    e
+}
+pub fn El.flex_auto(move e: El) -> El {
+    e.n[0].style.grow = 1.0
+    e.n[0].style.shrink = 1.0
+    e.n[0].style.basis = .Auto
+    e
+}
+pub fn El.flex_none(move e: El) -> El {
+    e.n[0].style.grow = 0.0
+    e.n[0].style.shrink = 0.0
+    e
+}
+pub fn El.flex_grow(move e: El) -> El { e.n[0].style.grow = 1.0; e }
+pub fn El.flex_shrink(move e: El) -> El { e.n[0].style.shrink = 1.0; e }
+pub fn El.flex_shrink_0(move e: El) -> El { e.n[0].style.shrink = 0.0; e }
+pub fn El.basis(move e: El, n: f32) -> El { e.n[0].style.basis = px(n); e }
+pub fn El.items(move e: El, a: sp.flex.Align) -> El { e.n[0].style.align_items = .Some(a); e }
+pub fn El.items_center(move e: El) -> El { e.items(.Center) }
+pub fn El.items_start(move e: El) -> El { e.items(.FlexStart) }
+pub fn El.items_end(move e: El) -> El { e.items(.FlexEnd) }
+pub fn El.items_baseline(move e: El) -> El { e.items(.Baseline) }
+pub fn El.self_align(move e: El, a: sp.flex.Align) -> El { e.n[0].style.align_self = .Some(a); e }
+pub fn El.justify(move e: El, j: sp.flex.Justify) -> El { e.n[0].style.justify_content = .Some(j); e }
+pub fn El.justify_start(move e: El) -> El { e.justify(.Start) }
+pub fn El.justify_center(move e: El) -> El { e.justify(.Center) }
+pub fn El.justify_end(move e: El) -> El { e.justify(.End) }
+pub fn El.justify_between(move e: El) -> El { e.justify(.SpaceBetween) }
+pub fn El.gap(move e: El, n: f32) -> El { e.gap_x(n).gap_y(n) }
+pub fn El.gap_x(move e: El, n: f32) -> El { e.n[0].style.gap_x = px(n); e }
+pub fn El.gap_y(move e: El, n: f32) -> El { e.n[0].style.gap_y = px(n); e }
+
+pub fn El.absolute(move e: El) -> El { e.n[0].style.position = .Absolute; e }
+pub fn El.relative(move e: El) -> El { e.n[0].style.position = .Relative; e }
+pub fn El.top(move e: El, n: f32) -> El { e.n[0].style.inset.top = px(n); e }
+pub fn El.right(move e: El, n: f32) -> El { e.n[0].style.inset.right = px(n); e }
+pub fn El.bottom(move e: El, n: f32) -> El { e.n[0].style.inset.bottom = px(n); e }
+pub fn El.left(move e: El, n: f32) -> El { e.n[0].style.inset.left = px(n); e }
+/// Places as a part of the parent, 0 to 1.
+pub fn El.top_part(move e: El, n: f32) -> El { e.n[0].style.inset.top = .Part(n); e }
+pub fn El.left_part(move e: El, n: f32) -> El { e.n[0].style.inset.left = .Part(n); e }
+pub fn El.right_part(move e: El, n: f32) -> El { e.n[0].style.inset.right = .Part(n); e }
+pub fn El.bottom_part(move e: El, n: f32) -> El { e.n[0].style.inset.bottom = .Part(n); e }
+pub fn El.inset(move e: El, n: f32) -> El { e.top(n).right(n).bottom(n).left(n) }
+pub fn El.inset_0(move e: El) -> El { e.inset(0.0) }
+
+pub fn El.w(move e: El, n: f32) -> El { e.n[0].style.width = px(n); e }
+pub fn El.h(move e: El, n: f32) -> El { e.n[0].style.height = px(n); e }
+pub fn El.w_part(move e: El, n: f32) -> El { e.n[0].style.width = .Part(n); e }
+pub fn El.h_part(move e: El, n: f32) -> El { e.n[0].style.height = .Part(n); e }
+pub fn El.w_full(move e: El) -> El { e.w_part(1.0) }
+pub fn El.h_full(move e: El) -> El { e.h_part(1.0) }
+pub fn El.w_auto(move e: El) -> El { e.n[0].style.width = .Auto; e }
+pub fn El.h_auto(move e: El) -> El { e.n[0].style.height = .Auto; e }
+pub fn El.size(move e: El, n: f32) -> El { e.w(n).h(n) }
+pub fn El.size_full(move e: El) -> El { e.w_part(1.0).h_part(1.0) }
+pub fn El.min_w(move e: El, n: f32) -> El { e.n[0].style.min_width = px(n); e }
+pub fn El.min_h(move e: El, n: f32) -> El { e.n[0].style.min_height = px(n); e }
+pub fn El.max_w(move e: El, n: f32) -> El { e.n[0].style.max_width = px(n); e }
+pub fn El.max_h(move e: El, n: f32) -> El { e.n[0].style.max_height = px(n); e }
+pub fn El.min_w_full(move e: El) -> El { e.n[0].style.min_width = .Part(1.0); e }
+pub fn El.max_w_part(move e: El, n: f32) -> El { e.n[0].style.max_width = .Part(n); e }
+pub fn El.max_h_part(move e: El, n: f32) -> El { e.n[0].style.max_height = .Part(n); e }
+pub fn El.aspect(move e: El, ratio: f32) -> El { e.n[0].style.aspect_ratio = .Some(ratio); e }
+
+pub fn El.p(move e: El, n: f32) -> El { e.px(n).py(n) }
+pub fn El.px(move e: El, n: f32) -> El { e.pl(n).pr(n) }
+pub fn El.py(move e: El, n: f32) -> El { e.pt(n).pb(n) }
+pub fn El.pt(move e: El, n: f32) -> El { e.n[0].style.padding.top = px(n); e }
+pub fn El.pr(move e: El, n: f32) -> El { e.n[0].style.padding.right = px(n); e }
+pub fn El.pb(move e: El, n: f32) -> El { e.n[0].style.padding.bottom = px(n); e }
+pub fn El.pl(move e: El, n: f32) -> El { e.n[0].style.padding.left = px(n); e }
+pub fn El.m(move e: El, n: f32) -> El { e.mx(n).my(n) }
+pub fn El.mx(move e: El, n: f32) -> El { e.ml(n).mr(n) }
+pub fn El.my(move e: El, n: f32) -> El { e.mt(n).mb(n) }
+pub fn El.mt(move e: El, n: f32) -> El { e.n[0].style.margin.top = px(n); e }
+pub fn El.mr(move e: El, n: f32) -> El { e.n[0].style.margin.right = px(n); e }
+pub fn El.mb(move e: El, n: f32) -> El { e.n[0].style.margin.bottom = px(n); e }
+pub fn El.ml(move e: El, n: f32) -> El { e.n[0].style.margin.left = px(n); e }
+pub fn El.mx_auto(move e: El) -> El { e.n[0].style.margin.left = .Auto; e.n[0].style.margin.right = .Auto; e }
+pub fn El.ml_auto(move e: El) -> El { e.n[0].style.margin.left = .Auto; e }
+
+pub fn El.overflow_hidden(move e: El) -> El { e.n[0].style.overflow_x = .Hidden; e.n[0].style.overflow_y = .Hidden; e }
+pub fn El.overflow_x_hidden(move e: El) -> El { e.n[0].style.overflow_x = .Hidden; e }
+pub fn El.overflow_y_hidden(move e: El) -> El { e.n[0].style.overflow_y = .Hidden; e }
+pub fn El.overflow_x_scroll(move e: El) -> El { e.n[0].style.overflow_x = .Scroll; e }
+pub fn El.overflow_y_scroll(move e: El) -> El { e.n[0].style.overflow_y = .Scroll; e }
+pub fn El.overflow_scroll(move e: El) -> El { e.overflow_x_scroll().overflow_y_scroll() }
+
+pub fn El.bg(move e: El, c: sp.window.Color) -> El { e.n[0].skin.fill = .Solid(c); e }
+pub fn El.fill(move e: El, f: sp.window.Fill) -> El { e.n[0].skin.fill = f; e }
+pub fn El.border(move e: El, n: f32) -> El { e.border_t(n).border_r(n).border_b(n).border_l(n) }
+pub fn El.border_t(move e: El, n: f32) -> El { e.n[0].style.border.top = px(n); e }
+pub fn El.border_r(move e: El, n: f32) -> El { e.n[0].style.border.right = px(n); e }
+pub fn El.border_b(move e: El, n: f32) -> El { e.n[0].style.border.bottom = px(n); e }
+pub fn El.border_l(move e: El, n: f32) -> El { e.n[0].style.border.left = px(n); e }
+pub fn El.border_1(move e: El) -> El { e.border(1.0) }
+pub fn El.border_2(move e: El) -> El { e.border(2.0) }
+pub fn El.border_color(move e: El, c: sp.window.Color) -> El { e.n[0].skin.border = .Some(c); e }
+pub fn El.border_dashed(move e: El) -> El { e.n[0].skin.dashed = true; e }
+pub fn El.rounded(move e: El, n: f32) -> El { e.corners(n, n, n, n) }
+pub fn El.corners(move e: El, tl: f32, tr: f32, br: f32, bl: f32) -> El {
+    e.n[0].skin.corners = sp.window.Corners { tl, tr, br, bl }
+    e
+}
+pub fn El.rounded_xs(move e: El) -> El { e.rounded(0.125 * REM) }
+pub fn El.rounded_sm(move e: El) -> El { e.rounded(0.25 * REM) }
+pub fn El.rounded_md(move e: El) -> El { e.rounded(0.375 * REM) }
+pub fn El.rounded_lg(move e: El) -> El { e.rounded(0.5 * REM) }
+pub fn El.rounded_xl(move e: El) -> El { e.rounded(0.75 * REM) }
+pub fn El.rounded_full(move e: El) -> El { e.rounded(9999.0) }
+pub fn El.shadow_sm(move e: El) -> El { e.shades(Shade { y: 1.0, blur: 3.0, spread: 0.0, alpha: 0.1 }, Shade { y: 1.0, blur: 2.0, spread: -1.0, alpha: 0.1 }) }
+pub fn El.shadow_md(move e: El) -> El { e.shades(Shade { y: 4.0, blur: 6.0, spread: -1.0, alpha: 0.1 }, Shade { y: 2.0, blur: 4.0, spread: -2.0, alpha: 0.1 }) }
+pub fn El.shadow_lg(move e: El) -> El { e.shades(Shade { y: 10.0, blur: 15.0, spread: -3.0, alpha: 0.1 }, Shade { y: 4.0, blur: 6.0, spread: -4.0, alpha: 0.1 }) }
+pub fn El.shadow_xl(move e: El) -> El { e.shades(Shade { y: 20.0, blur: 25.0, spread: -5.0, alpha: 0.1 }, Shade { y: 8.0, blur: 10.0, spread: -6.0, alpha: 0.1 }) }
+priv fn El.shades(move e: El, a: Shade, b: Shade) -> El { e.n[0].skin.shades = [a, b]; e }
+pub fn El.opacity(move e: El, n: f32) -> El { e.n[0].skin.opacity = .Some(n); e }
+/// Takes its room but is not drawn, and hears nothing.
+pub fn El.invisible(move e: El) -> El { e.n[0].skin.hidden = true; e }
+pub fn El.cursor(move e: El, c: sp.window.Cursor) -> El { e.n[0].skin.cursor = .Some(c); e }
+pub fn El.cursor_pointer(move e: El) -> El { e.cursor(.Pointer) }
+
+pub fn El.text_color(move e: El, c: sp.window.Color) -> El { e.n[0].words.color = .Some(c); e }
+pub fn El.text_size(move e: El, n: f32) -> El { e.n[0].words.size = .Some(n); e }
+pub fn El.text_xs(move e: El) -> El { e.text_size(0.75 * REM) }
+pub fn El.text_sm(move e: El) -> El { e.text_size(0.875 * REM) }
+pub fn El.text_base(move e: El) -> El { e.text_size(REM) }
+pub fn El.text_lg(move e: El) -> El { e.text_size(1.125 * REM) }
+pub fn El.text_xl(move e: El) -> El { e.text_size(1.25 * REM) }
+pub fn El.weight(move e: El, n: u16) -> El { e.n[0].words.weight = .Some(n); e }
+pub fn El.font_medium(move e: El) -> El { e.weight(500) }
+pub fn El.font_semibold(move e: El) -> El { e.weight(600) }
+pub fn El.font_bold(move e: El) -> El { e.weight(700) }
+pub fn El.font_family(move e: El, move name: str) -> El { e.n[0].words.family = .Some(name); e }
+pub fn El.italic(move e: El) -> El { e.n[0].words.italic = .Some(true); e }
+pub fn El.underline(move e: El) -> El { e.n[0].words.underline = .Some(true); e }
+pub fn El.line_height(move e: El, n: f32) -> El { e.n[0].words.leading = .Some(.Px(n)); e }
+pub fn El.line_height_times(move e: El, n: f32) -> El { e.n[0].words.leading = .Some(.Times(n)); e }
+pub fn El.text_center(move e: El) -> El { e.n[0].words.align = .Some(.Center); e }
+pub fn El.text_right(move e: El) -> El { e.n[0].words.align = .Some(.Right); e }
+pub fn El.nowrap(move e: El) -> El { e.n[0].words.wrap = .Some(false); e }
+pub fn El.wrap_text(move e: El) -> El { e.n[0].words.wrap = .Some(true); e }
+pub fn El.line_clamp(move e: El, n: u32) -> El { e.n[0].words.clamp = .Some(n); e.overflow_hidden() }
+pub fn El.text_ellipsis(move e: El) -> El { e.n[0].words.ellipsis = .Some(true); e }
+/// One line, cut with "…" where it does not fit.
+pub fn El.truncate(move e: El) -> El { e.overflow_hidden().nowrap().text_ellipsis() }
