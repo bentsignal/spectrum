@@ -92,6 +92,8 @@ priv fn move_in_history(mut a: App, id: sp.revisions.Id) needs { Outside } {
     let .Some(asset) = a.history_asset() else { return }
     if a.store.is_none() { return }
     a.history.watching = .None
+    // A name typed but not entered is this branch's, and must not end up on the next one.
+    if a.ui.is_focused(.HistoryName) { name_current_branch(mut a) }
     // Shown at once; the move is saved on another thread.
     a.history.selected = .Some(id)
     let held = std.mem.take(mut a.history.shown)
@@ -99,6 +101,8 @@ priv fn move_in_history(mut a: App, id: sp.revisions.Id) needs { Outside } {
         s.current = id
         a.history.shown = .Some(s)
     }
+    let name = a.history_branch()
+    a.ui.set_value(.HistoryName, name)
     request_large_preview(mut a)
     a.ui.stale = true
     if a.history.moving.is_some() { a.history.next = .Some((asset, id)); return }

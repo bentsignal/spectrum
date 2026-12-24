@@ -1,0 +1,44 @@
+# Editing after going back starts a branch, and undo and redo move along it: DEMO=out/branched.
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image 9b10e54f-242f-4056-a216-0564843d9f66
+wait 2500
+key ctrl-4
+wait 2500
+click 608 436
+wait 5000
+key ctrl-1
+wait 3000
+shot editor-went
+move 154 398
+down 154 398
+drag 170 398
+wait 60
+drag 200 398
+wait 100
+up 200 398
+wait 4000
+shot editor-edited
+key ctrl-4
+wait 5000
+shot branched
+key ctrl-z
+wait 5000
+shot undone
+key ctrl-shift-z
+wait 5000
+shot redone
+# Named where it is, then the other branch again. Rust's field keeps "Bright" there, and names that
+# branch so once it is left; this app's goes along.
+click 140 584
+wait 300
+text Bright
+key enter
+wait 4000
+shot named
+click 74 230
+wait 5000
+shot back
+key ctrl-1
+wait 3000
+shot editor-back
