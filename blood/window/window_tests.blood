@@ -292,6 +292,10 @@ priv fn draws(mut w: Window) needs { Native } {
     s.image(box(70.0, 10.0, 60.0, 10.0), box(70.0, 10.0, 30.0, 10.0), Corners {}, b, 1.0, false)
     w.mask(7, 32, 32, Vec.filled(32 * 32, 255u8))
     s.icon(box(150.0, 10.0, 16.0, 16.0), ROOM, 7, Color.hex(0x0000ff))
+    // Its top left quarter is filled; a quarter turn clockwise brings that to the top right.
+    let corner: Vec<u8> = [if i % 32 < 16 && i < 512 { 255u8 } else { 0u8 } for i in 0..1024u32]
+    w.mask(8, 32, 32, corner)
+    s.icon(box(150.0, 40.0, 16.0, 16.0), ROOM, 8, Color.hex(0x0000ff), std.f32.PI / 2.0)
     let triangle = PathBuilder.fill()
     triangle.move_to(200.0, 10.0)
     triangle.line_to(240.0, 10.0)
@@ -308,6 +312,7 @@ priv fn draws(mut w: Window) needs { Native } {
     assert pixel(p, 54, 14) == (0, 255, 0)
     assert pixel(p, 80, 15) == (255, 255, 255) && pixel(p, 110, 15) == (0x10, 0x20, 0x30)
     assert pixel(p, 158, 18) == (0, 0, 255) && pixel(p, 170, 18) == (0x10, 0x20, 0x30)
+    assert pixel(p, 162, 44) == (0, 0, 255) && pixel(p, 154, 44) == (0x10, 0x20, 0x30) && pixel(p, 162, 52) == (0x10, 0x20, 0x30)
     assert pixel(p, 205, 15) == (255, 255, 255) && pixel(p, 238, 48) == (0x10, 0x20, 0x30)
     assert pixel(p, 310, 40) == (255, 255, 255)
     w.replace_image(a, Vec.filled(64, 255u8), 4, 4)

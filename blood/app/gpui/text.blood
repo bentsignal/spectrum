@@ -65,6 +65,17 @@ pub fn Lettering.byte_at(l: Lettering, line: sp.window.TextLine, x: f32) -> u32 
 @derive(Copy)
 pub struct WantedMask { pub key: u32, pub icon: Icon, pub w: u32, pub h: u32 }
 
+/// One turn of the ring that shows something loading.
+priv const TURN: i64 = 800 * MS
+
+/// How far that ring has turned, in radians: slowly, quickly, and slowly again.
+pub fn loader_turn(now: i64) -> f32 {
+    let part = (now % TURN).to_f32() / TURN.to_f32()
+    let back = 2.0 - 2.0 * part
+    let eased: f32 = if part < 0.5 { 2.0 * part * part } else { 1.0 - back * back / 2.0 }
+    eased * 2.0 * std.f32.PI
+}
+
 pub fn Pen.icon(mut p: Pen, at: sp.window.Rect, i: Icon, c: sp.window.Color) {
     // The width decides the size of the drawing, as in GPUI. Every icon is square.
     let (w, h) = p.scene.mask_size(at)
@@ -72,7 +83,8 @@ pub fn Pen.icon(mut p: Pen, at: sp.window.Rect, i: Icon, c: sp.window.Color) {
     let key = i.number() * 1024 + w
     p.masks.push(WantedMask { key, icon: i, w, h: w })
     let color = p.shade(c)
-    p.scene.icon(at, p.clip, key, color)
+    let turn: f32 = if i == .Loader { p.turning = true; loader_turn(p.now) } else { 0.0 }
+    p.scene.icon(at, p.clip, key, color, turn)
 }
 
 /// Draws the shapes of icons the window has not seen at that size.
