@@ -1,0 +1,94 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+# Zooming, scrolling, and sizes.
+wheel 700 620 0 1
+wait 300
+shot zoomed-in
+wheel 700 620 0 3
+wait 300
+shot zoomed-more
+wheel 700 620 0 -1 shift
+wait 300
+shot scrolled
+wheel 700 620 0 -2
+wait 300
+shot zoomed-out
+wheel 700 620 0 -9
+wait 300
+shot zoomed-far
+key ctrl-0
+wait 400
+shot fits
+click 900 521
+wait 600
+key ctrl-=
+wait 400
+shot key-in
+key ctrl-=
+key ctrl-=
+wait 400
+shot key-in-more
+key ctrl--
+wait 400
+shot key-out
+key ctrl-0
+wait 400
+# The timeline taller and shorter.
+move 780 504
+wait 200
+down 780 504
+drag 780 500
+drag 780 400
+wait 400
+shot taller
+drag 780 760
+wait 400
+shot shortest
+drag 780 100
+wait 400
+shot tallest
+up 780 100
+wait 400
+double 780 113
+wait 600
+shot height-again
+move 780 446
+down 780 446
+drag 780 440
+drag 780 420
+wait 400
+up 780 420
+wait 300
+shot taller-by-the-transport
+drag 780 420
+double 780 481
+wait 600
+# A row by its top edge, and a track by its name.
+move 320 590
+down 320 590
+drag 320 580
+drag 320 480
+wait 400
+shot row-taller
+up 320 480
+wait 400
+wheel 320 640 0 -1
+wait 300
+shot rows-scrolled
+wheel 700 640 0 1 alt
+wait 300
+shot rows-scrolled-back
+move 300 700
+down 300 700
+drag 300 690
+drag 300 560
+wait 400
+shot track-moving
+up 300 560
+wait 800
+shot track-moved
+key ctrl-z
+wait 900
+shot track-back

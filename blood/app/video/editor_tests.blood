@@ -102,7 +102,7 @@ test "a refused edit changes nothing and says why" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let a = editor_app(folder.path())?
         let before = doc_of(a)
-        video_commands(mut a, [.Rename { name: "Journey" }, .Delete { clips: [99] }])
+        video_commands(mut a, [.Rename { name: "Journey" }, .SetClip { clip: 99 }])
         assert doc_of(a) == before
         assert a.ui.notices.len() == 1
         assert a.videos_saved()

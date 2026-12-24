@@ -51,14 +51,6 @@ pub fn font_commands(doc: sp.canvas.Document, layer: u64, path: str) -> Vec<sp.c
     [.ImportFont { path: path.clone(), source_name: .None }, .SetTextTypography { id: layer, typography }]
 }
 
-/// The document with a text layer in the font at `path`, to look at.
-pub fn with_font(doc: sp.canvas.Document, layer: u64, path: str) -> sp.canvas.Document needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
-    let commands = font_commands(doc, layer, path)?
-    let shown = doc.clone()
-    let _ = sp.canvas.apply_all(mut shown, commands)?
-    shown
-}
-
 /// Remembers a file that could not be embedded, so the list says so.
 pub fn refuse_font(mut a: App, path: str) {
     if !a.canvas_ui.side.fonts.refused.contains(path) { a.canvas_ui.side.fonts.refused.push(path.clone()) }
@@ -127,7 +119,7 @@ pub fn close_fonts(mut a: App) needs { Outside } {
     a.canvas_ui.side.fonts.over = .None
     if a.canvas.font_preview.is_some() {
         a.canvas.font_preview = .None
-        redraw_canvas(mut a)
+        show_preview(mut a)
     }
     set_focus(mut a, .Workspace)
 }
@@ -190,7 +182,13 @@ priv fn preview_font(mut a: App) needs { Outside } {
     if which is .Some(f) && f < a.canvas_ui.side.fonts.all.len() { want = .Some((a.canvas.doc.layers[i].id, a.canvas_ui.side.fonts.all[f].path.clone())) }
     if a.canvas.font_preview == want { return }
     a.canvas.font_preview = want
+    show_preview(mut a)
+}
+
+/// Draws the layer in the font looked at, whether the canvas is drawn by layers or as one picture.
+priv fn show_preview(mut a: App) needs { Outside } {
     redraw_canvas(mut a)
+    refresh_layers(mut a)
 }
 
 priv fn apply_family(mut a: App, i: u64) needs { Outside } {

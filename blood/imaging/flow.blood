@@ -183,16 +183,19 @@ priv fn middle_near(f: Field, x: u64, y: u64, part: u64) -> f32 {
     near[n / 2]
 }
 
-/// Motion from `a` to `b`: where each pixel of `a` went in `b`.
-priv fn motion(a: Plane, b: Plane) -> Field needs { std.tasks.Tasks } {
-    let ones: Vec<Plane> = [Plane { width: a.width, height: a.height, data: a.data.clone() }]
-    let twos: Vec<Plane> = [Plane { width: b.width, height: b.height, data: b.data.clone() }]
-    while ones.len() < FLOW_LEVELS {
-        let last = ones.len() - 1
-        if ones[last].width < 24 || ones[last].height < 24 { break }
-        ones.push(half(ones[last]))
-        twos.push(half(twos[last]))
+/// A plane and smaller versions of it, each half the last, for finding large motions first.
+priv fn halvings(move plane: Plane) -> Vec<Plane> {
+    let out: Vec<Plane> = [move plane]
+    while out.len() < FLOW_LEVELS {
+        let last = out.len() - 1
+        if out[last].width < 24 || out[last].height < 24 { break }
+        out.push(half(out[last]))
     }
+    out
+}
+
+/// Motion from one plane to another, given their halvings: where each pixel of the first went.
+priv fn motion(ones: Vec<Plane>, twos: Vec<Plane>) -> Field needs { std.tasks.Tasks } {
     let level = ones.len() - 1
     let field = still_field(ones[level].width, ones[level].height)
     loop {
@@ -261,16 +264,20 @@ priv fn choose(a: Plane, b: Plane, field: Field) -> Field needs { std.tasks.Task
         for x in 0..w {
             let i = (y * w + x) * 2
             let (u, v) = (field.data[i], field.data[i + 1])
-            let least = mismatch(a, b, x, y, u, v)
+            let (own_u, own_v) = (u, v)
+            let least = mismatch(a, b, x, y, u, v, std.f32.INFINITY)
             let tries = [
                 still_try(), neighbor(field, x, y, -FLOW_REACH, 0), neighbor(field, x, y, FLOW_REACH, 0),
                 neighbor(field, x, y, 0, -FLOW_REACH), neighbor(field, x, y, 0, FLOW_REACH),
             ]
             for k in 0..5u64 {
                 let (tu, tv) = tries[k]
-                let cost = mismatch(a, b, x, y, tu, tv)
+                // The same motion matches no better.
+                if tu == own_u && tv == own_v { continue }
                 // A little reluctance to change keeps flat areas calm.
-                if cost < least * 0.95 {
+                let enough = least * 0.95
+                let cost = mismatch(a, b, x, y, tu, tv, enough)
+                if cost < enough {
                     least = cost
                     u = tu
                     v = tv
@@ -292,8 +299,9 @@ priv fn neighbor(field: Field, x: u64, y: u64, across: i64, down_by: i64) -> (f3
     (field.data[i], field.data[i + 1])
 }
 
-/// How much the 3x3 around a pixel of `a` differs from `b` moved by a motion.
-priv fn mismatch(a: Plane, b: Plane, x: u64, y: u64, u: f32, v: f32) -> f32 {
+/// How much the 3x3 around a pixel of `a` differs from `b` moved by a motion, or part of it once
+/// that reaches `most`.
+priv fn mismatch(a: Plane, b: Plane, x: u64, y: u64, u: f32, v: f32, most: f32) -> f32 {
     let (w, h) = (a.width, a.height)
     let sum: f32 = 0.0
     for j in -1..2i64 {
@@ -302,6 +310,7 @@ priv fn mismatch(a: Plane, b: Plane, x: u64, y: u64, u: f32, v: f32) -> f32 {
             let xx = shifted(x, i, w)
             sum += std.f32.abs(a.data[yy * w + xx] - plane_sample(b.data, w, h, xx.to_f32() + u, yy.to_f32() + v))
         }
+        if sum >= most { return sum }
     }
     sum
 }
@@ -354,10 +363,12 @@ pub fn MotionPair.new(move a: Pixels, move b: Pixels) -> MotionPair needs { std.
     let scale = std.f32.min(FLOW_EDGE.to_f32() / std.num.max(a.width, a.height).to_f32(), 1.0)
     let width = std.num.max(std.f32.round(a.width.to_f32() * scale).to_u32(), 8)
     let height = std.num.max(std.f32.round(a.height.to_f32() * scale).to_u32(), 8)
-    let (one, two) = (plane_of(a, width, height), plane_of(b, width, height))
     let (forward, backward) = scope {
-        let ahead = fork { motion(one, two) }
-        let back = motion(two, one)
+        let first = fork { halvings(plane_of(a, width, height)) }
+        let twos = halvings(plane_of(b, width, height))
+        let ones = first.join_ok()
+        let ahead = fork { motion(ones, twos) }
+        let back = motion(twos, ones)
         (ahead.join_ok(), back)
     }
     let scale = width.to_f32() / a.width.to_f32()
@@ -418,8 +429,11 @@ priv fn trace(field: [f32], width: u64, height: u64, x: f32, y: f32, t: f32) -> 
     let (px, py) = (x, y)
     for _ in 0..5u64 {
         let (u, v) = field_sample(field, width, height, px, py)
-        px = x - t * u
-        py = y - t * v
+        let (nx, ny) = (x - t * u, y - t * v)
+        // Once it stays, it stays for good.
+        if nx == px && ny == py { break }
+        px = nx
+        py = ny
     }
     let (u, v) = field_sample(field, width, height, px, py)
     (px, py, length(px + t * u - x, py + t * v - y))

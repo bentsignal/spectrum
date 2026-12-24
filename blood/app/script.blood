@@ -7,6 +7,10 @@
 /// Pointer commands take `ctrl`, `shift`, `alt`, `right`, and `middle` after the numbers.
 namespace sp.app
 
+priv const NEVER_PRESSED: (i64, f32, f32) = (-1000000000000, 0.0, 0.0)
+/// Presses closer together than this are a double click.
+priv const DOUBLE_CLICK: i64 = 500 * MS
+
 pub struct Script {
     priv lines: Vec<str>
     priv next: u64 = 0
@@ -16,6 +20,9 @@ pub struct Script {
     priv coming: Vec<(i64, sp.window.Event)> = []
     priv shot: str = ""
     priv started: bool = false
+    /// The last press and how many clicks it was, as Windows counts them.
+    priv pressed: (i64, f32, f32) = NEVER_PRESSED
+    priv clicks: u32 = 0
     /// Where to write how long things took, from `SPECTRUM_PERF_LOG`.
     priv timings: str = ""
     /// When the last turn of the loop was.
@@ -92,8 +99,14 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
         }
         "move" => { handle(mut a, .Move { x, y, mods, pressed: .None }); 0 }
         "drag" => { handle(mut a, .Move { x, y, mods, pressed: .Some(button) }); 0 }
-        "down" => { handle(mut a, .Down { button, x, y, mods, clicks: 1 }); 0 }
-        "up" => { handle(mut a, .Up { button, x, y, mods, clicks: 1 }); 0 }
+        "down" => {
+            let again = a.ui.now - s.pressed.0 < DOUBLE_CLICK && std.f32.abs(x - s.pressed.1) <= 2.0 && std.f32.abs(y - s.pressed.2) <= 2.0
+            s.clicks = if again { s.clicks + 1 } else { 1 }
+            s.pressed = (a.ui.now, x, y)
+            handle(mut a, .Down { button, x, y, mods, clicks: s.clicks })
+            0
+        }
+        "up" => { handle(mut a, .Up { button, x, y, mods, clicks: s.clicks }); 0 }
         "click" | "double" => {
             handle(mut a, .Move { x, y, mods, pressed: .None })
             let at = a.ui.now + 30 * MS
@@ -105,8 +118,8 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
         }
         "wheel" => {
             handle(mut a, .Move { x, y, mods, pressed: .None })
-            // A notch is three lines, unless Windows is told otherwise; to the right, what is seen moves left.
-            if amount(w, 3) != 0.0 { handle(mut a, .Wheel { x, y, dx: -amount(w, 3) * 3.0, dy: 0.0, lines: true, mods, phase: .Moved }) }
+            // A notch is three lines, unless Windows is told otherwise. Across counts the other way.
+            if amount(w, 3) != 0.0 { handle(mut a, .Wheel { x, y, dx: 0.0 - amount(w, 3) * 3.0, dy: 0.0, lines: true, mods, phase: .Moved }) }
             if amount(w, 4) != 0.0 { handle(mut a, .Wheel { x, y, dx: 0.0, dy: amount(w, 4) * 3.0, lines: true, mods, phase: .Moved }) }
             0
         }

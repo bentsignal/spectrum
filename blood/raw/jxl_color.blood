@@ -1,0 +1,307 @@
+namespace sp.raw
+
+// From the cone colors a JPEG XL file may store to the colors it says it is in. Eight samples at
+// a time with fused sums, and what is left over at the end without, as in rawler's decoder, so
+// that results are the same to the last bit.
+
+/// How samples become the picture's own colors.
+@derive(std.Copy)
+pub struct JxlPaint {
+    peak: f32
+    bias: [f32; 3]
+    roots: [f32; 3]
+    unmix: [f32; 9]
+    /// Whether the target has other primaries than sRGB, and so `turn` applies.
+    turns: bool
+    turn: [f32; 9]
+    gray: bool
+    /// How bright red, green and blue are, in sRGB and in the target.
+    first_light: [f32; 3]
+    light: [f32; 3]
+    curve: u32
+    power: f32
+    dims: bool
+    tone: JxlTone
+}
+
+const UNMOVED: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+const BRADFORD: [f32; 9] = [0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296]
+const BRADFORD_BACK: [f32; 9] = [0.9869929, -0.1470543, 0.1599627, 0.4323053, 0.5183603, 0.0492912, -0.0085287, 0.0400428, 0.9684867]
+const DAYLIGHT: [f32; 2] = [0.3127, 0.329]
+
+pub fn JxlPaint.of(h: JxlHeader) -> JxlPaint {
+    // A profile that is not one of the named color spaces cannot be made here nor in rawler: such
+    // a picture comes out in sRGB.
+    let own = if h.color.profile { JxlColor { space: h.color.space } } else { h.color }
+    let gray = own.space == JXL_GRAY
+    let turns = gray || own.white != 1 || own.primaries != 1
+    let first = to_xyz(SRGB_PRIMARIES, DAYLIGHT)
+    let primaries = if gray { SRGB_PRIMARIES } else { own.primaries_at }
+    let white = own.white_at
+    let turn = UNMOVED
+    if turns {
+        turn = times3(adapted(DAYLIGHT, white), first)
+        if !gray { turn = times3(from_xyz(primaries, white), turn) }
+    }
+    let there = to_xyz(primaries, white)
+    let light = [there[3], there[4], there[5]]
+    let power: f32 = if own.curve == CURVE_POWER { own.gamma.to_f32() / 1e7 } else if own.curve == CURVE_DCI { 1.0 / 2.6 } else { 1.0 }
+    let bright = own.curve == CURVE_PQ || own.curve == CURVE_HLG
+    JxlPaint {
+        peak: h.peak
+        bias: h.bias
+        roots: [root3(h.bias[0]), root3(h.bias[1]), root3(h.bias[2])]
+        unmix: h.unmix
+        turns
+        turn
+        gray
+        first_light: [first[3], first[4], first[5]]
+        light
+        curve: own.curve
+        power
+        dims: h.peak > 255.0 && !bright
+        tone: JxlTone.new(h.peak, h.darkest)
+    }
+}
+
+/// `b` and then `a`, as one step.
+priv fn times3(a: [f32; 9], b: [f32; 9]) -> [f32; 9] {
+    let out: [f32; 9] = [0.0; 9]
+    for r in 0..3u64 {
+        for c in 0..3u64 { out[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[c + 3] + a[r * 3 + 2] * b[c + 6] }
+    }
+    out
+}
+
+priv fn turned3(m: [f32; 9], v: [f32; 3]) -> [f32; 3] {
+    [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]]
+}
+
+priv fn inverse3(m: [f32; 9]) -> [f32; 9] {
+    let det = m[0] * (m[4] * m[8] - m[5] * m[7]) + m[1] * (m[5] * m[6] - m[3] * m[8]) + m[2] * (m[3] * m[7] - m[4] * m[6])
+    [
+        (m[4] * m[8] - m[5] * m[7]) / det, (m[7] * m[2] - m[8] * m[1]) / det, (m[1] * m[5] - m[2] * m[4]) / det,
+        (m[5] * m[6] - m[3] * m[8]) / det, (m[8] * m[0] - m[6] * m[2]) / det, (m[2] * m[3] - m[0] * m[5]) / det,
+        (m[3] * m[7] - m[4] * m[6]) / det, (m[6] * m[1] - m[7] * m[0]) / det, (m[0] * m[4] - m[1] * m[3]) / det
+    ]
+}
+
+priv fn white_xyz(at: [f32; 2]) -> [f32; 3] { [at[0] / at[1], 1.0, (1.0 - at[0]) / at[1] - 1.0] }
+priv fn as_columns(p: [[f32; 2]; 3]) -> [f32; 9] {
+    [p[0][0], p[1][0], p[2][0], p[0][1], p[1][1], p[2][1], 1.0 - p[0][0] - p[0][1], 1.0 - p[1][0] - p[1][1], 1.0 - p[2][0] - p[2][1]]
+}
+
+priv fn to_xyz(primaries: [[f32; 2]; 3], white: [f32; 2]) -> [f32; 9] {
+    let m = as_columns(primaries)
+    let by = turned3(inverse3(m), white_xyz(white))
+    for i in 0..9u64 { m[i] *= by[i % 3] }
+    m
+}
+
+priv fn from_xyz(primaries: [[f32; 2]; 3], white: [f32; 2]) -> [f32; 9] {
+    let m = inverse3(as_columns(primaries))
+    let by = turned3(m, white_xyz(white))
+    for i in 0..9u64 { m[i] /= by[i / 3] }
+    m
+}
+
+/// What whites do to colors when one is looked at in place of another.
+priv fn adapted(from: [f32; 2], to: [f32; 2]) -> [f32; 9] {
+    let (a, b) = (white_xyz(from), white_xyz(to))
+    if a[0] == b[0] && a[1] == b[1] && a[2] == b[2] { return UNMOVED }
+    let (cones, goal) = (turned3(BRADFORD, a), turned3(BRADFORD, b))
+    let m = BRADFORD
+    for i in 0..9u64 { m[i] *= goal[i / 3] / cones[i / 3] }
+    times3(BRADFORD_BACK, m)
+}
+
+const PAINT_PART: u64 = 65536
+
+/// Turns three planes of cone colors into the picture's colors. For a gray picture only the
+/// first plane counts afterwards.
+pub fn JxlPaint.apply(p: JxlPaint, mut grids: [JxlGrid]) needs { std.tasks.Tasks } {
+    let n = grids[0].shares.len()
+    let a = std.mem.take(mut grids[0].shares)
+    let b = std.mem.take(mut grids[1].shares)
+    let c = std.mem.take(mut grids[2].shares)
+    // All three together, a part of each after the other, so that parts can be painted at once.
+    let work: Vec<f32> = Vec.filled(n * 3, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut work, PAINT_PART * 3) { i, mut out =>
+        let at = i * PAINT_PART
+        let m = out.len() / 3
+        let _ = std.slice.copy_from(mut out[0..m], a[at..at + m])
+        let _ = std.slice.copy_from(mut out[m..2 * m], b[at..at + m])
+        let _ = std.slice.copy_from(mut out[2 * m..3 * m], c[at..at + m])
+        p.part(mut out, m)
+    }
+    split_back(work, mut a, 0)
+    grids[0].shares = move a
+    if !p.gray {
+        split_back(work, mut b, 1)
+        split_back(work, mut c, 2)
+    }
+    grids[1].shares = move b
+    grids[2].shares = move c
+}
+
+priv fn split_back(work: [f32], mut out: [f32], which: u64) needs { std.tasks.Tasks } {
+    let n = out.len()
+    std.tasks.par_for_chunks_mut(mut out, PAINT_PART) { i, mut into =>
+        let at = i * PAINT_PART * 3 + which * std.num.min(PAINT_PART, n - i * PAINT_PART)
+        let _ = std.slice.copy_from(mut into, work[at..at + into.len()])
+    }
+}
+
+priv fn JxlPaint.part(p: JxlPaint, mut d: [f32], n: u64) {
+    p.most(mut d, n)
+    if p.curve == CURVE_HLG && !p.gray { p.broadcast(mut d, n) }
+}
+
+priv fn JxlPaint.most(p: JxlPaint, mut d: [f32], n: u64) {
+    let scale = 255.0 / p.peak
+    let (s8, r8) = (all8(scale), [all8(p.roots[0]), all8(p.roots[1]), all8(p.roots[2])])
+    let b8 = [all8(p.bias[0]), all8(p.bias[1]), all8(p.bias[2])]
+    let i: u64 = 0
+    while i + 8 <= n {
+        let (x, y, b) = (std.simd.f32x8.load_slice(d, i), std.simd.f32x8.load_slice(d, n + i), std.simd.f32x8.load_slice(d, 2 * n + i))
+        let l = y + x - r8[0]
+        let m = y - x - r8[1]
+        let s = b - r8[2]
+        l = std.simd.f32x8.fma(l * l, l, b8[0]) * s8
+        m = std.simd.f32x8.fma(m * m, m, b8[1]) * s8
+        s = std.simd.f32x8.fma(s * s, s, b8[2]) * s8
+        let t = turned8(p.unmix, l, m, s)
+        t = p.rest8(t.0, t.1, t.2)
+        std.simd.f32x8.store_slice(t.0, mut d, i)
+        std.simd.f32x8.store_slice(t.1, mut d, n + i)
+        std.simd.f32x8.store_slice(t.2, mut d, 2 * n + i)
+        i += 8
+    }
+    if i == n { return }
+    // Four more are done fused, and the last few one at a time.
+    let fused = if n - i >= 4 { i + 4 } else { i }
+    let (l8, m8, s8b): ([f32; 8], [f32; 8], [f32; 8]) = ([0.0; 8], [0.0; 8], [0.0; 8])
+    let from = i
+    while i < n {
+        let (x, y, b) = (d[i], d[n + i], d[2 * n + i])
+        let l = y + x - p.roots[0]
+        let m = y - x - p.roots[1]
+        let s = b - p.roots[2]
+        let v = turned3(p.unmix, [one_rounding(l * l, l, p.bias[0]) * scale, one_rounding(m * m, m, p.bias[1]) * scale, one_rounding(s * s, s, p.bias[2]) * scale])
+        if i < fused {
+            l8[i - from] = v[0]
+            m8[i - from] = v[1]
+            s8b[i - from] = v[2]
+        } else {
+            let done = p.rest1(v)
+            for c in 0..3u64 { d[c * n + i] = done[c] }
+        }
+        i += 1
+    }
+    if fused > from {
+        let t = p.rest8(std.simd.f32x8.from_array(l8), std.simd.f32x8.from_array(m8), std.simd.f32x8.from_array(s8b))
+        let (a, b, c) = (std.simd.f32x8.to_array(t.0), std.simd.f32x8.to_array(t.1), std.simd.f32x8.to_array(t.2))
+        for k in 0..4u64 {
+            d[from + k] = a[k]
+            d[n + from + k] = b[k]
+            d[2 * n + from + k] = c[k]
+        }
+    }
+}
+
+@inline(always)
+priv fn turned8(m: [f32; 9], a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    (
+        a * all8(m[0]) + b * all8(m[1]) + c * all8(m[2]),
+        a * all8(m[3]) + b * all8(m[4]) + c * all8(m[5]),
+        a * all8(m[6]) + b * all8(m[7]) + c * all8(m[8])
+    )
+}
+
+/// From linear sRGB on.
+@inline(always)
+priv fn JxlPaint.rest8(p: JxlPaint, r: simd<f32, 8>, g: simd<f32, 8>, b: simd<f32, 8>) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let t = (r, g, b)
+    if p.turns {
+        t = within8(t.0, t.1, t.2, p.first_light)
+        t = turned8(p.turn, t.0, t.1, t.2)
+        if p.gray { t = (t.1, t.1, t.1) }
+    }
+    if p.dims {
+        if p.gray { t = (p.tone.gray8(t.0), t.1, t.2) }
+        else {
+            t = p.tone.colors8(t.0, t.1, t.2, p.light)
+            t = within8(t.0, t.1, t.2, p.light)
+        }
+    }
+    (p.curved8(t.0), p.curved8(t.1), p.curved8(t.2))
+}
+
+priv fn JxlPaint.rest1(p: JxlPaint, v: [f32; 3]) -> [f32; 3] {
+    let t = v
+    if p.turns {
+        t = turned3(p.turn, within1(t, p.first_light))
+        if p.gray { t[0] = t[1] }
+    }
+    if p.dims {
+        if p.gray { t[0] = p.tone.gray1(t[0]) }
+        else { t = within1(p.tone.colors1(t, p.light), p.light) }
+    }
+    [p.curved1(t[0]), p.curved1(t[1]), p.curved1(t[2])]
+}
+
+/// Brings colors that the target cannot show nearer to gray until it can.
+priv fn within8(r: simd<f32, 8>, g: simd<f32, 8>, b: simd<f32, 8>, light: [f32; 3]) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let y = std.simd.f32x8.fma(b, all8(light[2]), std.simd.f32x8.fma(g, all8(light[1]), r * all8(light[0])))
+    let (none, one) = (all8(0.0), all8(1.0))
+    let (faded, bright) = (none, none)
+    for v in [r, g, b] {
+        let away = v - y
+        let back = one / std.simd.f32x8.select(away == none, one, away)
+        let over = v * back
+        faded = std.simd.f32x8.select(away >= none, faded, std.simd.f32x8.max(faded, over))
+        bright = std.simd.f32x8.max(std.simd.f32x8.select(away <= none, faded, over - back), bright)
+    }
+    let mix = std.simd.f32x8.fma(faded - bright, all8(0.3), bright)
+    mix = std.simd.f32x8.max(none, std.simd.f32x8.min(one, mix))
+    let most = std.simd.f32x8.max(std.simd.f32x8.max(std.simd.f32x8.max(one, r), g), b)
+    (std.simd.f32x8.fma(mix, y - r, r) / most, std.simd.f32x8.fma(mix, y - g, g) / most, std.simd.f32x8.fma(mix, y - b, b) / most)
+}
+
+priv fn within1(c: [f32; 3], light: [f32; 3]) -> [f32; 3] {
+    let y = c[0] * light[0] + c[1] * light[1] + c[2] * light[2]
+    let (faded, bright, most) = (0.0f32, 0.0f32, 1.0f32)
+    for v in c {
+        let away = v - y
+        let back = 1.0 / (if away == 0.0 { 1.0f32 } else { away })
+        let over = v * back
+        if away < 0.0 { faded = std.num.max(faded, over) }
+        bright = std.num.max(if away <= 0.0 { faded } else { over - back }, bright)
+        most = std.num.max(v, most)
+    }
+    let mix = std.num.clamp(0.3 * (faded - bright) + bright, 0.0f32, 1.0f32)
+    [(mix * (y - c[0]) + c[0]) / most, (mix * (y - c[1]) + c[1]) / most, (mix * (y - c[2]) + c[2]) / most]
+}
+
+/// The curve broadcasts with a wide range use, which depends on how bright a color is as a whole.
+priv fn JxlPaint.broadcast(p: JxlPaint, mut d: [f32], n: u64) {
+    let power = 1.2f32 * 1.111f32.pow((p.peak / 1000.0).log2())
+    power = (1.0 - power) / power
+    let same = p.peak >= 295.0 && p.peak <= 305.0
+    for i in 0..n {
+        let by: f32 = 1.0
+        if !same { by = one_rounding(d[i], p.light[0], one_rounding(d[n + i], p.light[1], d[2 * n + i] * p.light[2])).pow(power) }
+        for c in 0..3u64 {
+            let v = d[c * n + i] * by
+            let a = v.abs()
+            d[c * n + i] = with_sign1(if a <= 1.0 / 12.0 { (3.0 * a).sqrt() } else { 0.17883277 * one_rounding(a, 12.0, -0.28466892).ln() + 0.5599107 }, v)
+        }
+    }
+}
+
+/// The cube root of a bias. For the usual bias rawler gets one step less than the nearest number,
+/// from the C library it is built with.
+priv fn root3(v: f32) -> f32 {
+    if v.to_bits() == (-0.0037930732552754493f32).to_bits() { return std.f32.from_bits(0xbe1fb276) }
+    v.to_f64().cbrt().to_f32()
+}

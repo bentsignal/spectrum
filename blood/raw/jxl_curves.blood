@@ -1,0 +1,212 @@
+namespace sp.raw
+
+// The curves JPEG XL pictures are stored with, and the dimming of pictures brighter than a usual
+// screen. Each has a form for eight samples with fused sums and one for a single sample without.
+
+const TWO_UP: [f32; 3] = [1.01749063e1, 4.88687798e1, 9.85506591e1]
+const TWO_DOWN: [f32; 4] = [2.10242958e-1, -2.22328856e-2, -1.94414990e1, 9.85506633e1]
+const LOG_UP: [f32; 3] = [-1.8503833400518310e-6, 1.4287160470083755, 7.4245873327820566e-1]
+const LOG_DOWN: [f32; 3] = [9.9032814277590719e-1, 1.0096718572241148, 1.7409343003366853e-1]
+const PQ_UP: [f32; 5] = [2.6297566e-4, -6.235531e-3, 7.386023e-1, 2.6455317, 5.500349e-1]
+const PQ_DOWN: [f32; 5] = [4.213501e2, -4.2873682e2, 1.7436467e2, -3.3907887e1, 2.6771877]
+const TO_PQ_UP: [f32; 5] = [1.351392e-2, -1.095778, 5.522776e1, 1.492516e2, 4.838434e1]
+const TO_PQ_DOWN: [f32; 5] = [1.012416, 2.016708e1, 9.26371e1, 1.120607e2, 2.590418e1]
+const DARK_PQ_UP: [f32; 5] = [9.863406e-6, 3.881234e-1, 1.352821e2, 6.889862e4, -2.864824e5]
+const DARK_PQ_DOWN: [f32; 5] = [3.371868e1, 1.477719e3, 1.608477e4, -4.389884e4, -2.072546e5]
+const SRGB_HIGH: [u32; 16] = [0x00, 0x0a, 0x19, 0x26, 0x32, 0x41, 0x4d, 0x5c, 0x68, 0x75, 0x83, 0x8f, 0xa0, 0xaa, 0xb9, 0xc6]
+const SRGB_LOW: [u32; 16] = [0x00, 0xb7, 0x04, 0x0d, 0xcb, 0xe7, 0x41, 0x68, 0x51, 0xd1, 0xeb, 0xf2, 0x00, 0xb7, 0x04, 0x0d]
+
+@inline(always)
+priv fn ratio8(x: simd<f32, 8>, up: [f32], down: [f32]) -> simd<f32, 8> {
+    let a = all8(up[up.len() - 1])
+    let i = up.len() - 1
+    while i > 0 { i -= 1; a = std.simd.f32x8.fma(a, x, all8(up[i])) }
+    let b = all8(down[down.len() - 1])
+    i = down.len() - 1
+    while i > 0 { i -= 1; b = std.simd.f32x8.fma(b, x, all8(down[i])) }
+    a / b
+}
+
+priv fn ratio1(x: f32, up: [f32], down: [f32]) -> f32 {
+    let i = up.len() - 1
+    let a = up[i]
+    while i > 0 { i -= 1; a = a * x + up[i] }
+    i = down.len() - 1
+    let b = down[i]
+    while i > 0 { i -= 1; b = b * x + down[i] }
+    a / b
+}
+
+@overflow(wrap)
+priv fn power1(base: f32, power: f32) -> f32 {
+    let bits = base.to_bits().to_i32()
+    let whole = (bits - 0x3f2aaaab) >> 23
+    let part = std.f32.from_bits((bits - (whole << 23)).to_u32())
+    let x = (ratio1(part - 1.0, LOG_UP, LOG_DOWN) + whole.to_f32()) * power
+    let down = x.floor()
+    let two = std.f32.from_bits((down.to_i32() + 127).to_u32() << 23)
+    let f = x - down
+    let up = ((f + TWO_UP[0]) * f + TWO_UP[1]) * f + TWO_UP[2]
+    let under = ((TWO_DOWN[0] * f + TWO_DOWN[1]) * f + TWO_DOWN[2]) * f + TWO_DOWN[3]
+    up * two / under
+}
+
+@overflow(wrap)
+priv fn power8(base: simd<f32, 8>, power: f32) -> simd<f32, 8> {
+    let (parts, wholes) = (std.simd.f32x8.to_array(base), [0.0f32; 8])
+    for k in 0..8u64 {
+        let bits = parts[k].to_bits().to_i32()
+        let whole = (bits - 0x3f2aaaab) >> 23
+        parts[k] = std.f32.from_bits((bits - (whole << 23)).to_u32())
+        wholes[k] = whole.to_f32()
+    }
+    let x = (ratio8(std.simd.f32x8.from_array(parts) - all8(1.0), LOG_UP, LOG_DOWN) + std.simd.f32x8.from_array(wholes)) * all8(power)
+    let downs = std.simd.f32x8.to_array(x)
+    let twos: [f32; 8] = [0.0; 8]
+    for k in 0..8u64 {
+        downs[k] = downs[k].floor()
+        twos[k] = std.f32.from_bits((downs[k].to_i32() + 127).to_u32() << 23)
+    }
+    let f = x - std.simd.f32x8.from_array(downs)
+    let up = std.simd.f32x8.fma(f, std.simd.f32x8.fma(f, all8(TWO_UP[0]) + f, all8(TWO_UP[1])), all8(TWO_UP[2]))
+    let under = std.simd.f32x8.fma(f, all8(TWO_DOWN[0]), all8(TWO_DOWN[1]))
+    under = std.simd.f32x8.fma(f, std.simd.f32x8.fma(f, under, all8(TWO_DOWN[2])), all8(TWO_DOWN[3]))
+    std.simd.f32x8.from_array(twos) * up / under
+}
+
+priv fn with_sign8(v: simd<f32, 8>, sign: simd<f32, 8>) -> simd<f32, 8> {
+    let (a, s) = (std.simd.f32x8.to_array(v), std.simd.f32x8.to_array(sign))
+    for k in 0..8u64 { a[k] = with_sign1(a[k], s[k]) }
+    std.simd.f32x8.from_array(a)
+}
+priv fn with_sign1(v: f32, sign: f32) -> f32 { std.f32.from_bits((v.to_bits() & 0x7fff_ffff) | (sign.to_bits() & 0x8000_0000)) }
+
+/// The two numbers sRGB's curve is made of for a sample: its place in its octave, and the
+/// octave's own factor.
+@inline(always)
+@overflow(wrap)
+priv fn srgb_parts(v: u32) -> (f32, f32) {
+    let which = (v >> 23) - 118
+    let i = which & 0xf
+    let by: u32 = if which & 0x80 != 0 { 0 } else { SRGB_HIGH[i.to_u64()] << 18 | SRGB_LOW[i.to_u64()] << 10 }
+    (std.f32.from_bits((v | 0x3e80_0000) & 0x3eff_ffff), std.f32.from_bits(0x4000_0000 | by))
+}
+
+priv fn srgb8(v: simd<f32, 8>) -> simd<f32, 8> {
+    let (at, by) = (std.simd.f32x8.to_array(v), [0.0f32; 8])
+    for k in 0..8u64 {
+        let p = srgb_parts(at[k].to_bits() & 0x7fff_ffff)
+        at[k] = p.0
+        by[k] = p.1
+    }
+    let x = std.simd.f32x8.from_array(at)
+    let y = std.simd.f32x8.fma(all8(0.059914046), x, all8(-0.10889456))
+    y = std.simd.f32x8.fma(std.simd.f32x8.fma(y, x, all8(0.107963754)), x, all8(0.018092343))
+    let own = std.simd.f32x8.abs(v)
+    with_sign8(std.simd.f32x8.select(own <= all8(0.0031308), own * all8(12.92), std.simd.f32x8.fma(y, std.simd.f32x8.from_array(by), all8(-0.055))), v)
+}
+
+/// The curve of the target, for eight samples.
+@inline(always)
+pub fn JxlPaint.curved8(p: JxlPaint, v: simd<f32, 8>) -> simd<f32, 8> {
+    match p.curve {
+        CURVE_SRGB => srgb8(v)
+        CURVE_709 => std.simd.f32x8.select(v <= all8(0.018), v * all8(4.5), std.simd.f32x8.fma(power8(v, 0.45), all8(1.099), all8(-0.099)))
+        CURVE_POWER | CURVE_DCI => std.simd.f32x8.select(v <= all8(1e-7), all8(0.0), power8(v, p.power))
+        CURVE_PQ => to_pq8(v, p.peak)
+        _ => v
+    }
+}
+
+pub fn JxlPaint.curved1(p: JxlPaint, v: f32) -> f32 {
+    match p.curve {
+        // rawler's decoder has sRGB fused to the end.
+        CURVE_SRGB => std.simd.f32x8.lane(srgb8(all8(v)), 0)
+        CURVE_709 => if v <= 0.018 { v * 4.5 } else { one_rounding(power1(v, 0.45), 1.099, -0.099) }
+        CURVE_POWER | CURVE_DCI => if v <= 1e-7 { 0.0 } else { power1(v, p.power) }
+        CURVE_PQ => to_pq1(v, p.peak)
+        _ => v
+    }
+}
+
+priv fn to_pq8(v: simd<f32, 8>, peak: f32) -> simd<f32, 8> {
+    let own = std.simd.f32x8.abs(v)
+    let x = std.simd.f32x8.sqrt(std.simd.f32x8.sqrt(own * all8(peak / 10000.0)))
+    with_sign8(std.simd.f32x8.select(own <= all8(1e-4), ratio8(x, DARK_PQ_UP, DARK_PQ_DOWN), ratio8(x, TO_PQ_UP, TO_PQ_DOWN)), v)
+}
+
+priv fn to_pq1(v: f32, peak: f32) -> f32 {
+    let own = v.abs()
+    let x = (own * (peak / 10000.0)).sqrt().sqrt()
+    with_sign1(if own < 1e-4 { ratio1(x, DARK_PQ_UP, DARK_PQ_DOWN) } else { ratio1(x, TO_PQ_UP, TO_PQ_DOWN) }, v)
+}
+
+priv fn from_pq8(v: simd<f32, 8>, peak: f32) -> simd<f32, 8> {
+    let own = std.simd.f32x8.abs(v)
+    with_sign8(ratio8(std.simd.f32x8.fma(own, own, own), PQ_UP, PQ_DOWN) * all8(10000.0 / peak), v)
+}
+
+priv fn from_pq1(v: f32, peak: f32) -> f32 {
+    let own = v.abs()
+    with_sign1(ratio1(one_rounding(own, own, own), PQ_UP, PQ_DOWN) * (10000.0 / peak), v)
+}
+
+/// How a picture brighter than a usual screen is dimmed to it.
+@derive(std.Copy)
+pub struct JxlTone { peak: f32, scale: f32, low: f32, range: f32, least: f32, most: f32, knee: f32 }
+
+const USUAL_PEAK: f32 = 255.0
+
+pub fn JxlTone.new(peak: f32, darkest: f32) -> JxlTone {
+    let low = to_pq1(darkest / peak, peak)
+    let range = to_pq1(peak / peak, peak) - low
+    let most = (to_pq1(USUAL_PEAK / peak, peak) - low) / range
+    JxlTone { peak, scale: peak / USUAL_PEAK, low, range, least: (to_pq1(0.0, peak) - low) / range, most, knee: 1.5 * most - 0.5 }
+}
+
+pub fn JxlTone.bend8(t: JxlTone, v: simd<f32, 8>) -> simd<f32, 8> {
+    let x = (v - all8(t.low)) / all8(t.range)
+    let rest = 1.0 - t.knee
+    let a = (x - all8(t.knee)) / all8(rest)
+    let a2 = a * a
+    let a3 = a2 * a
+    let first = std.simd.f32x8.fma(a3, all8(2.0), std.simd.f32x8.fma(a2, all8(-3.0), all8(1.0)))
+    let second = std.simd.f32x8.fma(a2, all8(-2.0), a3 + a)
+    let third = all8(t.most) * std.simd.f32x8.fma(a3, all8(-2.0), a2 * all8(3.0))
+    let bent = std.simd.f32x8.fma(all8(t.knee), first, std.simd.f32x8.fma(all8(rest), second, third))
+    bent = std.simd.f32x8.select(x < all8(t.knee), x, bent)
+    let left = all8(1.0) - bent
+    let left2 = left * left
+    std.simd.f32x8.fma(std.simd.f32x8.fma(all8(t.least), left2 * left2, bent), all8(t.range), all8(t.low))
+}
+
+pub fn JxlTone.bend1(t: JxlTone, v: f32) -> f32 {
+    let x = (v - t.low) / t.range
+    let bent = x
+    if !(x < t.knee) {
+        let rest = 1.0 - t.knee
+        let a = (x - t.knee) / rest
+        let a2 = a * a
+        let a3 = a2 * a
+        bent = (2.0 * a3 - 3.0 * a2 + 1.0) * t.knee + (a3 - 2.0 * a2 + a) * rest + (-2.0 * a3 + 3.0 * a2) * t.most
+    }
+    let left = 1.0 - bent
+    (left * left * left * left * t.least + bent) * t.range + t.low
+}
+
+pub fn JxlTone.gray8(t: JxlTone, v: simd<f32, 8>) -> simd<f32, 8> { from_pq8(t.bend8(to_pq8(v, t.peak)), t.peak) * all8(t.scale) }
+pub fn JxlTone.gray1(t: JxlTone, v: f32) -> f32 { from_pq1(t.bend1(to_pq1(v, t.peak)), t.peak) * t.scale }
+
+pub fn JxlTone.colors8(t: JxlTone, r: simd<f32, 8>, g: simd<f32, 8>, b: simd<f32, 8>, light: [f32; 3]) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let y = std.simd.f32x8.fma(b, all8(light[2]), std.simd.f32x8.fma(g, all8(light[1]), r * all8(light[0])))
+    let to = from_pq8(t.bend8(to_pq8(y, t.peak)), t.peak)
+    let by = to * all8(t.scale) / std.simd.f32x8.select(std.simd.f32x8.abs(y) < all8(1e-7), all8(1.0), y)
+    (r * by, g * by, b * by)
+}
+
+pub fn JxlTone.colors1(t: JxlTone, c: [f32; 3], light: [f32; 3]) -> [f32; 3] {
+    let y = c[0] * light[0] + c[1] * light[1] + c[2] * light[2]
+    let to = from_pq1(t.bend1(to_pq1(y, t.peak)), t.peak)
+    let by = if y.abs() <= 1e-7 { to * t.scale } else { to / y * t.scale }
+    [c[0] * by, c[1] * by, c[2] * by]
+}

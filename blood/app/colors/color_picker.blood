@@ -115,9 +115,12 @@ pub fn stop_sampling(mut a: App) -> bool {
 }
 
 pub fn open_color_picker(mut a: App, well: u64, color: sp.imaging.Rgba, move on: Msg) {
+    // Opened again on the same color, it shows it as it was typed.
+    let same = a.colors.picking.well == well && a.colors.picking.color() == color
     if a.colors.picking.well != well { a.colors.picking = Picking { well } }
     a.colors.picking.on = on
-    if a.colors.picking.color() != color { a.colors.picking.set(color) }
+    if same { return }
+    a.colors.picking.set(color)
     write_picked(mut a)
 }
 

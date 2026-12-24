@@ -143,7 +143,14 @@ Learned porting to 0.0.22. The compiler's hints are good: read them.
 called on it waits. `program/engine.blood` shows the loop; `sp.assets.LibraryFiles(root)`
 gives the engine a library's files, and `Service.clip_to_play` what the player
 opens. `bench/` times it without a window or sound, against the Rust app's
-budgets: `bench <new folder> <footage> <photo> <song> [scenario...]`.
+budgets: `bench [--window] <new folder> <footage> <photo> <song> [scenario...]`.
+Give `--window` on a busy machine: Windows gives a program without a window its
+processor turns several times later, so timings without one say little.
+
+Direct3D decoders get one thread: every further one adds a full-size surface to
+the pool (4K: about 1 GB in all) and decodes nothing faster. Threads
+are also slow to start on a busy machine, so give a decoder or scaler as many as
+its frames need, not one per processor.
 
 The language source, standard library, and packages are readable in a clone of
 the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the

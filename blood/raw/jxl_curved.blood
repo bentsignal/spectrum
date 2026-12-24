@@ -1,0 +1,170 @@
+namespace sp.raw
+
+// Soft lines along curves, which JPEG XL draws for hairs and the like.
+
+/// A curve through points, with its color and its width along the way as 32 frequencies each.
+pub struct JxlSpline { points: Vec<(i64, i64)>, colors: [[i32; 32]; 3], width: [i32; 32] }
+
+pub struct JxlSplines { all: Vec<JxlSpline> = [], fine: i32 = 0 }
+
+pub fn JxlSplines.read(src: [u8], mut b: JxlBits, wide: u32, high: u32) -> JxlSplines fails { sp.base.Fault } {
+    let c = JxlCodes.read(src, mut b, 6)?
+    let s = c.begin(src, mut b)
+    let samples = wide.to_u64() * high.to_u64()
+    let count = c.next(src, mut b, mut s, 2).to_u64()
+    if count >= std.num.min(samples / 4, 1u64 << 24) { fail jxl_damaged() }
+    let starts: Vec<(i64, i64)> = [(c.next(src, mut b, mut s, 1).to_i64(), c.next(src, mut b, mut s, 1).to_i64())]
+    for i in 0..count {
+        b.check()?
+        let (x, y) = starts[i]
+        x += jxl_signed(c.next(src, mut b, mut s, 1)).to_i64()
+        y += jxl_signed(c.next(src, mut b, mut s, 1)).to_i64()
+        starts.push((x, y))
+    }
+    let out = JxlSplines { fine: jxl_signed(c.next(src, mut b, mut s, 0)) }
+    let total: u64 = 0
+    for start in starts {
+        let more = c.next(src, mut b, mut s, 3).to_u64()
+        total += more + 1
+        if total - 1 > std.num.min(samples / 2, 1u64 << 20) { fail jxl_damaged() }
+        let (x, y) = start
+        let (dx, dy): (i64, i64) = (0, 0)
+        let points: Vec<(i64, i64)> = [(x, y)]
+        for _ in 0..more {
+            b.check()?
+            dx += jxl_signed(c.next(src, mut b, mut s, 4)).to_i64()
+            dy += jxl_signed(c.next(src, mut b, mut s, 4)).to_i64()
+            if dx == 0 && dy == 0 { fail jxl_damaged() }
+            x += dx
+            y += dy
+            points.push((x, y))
+        }
+        let one = JxlSpline { points: move points, colors: [[0; 32]; 3], width: [0; 32] }
+        for k in 0..3u64 { for i in 0..32u64 { one.colors[k][i] = jxl_signed(c.next(src, mut b, mut s, 5)) } }
+        for i in 0..32u64 { one.width[i] = jxl_signed(c.next(src, mut b, mut s, 5)) }
+        b.check()?
+        out.all.push(move one)
+    }
+    c.finish(s)?
+    move out
+}
+
+@derive(std.Copy)
+priv struct JxlAt { x: f32, y: f32 }
+
+priv fn JxlAt.toward(a: JxlAt, b: JxlAt, by: f32) -> JxlAt { JxlAt { x: a.x + (b.x - a.x) * by, y: a.y + (b.y - a.y) * by } }
+priv fn JxlAt.far(a: JxlAt, b: JxlAt) -> f32 {
+    let (x, y) = (b.x - a.x, b.y - a.y)
+    x * x + y * y
+}
+
+/// Sixteen points between each two of the curve's own.
+priv fn JxlSpline.smooth_points(s: JxlSpline) -> Vec<JxlAt> {
+    let own: Vec<JxlAt> = []
+    for p in s.points { own.push(JxlAt { x: p.0.to_f32(), y: p.1.to_f32() }) }
+    let n = own.len()
+    if n == 1 { return own }
+    let all: Vec<JxlAt> = [JxlAt { x: own[0].x + own[0].x - own[1].x, y: own[0].y + own[0].y - own[1].y }]
+    for p in own { all.push(p) }
+    let (e, before) = (own[n - 1], own[n - 2])
+    all.push(JxlAt { x: e.x + e.x - before.x, y: e.y + e.y - before.y })
+    let out: Vec<JxlAt> = []
+    for i in 0..n - 1 {
+        let p = [all[i], all[i + 1], all[i + 2], all[i + 3]]
+        out.push(p[1])
+        let t: [f32; 4] = [0.0; 4]
+        for k in 1..4u64 { t[k] = t[k - 1] + p[k - 1].far(p[k]).to_f64().sqrt().sqrt().to_f32() }
+        for step in 1..16u64 {
+            let knot = t[1] + (step.to_f32() / 16.0) * (t[2] - t[1])
+            let a = [p[0], p[1], p[2]]
+            for k in 0..3u64 { a[k] = p[k].toward(p[k + 1], (knot - t[k]) / (t[k + 1] - t[k])) }
+            let b0 = a[0].toward(a[1], (knot - t[0]) / (t[2] - t[0]))
+            let b1 = a[1].toward(a[2], (knot - t[1]) / (t[3] - t[1]))
+            out.push(b0.toward(b1, (knot - t[1]) / (t[2] - t[1])))
+        }
+    }
+    out.push(e)
+    out
+}
+
+/// Points one sample apart along the curve, each with how far it is from the one before.
+priv fn JxlSpline.steps(s: JxlSpline) -> Vec<(JxlAt, f32)> {
+    let points = s.smooth_points()
+    let at = points[0]
+    let next: u64 = 0
+    let out: Vec<(JxlAt, f32)> = [(at, 1.0)]
+    while next < points.len() {
+        let gone: f32 = 0.0
+        while true {
+            if next >= points.len() { out.push((at, gone)); break }
+            let left = at.far(points[next]).sqrt()
+            if gone + left >= 1.0 {
+                at = at.toward(points[next], (1.0 - gone) / left)
+                out.push((at, 1.0))
+                break
+            }
+            gone += left
+            at = points[next]
+            next += 1
+        }
+    }
+    out
+}
+
+priv fn along(waves: [f32; 32], t: f32) -> f32 {
+    let sum = waves[0]
+    for i in 1..32u64 { sum += 1.4142135 * waves[i] * (i.to_f32() * (3.1415927f32 / 32.0) * (t + 0.5)).to_f64().cos().to_f32() }
+    sum
+}
+
+priv fn soft_step(x: f32) -> f32 {
+    let a = x.abs()
+    let d = (((a * 7.77394369e-02 + 2.05260015e-04) * a + 2.32120216e-01) * a + 2.77820801e-01) * a + 1.0
+    let back = 1.0 / (d * d)
+    let r = -back * back + 1.0
+    if x < 0.0 { -r } else { r }
+}
+
+/// Draws the curves on cone colors.
+pub fn JxlSplines.draw(all: JxlSplines, mut grids: Vec<JxlGrid>, size: (u64, u64), tint: (f32, f32)) {
+    let fine = all.fine.to_f32()
+    let by: f32 = if fine >= 0.0 { 1.0 / (1.0 + fine / 8.0) } else { 1.0 - fine / 8.0 }
+    for s in all.all {
+        let colors: [[f32; 32]; 3] = [[0.0; 32]; 3]
+        let width: [f32; 32] = [0.0; 32]
+        for i in 0..32u64 {
+            for c in 0..3u64 { colors[c][i] = s.colors[c][i].to_f32() * [0.0042f32, 0.075, 0.07][c] * by }
+            colors[0][i] += tint.0 * colors[1][i]
+            colors[2][i] += tint.1 * colors[1][i]
+            width[i] = s.width[i].to_f32() * 0.3333 * by
+        }
+        let steps = s.steps()
+        let length = steps.len().to_f32() - 2.0 + steps[steps.len() - 1].1
+        for i in 0..steps.len() {
+            let (at, gone) = steps[i]
+            let t = 31.0 * std.num.min(1.0f32, i.to_f32() / length)
+            let sigma = along(width, t)
+            let v = [along(colors[0], t) * gone, along(colors[1], t) * gone, along(colors[2], t) * gone]
+            let most = std.num.max(0.01f32, std.num.max(std.num.max(v[0], v[1]), v[2]))
+            let reach = (2.0 * (2.3025851f32 * 3.0 + most)).sqrt() * sigma.abs()
+            draw_dot(mut grids, size, at, reach, sigma, v)
+        }
+    }
+}
+
+priv fn draw_dot(mut grids: Vec<JxlGrid>, size: (u64, u64), at: JxlAt, reach: f32, sigma: f32, v: [f32; 3]) {
+    let x0 = std.num.max(0i64, (at.x - reach + 0.5).floor().to_i64())
+    let x1 = std.num.min(std.num.min(size.0, grids[0].wide).to_i64(), (at.x + reach + 1.5).floor().to_i64())
+    let y0 = std.num.max(0i64, (at.y - reach + 0.5).floor().to_i64())
+    let y1 = std.num.min(std.num.min(size.1, grids[0].high).to_i64(), (at.y + reach + 1.5).floor().to_i64())
+    let thin = 1.0 / sigma
+    for y in y0..std.num.max(y0, y1) { for x in x0..std.num.max(x0, x1) {
+        let (dx, dy) = (x.to_f32() - at.x, y.to_f32() - at.y)
+        let far = (dx * dx + dy * dy).sqrt()
+        let f = soft_step((0.5 * far + 0.35355338) * thin) - soft_step((0.5 * far - 0.35355338) * thin)
+        for c in 0..3u64 {
+            let line = grids[c].wide
+            grids[c].shares[y.to_u64() * line + x.to_u64()] += 0.25 * v[c] * sigma * f * f
+        }
+    } }
+}

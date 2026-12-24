@@ -66,6 +66,7 @@ pub struct JxlHeader {
     color: JxlColor = JxlColor {}
     /// The brightest the picture gets.
     peak: f32 = 255.0
+    darkest: f32 = 0.0
     /// From the mixed cone values to linear sRGB.
     unmix: [f32; 9] = [
         11.031566901960783, -9.866943921568629, -0.16462299647058826, -3.254147380392157, 4.418770392156863, -0.16462299647058826, -3.6588512862745097,
@@ -233,6 +234,7 @@ pub fn JxlHeader.read(src: [u8], mut b: JxlBits) -> JxlHeader fails { sp.base.Fa
             let relative = b.flag(src)
             let below = b.half(src)?
             if h.peak <= 0.0 || least < 0.0 || least > h.peak || below < 0.0 || (relative && below > 1.0) { fail jxl_damaged() }
+            h.darkest = least
         }
         skip_additions(src, mut b)?
     }

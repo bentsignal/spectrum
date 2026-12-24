@@ -1,0 +1,107 @@
+/// Adding media from the keyboard: Ctrl+P, "Add media…", then type to search the project's footage,
+/// audio, images, and canvases. Tab (or Down) moves into the grid, where the arrow keys choose;
+/// Enter places the chosen one at the playhead (over what is there; Shift+Enter inserts, pushing
+/// later clips along). Shift+Tab, Up from the top row, or typing goes back to the search.
+namespace sp.app
+
+priv const ADD_TILE: f32 = 128.0
+priv const ADD_COLUMNS: u64 = 5
+/// What has the keyboard while the arrows choose.
+priv const ADD_GRID: u64 = 0x616464696e67
+
+pub fn open_adding(mut a: App) needs { Outside } {
+    if a.video.is_none() { return }
+    a.ui.set_value(timeline_box(.Adding), "")
+    a.with_video() { mut v => v.timeline.adding = .Some(Adding {}) }
+    a.ui.scroll_to("adding-grid", 0.0, 0.0)
+    set_focus(mut a, .Field(timeline_box(.Adding)))
+}
+
+/// Says whether it was open.
+pub fn close_adding(mut a: App) -> bool needs { Outside } {
+    if a.adding_now().is_none() { return false }
+    a.with_video() { mut v => v.timeline.adding = .None }
+    set_focus(mut a, .Workspace)
+    true
+}
+
+pub fn App.adding_now(a: App) -> Option<Adding> { if a.video is .Some(v) { v.timeline.adding } else { .None } }
+
+priv fn App.adding_matches(a: App) -> Vec<sp.library.Asset> { a.media_named(a.ui.value(timeline_box(.Adding))) }
+
+priv fn choose_tile(mut a: App, index: u64) { a.with_video() { mut v => v.timeline.adding = .Some(Adding { index }) } }
+
+/// Keys the list takes before the shortcuts.
+pub fn video_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
+    let .Some(now) = a.adding_now() else { return false }
+    let count = a.adding_matches().len()
+    let last = if count > 0 { count - 1 } else { 0 }
+    let at = std.num.min(now.index, last)
+    let in_grid = a.ui.focus == .On(ADD_GRID)
+    if k.key == "enter" { add_adding(mut a, at, if k.mods.shift { .Insert } else { .Overwrite }); return true }
+    if k.key == "escape" { return close_adding(mut a) }
+    if !in_grid {
+        if k.key == "down" || k.key == "tab" && !k.mods.shift { set_focus(mut a, .On(ADD_GRID)); return true }
+        return false
+    }
+    if k.key == "tab" && k.mods.shift || k.key == "up" && at < ADD_COLUMNS { set_focus(mut a, .Field(timeline_box(.Adding))); return true }
+    match k.key {
+        "left" => choose_tile(mut a, if at > 0 { at - 1 } else { 0 })
+        "right" => choose_tile(mut a, std.num.min(at + 1, last))
+        "up" => choose_tile(mut a, at - ADD_COLUMNS)
+        "down" => choose_tile(mut a, std.num.min(at + ADD_COLUMNS, last))
+        _ => {
+            // Typing in the grid goes back to the search, with the key.
+            if k.text == "" || k.mods.secondary() { return false }
+            let typed = "${a.ui.value(timeline_box(.Adding))}${k.text}"
+            a.ui.set_value(timeline_box(.Adding), typed)
+            set_focus(mut a, .Field(timeline_box(.Adding)))
+            choose_tile(mut a, 0)
+        }
+    }
+    true
+}
+
+/// Adds the nth match at the playhead.
+pub fn add_adding(mut a: App, index: u64, placement: sp.video.Placement) needs { Outside } {
+    let all = a.adding_matches()
+    if index >= all.len() { return }
+    let id = all[index].id
+    let _ = close_adding(mut a)
+    a.with_video() { mut v => v.media = .Some(id) }
+    add_to_timeline(mut a, id, placement)
+}
+
+/// The "Add media" list over the editor, while it is open.
+pub fn adding_overlay(a: App) -> Option<El> {
+    let .Some(now) = a.adding_now() else { return .None }
+    let .Some(s) = a.store else { return .None }
+    let all = a.adding_matches()
+    let chosen = std.num.min(now.index, if all.is_empty() { 0 } else { all.len() - 1 })
+    let in_grid = a.ui.focus == .On(ADD_GRID)
+    let tiles: Vec<El> = []
+    for i in 0..all.len() {
+        let ring = div().p(2.0).rounded(10.0).border_2().border_color(if i == chosen { rgb(0xd6d6d6) } else { CLEAR })
+            .child(frame(a.ui.now, s.thumbs.get_cloned(all[i].id), ADD_TILE, ADD_TILE * 9.0 / 16.0))
+        tiles.push(div().id_of("add-media", i).w(ADD_TILE + 8.0).flex().flex_col().gap(u(1.0)).child(ring)
+            .child(div().px(u(1.0)).text_xs().truncate().say(all[i].name.clone()))
+            .child(div().px(u(1.0)).text_xs().text_color(rgb(FAINT)).say(kind_label(all[i].kind)))
+            .on_click(on_timeline(.AddTile(i))))
+    }
+    let grid = div().id("adding-grid").track_focus(.On(ADD_GRID)).max_h(420.0).overflow_y_scroll().track_scroll("adding-grid").p(u(3.0))
+    if in_grid { grid = grid.bg(rgb(0x1e1e1e)) }
+    grid = if all.is_empty() {
+        grid.py(u(8.0)).flex().justify_center().text_sm().text_color(rgb(FAINT)).say("No media matches.")
+    } else { grid.child(div().flex().flex_wrap().gap(u(3.0)).children(tiles)) }
+    let search = field(a.ui, timeline_box(.Adding), FieldLook { appearance: false, prefix: .Some(search_mark()) })
+    let hint = if in_grid {
+        "Arrows choose · Enter adds at the playhead · Shift+Enter inserts · Shift+Tab searches"
+    } else { "Type to search · Tab to choose with the arrows · Enter adds the first · Esc closes" }
+    let panel = div().id("adding").w((ADD_TILE + 8.0 + 12.0) * ADD_COLUMNS.to_f32() + 20.0).flex().flex_col().rounded_xl()
+        .border_1().border_color(rgb(0x2e2e2e)).bg(rgb(0x191919)).shadow_lg().overflow_hidden().on(.Down(.Left), .Stop)
+        .child(div().px(u(2.0)).py(u(1.5)).border_b(1.0).border_color(rgb(BORDER)).child(search))
+        .child(grid)
+        .child(div().px(u(4.0)).py(u(2.0)).border_t(1.0).border_color(rgb(BORDER)).text_xs().text_color(rgb(FAINT)).say(hint))
+    .Some(div().id("adding-backdrop").absolute().inset_0().occlude().bg(black(0.45)).flex().justify_center().items_start().pt(72.0)
+        .on(.Down(.Left), on_timeline(.CloseAdding)).child(panel))
+}

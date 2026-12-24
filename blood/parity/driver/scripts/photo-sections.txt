@@ -1,0 +1,54 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image 9b10e54f-242f-4056-a216-0564843d9f66
+wait 1500
+move 90 262
+shot chip-hover
+click 90 262
+shot color
+click 149 262
+shot curves
+click 208 262
+shot mixer
+click 45 297
+shot grading
+click 108 297
+shot detail
+click 38 262
+shot light
+move 143 398
+shot thumb-hover
+down 143 398
+wait 100
+shot thumb-pressed
+up 143 398
+wait 700
+move 266 375
+shot readout-hover
+click 266 375
+shot typing
+text 1.5
+shot typed
+key enter
+wait 900
+shot applied
+click 266 433
+text 40
+key escape
+wait 300
+shot cancelled
+move 255 340
+shot reset-hover
+click 255 340
+wait 900
+shot reset
+move 1009 27
+shot compare-hover
+click 1009 27
+wait 400
+shot compare
+move 700 500
+shot compare-on
+click 1009 27
+wait 400
+shot compare-off
