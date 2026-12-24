@@ -1,0 +1,36 @@
+/// What an installed app does before anything else.
+namespace sp.velopack
+
+/// Whether the program should end at once: its installer ran it only to say that it was installed,
+/// updated, or is about to go, and waits for it. Spectrum has nothing to do then.
+///
+/// Otherwise this tells Windows which app it is and removes packages of older versions. A release
+/// already downloaded is kept for when the person asks for it, never applied here.
+pub fn startup(args: Vec<str>) -> bool needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    if is_hook(args) && std.sys.Env.var("VELOPACK_DEBUG") is .None { return true }
+    let here = Install.here() catch { _ => return false }
+    set_app_id(here.manifest.app_user_model_id())
+    // The installer and updater set these for the app alone, not for what it starts.
+    forget_variable("VELOPACK_FIRSTRUN")
+    forget_variable("VELOPACK_RESTART")
+    clean_up(here)
+    false
+}
+
+/// Whether `args`, without the program's name, are the installer's.
+pub fn is_hook(args: Vec<str>) -> bool {
+    if args.len() < 2 { return false }
+    match args[0].lower() {
+        "--veloapp-install" | "--veloapp-updated" | "--veloapp-obsolete" | "--veloapp-uninstall" => true
+        _ => false
+    }
+}
+
+/// Removes every whole package but the running version's and the newest one above it.
+pub fn clean_up(here: Install) needs { std.sys.Fs } {
+    let kept = kept_packages(here.packages)
+    let mine = here.manifest.version.clone()
+    let newest = mine.clone()
+    for k in kept { if k.manifest.version > newest { newest = k.manifest.version.clone() } }
+    for k in kept { if k.manifest.version != mine && k.manifest.version != newest { let _ = try std.sys.Fs.remove(k.path) } }
+}

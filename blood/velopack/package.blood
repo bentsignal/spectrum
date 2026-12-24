@@ -1,0 +1,21 @@
+/// The parts of Velopack an installed Spectrum uses: what its installer asks of the app as it
+/// starts, where it is installed, and fetching and applying a release. It follows the Rust crate
+/// `velopack` 1.3.39, which made the installs this updates.
+///
+/// Windows for now. What is Windows' own is in `windows.blood`; where things are on a Mac differs
+/// too, and will go beside `Install.of`.
+Package {
+    name: "sp.velopack"
+    deps: [
+        Dep { name: "sp.base" }, Dep { name: "sp.net", allow_ffi: true }
+        Dep { name: "semver", source: .Blood }, Dep { name: "xml", source: .Blood }
+    ]
+    test_caps: [.Env, .Net, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "CreateFileW", "CloseHandle", "GetLastError", "GetModuleFileNameW", "CreateProcessW"
+            "SetEnvironmentVariableW", "SetCurrentProcessExplicitAppUserModelID", "SHGetFolderPathW"
+        ]
+        windows: Link { libs: ["shell32"] }
+    }
+}

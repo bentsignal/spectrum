@@ -60,7 +60,7 @@ priv fn a_slider(a: App) -> El {
 }
 
 test "pressing the bar moves the thumb there and dragging takes it along" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.show(a_slider(a))
         a.press(.Left, 166.0, 110.0)
@@ -78,7 +78,7 @@ test "pressing the bar moves the thumb there and dragging takes it along" {
 }
 
 test "pressing the thumb does not move it" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.show(a_slider(a))
         a.press(.Left, 143.0, 110.0)
@@ -96,7 +96,7 @@ test "a button's colors follow its kind and state" {
 }
 
 test "a disabled button hears nothing and stops the press" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.ui.focus = .Field(.Search)
         let ok = Msg.Ui(.NoticeGone(1))
@@ -122,7 +122,7 @@ priv fn three_buttons() -> El {
 }
 
 test "tab goes round the buttons that work, and enter clicks" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.ui.notices.push(Notice { message: "", id: 7, opened: 0 })
         a.show(three_buttons())
@@ -157,7 +157,7 @@ test "the arrows go round a menu past what cannot be picked" {
 }
 
 test "a menu at the pointer picks with the keyboard and gives it back" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.ui.dialogs.push(Dialog { kind: .Rename, title: "", width: 400.0, on_ok: .Nothing })
         a.show(div())
@@ -182,7 +182,7 @@ test "a menu at the pointer picks with the keyboard and gives it back" {
 priv fn covered() -> El { button("under").label("Under").on_click(.Ui(.NoticeGone(3))).el().w(100.0) }
 
 test "a press outside a menu at the pointer only closes it" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.ui.notices.push(Notice { message: "", id: 3, opened: 0 })
         a.ui.mouse = (300.0, 200.0)
@@ -199,7 +199,7 @@ priv fn with_dropdown(a: App) -> El {
 }
 
 test "a dropdown closes when its button is pressed again" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.show(with_dropdown(a))
         open_menu(mut a, menu().item("One", .Nothing), .Under(named("add")))
@@ -220,7 +220,7 @@ test "a dropdown closes when its button is pressed again" {
 }
 
 test "enter does what a dialog is for and escape closes the top one" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.ui.focus = .Field(.Search)
         open_dialog(mut a, Dialog { kind: .Rename, title: "One", width: 400.0, on_ok: .Nothing })
@@ -240,7 +240,7 @@ test "enter does what a dialog is for and escape closes the top one" {
 }
 
 test "a dialog slides down as it comes and covers what is behind" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.ui.notices.push(Notice { message: "", id: 3, opened: 0 })
         open_dialog(mut a, Dialog { kind: .Rename, title: "One", width: 400.0, on_ok: .Nothing })
@@ -260,7 +260,7 @@ test "a dialog slides down as it comes and covers what is behind" {
 }
 
 test "a notice leaves after five seconds" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.ui.notify(notice(.Success, "Exported."))
         a.show(div())
@@ -295,7 +295,7 @@ test "searching a select lights the first match, and the arrows go round" {
 priv fn with_select(a: App) -> El { div().w(200.0).child(select(a.ui, "size")) }
 
 test "a select chooses with the keyboard and escape takes it back" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.ui.new_select("size", ["Small", "Middle", "Large"], .Some(0), .Nothing)
         let id = named("size")

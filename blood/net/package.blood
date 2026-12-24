@@ -1,0 +1,11 @@
+/// Reads from the web through the operating system, which knows its proxies and certificates and is
+/// kept up to date by its maker. Windows for now, in `winhttp.blood`; a Mac version goes beside it.
+Package {
+    name: "sp.net"
+    deps: [Dep { name: "sp.base" }]
+    test_caps: [.Net, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["WinHttp*", "GetLastError", "GetEnvironmentVariableW"]
+        windows: Link { libs: ["winhttp"] }
+    }
+}

@@ -41,6 +41,8 @@ Package `sp.<name>` lives in `<name>/`. Dependencies point down this list.
 | `document` | spectrum-document | a document with undo, sessions, and files |
 | `library` | spectrum-library | the library index |
 | `assets` | spectrum-assets | the service the app and CLI save through |
+| `net` | ureq | reading from the web through the operating system |
+| `velopack` | the velopack crate | installs, their startup hooks, and applying a release |
 | `cli` | apps/spectrum | the `spectrum` command |
 | `desktop` | apps/spectrum-desktop | the app |
 | `parity` | | compares this version's pixels with Rust's |
