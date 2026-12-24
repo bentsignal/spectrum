@@ -45,7 +45,7 @@ priv fn tool_settings(a: App) -> Option<El> {
             .child(slider_row(a, "Hardness", "${fixed(c.brush_hardness, 0)}%", Slide { id: "brush-hardness", value: c.brush_hardness, on: .Canvas(.BrushHardness) }))
             .child(slider_row(a, "Opacity", "${fixed(c.brush_opacity, 0)}%", Slide { id: "brush-opacity", value: c.brush_opacity, min: 1.0, on: .Canvas(.BrushOpacity) })))
         .Wand => .Some(group("Magic wand", .None).gap(u(3.0))
-            .child(slider_row(a, "Tolerance", fixed(c.tolerance, 0), Slide { id: "wand-tolerance", value: c.tolerance, max: 255.0, on: .Canvas(.Tolerance) }))
+            .child(slider_row(a, "Tolerance", fixed(std.f32.round(c.tolerance), 0), Slide { id: "wand-tolerance", value: c.tolerance, max: 255.0, on: .Canvas(.Tolerance) }))
             .child(toggle("wand-contiguous", "Contiguous", c.contiguous).on_click(.Canvas(.Contiguous))))
         .Move => .Some(toggle("auto-select", "Select layer on click", c.auto_select).on_click(.Canvas(.AutoSelect)))
         _ => .None
