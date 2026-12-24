@@ -1,0 +1,90 @@
+namespace sp.window
+
+pub shareable extern service Native {
+    @target(os = "windows")
+    fn attach(host: u64, button_w: f32, button_h: f32) -> i32 = "sp_window_attach"
+    @target(os = "windows")
+    fn center(width: f32, height: f32) = "sp_window_center"
+    @target(os = "windows")
+    fn next(mut out: [i32]) -> i32 = "sp_window_next"
+    @target(os = "windows")
+    fn file(n: u32, mut out: [u8]) -> i32 = "sp_window_file"
+    @target(os = "windows")
+    fn act(what: i32) = "sp_window_do"
+    @target(os = "windows")
+    fn zoomed() -> i32 = "sp_window_is_zoomed"
+    @target(os = "windows")
+    fn double_click_ms() -> i32 = "sp_window_double_click_ms"
+}
+
+/// Something the window did that the UI library does not say. Places are in points.
+pub enum News {
+    /// The held modifier keys changed.
+    Mods(ui.Mods)
+    /// A key was let go: Windows' own number for it.
+    KeyUp(u32)
+    /// Files from another program are over the window, not let go yet.
+    FilesOver { x: f32, y: f32 }
+    FilesGone
+    Files { paths: Vec<str>, x: f32, y: f32 }
+    Zoomed(bool)
+    Active(bool)
+}
+
+/// What Windows calls the space bar.
+pub const SPACE: u32 = 0x20
+
+@derive(Copy, std.Eq)
+pub enum Act { Minimize, ToggleZoom, Close, Move }
+
+/// Puts the app's own title bar on the open window. `button_w` by `button_h` points is each of the
+/// three caption buttons, at the top right corner.
+pub fn attach(sh: ui.Window, button_w: f32, button_h: f32, width: f32, height: f32) -> bool needs { Native } {
+    if std.os.target_os() != 2 { return false }
+    if Native.attach(sh.host_handle(), button_w, button_h) == 0 { return false }
+    Native.center(width, height)
+    true
+}
+
+/// The next thing that happened since the last call.
+pub fn next() -> Option<News> needs { Native } {
+    if std.os.target_os() != 2 { return .None }
+    let raw: Vec<i32> = [0, 0, 0, 0]
+    if Native.next(mut raw) == 0 { return .None }
+    let x = raw[1].to_f32() / 16.0
+    let y = raw[2].to_f32() / 16.0
+    match raw[0] {
+        1 => .Some(.Mods(ui.engine.mac_mods(raw[1].to_u32())))
+        2 => .Some(.KeyUp(raw[1].to_u32()))
+        3 => .Some(.FilesOver { x, y })
+        4 => .Some(.FilesGone)
+        5 => .Some(.Files { paths: dropped(raw[3].to_u32()), x, y })
+        6 => .Some(.Zoomed(raw[1] != 0))
+        7 => .Some(.Active(raw[1] != 0))
+        _ => .None
+    }
+}
+
+priv fn dropped(count: u32) -> Vec<str> needs { Native } {
+    let out: Vec<str> = []
+    for n in 0..count {
+        let none: Vec<u8> = []
+        let need = Native.file(n, mut none)
+        if need <= 1 { continue }
+        let bytes: Vec<u8> = Vec.filled(need.to_u64(), 0u8)
+        let _ = Native.file(n, mut bytes)
+        out.push(std.text.from_utf8_lossy(bytes[0..need.to_u64() - 1]))
+    }
+    out
+}
+
+pub fn act(what: Act) needs { Native } {
+    if std.os.target_os() != 2 { return }
+    Native.act(match what { .Minimize => 1, .ToggleZoom => 2, .Close => 3, .Move => 4 })
+}
+
+/// The time in nanoseconds a second press may take to be a double click.
+pub fn double_click_ns() -> i64 needs { Native } {
+    if std.os.target_os() != 2 { return 500000000 }
+    Native.double_click_ms().to_i64() * 1000000
+}
