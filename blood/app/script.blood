@@ -20,6 +20,11 @@ pub struct Script {
     priv timings: str = ""
     /// When the last turn of the loop was.
     priv turned: i64 = 0
+    /// The last press: when, where, and which click of a quick series it was.
+    priv pressed_at: i64 = 0
+    priv pressed_x: f32 = 0.0
+    priv pressed_y: f32 = 0.0
+    priv clicks: u32 = 0
 }
 
 pub fn Script.read(path: str) -> Script needs { std.sys.Fs, std.sys.Env } fails { sp.base.Fault } {
@@ -92,7 +97,16 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
         }
         "move" => { handle(mut a, .Move { x, y, mods, pressed: .None }); 0 }
         "drag" => { handle(mut a, .Move { x, y, mods, pressed: .Some(button) }); 0 }
-        "down" => { handle(mut a, .Down { button, x, y, mods, clicks: 1 }); 0 }
+        "down" => {
+            // Windows counts a second press at the same place within half a second as a double click.
+            let again = a.ui.now - s.pressed_at < 500 * MS && s.pressed_x == x && s.pressed_y == y && s.clicks == 1
+            s.pressed_at = a.ui.now
+            s.pressed_x = x
+            s.pressed_y = y
+            s.clicks = if again { 2 } else { 1 }
+            handle(mut a, .Down { button, x, y, mods, clicks: s.clicks })
+            0
+        }
         "up" => { handle(mut a, .Up { button, x, y, mods, clicks: 1 }); 0 }
         "click" | "double" => {
             handle(mut a, .Move { x, y, mods, pressed: .None })
