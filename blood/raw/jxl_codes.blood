@@ -1,0 +1,493 @@
+namespace sp.raw
+
+// The entropy coder of JPEG XL: numbers written with prefix codes or with ANS, optionally with
+// repeats of earlier numbers.
+
+/// How a number is split into a token and plain bits.
+@derive(std.Copy)
+priv struct JxlNumber { split_bits: u32 = 0, split: u32 = 1, high: u32 = 0, low: u32 = 0 }
+
+/// The codes of a group of numbers. Each context uses one of a few sets of codes.
+pub struct JxlCodes {
+    /// The set each context uses.
+    sets: Vec<u8>
+    numbers: Vec<JxlNumber>
+    prefix: bool
+    /// For prefix codes, per set: where its table starts in `table`, and how many bits index it. An
+    /// entry is the code's length and its symbol.
+    starts: Vec<(u64, u32)> = []
+    table: Vec<u32> = []
+    /// For ANS, 1 << `bucket_count_bits` buckets per set: the other symbol, the position it starts
+    /// at, this symbol's weight, the other's offset, and the difference of the weights.
+    buckets: Vec<u64> = []
+    bucket_count_bits: u32 = 0
+    /// The only symbol of a set, or none.
+    only: Vec<Option<u32>>
+    repeats: bool = false
+    min_symbol: u32 = 0
+    min_length: u32 = 0
+    length: JxlNumber = JxlNumber {}
+}
+
+/// Where a decoder is in its stream of numbers.
+pub struct JxlState {
+    ans: u32 = 0
+    started: bool = false
+    recent: Vec<u32> = []
+    to_copy: u32 = 0
+    copy_at: u32 = 0
+    done: u32 = 0
+}
+
+// Distances that point to samples nearby in the rows above, as pairs of across and up.
+const NEARBY: [i32; 240] = [
+    0, 1, 1, 0, 1, 1, -1, 1, 0, 2, 2, 0, 1, 2, -1, 2, 2, 1, -2, 1, 2, 2, -2, 2,
+    0, 3, 3, 0, 1, 3, -1, 3, 3, 1, -3, 1, 2, 3, -2, 3, 3, 2, -3, 2, 0, 4, 4, 0,
+    1, 4, -1, 4, 4, 1, -4, 1, 3, 3, -3, 3, 2, 4, -2, 4, 4, 2, -4, 2, 0, 5, 3, 4,
+    -3, 4, 4, 3, -4, 3, 5, 0, 1, 5, -1, 5, 5, 1, -5, 1, 2, 5, -2, 5, 5, 2, -5, 2,
+    4, 4, -4, 4, 3, 5, -3, 5, 5, 3, -5, 3, 0, 6, 6, 0, 1, 6, -1, 6, 6, 1, -6, 1,
+    2, 6, -2, 6, 6, 2, -6, 2, 4, 5, -4, 5, 5, 4, -5, 4, 3, 6, -3, 6, 6, 3, -6, 3,
+    0, 7, 7, 0, 1, 7, -1, 7, 5, 5, -5, 5, 7, 1, -7, 1, 4, 6, -4, 6, 6, 4, -6, 4,
+    2, 7, -2, 7, 7, 2, -7, 2, 3, 7, -3, 7, 7, 3, -7, 3, 5, 6, -5, 6, 6, 5, -6, 5,
+    8, 0, 4, 7, -4, 7, 7, 4, -7, 4, 8, 1, 8, 2, 6, 6, -6, 6, 8, 3, 5, 7, -5, 7,
+    7, 5, -7, 5, 8, 4, 6, 7, -6, 7, 7, 6, -7, 6, 8, 5, 7, 7, -7, 7, 8, 6, 8, 7,
+]
+
+priv fn JxlNumber.read(src: [u8], mut b: JxlBits, alphabet: u32) -> JxlNumber fails { sp.base.Fault } {
+    let split_bits = b.take(src, jxl_width(alphabet))
+    if split_bits > 31 { fail jxl_damaged() }
+    let (high, low) = (0u32, 0u32)
+    if split_bits != alphabet {
+        high = b.take(src, jxl_width(split_bits))
+        if high > split_bits { fail jxl_damaged() }
+        low = b.take(src, jxl_width(split_bits - high))
+    }
+    if low + high > split_bits { fail jxl_damaged() }
+    JxlNumber { split_bits, split: 1u32 << split_bits, high, low }
+}
+
+/// The number a token and the bits after it stand for.
+@inline(always)
+priv fn JxlNumber.value(c: JxlNumber, src: [u8], mut b: JxlBits, token: u32) -> u32 {
+    if token < c.split { return token }
+    let kept = c.high + c.low
+    let n = (c.split_bits - kept + ((token - c.split) >> kept)) & 31
+    let plain = b.take(src, n).to_u64()
+    let low = (token & ((1u32 << c.low) - 1)).to_u64()
+    let top = (((token >> c.low) & ((1u32 << c.high) - 1)) | (1u32 << c.high)).to_u64()
+    ((((top << n) | plain) << c.low) | low).to_u32()
+}
+
+/// Reads the codes for `contexts` kinds of numbers.
+pub fn JxlCodes.read(src: [u8], mut b: JxlBits, contexts: u32) -> JxlCodes fails { sp.base.Fault } {
+    JxlCodes.read_some(src, mut b, contexts, true)?
+}
+
+priv fn JxlCodes.read_some(src: [u8], mut b: JxlBits, contexts: u32, may_repeat: bool) -> JxlCodes fails { sp.base.Fault } {
+    let repeats = b.flag(src)
+    if !repeats { return JxlCodes.read_sets(src, mut b, contexts)? }
+    if !may_repeat { fail jxl_damaged() }
+    let min_symbol = b.pick(src, [(224, 0), (512, 0), (4096, 0), (8, 15)])
+    let min_length = b.pick(src, [(3, 0), (4, 0), (5, 2), (9, 8)])
+    let length = JxlNumber.read(src, mut b, 8)?
+    let c = JxlCodes.read_sets(src, mut b, contexts + 1)?
+    c.repeats = true
+    c.min_symbol = min_symbol
+    c.min_length = min_length
+    c.length = length
+    c
+}
+
+priv fn JxlCodes.read_sets(src: [u8], mut b: JxlBits, contexts: u32) -> JxlCodes fails { sp.base.Fault } {
+    let (count, sets) = read_sets(src, mut b, contexts)?
+    let prefix = b.flag(src)
+    let alphabet = if prefix { 15 } else { b.take(src, 2) + 5 }
+    let numbers: Vec<JxlNumber> = []
+    for _ in 0..count { numbers.push(JxlNumber.read(src, mut b, alphabet)?) }
+    let c = JxlCodes { sets: move sets, numbers: move numbers, prefix, bucket_count_bits: alphabet, only: [] }
+    if prefix {
+        let sizes: Vec<u32> = []
+        for _ in 0..count {
+            let size: u32 = 1
+            if b.flag(src) {
+                let n = b.take(src, 4)
+                size = 1 + (1u32 << n) + b.take(src, n)
+            }
+            if size > 32768 { fail jxl_damaged() }
+            sizes.push(size)
+        }
+        for s in sizes { c.add_prefix(src, mut b, s)? }
+    } else {
+        for _ in 0..count { c.add_weights(src, mut b, alphabet)? }
+    }
+    b.check()?
+    c
+}
+
+/// Which set of codes each context uses.
+pub fn read_sets(src: [u8], mut b: JxlBits, contexts: u32) -> (u32, Vec<u8>) fails { sp.base.Fault } {
+    if contexts == 1 { return (1, [0]) }
+    let sets: Vec<u8> = Vec.with_capacity(contexts.to_u64())
+    if b.flag(src) {
+        let n = b.take(src, 2)
+        for _ in 0..contexts { sets.push(b.take(src, n).to_u8()) }
+    } else {
+        let to_front = b.flag(src)
+        let codes = JxlCodes.read_some(src, mut b, 1, contexts > 2)?
+        let state = codes.begin(src, mut b)
+        for _ in 0..contexts {
+            let v = codes.next(src, mut b, mut state, 0)
+            if v > 255 { fail jxl_damaged() }
+            sets.push(v.to_u8())
+        }
+        codes.finish(state)?
+        if to_front {
+            let order: [u8; 256] = [0; 256]
+            for i in 0..256u64 { order[i] = i.to_u8() }
+            for i in 0..sets.len() {
+                let k = sets[i].to_u64()
+                let v = order[k]
+                let j = k
+                while j > 0 { order[j] = order[j - 1]; j -= 1 }
+                order[0] = v
+                sets[i] = v
+            }
+        }
+    }
+    b.check()?
+    let used: [bool; 256] = [false; 256]
+    let last: u64 = 0
+    for s in sets { used[s.to_u64()] = true; last = std.num.max(last, s.to_u64()) }
+    for i in 0..last + 1 { if !used[i] { fail jxl_damaged() } }
+    (last.to_u32() + 1, move sets)
+}
+
+priv fn JxlCodes.add_prefix(mut c: JxlCodes, src: [u8], mut b: JxlBits, size: u32) fails { sp.base.Fault } {
+    if size == 1 { return c.add_only(0) }
+    let kind = b.take(src, 2)
+    let lengths: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+    if kind == 1 {
+        let width = jxl_ceil_log2(size)
+        let n = b.take(src, 2) + 1
+        let symbols: [u32; 4] = [0; 4]
+        for i in 0..n.to_u64() { symbols[i] = b.take(src, width) }
+        for i in 0..n.to_u64() { if symbols[i] >= size { fail jxl_damaged() } }
+        if n == 1 { return c.add_only(symbols[0]) }
+        let long = if n == 2 { [1u8, 1, 0, 0] } else if n == 3 { [1u8, 2, 2, 0] } else if b.flag(src) { [1u8, 2, 3, 3] } else { [2u8, 2, 2, 2] }
+        for i in 0..n.to_u64() { lengths[symbols[i].to_u64()] = long[i] }
+        return c.add_lengths(lengths)?
+    }
+    let order: [u64; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let outer: Vec<u8> = Vec.filled(18u64, 0u8)
+    let (filled, count, last) = (0u32, 0u32, 0u64)
+    for i in kind.to_u64()..18 {
+        let len = b.pick(src, [(0, 0), (4, 0), (3, 0), (8, 0)])
+        if len == 8 { len = if !b.flag(src) { 2 } else if b.flag(src) { 5 } else { 1 } }
+        outer[order[i]] = len.to_u8()
+        if len != 0 {
+            count += 1
+            last = order[i]
+            filled += 32u32 >> len
+            if filled == 32 { break }
+            if filled > 32 { fail jxl_damaged() }
+        }
+    }
+    let inner = JxlCodes { sets: [], numbers: [], prefix: true, only: [] }
+    if count == 1 { inner.add_only(last.to_u32()) }
+    else if filled != 32 { fail jxl_damaged() }
+    else { inner.add_lengths(outer)? }
+    let (space, before, last_long, last_count, count_left, value) = (0u32, 8u32, 8u8, 0u64, 0u64, 0u8)
+    for i in 0..lengths.len() {
+        if count_left > 0 { lengths[i] = value; count_left -= 1 }
+        else {
+            let s = inner.symbol(src, mut b, 0)
+            if s >= 16 {
+                let (bits, less): (u32, u64) = if s == 16 { (2, 8) } else { (3, 16) }
+                count_left = b.take(src, bits).to_u64() + 3
+                if before == s {
+                    count_left += last_count * (if s == 16 { 3u64 } else { 7u64 }) - less
+                    last_count += count_left
+                } else { last_count = count_left }
+                value = if s == 16 { last_long } else { 0 }
+                lengths[i] = value
+                count_left -= 1
+            } else if s > 0 { lengths[i] = s.to_u8(); last_long = s.to_u8() }
+            before = s
+            b.check()?
+        }
+        if lengths[i] != 0 {
+            space += 32768u32 >> lengths[i].to_u32()
+            if space > 32768 { fail jxl_damaged() }
+            if space == 32768 && count_left == 0 { break }
+        }
+    }
+    if space != 32768 || count_left > 0 { fail jxl_damaged() }
+    c.add_lengths(lengths)?
+}
+
+priv fn JxlCodes.add_only(mut c: JxlCodes, symbol: u32) {
+    c.starts.push((c.table.len(), 0))
+    c.table.push(symbol << 8)
+    c.only.push(.Some(symbol))
+}
+
+/// Adds the table of a set whose symbols have codes of these lengths, shorter ones first.
+priv fn JxlCodes.add_lengths(mut c: JxlCodes, lengths: [u8]) fails { sp.base.Fault } {
+    let width: u32 = 0
+    for n in lengths { width = std.num.max(width, n.to_u32()) }
+    let size = 1u64 << width
+    let start = c.table.len()
+    for _ in 0..size { c.table.push(0) }
+    let next: u64 = 0
+    for n in 1..width + 1 {
+        for s in 0..lengths.len() {
+            if lengths[s].to_u32() != n { continue }
+            let step = 1u64 << n
+            if next >= size { fail jxl_damaged() }
+            // Codes are written top bit first, but the stream is read from the lowest bit.
+            let at = (next.to_u32().reverse_bits() >> (32 - width)).to_u64()
+            while at < size { c.table[start + at] = n | (s.to_u32() << 8); at += step }
+            next += 1u64 << (width - n)
+        }
+    }
+    if next != size || width == 0 { fail jxl_damaged() }
+    c.starts.push((start, width))
+    c.only.push(.None)
+}
+
+priv fn read_small(src: [u8], mut b: JxlBits) -> u32 {
+    if !b.flag(src) { return 0 }
+    let n = b.take(src, 3)
+    (1u32 << n) + b.take(src, n)
+}
+
+/// How many bits a weight has, itself written in a small fixed code; 13 stands for a repeat.
+priv fn read_weight_size(src: [u8], mut b: JxlBits) -> u32 {
+    let v = b.take(src, 3)
+    if v == 1 {
+        for s in [4u32, 0, 11, 13] { if b.flag(src) { return s } }
+        return 12
+    }
+    if v == 3 { return if b.flag(src) { 1 } else { 3 } }
+    if v == 7 { return if b.flag(src) { 2 } else { 5 } }
+    [10u32, 0, 7, 0, 6, 8, 9, 0][v.to_u64()]
+}
+
+/// Adds the buckets of a set of ANS codes: its symbols' weights, which add up to 4096, are spread so
+/// that each bucket holds at most two symbols.
+priv fn JxlCodes.add_weights(mut c: JxlCodes, src: [u8], mut b: JxlBits, alphabet: u32) fails { sp.base.Fault } {
+    let size = 1u64 << alphabet
+    let room = 1u32 << (12 - alphabet)
+    let (count, weights) = read_weights(src, mut b, size)?
+    for i in 0..size {
+        if weights[i] == 4096 {
+            for k in 0..size {
+                c.buckets.push(i | (weights[k].to_u64() << 16) | ((room.to_u64() * k) << 32) | ((weights[k] ^ 4096).to_u64() << 48))
+            }
+            c.only.push(.Some(i.to_u32()))
+            return
+        }
+    }
+    let other: Vec<u32> = Vec.with_capacity(size)
+    let offset: Vec<u32> = Vec.filled(size, 0u32)
+    let cut: Vec<u32> = weights.clone()
+    let (under, over): (Vec<u64>, Vec<u64>) = ([], [])
+    for i in 0..size {
+        other.push(if i < count { i.to_u32() } else { 0 })
+        if weights[i] < room { under.push(i) } else if weights[i] > room { over.push(i) }
+    }
+    while over.len() > 0 && under.len() > 0 {
+        let o = over[over.len() - 1]
+        let u = under[under.len() - 1]
+        over.truncate(over.len() - 1)
+        under.truncate(under.len() - 1)
+        cut[o] -= room - cut[u]
+        other[u] = o.to_u32()
+        offset[u] = cut[o]
+        if cut[o] < room { under.push(o) } else if cut[o] > room { over.push(o) }
+    }
+    for i in 0..size {
+        if cut[i] == room { c.buckets.push(i | (weights[i].to_u64() << 16)); continue }
+        if cut[i] > room || offset[i] < cut[i] { fail jxl_damaged() }
+        let change = weights[i] ^ weights[other[i].to_u64()]
+        c.buckets.push(other[i].to_u64() | (cut[i].to_u64() << 8) | (weights[i].to_u64() << 16) | ((offset[i] - cut[i]).to_u64() << 32) | (change.to_u64() << 48))
+    }
+    c.only.push(.None)
+}
+
+priv fn read_weights(src: [u8], mut b: JxlBits, size: u64) -> (u64, Vec<u32>) fails { sp.base.Fault } {
+    let w: Vec<u32> = Vec.filled(size, 0u32)
+    if b.flag(src) {
+        if !b.flag(src) {
+            let v = read_small(src, mut b).to_u64()
+            if v >= size { fail jxl_damaged() }
+            w[v] = 4096
+            return (v + 1, move w)
+        }
+        let x = read_small(src, mut b).to_u64()
+        let y = read_small(src, mut b).to_u64()
+        if x == y || x >= size || y >= size { fail jxl_damaged() }
+        w[x] = b.take(src, 12)
+        w[y] = 4096 - w[x]
+        return (std.num.max(x, y) + 1, move w)
+    }
+    if b.flag(src) {
+        let n = read_small(src, mut b) + 1
+        if n.to_u64() > size { fail jxl_damaged() }
+        for i in 0..n { w[i.to_u64()] = 4096 / n + (if i < 4096 % n { 1 } else { 0 }) }
+        return (n.to_u64(), move w)
+    }
+    let len: u32 = 0
+    while len < 3 && b.flag(src) { len += 1 }
+    let shift = (b.take(src, len) + (1u32 << len) - 1).to_i32()
+    if shift > 13 { fail jxl_damaged() }
+    let count = read_small(src, mut b).to_u64() + 3
+    if count > size { fail jxl_damaged() }
+    let runs: Vec<(u64, u64)> = []
+    let (most, left_out) = (0u32, u64.MAX)
+    let i: u64 = 0
+    while i < count {
+        w[i] = read_weight_size(src, mut b)
+        if w[i] == 13 {
+            let n = read_small(src, mut b).to_u64() + 4
+            if i + n > count { fail jxl_damaged() }
+            runs.push((i, i + n))
+            i += n
+            continue
+        }
+        if left_out == u64.MAX || w[i] > most { most = w[i]; left_out = i }
+        i += 1
+    }
+    if left_out == u64.MAX || (left_out + 1 < size && w[left_out + 1] == 13) { fail jxl_damaged() }
+    let (run, sum, before) = (0u64, 0u32, 0u32)
+    for i in 0..size {
+        if run < runs.len() && runs[run].0 <= i {
+            if runs[run].1 == i { run += 1 }
+            else {
+                w[i] = before
+                sum += before
+                if sum > 4096 { fail jxl_damaged() }
+                continue
+            }
+        }
+        if w[i] == 0 || i == left_out { before = 0; continue }
+        if w[i] > 1 {
+            let zeros = w[i].to_i32() - 1
+            let n = std.num.clamp(shift - ((12 - zeros) >> 1), 0, zeros)
+            w[i] = (1u32 << zeros.to_u32()) + (b.take(src, n.to_u32()) << (zeros - n).to_u32())
+        }
+        before = w[i]
+        sum += w[i]
+        if sum > 4096 { fail jxl_damaged() }
+    }
+    w[left_out] = 4096 - sum
+    (count, move w)
+}
+
+/// Starts reading numbers.
+pub fn JxlCodes.begin(c: JxlCodes, src: [u8], mut b: JxlBits) -> JxlState {
+    JxlState { ans: if c.prefix { 0 } else { b.take(src, 32) } }
+}
+
+/// Checks that the numbers ended as they should.
+pub fn JxlCodes.finish(c: JxlCodes, s: JxlState) fails { sp.base.Fault } {
+    if !c.prefix && s.ans != 0x130000 { fail jxl_damaged() }
+}
+
+@inline(always)
+priv fn JxlCodes.symbol(c: JxlCodes, src: [u8], mut b: JxlBits, set: u64) -> u32 {
+    let start = c.starts[set]
+    let e = c.table[start.0 + (b.look(src) & ((1u64 << start.1) - 1))]
+    b.skip(src, (e & 0xff).to_u64())
+    e >> 8
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn JxlCodes.token(c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, set: u64) -> u32 {
+    if c.prefix { return c.symbol(src, mut b, set) }
+    let i = (s.ans & 0xfff) >> (12 - c.bucket_count_bits)
+    let pos = s.ans & ((1u32 << (12 - c.bucket_count_bits)) - 1)
+    let e = c.buckets[(set << c.bucket_count_bits) + i.to_u64()]
+    let other = pos >= ((e >> 8) & 0xff).to_u32()
+    let weight = ((e >> 16) & 0xffff).to_u32()
+    let next = if other { (s.ans >> 12) * (weight ^ (e >> 48).to_u32()) + ((e >> 32) & 0xffff).to_u32() + pos }
+        else { (s.ans >> 12) * weight + pos }
+    if next < 65536 { next = (next << 16) | b.take(src, 16) }
+    s.ans = next
+    if other { (e & 0xff).to_u32() } else { i }
+}
+
+/// The next number of a context.
+pub fn JxlCodes.next(c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, context: u64) -> u32 {
+    c.number(src, mut b, mut s, c.sets[context].to_u64(), 0)
+}
+
+/// The next number read with a set of codes. `across` is the width of the picture whose samples are
+/// read, or 0 where nearby samples mean nothing.
+@inline(always)
+pub fn JxlCodes.number(c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, set: u64, across: u32) -> u32 {
+    if c.repeats { return c.number_or_repeat(src, mut b, mut s, set, across) }
+    let t = c.token(src, mut b, mut s, set)
+    c.numbers[set].value(src, mut b, t)
+}
+
+@overflow(wrap)
+priv fn JxlCodes.number_or_repeat(c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, set: u64, across: u32) -> u32 {
+    let v: u32 = 0
+    if s.to_copy == 0 {
+        let t = c.token(src, mut b, mut s, set)
+        if t < c.min_symbol { v = c.numbers[set].value(src, mut b, t) }
+        else {
+            if s.done == 0 { b.over = true; return 0 }
+            s.to_copy = c.length.value(src, mut b, t - c.min_symbol) + c.min_length
+            if s.to_copy < c.min_length { b.over = true; s.to_copy = 0; return 0 }
+            let from = c.sets[c.sets.len() - 1].to_u64()
+            let t = c.token(src, mut b, mut s, from)
+            let distance = c.numbers[from].value(src, mut b, t)
+            if across > 0 {
+                if distance < 120 {
+                    let i = distance.to_u64() * 2
+                    distance = std.num.max(NEARBY[i] + across.to_i32() * NEARBY[i + 1] - 1, 0).to_u32()
+                } else { distance -= 120 }
+            }
+            s.copy_at = s.done - std.num.min(std.num.min(distance, 0xfffff) + 1, s.done)
+        }
+    }
+    if s.to_copy > 0 {
+        v = s.recent[(s.copy_at & 0xfffff).to_u64()]
+        s.copy_at += 1
+        s.to_copy -= 1
+    }
+    let at = (s.done & 0xfffff).to_u64()
+    if s.recent.len() <= at { s.recent.push(v) } else { s.recent[at] = v }
+    s.done += 1
+    v
+}
+
+/// The number a set always gives without reading anything, if there is one.
+pub fn JxlCodes.always(c: JxlCodes, set: u64) -> Option<u32> {
+    if c.repeats { return .None }
+    let v = c.only[set]?
+    if v < c.numbers[set].split { .Some(v) } else { .None }
+}
+
+/// A new order of `size` things, of which the first `kept` stay where they are.
+pub fn JxlCodes.order(c: JxlCodes, src: [u8], mut b: JxlBits, mut s: JxlState, size: u32, kept: u32) -> Vec<u32> fails { sp.base.Fault } {
+    let end = c.next(src, mut b, mut s, std.num.min(jxl_width(size), 7).to_u64())
+    if end > size - kept { fail jxl_damaged() }
+    let left: Vec<u32> = []
+    let order: Vec<u32> = []
+    for i in 0..kept { order.push(i) }
+    for i in kept..size { left.push(i) }
+    let before: u32 = 0
+    for i in 0..end {
+        before = c.next(src, mut b, mut s, std.num.min(jxl_width(before), 7).to_u64())
+        if before >= size - kept - i { fail jxl_damaged() }
+        order.push(left[before.to_u64()])
+        let _ = left.remove(before.to_u64()) catch { _ => 0 }
+        if b.over { fail jxl_damaged() }
+    }
+    for v in left { order.push(v) }
+    order
+}

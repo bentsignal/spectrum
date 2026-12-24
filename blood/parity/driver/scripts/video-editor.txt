@@ -1,0 +1,33 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+shot open
+key end
+wait 1200
+shot end
+key home
+wait 1200
+shot home
+key shift-right
+wait 1200
+shot step-ten
+key right
+wait 1200
+shot step
+move 366 460
+wait 900
+shot return-tip
+key ctrl-4
+wait 700
+shot format
+key ctrl-5
+wait 700
+shot export
+key i
+key shift-right
+key o
+key alt-x
+key home
+wait 1200
+shot marks-cleared

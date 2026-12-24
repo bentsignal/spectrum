@@ -86,6 +86,6 @@ pub fn slide_to_pointer(mut a: App, r: SlideRange, move on: Msg, mut ev: Ev) nee
 pub fn progress(value: f32) -> El {
     let share = std.f32.max(std.f32.min(value, 100.0), 0.0) / 100.0
     let end = if share >= 1.0 { 4.0 } else { 0.0 }
-    div().w_full().relative().h(8.0).rounded(4.0).bg(rgba(0xf5f5f5, 0.2))
-        .child(div().absolute().top(0.0).left(0.0).h_full().w_part(share).bg(rgb(0xf5f5f5)).corners(4.0, end, end, 4.0))
+    div().w_full().relative().h(8.0).rounded(4.0).bg(rgba(0xfafafa, 0.2))
+        .child(div().absolute().top(0.0).left(0.0).h_full().w_part(share).bg(rgb(0xfafafa)).corners(4.0, end, end, 4.0))
 }

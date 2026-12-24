@@ -1,0 +1,90 @@
+/// Where this copy of the app is installed:
+///
+/// ```text
+/// Spectrum\Update.exe            the updater
+/// Spectrum\current\              the app, and sq.version, its manifest
+/// Spectrum\packages\             the packages it was made from
+/// ```
+namespace sp.velopack
+
+pub struct Install {
+    pub root: str
+    pub updater: str
+    pub packages: str
+    pub manifest: Manifest
+}
+
+/// How long to wait after each failed try at a file, in milliseconds: virus scanners hold new files
+/// for a moment.
+priv const PAUSES: [i64; 4] = [333, 666, 1000, 0]
+
+/// This running copy's install. It fails for a copy that was built from source.
+pub fn Install.here() -> Install needs { Native, std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(exe) = this_exe() else { fail not_installed("Could not auto-locate app manifest") }
+    Install.of(exe)?
+}
+
+/// The install the program at `exe` belongs to.
+pub fn Install.of(exe: str) -> Install needs { Native, std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
+    let beside = before_last(exe, "\\")
+    if exists("$beside\\Update.exe") { return Install.at(beside)? }
+    // The app may be deeper inside `current`.
+    let root = before_last(exe, "\\current\\")
+    if root != "" && exists("$root\\Update.exe") { return Install.at(root)? }
+    fail not_installed("Could not auto-locate app manifest")
+}
+
+priv fn Install.at(root: str) -> Install needs { Native, std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
+    let manifest = read_manifest("$root\\current\\sq.version")?
+    let it = Install { root: root.clone(), updater: "$root\\Update.exe", packages: "$root\\packages", manifest }
+    if can_write_in(root) { return it }
+    // Installed for everyone, where this person may not write: the packages go to a folder of
+    // their own, with a copy of the updater to run from there.
+    let .Some(data) = local_app_data() else { return it }
+    let own = "$data\\${it.manifest.id}"
+    it.packages = "$own\\packages"
+    it.updater = "$own\\Update.exe"
+    let _ = try std.sys.Fs.make_dir_all(it.packages)
+    if !exists(it.updater) { let _ = try std.sys.Fs.copy_file_with("$root\\Update.exe", it.updater, std.sys.CopyOptions {}) }
+    it
+}
+
+priv fn read_manifest(path: str) -> Manifest needs { std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
+    if exists(path) {
+        for pause in PAUSES {
+            if (try std.sys.Fs.read(path)) is .Ok(bytes) { return Manifest.parse(std.text.from_utf8_lossy(bytes))? }
+            std.sys.Clock.sleep(std.time.millis(pause))
+        }
+    }
+    fail not_installed("Manifest file does not exist or is not readable: $path")
+}
+
+/// A whole package kept in the install, and what it holds.
+pub struct Kept { pub path: str, pub manifest: Manifest }
+
+/// The packages in `folder` that can be read.
+pub fn kept_packages(folder: str) -> Vec<Kept> needs { std.sys.Fs } {
+    let out: Vec<Kept> = []
+    for path in files_ending(folder, "-full.nupkg") {
+        let .Ok(.Some(bytes)) = try read_from_package(path, ".nuspec") else { continue }
+        if (try Manifest.parse(std.text.from_utf8_lossy(bytes))) is .Ok(m) { out.push(Kept { path: path.clone(), manifest: m.clone() }) }
+    }
+    out
+}
+
+pub fn files_ending(folder: str, ending: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { _ => return [] }
+    let out: Vec<str> = []
+    for e in entries { if e.name.ends_with(ending) { out.push("$folder\\${e.name}") } }
+    out
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
+
+/// What comes before the last `mark`, or "" without one.
+priv fn before_last(path: str, mark: str) -> str {
+    let i = path.rfind(mark) catch { _ => 0 }
+    path[..i].clone()
+}
+
+priv fn not_installed(why: str) -> sp.base.Fault { sp.base.Fault.new("This application is not properly installed: $why") }

@@ -188,7 +188,7 @@ pub enum Msg {
 /// What the app needs from outside: files, the clock, the window, fonts, and FFmpeg.
 pub bundle Outside = {
     std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks,
-    sp.window.Native, sp.fonts.Native, sp.media.Native
+    sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native
 }
 
 pub fn update(mut a: App, move msg: Msg, mut ev: Ev) needs { Outside } {

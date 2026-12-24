@@ -1,0 +1,35 @@
+namespace sp.app
+
+priv const LISTED: str = "[
+    {\"tag_name\": \"v0.1.8\", \"name\": \"Spectrum 0.1.8\", \"draft\": false, \"published_at\": \"2026-12-20T10:11:12Z\", \"assets\": [{\"name\": \"releases.stable-win.json\"}, {\"name\": \"setup.exe\"}]}
+    , {\"tag_name\": \"v0.1.9\", \"name\": \"Not out yet\", \"draft\": true, \"assets\": [{\"name\": \"releases.stable-win.json\"}]}
+    , {\"tag_name\": \"v0.1.8-nightly\", \"name\": null, \"assets\": [{\"name\": \"releases.nightly-win.json\"}]}
+    , {\"tag_name\": \"notes\", \"assets\": []}
+]"
+
+priv fn at(version: str) -> Release { Release { tag: "", title: "", version: version.clone(), date: "", base: "" } }
+
+test "a track has the releases that carry its feed, but no drafts" {
+    if std.os.target_os() != 2 { return }
+    let listed = std.json.Value.parse(LISTED)?
+    let stable = on_track(listed, .Stable)
+    assert stable.len() == 1 && stable[0].title == "Spectrum 0.1.8" && stable[0].date == "2026-12-20"
+    assert stable[0].base == "https://github.com/bentsignal/spectrum/releases/download/v0.1.8/"
+    let nightly = on_track(listed, .Nightly)
+    assert nightly.len() == 1 && nightly[0].title == "v0.1.8-nightly" && nightly[0].date == ""
+}
+
+test "releases sort newest first, those without a version last" {
+    let all = [at("0.1.8-nightly.2"), at("what"), at("0.1.10"), at("0.1.8"), at("0.1.8-nightly.10")]
+    let v: Vec<Release> = []
+    for r in all { v.push(r.clone()) }
+    newest_first(mut v)
+    let order: Vec<str> = []
+    for r in v { order.push(r.version.clone()) }
+    assert order == ["0.1.10", "0.1.8", "0.1.8-nightly.10", "0.1.8-nightly.2", "what"]
+}
+
+test "newer counts prereleases, and nothing is newer than a copy built from source" {
+    assert is_newer(at("0.1.8"), .Some("0.1.8-nightly")) && is_newer(at("0.1.10"), .Some("0.1.9"))
+    assert !is_newer(at("0.1.8"), .Some("0.1.8")) && !is_newer(at("0.1.7"), .Some("0.1.8")) && !is_newer(at("9.0.0"), .None)
+}

@@ -1,0 +1,79 @@
+/// A release's feed, `releases.<channel>.json`: the packages it offers.
+namespace sp.velopack
+
+pub struct Asset {
+    pub version: str
+    /// `Full`, or `Delta` for one that needs the version before it.
+    pub kind: str
+    pub file_name: str
+    pub sha1: str
+    pub sha256: str
+    pub size: u64
+}
+
+/// The packages in a feed's JSON. Names are matched whatever their case, as Velopack does.
+pub fn read_feed(text: str) -> Vec<Asset> fails { sp.base.Fault } {
+    let feed = std.json.Value.parse(text) catch { e => fail sp.base.json(e, "could not read the release's feed") }
+    let out: Vec<Asset> = []
+    let .Some(assets) = member(feed, "assets") else { return out }
+    if !(assets is .List { .. }) { fail sp.base.Fault.new("could not read the release's feed: its packages are no list") }
+    for i in 0..assets.len() {
+        let .Some(a) = assets.at_view(i) else { continue }
+        out.push(Asset {
+            version: words(a, "version")?, kind: words(a, "type")?, file_name: words(a, "filename")?, sha1: words(a, "sha1")?, sha256: words(a, "sha256")?
+            size: match member(a, "size") { .Some(n) => n.as_u64() ?? 0, .None => 0 }
+        })
+    }
+    out
+}
+
+priv fn member(v: std.json.Value, name: str) -> Option<std.json.Value> {
+    if v is .Object { keys, values } { for i in 0..keys.len() { if keys[i].lower() == name { return .Some(values[i].clone()) } } }
+    .None
+}
+
+/// "" when it is missing. Anything but text is refused, so that a checksum is never overlooked.
+priv fn words(v: std.json.Value, name: str) -> str fails { sp.base.Fault } {
+    let .Some(m) = member(v, name) else { return "" }
+    if m is .Str(s) { s.clone() } else { fail sp.base.Fault.new("could not read the release's feed: its $name is not text") }
+}
+
+/// What a feed has for an install.
+pub enum Found {
+    /// No whole package at all.
+    Nothing
+    /// Only what is installed already.
+    Same
+    Package(Asset)
+}
+
+/// The newest whole package of a feed, to be installed over `here`, whether that is newer or older.
+/// The same version counts when it is another channel's.
+pub fn choose(assets: Vec<Asset>, here: Manifest, channel: str) -> Found {
+    let newest: Option<semver.Version> = .None
+    let chosen: Option<Asset> = .None
+    for a in assets {
+        if a.kind.lower() != "full" { continue }
+        let version = semver.Version.parse(a.version) catch { _ => continue }
+        if newest is .Some(n) && version <= n { continue }
+        newest = .Some(version)
+        chosen = .Some(a.clone())
+    }
+    let .Some(version) = newest else { return .Nothing }
+    let .Some(asset) = chosen else { return .Nothing }
+    if version == here.version && channel == here.channel { .Same } else { .Package(asset) }
+}
+
+/// The name an asset is kept under: the last part of its name alone, so that no feed can write
+/// outside the packages' folder.
+pub fn safe_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        match c {
+            '/' | '\\' => { out = "" }
+            '"' | '<' | '>' | '|' | ':' | '*' | '?' => out.push("_")
+            _ => { if c < 32 { out.push("_") } else { out.push_scalar(c) } }
+        }
+    }
+    out
+}
