@@ -883,14 +883,14 @@ priv fn fd_slots_fit(slots: [Field], ncols: u64, codes: [u64; 32], rowid_code: u
     h <= max_local - body && h + body != 0
 }
 
-/// Conservative `MAX_BUFFERED_RECORD` (64 MiB) check matching `record_budget` before conflict probing.
+/// Conservative `MAX_BUFFERED_RECORD` check matching `record_budget` before conflict probing.
 @inline(always)
 priv fn fd_slots_within_budget(slots: [Field], ncols: u64, codes: [u64; 32], rowid_code: u64) -> bool {
     let nfields = if slots.len == 0 { ncols } else { slots.len }
     if ncols > FD_MAX_COLS || nfields > FD_MAX_COLS { return false }
     let hi = rowid_code
     for i in 0..ncols { hi = hi | codes[i] }
-    // Code < 0x10_0000 => <= 524_281 body B; 9 B hdr + 32 * (9 + 524_281) B = 16_777_289 B < 64 MiB.
+    // Code < 0x10_0000 => <= 524_281 body B; 9 B hdr + 32 * (9 + 524_281) B = 16_777_289 B, far below it.
     if hi < 0x10_0000u64 { return true }
     fd_slots_fit(slots, ncols, codes, rowid_code, MAX_BUFFERED_RECORD)
 }

@@ -50,7 +50,7 @@ priv struct IntSortSlot {
     priv null_rank: u8,
 }
 
-priv const MAX_RETAINED: u64 = 134_217_728
+priv const MAX_RETAINED: u64 = 2_000_000_000
 
 priv const KEY_NULL: u8 = 0
 priv const KEY_INT: u8 = 1

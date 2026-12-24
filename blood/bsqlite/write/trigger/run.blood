@@ -104,8 +104,8 @@ priv fn trigger_spool_cap_upper(width: u64, payload: u64) -> u64 {
     // max(128, 120 * 2) = 240 (spool_retained = 240). For want >= 129, next_cap is
     // 64 * 2^m >= 256 > 240 with next_cap < 2 * want. max(256, 4 * want) strictly
     // bounds spool_retained for all want >= 1 (plain and BLOOD_RT_GUARD=1). Callers
-    // cap width <= 1024 and payload <= MAX_BUFFERED_RECORD, so want <= 67_126_289
-    // and cap <= 268_505_156 (no u64 overflow).
+    // cap width <= 1024 and payload <= MAX_BUFFERED_RECORD, so want <= 1_000_017_425
+    // and cap <= 4_000_069_700 (no u64 overflow).
     let want = 17 + width * 17 + payload
     let cap = want * 4
     if cap < 256 { 256 } else { cap }

@@ -92,7 +92,7 @@ priv fn fast_upsert_unique(mut s: Session, fast: FastUpsert, plan: InsertProgram
             fail Error.Corrupt
         }
         // Ordinary upsert_unique_hit / mu_unique_hit resolves the primary row before
-        // returning .Ignore for DO NOTHING; delegate overflowed or >64 MiB victims.
+        // returning .Ignore for DO NOTHING; delegate overflowed or oversized victims.
         if rhit.has_overflow || rhit.total > MAX_BUFFERED_RECORD { return false }
         match fast.action {
             .Nothing => {
