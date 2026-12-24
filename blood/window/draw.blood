@@ -254,7 +254,7 @@ priv fn Drawing.add_icons(mut d: Drawing, s: Scene) {
     for i in s.icons {
         let .Some(tile) = d.icons.lookup(i.key) else { continue }
         // A mask keeps its drawing's shape, so it may be less tall than was asked.
-        put_letter(mut d.letters, i.order, icon_box(i.bounds, tile.w.to_f32(), tile.h.to_f32()), i.clip, i.color, tile)
+        put_letter(mut d.letters, i.order, icon_box(i.bounds, tile.w.to_f32(), tile.h.to_f32()), i.clip, i.color, tile, turned(i.bounds, i.turn))
     }
 }
 
@@ -262,7 +262,19 @@ priv fn Drawing.add_pictures(mut d: Drawing, s: Scene) {
     for p in s.images { if d.pictures.lookup(p.id.n) is .Some(tile) { put_picture(mut d.images, p.order, p.at, p.clip, p.corners, p.opacity, p.gray, tile) } }
 }
 
-priv fn put_letter(mut q: Queue, order: u32, at: Rect, clip: Rect, color: Hsla, t: Tile) {
+/// `TransformationMatrix` in shader_common.hlsl: two rows that turn a point, and how far it moves.
+@derive(Copy)
+priv struct Turn { a: f32 = 1.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 1.0, x: f32 = 0.0, y: f32 = 0.0 }
+
+/// Clockwise about the middle of `over`.
+priv fn turned(over: Rect, turn: f32) -> Turn {
+    if turn == 0.0 { return Turn {} }
+    let (c, s) = (std.f32.cos(turn), std.f32.sin(turn))
+    let (x, y) = (over.x + over.w / 2.0, over.y + over.h / 2.0)
+    Turn { a: c, b: -s, c: s, d: c, x: x - c * x + s * y, y: y - s * x - c * y }
+}
+
+priv fn put_letter(mut q: Queue, order: u32, at: Rect, clip: Rect, color: Hsla, t: Tile, turn: Turn = Turn {}) {
     q.keys.push(key_of(order, t.id, q.keys.len()))
     q.textures.push(t.texture)
     put_whole(mut q.data, order)
@@ -271,10 +283,9 @@ priv fn put_letter(mut q: Queue, order: u32, at: Rect, clip: Rect, color: Hsla, 
     put_rect(mut q.data, clip)
     put_color(mut q.data, color)
     put_tile(mut q.data, t)
-    // It is neither turned nor moved.
-    put4(mut q.data, 1.0, 0.0, 0.0, 1.0)
-    q.data.push(0.0)
-    q.data.push(0.0)
+    put4(mut q.data, turn.a, turn.b, turn.c, turn.d)
+    q.data.push(turn.x)
+    q.data.push(turn.y)
 }
 
 priv fn put_picture(mut q: Queue, order: u32, at: Rect, clip: Rect, corners: Corners, opacity: f32, gray: bool, t: Tile) {

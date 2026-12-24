@@ -1,0 +1,146 @@
+/// Cropping: the box's drags and shapes, and turning, flipping, and straightening the photo.
+namespace sp.app
+
+pub const CROP_SHAPES: [str; 5] = ["Free", "1:1", "4:5", "3:2", "16:9"]
+/// Width over height of each shape; 0 is any.
+priv const CROP_RATIOS: [f32; 5] = [0.0, 1.0, 0.8, 1.5, 1.7777778]
+/// How close to a corner a press takes it.
+priv const CORNER_HIT: f32 = 14.0
+/// The least of the frame a crop keeps, across and down.
+priv const CROP_LEAST: f32 = 0.02
+
+@derive(Copy)
+pub enum CropGrip { Move, Corner { right: bool, bottom: bool } }
+
+@derive(Copy)
+pub struct CropDrag { pub grip: CropGrip, pub x: f32, pub y: f32, pub box: sp.imaging.CropRect }
+
+@derive(Copy)
+pub enum CropTurn { Left, Right, FlipAcross, FlipDown, Reset }
+
+/// The whole frame's size: the photo turned, before cropping. It comes from the edits and not from
+/// the picture on screen, which may still be the cropped one.
+priv fn App.frame_size(a: App) -> (f32, f32) {
+    let whole = a.image.adjust.clone()
+    whole.crop = .None
+    let size: (u32, u32) = (0, 0)
+    if a.image.photo is .Some(p) { size = sp.imaging.adjusted_size(p.width, p.height, whole) } else if a.image.preview is .Some(p) && p.picture is .Some(s) { size = (s.w, s.h) }
+    (std.num.max(size.0, 1).to_f32(), std.num.max(size.1, 1).to_f32())
+}
+
+/// Where the frame is drawn: fitted and centered in the main area.
+pub fn App.frame_rect(a: App) -> sp.window.Rect {
+    let area = a.photo_box()
+    let (w, h) = a.frame_size()
+    let k = std.f32.min(area.w / w, area.h / h)
+    rect(area.x + (area.w - w * k) / 2.0, area.y + (area.h - h * k) / 2.0, w * k, h * k)
+}
+
+priv fn App.in_frame(a: App, ev: Ev) -> (f32, f32) {
+    let r = a.frame_rect()
+    (sp.imaging.clamp((ev.x - r.x) / std.f32.max(r.w, 1.0), 0.0, 1.0), sp.imaging.clamp((ev.y - r.y) / std.f32.max(r.h, 1.0), 0.0, 1.0))
+}
+
+pub fn App.crop_box(a: App) -> sp.imaging.CropRect { a.image.adjust.crop ?? sp.imaging.CropRect {} }
+
+priv fn crop_down(mut a: App, ev: Ev) {
+    let c = a.crop_box()
+    let frame = a.frame_rect()
+    let (x, y) = a.in_frame(ev)
+    let grip = CropGrip.Move
+    for i in 0..4u32 {
+        let (right, bottom) = (i % 2 == 1, i >= 2)
+        let cx = if right { c.x + c.width } else { c.x }
+        let cy = if bottom { c.y + c.height } else { c.y }
+        if std.f32.abs((x - cx) * frame.w) <= CORNER_HIT && std.f32.abs((y - cy) * frame.h) <= CORNER_HIT {
+            grip = .Corner { right, bottom }
+            break
+        }
+    }
+    a.image.crop_drag = .Some(CropDrag { grip, x, y, box: c })
+}
+
+priv fn crop_move(mut a: App, ev: Ev) {
+    let .Some(d) = a.image.crop_drag else { return }
+    if ev.held != .Some(.Left) {
+        a.image.crop_drag = .None
+        return
+    }
+    let (x, y) = a.in_frame(ev)
+    let (w, h) = a.frame_size()
+    a.image.adjust.crop = .Some(d.dragged(x - d.x, y - d.y, CROP_RATIOS[a.image.shape], h / w).sanitized())
+}
+
+/// The box once dragged by `dx`, `dy`, keeping its shape when `ratio` is not 0. `tall` is the
+/// frame's height over its width.
+pub fn CropDrag.dragged(d: CropDrag, dx: f32, dy: f32, ratio: f32, tall: f32) -> sp.imaging.CropRect {
+    let b = d.box
+    match d.grip {
+        .Move => sp.imaging.CropRect { x: sp.imaging.clamp(b.x + dx, 0.0, 1.0 - b.width), y: sp.imaging.clamp(b.y + dy, 0.0, 1.0 - b.height), width: b.width, height: b.height }
+        .Corner { right, bottom } => {
+            let (x0, y0) = (b.x, b.y)
+            let (x1, y1) = (b.x + b.width, b.y + b.height)
+            if right { x1 = sp.imaging.clamp(x1 + dx, x0 + CROP_LEAST, 1.0) } else { x0 = sp.imaging.clamp(x0 + dx, 0.0, x1 - CROP_LEAST) }
+            if bottom { y1 = sp.imaging.clamp(y1 + dy, y0 + CROP_LEAST, 1.0) } else { y0 = sp.imaging.clamp(y0 + dy, 0.0, y1 - CROP_LEAST) }
+            let out = sp.imaging.CropRect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+            if ratio > 0.0 {
+                // The width decides the height; both are shares, so the frame's own shape counts.
+                let height = std.f32.min(out.width / ratio / tall, 1.0)
+                if !bottom { out.y = std.f32.max(out.y + out.height - height, 0.0) }
+                out.height = std.f32.min(height, 1.0 - out.y)
+            }
+            out
+        }
+    }
+}
+
+priv fn crop_up(mut a: App) needs { Outside } {
+    if a.image.crop_drag.is_none() { return }
+    a.image.crop_drag = .None
+    color_edited(mut a)
+}
+
+/// Gives the crop a shape: the largest centered box that has it.
+priv fn set_shape(mut a: App, which: u64) needs { Outside } {
+    a.image.shape = which
+    if CROP_RATIOS[which] == 0.0 { return }
+    let (fw, fh) = a.frame_size()
+    a.image.adjust.crop = .Some(largest_box(CROP_RATIOS[which], fh / fw))
+    color_edited(mut a)
+}
+
+priv fn largest_box(ratio: f32, tall: f32) -> sp.imaging.CropRect {
+    let w: f32 = 1.0
+    let h = 1.0 / ratio / tall
+    if h > 1.0 {
+        w = w / h
+        h = 1.0
+    }
+    sp.imaging.CropRect { x: (1.0 - w) / 2.0, y: (1.0 - h) / 2.0, width: w, height: h }
+}
+
+priv fn turn_photo(mut a: App, how: CropTurn) needs { Outside } {
+    let e = a.image.adjust.clone()
+    match how {
+        .Left => e.rotation = (e.rotation + 270) % 360
+        .Right => e.rotation = (e.rotation + 90) % 360
+        .FlipAcross => e.flip_horizontal = !e.flip_horizontal
+        .FlipDown => e.flip_vertical = !e.flip_vertical
+        .Reset => {
+            a.image.shape = 0
+            e.rotation = 0
+            e.flip_horizontal = false
+            e.flip_vertical = false
+            e.straighten = 0.0
+        }
+    }
+    a.image.adjust = e
+    reshaped(mut a)
+}
+
+/// A frame of another shape makes the crop meaningless.
+priv fn reshaped(mut a: App) needs { Outside } {
+    a.image.adjust.crop = .None
+    settle_color_sliders(mut a)
+    color_edited(mut a)
+}

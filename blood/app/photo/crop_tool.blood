@@ -1,0 +1,30 @@
+/// The canvas's Crop tool: drag the area to keep, with the rest shaded; release crops the canvas.
+/// Places are on the canvas, in its pixels, except where a place on screen is asked for.
+namespace sp.app
+
+/// The command for a crop dragged from `from` to `to`, if it leaves anything.
+pub fn crop_command(from: (f32, f32), to: (f32, f32), width: u32, height: u32) -> Option<sp.canvas.Command> {
+    let (w, h) = (width.to_f32(), height.to_f32())
+    let x0 = sp.imaging.clamp(std.f32.min(from.0, to.0), 0.0, w).round()
+    let y0 = sp.imaging.clamp(std.f32.min(from.1, to.1), 0.0, h).round()
+    let x1 = sp.imaging.clamp(std.f32.max(from.0, to.0), 0.0, w).round()
+    let y1 = sp.imaging.clamp(std.f32.max(from.1, to.1), 0.0, h).round()
+    if x1 - x0 < 2.0 || y1 - y0 < 2.0 { return .None }
+    .Some(.CropCanvas { x: x0.to_u32(), y: y0.to_u32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() })
+}
+
+/// Shades what the crop leaves out. `board` is where the canvas is on screen, at `scale`.
+pub fn paint_crop(from: (f32, f32), to: (f32, f32), board: sp.window.Rect, scale: f32, mut pen: Pen) {
+    let left = board.x + std.f32.min(from.0, to.0) * scale
+    let top = board.y + std.f32.min(from.1, to.1) * scale
+    let right = board.x + std.f32.max(from.0, to.0) * scale
+    let bottom = board.y + std.f32.max(from.1, to.1) * scale
+    let shade = black(0.55)
+    for r in [
+        rect(board.x, board.y, board.w, top - board.y)
+        rect(board.x, bottom, board.w, board.y + board.h - bottom)
+        rect(board.x, top, left - board.x, bottom - top)
+        rect(right, top, board.x + board.w - right, bottom - top)
+    ] { if r.w > 0.0 && r.h > 0.0 { pen.fill(r, shade) } }
+    pen.outline(rect(left, top, right - left, bottom - top), 1.0, white(0.9))
+}

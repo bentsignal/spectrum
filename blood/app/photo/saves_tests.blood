@@ -1,0 +1,39 @@
+namespace sp.app
+
+priv fn undone(mut e: PhotoEdits, forward: bool) -> Option<f32> {
+    if e.step(NOBODY, forward) is .Some(a) { .Some(a.exposure) } else { .None }
+}
+
+test "undo and redo step through this session's edits at once" {
+    let e = PhotoEdits {}
+    e.reset(exposure(0.0))
+    for v in [1.0f32, 2.0] {
+        e.pending = .Some((NOBODY, exposure(v)))
+        e.checkpoint()
+    }
+    // Edits not saved yet are a step of their own.
+    e.pending = .Some((NOBODY, exposure(3.0)))
+    assert undone(mut e, false) == .Some(2.0)
+    assert undone(mut e, false) == .Some(1.0)
+    assert undone(mut e, true) == .Some(2.0)
+    assert undone(mut e, false) == .Some(1.0)
+    assert undone(mut e, false) == .Some(0.0)
+    // Before this session only the library knows.
+    assert e.queue.len() == 8
+    assert undone(mut e, false).is_none()
+    assert e.queue[8] is .Step { reload: true, .. }
+}
+
+test "an edit after undo forgets what was undone, and the same edits again are no step" {
+    let e = PhotoEdits {}
+    e.reset(exposure(0.0))
+    e.pending = .Some((NOBODY, exposure(1.0)))
+    assert undone(mut e, false) == .Some(0.0)
+    e.pending = .Some((NOBODY, exposure(0.0)))
+    e.checkpoint()
+    assert e.queue.len() == 2
+    e.pending = .Some((NOBODY, exposure(5.0)))
+    e.checkpoint()
+    assert e.queue.len() == 3
+    assert undone(mut e, true).is_none()
+}

@@ -99,7 +99,7 @@ priv fn open_picture(input: Input, path: str, mut hardware: Hardware) -> (MediaI
 
 /// Opens a decoder for a stream, offering it a hardware `device` unless that is 0. Without one,
 /// pictures use every processor. The hardware needs one thread: each more makes it hold another
-/// full-size frame, and decodes no faster.
+/// full-size frame, and decodes no faster. Playback copies need few, and open sooner with them.
 priv fn open_decoder(stream: u64, device: u64) -> u64 needs { Native } fails { sp.base.Fault } {
     let parameters = peek_address(stream + STREAM_PARAMETERS)
     let codec = Native.find_decoder(peek_i32(parameters + PARAMETERS_CODEC))
@@ -111,7 +111,7 @@ priv fn open_decoder(stream: u64, device: u64) -> u64 needs { Native } fails { s
     if code >= 0 { code = Native.set_ratio(context, zero_ended("pkt_timebase"), peek_ratio(stream + STREAM_TIME_BASE), 0) }
     if code >= 0 && peek_i32(parameters + PARAMETERS_KIND) == KIND_VIDEO {
         if device != 0 { poke_address(context + CONTEXT_DEVICE, Native.buffer_share(device)) }
-        code = Native.set_int(context, zero_ended("threads"), if device != 0 { 1 } else { 0 }, 0)
+        code = Native.set_int(context, zero_ended("threads"), if device != 0 { 1 } else if light(parameters) { std.num.min(Native.processors(), 8).to_i64() } else { 0 }, 0)
     }
     if code >= 0 { code = Native.codec_open(context, codec, mut options) }
     if code < 0 {

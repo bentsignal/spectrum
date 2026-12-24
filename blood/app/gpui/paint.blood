@@ -11,6 +11,9 @@ pub struct Pen {
     /// The cursor the last hovered element asked for.
     pub cursor: Option<sp.window.Cursor> = .None
     pub masks: Vec<WantedMask> = []
+    pub now: i64 = 0
+    /// Something loading was drawn, which has turned by the next frame.
+    pub turning: bool = false
 }
 
 pub const NO_CORNERS: sp.window.Corners = sp.window.Corners { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 }
@@ -71,7 +74,7 @@ pub fn Pen.within(mut p: Pen, to: sp.window.Rect, draw: (mut Pen) -> ()) {
 /// Draws the frame. `a.ui` keeps its places while the app's own pictures are drawn from `a`.
 pub fn paint_frame(mut a: App) needs { sp.window.Native } {
     let .Some(scene) = std.mem.take(mut a.ui.scene) else { return }
-    let pen = Pen { scene, text: std.mem.take(mut a.ui.text), scale: a.ui.scale }
+    let pen = Pen { scene, text: std.mem.take(mut a.ui.text), scale: a.ui.scale, now: a.ui.now }
     pen.scene.clear(a.ui.scale)
     pen.clip = rect(0.0, 0.0, a.ui.width, a.ui.height)
     let whole = pen.clip
@@ -80,6 +83,7 @@ pub fn paint_frame(mut a: App) needs { sp.window.Native } {
         if root.rank < 0 { paint_spot(a, root.spot, mut pen) } else { paint_kids(a, root.spot, mut pen) }
     }
     let cursor = pen.cursor
+    if pen.turning { a.ui.moving = true }
     let Pen { scene: drawn, text: letters, masks, .. } = move pen
     a.ui.scene = .Some(drawn)
     a.ui.text = letters

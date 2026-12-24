@@ -1,0 +1,52 @@
+/// The interaction benchmark: `spectrum-desktop --benchmark [--strict|--gate]
+/// [--profile interactive|software|ci] [--report FILE] [--photo FILE] [--footage FILE]
+/// [--only SCENARIO,...]`.
+///
+/// It makes a throwaway library holding a 24-megapixel photo (or `--photo`, such as a camera RAW
+/// file), a 45-megapixel photo with a full editing pass, canvases from one photo to twelve, and 4K
+/// 10-bit 4:2:2 HEVC footage at 59.94 fps (or `--footage`, such as a camera's clip). Then it drives the
+/// app with the mouse and keyboard events a window sends, and measures what a person feels: how long an
+/// edit takes to reach the screen, how long the main thread stalls, how long the canvas takes to
+/// settle, and errors shown. Under `--strict` it fails when any budget is missed. The scenarios,
+/// their names, and their budgets are the Rust app's.
+namespace sp.app
+
+/// `Interactive` is a computer with a GPU, as people use Spectrum; `Software` is software rendering on
+/// a fast computer; `Ci` is a shared machine with fewer, slower cores.
+@derive(Copy, std.Eq)
+pub enum BenchProfile { Interactive, Software, Ci }
+
+pub fn BenchProfile.name(p: BenchProfile) -> str { match p { .Interactive => "interactive", .Software => "software", .Ci => "ci" } }
+
+pub struct BenchOptions {
+    pub strict: bool
+    /// Fail only on what is the same on any machine: a scenario's own problem (a feature that does not
+    /// work, save, undo, or redo) or an error shown. Times are reported, not judged.
+    pub gate: bool
+    pub profile: BenchProfile
+    pub report: Option<str>
+    /// A photo to use instead of the generated one, such as a camera RAW.
+    pub photo: Option<str>
+    /// Footage to use instead of the generated clip, such as a camera's.
+    pub footage: Option<str>
+    /// The scenarios to run, for working on a few; such a run never stands for the whole benchmark.
+    pub only: Option<Vec<str>>
+    /// Runs in a window nobody sees, so it can run while someone uses the computer.
+    pub hidden: bool
+}
+
+/// The benchmark's options, when the app was started with `--benchmark`.
+pub fn bench_options(args: Vec<str>) -> Option<BenchOptions> {
+    if !args.contains("--benchmark") { return .None }
+    let profile = match option(args, "--profile") ?? "" { "software" => BenchProfile.Software, "ci" => BenchProfile.Ci, _ => BenchProfile.Interactive }
+    let only: Option<Vec<str>> = .None
+    if option(args, "--only") is .Some(names) {
+        let list: Vec<str> = []
+        for n in names.split(",") { list.push(n.clone()) }
+        only = .Some(list)
+    }
+    .Some(BenchOptions {
+        strict: args.contains("--strict"), gate: args.contains("--gate"), profile
+        report: option(args, "--report"), photo: option(args, "--photo"), footage: option(args, "--footage"), only, hidden: args.contains("--hidden")
+    })
+}

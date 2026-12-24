@@ -1,0 +1,103 @@
+namespace sp.raw
+
+/// Reads bits of a JPEG XL stream, lowest first. Past the end of the data it gives zeros and sets
+/// `over`, which decoders check once per row.
+@derive(std.Copy)
+pub struct JxlBits {
+    /// Bits read so far.
+    at: u64 = 0
+    over: bool = false
+}
+
+@cold
+priv fn jxl_damaged() -> sp.base.Fault { sp.base.Fault.new("the JPEG XL data is damaged") }
+
+/// At least the next 57 bits, left in place; zeros past the end.
+@inline(always)
+pub fn JxlBits.look(b: JxlBits, src: [u8]) -> u64 {
+    let i = b.at >> 3
+    if i + 8 <= src.len() { return std.bytes.load_u64_le(src, i) >> (b.at & 7) }
+    look_near_end(src, i) >> (b.at & 7)
+}
+
+@cold
+priv fn look_near_end(src: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..8u64 { if at + k < src.len() { v = v | (src[at + k].to_u64() << (k * 8)) } }
+    v
+}
+
+@inline(always)
+pub fn JxlBits.skip(mut b: JxlBits, src: [u8], n: u64) {
+    b.at += n
+    if b.at > src.len() * 8 { b.over = true }
+}
+
+/// Takes `n` bits, 0 to 32.
+@inline(always)
+pub fn JxlBits.take(mut b: JxlBits, src: [u8], n: u32) -> u32 {
+    let v = b.look(src) & ((1u64 << n) - 1)
+    b.skip(src, n.to_u64())
+    v.to_u32()
+}
+
+@inline(always)
+pub fn JxlBits.flag(mut b: JxlBits, src: [u8]) -> bool { b.take(src, 1) != 0 }
+
+/// A number in one of four forms, each a base and how many bits to add to it.
+pub fn JxlBits.pick(mut b: JxlBits, src: [u8], forms: [(u32, u32); 4]) -> u32 {
+    let f = forms[b.take(src, 2).to_u64()]
+    if f.1 == 0 { f.0 } else { f.0 + b.take(src, f.1) }
+}
+
+pub fn JxlBits.long(mut b: JxlBits, src: [u8]) -> u64 {
+    let kind = b.take(src, 2)
+    if kind == 0 { return 0 }
+    if kind == 1 { return b.take(src, 4).to_u64() + 1 }
+    if kind == 2 { return b.take(src, 8).to_u64() + 17 }
+    let v = b.take(src, 12).to_u64()
+    let shift: u64 = 12
+    while b.flag(src) {
+        if shift == 60 { return v | (b.take(src, 4).to_u64() << shift) }
+        v = v | (b.take(src, 8).to_u64() << shift)
+        shift += 8
+    }
+    v
+}
+
+/// A number naming one of a few choices.
+pub fn JxlBits.choice(mut b: JxlBits, src: [u8]) -> u32 { b.pick(src, [(0, 0), (1, 0), (2, 4), (18, 6)]) }
+
+/// A 16-bit float.
+pub fn JxlBits.half(mut b: JxlBits, src: [u8]) -> f32 fails { sp.base.Fault } {
+    let v = b.take(src, 16)
+    let sign = (v & 0x8000) << 16
+    if v & 0x7fff == 0 { return std.f32.from_bits(sign) }
+    let (fraction, power) = (v & 0x3ff, (v >> 10) & 0x1f)
+    if power == 0x1f { fail jxl_damaged() }
+    if power == 0 {
+        let small = (1.0f32 / 16384.0) * (fraction.to_f32() / 1024.0)
+        return if sign != 0 { -small } else { small }
+    }
+    std.f32.from_bits((fraction << 13) | ((power + 112) << 23) | sign)
+}
+
+/// Moves to the next whole byte; the bits between must be zeros.
+pub fn JxlBits.to_byte(mut b: JxlBits, src: [u8]) fails { sp.base.Fault } {
+    let n = (8 - (b.at & 7)) & 7
+    if b.take(src, n.to_u32()) != 0 { fail jxl_damaged() }
+    b.check()?
+}
+
+@inline(always)
+pub fn JxlBits.check(b: JxlBits) fails { sp.base.Fault } { if b.over { fail jxl_damaged() } }
+
+/// Undoes the way signed numbers are written: 0, -1, 1, -2, 2 and so on.
+@inline(always)
+pub fn jxl_signed(v: u32) -> i32 { (v >> 1).to_i32() ^ -((v & 1).to_i32()) }
+
+/// How many bits it takes to count up to `x`.
+pub fn jxl_width(x: u32) -> u32 { if x == 0 { 0 } else { 32 - x.leading_zeros() } }
+
+/// The power of two that is at least `x`.
+pub fn jxl_ceil_log2(x: u32) -> u32 { if x <= 1 { 0 } else { 32 - (x - 1).leading_zeros() } }

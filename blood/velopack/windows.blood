@@ -1,0 +1,173 @@
+/// The few things only Windows itself can do.
+namespace sp.velopack
+
+@repr(C) @derive(Copy)
+priv struct StartupInfo {
+    size: u32 = 104
+    reserved: u64 = 0
+    desktop: u64 = 0
+    title: u64 = 0
+    x: u32 = 0
+    y: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    columns: u32 = 0
+    rows: u32 = 0
+    fill: u32 = 0
+    flags: u32 = 0
+    show: u16 = 0
+    more_size: u16 = 0
+    more: u64 = 0
+    input: u64 = 0
+    output: u64 = 0
+    errors: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct ProcessInfo { process: u64 = 0, thread: u64 = 0, process_id: u32 = 0, thread_id: u32 = 0 }
+
+/// Calls into Windows. A program provides it once, at its root.
+pub shareable extern service Native {
+    @target(os = "windows")
+    priv fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows")
+    priv fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows")
+    priv fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows")
+    priv fn module_path(module: u64, @ptr mut out: [u16], room: u32) -> u32 = "GetModuleFileNameW"
+    @target(os = "windows")
+    priv fn set_variable(@ptr name: [u16], value: u64) -> i32 = "SetEnvironmentVariableW"
+    @target(os = "windows")
+    priv fn app_id(@ptr id: [u16]) -> i32 = "SetCurrentProcessExplicitAppUserModelID"
+    @target(os = "windows")
+    priv fn folder(owner: u64, which: i32, token: u64, flags: u32, @ptr mut out: [u16]) -> i32 = "SHGetFolderPathW"
+    @target(os = "windows")
+    priv fn create_process(name: u64, @ptr mut command: [u16], process: u64, thread: u64, inherit: i32, flags: u32, @ptr environment: [u16], @ptr folder: [u16], mut startup: StartupInfo, mut made: ProcessInfo) -> i32 = "CreateProcessW"
+}
+
+priv const NO_HANDLE: u64 = 0xffffffffffffffff
+priv const READ_WRITE: u32 = 0xC0000000
+priv const WRITE: u32 = 0x40000000
+priv const SHARED: u32 = 7
+priv const CREATE_ALWAYS: u32 = 2
+priv const OPEN_ALWAYS: u32 = 4
+priv const DELETE_ON_CLOSE: u32 = 0x04000000
+priv const IN_USE: u32 = 32
+priv const LOCAL_APP_DATA: i32 = 0x1c
+priv const NO_WINDOW: u32 = 0x08000000
+priv const UNICODE_ENVIRONMENT: u32 = 0x400
+
+/// Text as Windows reads it: UTF-16 with a zero at the end.
+priv fn wide(s: str) -> Vec<u16> {
+    let units = std.utf16.utf8_to_utf16(s)
+    units.push(0)
+    units
+}
+
+/// The running program's own file.
+pub fn this_exe() -> Option<str> needs { Native } {
+    if std.os.target_os() != 2 { return .None }
+    let out: Vec<u16> = Vec.filled(32768, 0)
+    let n = Native.module_path(0, mut out, 32768).to_u64()
+    if n == 0 || n >= 32768 { return .None }
+    .Some(std.utf16.utf16_to_utf8_lossy(out[0..n]))
+}
+
+/// This person's folder for the data of apps on this computer.
+pub fn local_app_data() -> Option<str> needs { Native } {
+    let out: [u16; 260] = [0; 260]
+    if Native.folder(0, LOCAL_APP_DATA, 0, 0, mut out) != 0 { return .None }
+    let n = 0u64
+    while n < 260 && out[n] != 0 { n += 1 }
+    .Some(std.utf16.utf16_to_utf8_lossy(out[0..n]))
+}
+
+/// Whether a file can be made in `folder`. The one made to find out goes away again by itself.
+pub fn can_write_in(folder: str) -> bool needs { Native } {
+    let h = Native.create_file(wide("$folder\\.velopack_dir_test"), WRITE, SHARED, 0, CREATE_ALWAYS, DELETE_ON_CLOSE, 0)
+    if h == NO_HANDLE { return false }
+    let _ = Native.close(h)
+    true
+}
+
+/// A file nobody else can open while this is held. The updater holds the same one while it works.
+@derive(Copy)
+pub struct Lock { priv handle: u64 }
+
+pub fn Lock.take(path: str) -> Lock needs { Native, std.sys.Clock } fails { sp.base.Fault } {
+    let code = 0u32
+    for pause in PAUSES {
+        let h = Native.create_file(wide(path), READ_WRITE, 0, 0, OPEN_ALWAYS, 0, 0)
+        if h != NO_HANDLE { return Lock { handle: h } }
+        code = Native.last_error()
+        std.sys.Clock.sleep(std.time.millis(pause))
+    }
+    fail sp.base.Fault.new(if code == IN_USE { "another update is already under way" } else { "could not open $path: Windows error $code" })
+}
+
+pub fn Lock.release(l: Lock) needs { Native } { let _ = Native.close(l.handle) }
+
+/// Forgets an environment variable, so that programs started from here do not get it.
+pub fn forget_variable(name: str) needs { Native } { let _ = Native.set_variable(wide(name), 0) }
+
+/// Tells Windows which app this is, for its taskbar.
+pub fn set_app_id(id: str) needs { Native } { let _ = Native.app_id(wide(id)) }
+
+/// Starts `exe` without a window, in `folder`, with this program's environment, and goes on.
+pub fn start(exe: str, args: Vec<str>, folder: str) needs { Native, std.sys.Env } fails { sp.base.Fault } {
+    let command = wide(command_line(exe, args))
+    let startup = StartupInfo {}
+    let made = ProcessInfo {}
+    if Native.create_process(0, mut command, 0, 0, 0, NO_WINDOW | UNICODE_ENVIRONMENT, environment(), wide(folder), mut startup, mut made) == 0 {
+        let code = Native.last_error()
+        fail sp.base.Fault.new("could not start $exe: Windows error $code")
+    }
+    let _ = Native.close(made.thread)
+    let _ = Native.close(made.process)
+}
+
+/// `NAME=value` after `NAME=value`, each with a zero after it, and one more at the end. Empty
+/// values are left out, as the Rust crate does.
+priv fn environment() -> Vec<u16> needs { std.sys.Env } {
+    let out: Vec<u16> = []
+    for e in std.sys.Env.vars_bytes() {
+        if e.key.len() == 0 || e.value.len() == 0 || e.key.view_of()[0] == '=' { continue }
+        let line: Vec<u8> = []
+        line.push_bytes(e.key.view_of())
+        line.push_bytes("=")
+        line.push_bytes(e.value.view_of())
+        for u in std.utf16.wtf8_to_utf16(line) catch { _ => continue } { out.push(u) }
+        out.push(0)
+    }
+    out.push(0)
+    out
+}
+
+/// One line that a program takes apart into `args` again. Only what needs quotes gets them.
+pub fn command_line(exe: str, args: Vec<str>) -> str {
+    let out = "\"$exe\""
+    for a in args {
+        out.push(" ")
+        push_arg(mut out, a)
+    }
+    out
+}
+
+priv fn push_arg(mut out: str, arg: str) {
+    let quote = arg == "" || arg.contains(" ") || arg.contains("\t")
+    if quote { out.push("\"") }
+    // Backslashes mean themselves unless a quote follows, when each needs another.
+    let slashes = 0u64
+    for c in arg.chars() {
+        if c == '\\' { slashes += 1 } else {
+            if c == '"' { for _ in 0..slashes + 1 { out.push("\\") } }
+            slashes = 0
+        }
+        out.push_scalar(c)
+    }
+    if quote {
+        for _ in 0..slashes { out.push("\\") }
+        out.push("\"")
+    }
+}

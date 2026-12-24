@@ -1,0 +1,26 @@
+namespace sp.app
+
+test "every color slider changes its own value and no other" {
+    for i in 0..COLOR_SLIDERS.len() {
+        let a = sp.imaging.Adjustments {}
+        set_color_value(mut a, COLOR_SLIDERS[i].key, 5, 1, 7.0)
+        for j in 0..COLOR_SLIDERS.len() { assert color_value(a, COLOR_SLIDERS[j].key, 5, 1) == if i == j { 7.0f32 } else { 0.0 } }
+    }
+}
+
+test "a section resets alone, and the mixer only its band" {
+    let a = sp.imaging.Adjustments { exposure: 1.0, tint: 5.0 }
+    set_color_value(mut a, .MixHue, 0, 0, 9.0)
+    set_color_value(mut a, .MixHue, 1, 0, 9.0)
+    reset_color_section(mut a, 0, 0, 0)
+    assert a.exposure == 0.0 && a.tint == 5.0
+    reset_color_section(mut a, MIXER_SECTION, 1, 0)
+    assert color_value(a, .MixHue, 0, 0) == 9.0
+    assert color_value(a, .MixHue, 1, 0) == 0.0
+}
+
+test "readouts carry a sign unless they are zero" {
+    assert signed(0.004, 2) == "0"
+    assert signed(0.35, 2) == "+0.35"
+    assert signed(-12.0, 0) == "−12"
+}
