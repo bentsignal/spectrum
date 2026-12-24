@@ -46,6 +46,9 @@ pub fn history_loaded(mut a: App, asset: sp.revisions.Id, move shown: Option<His
     a.history.loading = false
     if wrong != "" { a.say_error(wrong) }
     if a.history_asset() == .Some(asset) && shown is .Some(s) {
+        // Read before the person's move was saved, it still says where they were.
+        if a.history.moving is .Some((where, to)) && where == asset { s.current = to }
+        if a.history.next is .Some((where, to)) && where == asset { s.current = to }
         let current = s.current
         a.history.shown = .Some(s)
         if !a.history.placed {
@@ -98,7 +101,22 @@ priv fn move_in_history(mut a: App, id: sp.revisions.Id) needs { Outside } {
     }
     request_large_preview(mut a)
     a.ui.stale = true
+    if a.history.moving.is_some() { a.history.next = .Some((asset, id)); return }
+    a.history.moving = .Some((asset, id))
     a.send(.Now, .History(.Move { asset, to: id }))
+}
+
+/// The move was saved: the editor shows it, unless the person is already on the way elsewhere.
+pub fn person_moved(mut a: App, asset: sp.revisions.Id, wrong: str) needs { Outside } {
+    a.history.moving = .None
+    if std.mem.take(mut a.history.next) is .Some((next, to)) {
+        a.history.moving = .Some((next, to))
+        a.send(.Now, .History(.Move { asset: next, to }))
+        return
+    }
+    if wrong != "" { a.say_error(wrong) } else { show_moved_asset(mut a, asset) }
+    // Also after a failure, as the person is still where they were.
+    load_history(mut a)
 }
 
 pub fn move_person(root: str, asset: sp.revisions.Id, to: sp.revisions.Id) needs { Away } fails { sp.base.Fault } {
@@ -115,7 +133,7 @@ pub fn show_moved_asset(mut a: App, asset: sp.revisions.Id) needs { Outside } {
 }
 
 /// The name of the branch the person is on: nothing when it has none.
-priv fn App.branch_name(a: App) -> str {
+pub fn App.history_branch(a: App) -> str {
     let .Some(s) = a.history.shown else { return "" }
     let .Some(at) = s.layout.branch_at(s.current) else { return "" }
     s.layout.branches[at].name.clone() ?? ""
@@ -125,7 +143,7 @@ priv fn App.branch_name(a: App) -> str {
 /// history loads again whenever the document changes, and must never replace what they type.
 priv fn sync_history_name(mut a: App) {
     if a.ui.is_focused(.HistoryName) { return }
-    let name = a.branch_name()
+    let name = a.history_branch()
     a.ui.set_value(.HistoryName, name)
 }
 
@@ -133,7 +151,7 @@ priv fn sync_history_name(mut a: App) {
 pub fn name_current_branch(mut a: App) needs { Outside } {
     let .Some(revision) = a.history_place() else { return }
     let name = a.ui.value(.HistoryName).trim().clone()
-    if name != a.branch_name() { rename_revision(mut a, revision, name) }
+    if name != a.history_branch() { rename_revision(mut a, revision, name) }
 }
 
 /// Names the branch a revision is on, or with "" clears its name.

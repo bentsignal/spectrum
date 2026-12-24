@@ -42,6 +42,13 @@ pub fn center_on_revision(mut a: App, id: sp.revisions.Id) {
     a.history.pan = (w / 2.0 - depth * TREE_COLUMN * zoom, h / 2.0 - row * TREE_ROW * zoom)
 }
 
+/// Looks at a revision from `zoom`, in the middle of the view.
+pub fn zoom_on_revision(mut a: App, id: sp.revisions.Id, zoom: f32) {
+    a.history.zoom = std.f32.min(std.f32.max(zoom, TREE_MIN_ZOOM), TREE_MAX_ZOOM)
+    center_on_revision(mut a, id)
+    request_visible_previews(mut a)
+}
+
 /// Keeps part of the tree on screen.
 priv fn clamp_tree(mut a: App) {
     let view = a.ui.at("history")

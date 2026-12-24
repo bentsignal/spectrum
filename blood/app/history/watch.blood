@@ -33,7 +33,8 @@ pub fn check_watching(mut a: App) needs { Outside } {
     let .Some(asset) = a.history.watched.asset else { return }
     if a.store.is_none() { return }
     if a.history_asset() != .Some(asset) { a.history.watching = .None; return }
-    if a.history.watch_busy { return }
+    // What was just saved may be newer than what that check sees, so the next look is not skipped.
+    if a.history.watch_busy { a.following.stamp = .None; return }
     a.history.watch_busy = true
     let placed = a.history.watched.placed
     a.send(.Now, .History(.Watch { asset, session, placed }))

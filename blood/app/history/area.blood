@@ -7,6 +7,11 @@
 /// This file is what the rest of the app asks of it. `layout` says where each revision sits, `moves`
 /// reads the history and goes through it, `watch` follows a session, `pictures` draws previews,
 /// `view` is the tree on screen, `tree` its drawing, and `panel` the sidebar.
+///
+/// The benchmark's history scenario asks: `history_shown`, `history_size`, `history_place`,
+/// `history_branch` (its name shows once the naming is saved), `branch_choices`, `history_pictured`,
+/// and `watching_placed`; it looks closer with `zoom_on_revision`, and does the rest as a person
+/// does: `Ev`s to `.Turn`, and the messages below.
 namespace sp.app
 
 /// The history on screen and how it lays out.
@@ -30,6 +35,10 @@ pub struct HistoryView {
     pub loading: bool = false
     /// Asked to load again while loading.
     pub again: bool = false
+    /// The move being saved, in which asset and to where: one at a time, so the last one wins.
+    pub moving: Option<(sp.revisions.Id, sp.revisions.Id)> = .None
+    /// The one asked for meanwhile.
+    pub next: Option<(sp.revisions.Id, sp.revisions.Id)> = .None
 
     pub zoom: f32 = 1.0
     /// Where the first revision is, from the view's top left.
@@ -73,12 +82,13 @@ pub enum HistoryWork {
     Watch { asset: sp.revisions.Id, session: sp.revisions.Id, placed: Option<sp.revisions.Id> }
 }
 
+/// `took` is how many milliseconds the work itself was, for the benchmark.
 pub enum HistoryDone {
-    Loaded { asset: sp.revisions.Id, shown: Option<HistoryShown>, wrong: str }
-    Moved { asset: sp.revisions.Id, wrong: str }
+    Loaded { asset: sp.revisions.Id, shown: Option<HistoryShown>, wrong: str, took: f64 }
+    Moved { asset: sp.revisions.Id, wrong: str, took: f64 }
     Named { wrong: str }
     /// `None` when it could not be drawn.
-    Preview { revision: sp.revisions.Id, picture: Option<sp.imaging.Pixels> }
+    Preview { revision: sp.revisions.Id, picture: Option<sp.imaging.Pixels>, took: f64 }
     Large { asset: sp.revisions.Id, revision: sp.revisions.Id, picture: Option<sp.imaging.Pixels> }
     Watched { asset: sp.revisions.Id, found: WatchStep, wrong: str }
 }
@@ -106,16 +116,23 @@ pub fn history_update(mut a: App, move m: HistoryMsg, mut ev: Ev) needs { Outsid
 }
 
 pub fn history_work(root: str, move w: HistoryWork) -> HistoryDone needs { Away } {
+    let started = std.sys.Clock.now().to_i64()
     match w {
         .Load(asset) => {
             match try read_history(root, asset) {
-                .Ok(shown) => .Loaded { asset, shown: .Some(shown), wrong: "" }
-                .Err(e) => .Loaded { asset, shown: .None, wrong: e.message.clone() }
+                .Ok(shown) => .Loaded { asset, shown: .Some(shown), wrong: "", took: ms_since(started) }
+                .Err(e) => .Loaded { asset, shown: .None, wrong: e.message.clone(), took: 0.0 }
             }
         }
-        .Move { asset, to } => .Moved { asset, wrong: problem(try move_person(root, asset, to)) }
+        .Move { asset, to } => {
+            let wrong = problem(try move_person(root, asset, to))
+            .Moved { asset, wrong, took: ms_since(started) }
+        }
         .Name { asset, revision, name } => .Named { wrong: problem(try save_branch_name(root, asset, revision, name)) }
-        .Preview { asset, revision } => .Preview { revision, picture: (try revision_picture(root, asset, revision, REVISION_PREVIEW)).ok() }
+        .Preview { asset, revision } => {
+            let picture = (try revision_picture(root, asset, revision, REVISION_PREVIEW)).ok()
+            .Preview { revision, picture, took: ms_since(started) }
+        }
         .Large { asset, revision } => .Large { asset, revision, picture: (try revision_picture(root, asset, revision, REVISION_PREVIEW_LARGE)).ok() }
         .Watch { asset, session, placed } => {
             match try follow_session(root, asset, session, placed) {
@@ -128,14 +145,19 @@ pub fn history_work(root: str, move w: HistoryWork) -> HistoryDone needs { Away 
 
 pub fn history_done(mut a: App, move d: HistoryDone) needs { Outside } {
     match d {
-        .Loaded { asset, shown, wrong } => history_loaded(mut a, asset, shown, wrong)
-        .Moved { asset, wrong } => {
-            if wrong != "" { a.say_error(wrong); return }
-            show_moved_asset(mut a, asset)
-            load_history(mut a)
+        .Loaded { asset, shown, wrong, took } => {
+            if shown.is_some() { a.record_value("history_load", took) }
+            history_loaded(mut a, asset, shown, wrong)
+        }
+        .Moved { asset, wrong, took } => {
+            if wrong == "" { a.record_value("history_jump", took) }
+            person_moved(mut a, asset, wrong)
         }
         .Named { wrong } => { if wrong != "" { a.say_error(wrong) } else { load_history(mut a) } }
-        .Preview { revision, picture } => preview_done(mut a, revision, picture)
+        .Preview { revision, picture, took } => {
+            if picture.is_some() { a.record_value("history_preview", took) }
+            preview_done(mut a, revision, picture)
+        }
         .Large { asset, revision, picture } => large_done(mut a, asset, revision, picture)
         .Watched { asset, found, wrong } => watch_done(mut a, asset, found, wrong)
     }
@@ -149,6 +171,15 @@ pub fn paint_history(a: App, p: HistoryPaint, at: sp.window.Rect, mut pen: Pen) 
 }
 
 pub fn App.history_shown(a: App) -> bool { a.history.shown.is_some() }
+
+/// How many revisions the tree shows.
+pub fn App.history_size(a: App) -> u64 { if a.history.shown is .Some(s) { s.layout.nodes.len() } else { 0 } }
+
+/// A preview of some revision is in the tree.
+pub fn App.history_pictured(a: App) -> bool { a.history.previews.small.len() > 0 }
+
+/// The person has been put where the watched session is.
+pub fn App.watching_placed(a: App) -> bool { a.history.watching.is_some() && a.history.watched.placed.is_some() }
 
 /// Enter, or leaving the field, names the branch.
 pub fn history_field(mut a: App, what: FieldEvent) needs { Outside } {

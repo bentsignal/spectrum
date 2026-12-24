@@ -19,8 +19,11 @@ pub fn App.record_value(mut a: App, kind: str, value: f64) {
 /// app's, which the budgets use: `image_edit_to_screen`, `canvas_edit_to_screen`, `image_save`, …
 /// Work on another thread sends its own time back with what it made.
 pub fn App.record_since(mut a: App, kind: str, started: i64) needs { std.sys.Clock } {
-    if a.perf.on { a.record_value(kind, (std.sys.Clock.now().to_i64() - started).to_f64() / 1000000.0) }
+    if a.perf.on { a.record_value(kind, ms_since(started)) }
 }
+
+/// The milliseconds since `started`, for work that sends its own time back.
+pub fn ms_since(started: i64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now().to_i64() - started).to_f64() / 1000000.0 }
 
 /// Takes every measurement kept so far, leaving none.
 pub fn App.drain(mut a: App) -> Map<str, Vec<f64>> { std.mem.take(mut a.perf.samples) }
