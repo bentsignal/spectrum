@@ -78,8 +78,9 @@ pub struct VideoEditor {
     pub timeline: TimelineState = TimelineState {}
 }
 
-/// The edits of a video closed while an earlier save was still running.
-pub struct PartingVideo { pub id: sp.revisions.Id, pub queue: Vec<sp.video.Command> }
+/// A video closed while a save was still running: the edit as it was shown, the revision being saved
+/// from, and what waits to be saved after.
+pub struct PartingVideo { pub id: sp.revisions.Id, pub doc: sp.video.Video, pub revision: sp.revisions.Id, pub queue: Vec<sp.video.Command> }
 
 /// Whether every edit is saved.
 pub fn VideoEditor.idle(v: VideoEditor) -> bool { !v.saving && v.queue.is_empty() }
@@ -93,9 +94,17 @@ pub fn load_video(mut a: App, id: sp.revisions.Id) needs { Outside } {
     let seconds = std.f64.max(view.video.duration().seconds(), 10.0)
     let kept = if a.pref("timeline_height") is .Some(v) { v.as_f64() } else { Option<f64>.None }
     let returns = if a.pref("return_to_start") is .Some(v) && v is .Bool(on) { on } else { true }
-    a.playback.open_video("$id", view.video)
+    // Opened again before its last save was done, it goes on from what was on screen.
+    let (doc, revision, queue, saving) = (view.video.clone(), view.revision, Vec<sp.video.Command>.new(), false)
+    if a.parting.find_index({ p => p.id == id }) is .Some(i) && a.parting.try_remove(i) is .Some(p) {
+        doc = p.doc.clone()
+        revision = p.revision
+        queue = p.queue.clone()
+        saving = true
+    }
+    a.playback.open_video("$id", doc)
     a.video = .Some(VideoEditor {
-        id, doc: view.video.clone(), revision: view.revision
+        id, doc, revision, queue, saving
         // The whole edit fits at first.
         zoom: (900.0 / seconds).to_f32()
         panel: if kept is .Some(h) { h.to_f32() } else { TIMELINE_PANEL }
@@ -113,9 +122,9 @@ pub fn close_video(mut a: App) needs { Outside } {
     a.playback.close()
     a.playback.asks.push(.StopRender)
     if v.pause is .Some(t) { a.ui.cancel(t) }
-    if v.queue.is_empty() { return }
     // A save under way decides which revision these edit from.
-    if v.saving { a.parting.push(PartingVideo { id: v.id, queue: v.queue.clone() }); return }
+    if v.saving { a.parting.push(PartingVideo { id: v.id, doc: v.doc.clone(), revision: v.revision, queue: v.queue.clone() }); return }
+    if v.queue.is_empty() { return }
     let wrong = ""
     if a.store is .Some(s) { wrong = problem(try save_parting(s, v)) }
     if wrong != "" { a.say_error(wrong) }
@@ -267,10 +276,7 @@ priv fn video_saved(mut a: App, id: sp.revisions.Id, saved: Option<VideoSaved>, 
     if save_rest(mut a, id, saved) { return }
     let .Some(v) = std.mem.take(mut a.video) else { return }
     if v.id != id || !v.saving {
-        // It was closed and opened again while this saved: read what the save made.
-        let again = v.id == id && v.queue.is_empty()
         a.video = .Some(v)
-        if again { show_saved_video(mut a) }
         return
     }
     v.saving = false
@@ -287,11 +293,15 @@ priv fn show_under_waiting(mut a: App, doc: sp.video.Video) {
     show_video(mut a, shown)
 }
 
-/// Sends what waited when the video closed. Says whether there was any.
+/// Goes on with a video that closed during its save: sends what waited, if anything did. Says whether
+/// it was one.
 priv fn save_rest(mut a: App, id: sp.revisions.Id, saved: Option<VideoSaved>) -> bool {
     let .Some(i) = a.parting.find_index({ p => p.id == id }) else { return false }
-    let rest = a.parting.try_remove(i)
-    if rest is .Some(p) && saved is .Some(s) { a.send(.Now, .Video(.Save { id, from: s.revision, commands: p.queue.clone(), reload: false })) }
+    let rest = std.mem.replace(mut a.parting[i].queue, [])
+    if saved is .Some(s) && !rest.is_empty() {
+        a.parting[i].revision = s.revision
+        a.send(.Now, .Video(.Save { id, from: s.revision, commands: rest, reload: false }))
+    } else { let _ = a.parting.try_remove(i) }
     true
 }
 
