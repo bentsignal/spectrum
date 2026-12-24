@@ -1,0 +1,62 @@
+/// Style > Look's Inside and mask group: puts a layer inside the one below it, where it shows only over
+/// that one, takes it out, and shows, inverts, or removes its mask, or makes one of the selection. Each
+/// is a command, as the command line's `canvas clip`, `vector-mask`, and `selection mask`.
+namespace sp.app
+
+/// For the selected layer.
+pub fn mask_section(a: App) -> El {
+    let .Some(i) = a.canvas.selected_index() else { return div() }
+    let layers = a.canvas.doc.layers
+    let l = layers[i]
+    let e = group("Inside and mask", .None).gap(u(3.0))
+    if i > 0 {
+        let below = layers[i - 1].name.clone()
+        if l.clip_to_below {
+            e = e.child(faint_note("Shows only where “$below” is.")).child(chip("take-out", "Take out", false).on_click(.Canvas(.PutInside(false))))
+        } else {
+            e = e.child(chip("put-inside", "Put inside the layer below", false).on_click(.Canvas(.PutInside(true))))
+                .child(faint_note("Shows this layer only where “$below” is. You can also drop it on a layer in the list."))
+        }
+    }
+    let held = ""
+    for k in i + 1..unit_end(a.canvas.doc, i) {
+        if held != "" { held.push(", ") }
+        held.push(layers[k].name)
+    }
+    if held != "" { e = e.child(faint_note("Holds $held.")) }
+    if l.vector_mask is .Some(m) {
+        e = e.child(toggle("mask-enabled", "Show mask", m.enabled).on_click(.Canvas(.ShowMask)))
+        if m.alpha.is_some() {
+            e = e.child(faint_note("Parts are hidden or erased; the layer is still whole underneath."))
+                .child(chip("mask-restore", "Bring back erased parts", false).on_click(.Canvas(.RestoreErased)))
+        }
+        if !m.painted_only() {
+            e = e.child(div().flex().gap(u(1.5))
+                .child(chip("mask-invert", "Invert", m.invert).on_click(.Canvas(.InvertMask)))
+                .child(chip("mask-remove", "Remove", false).on_click(.Canvas(.RemoveMask))))
+        }
+    }
+    if a.has_canvas_selection() { return e.child(chip("mask-selection", "Mask to selection", false).on_click(.Canvas(.MaskToSelection))) }
+    if l.vector_mask.is_none() { e = e.child(faint_note("Select an area with the Marquee or Lasso to mask this layer to it.")) }
+    e
+}
+
+priv fn faint_note(s: str) -> El { div().text_xs().text_color(rgb(FAINT)).say(s.clone()) }
+
+/// Gives the selected layer another mask, made from the one it has.
+priv fn change_mask(mut a: App, change: (sp.canvas.VectorMask) -> Option<sp.canvas.VectorMask>) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let id = a.canvas.doc.layers[i].id
+    let .Some(m) = a.canvas.doc.layers[i].vector_mask else { return }
+    let mask = change(m)
+    canvas_commands(mut a, [.SetVectorMask { id, mask }])
+}
+
+/// Masks the selected layer to the selection.
+priv fn mask_to_selection(mut a: App) needs { Outside } {
+    let .Some(id) = a.canvas.selected else { return }
+    match try sp.canvas.vector_mask_from_selection(a.canvas.doc, id) {
+        .Ok(m) => canvas_commands(mut a, [.SetVectorMask { id, mask: .Some(m.clone()) }])
+        .Err(e) => a.say_error(e.message)
+    }
+}

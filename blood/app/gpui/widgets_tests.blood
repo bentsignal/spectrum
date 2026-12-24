@@ -335,7 +335,7 @@ test "a tooltip goes after the pointer, or before it at the window's edge" {
 }
 
 test "moving from one tooltip to the next element makes that one's wait at once" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
         let a = widgets_screen()
         a.show(div().flex().child(button("one").label("One").tooltip("First").el().w(100.0)).child(button("two").label("Two").tooltip("Second").el().w(100.0)))
         mouse_move(mut a, Ev { x: 50.0, y: 10.0 })

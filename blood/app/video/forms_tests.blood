@@ -54,7 +54,7 @@ priv fn job_of(a: App) -> sp.program.ExportJob {
 }
 
 test "shapes are said as people say them" {
-    assert shape_of(1920, 1080) == "16:9"
-    assert shape_of(1080, 1350) == "4:5"
-    assert shape_of(4096, 2160) == "1.90:1"
+    assert aspect_of(1920, 1080) == "16:9"
+    assert aspect_of(1080, 1350) == "4:5"
+    assert aspect_of(4096, 2160) == "1.90:1"
 }

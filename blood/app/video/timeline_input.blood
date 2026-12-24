@@ -311,7 +311,7 @@ pub fn zoom_timeline(mut a: App, steps: i32) needs { Outside } {
     a.with_video() { mut v =>
         if steps == 0 {
             let seconds = std.f64.max(v.doc.duration().seconds(), 1.0).to_f32()
-            v.zoom = held(std.f32.max(v.timeline.at.w - TIMELINE_HEADER, 200.0) / seconds * 0.95, ZOOM_LEAST, ZOOM_MOST)
+            v.zoom = held(std.f32.max(v.timeline.at.w - TIMELINE_HEADER, 200.0) / seconds * 0.95, LINE_ZOOM_LEAST, LINE_ZOOM_MOST)
             v.scroll = 0.0
         } else {
             let view = v.view()

@@ -1,0 +1,190 @@
+/// The Layers mode: the canvas's layers, the top one first. Dragging a row shows a line where the
+/// layer will land; over the middle of another row, the layer goes inside that one instead, and shows
+/// only where it is.
+namespace sp.app
+
+priv const LAYER_ROW: f32 = 36.0
+priv const LAYER_GAP: f32 = 2.0
+/// Extra room around a box of layers inside another, so a selected row beside one never touches it.
+priv const BOX_ROOM: f32 = 8.0
+
+/// The selected layer's kind as an icon.
+pub fn layer_icon(k: sp.canvas.LayerKind) -> Icon {
+    match k { .Text { .. } => .ALargeSmall, .Raster { .. } => .Frame, _ => .LayoutDashboard }
+}
+
+/// Where the rows of the list go, counting from the top layer.
+pub struct ListPlaces {
+    pub tops: Vec<f32>
+    /// The bottom of the last row.
+    pub end: f32
+    /// A layer that holds others with those inside it, which are listed above it: the first row, and
+    /// how many.
+    pub boxes: Vec<(u64, u64)>
+}
+
+pub fn list_places(layers: [sp.canvas.Layer]) -> ListPlaces {
+    let count = layers.len()
+    let boxes: Vec<(u64, u64)> = []
+    for i in 0..count {
+        if layers[i].clip_to_below { continue }
+        let inside = 0u64
+        while i + 1 + inside < count && layers[i + 1 + inside].clip_to_below { inside += 1 }
+        if inside > 0 { boxes.push((count - 1 - i - inside, inside + 1)) }
+    }
+    let tops: Vec<f32> = Vec.with_capacity(count)
+    let y = 0.0f32
+    for row in 0..count {
+        if row > 0 && boxes.any({ b => b.0 == row || b.0 + b.1 == row }) { y += BOX_ROOM }
+        tops.push(y)
+        y += LAYER_ROW + LAYER_GAP
+    }
+    ListPlaces { tops, end: std.f32.max(y - LAYER_GAP, 0.0), boxes }
+}
+
+/// The middle of the gap above row `slot`, or the list's end.
+pub fn ListPlaces.gap(p: ListPlaces, slot: u64) -> f32 { if slot < p.tops.len() { p.tops[slot] - LAYER_GAP / 2.0 } else { p.end } }
+
+/// Where a layer dragged to `y` would land: between two rows, or inside one that `takes` it.
+pub fn ListPlaces.landing(p: ListPlaces, y: f32, takes: (u64) -> bool) -> (Option<u64>, Option<u64>) {
+    let row: Option<u64> = .None
+    for i in 0..p.tops.len() { if p.tops[i] <= y { row = .Some(i) } }
+    if row is .Some(r) {
+        let part = (y - p.tops[r]) / LAYER_ROW
+        if part >= 0.3 && part < 0.7 && takes(r) { return (.None, .Some(r)) }
+    }
+    let best = 0u64
+    for slot in 1..p.tops.len() + 1 { if std.f32.abs(p.gap(slot) - y) < std.f32.abs(p.gap(best) - y) { best = slot } }
+    (.Some(best), .None)
+}
+
+pub fn mark_landing(mut a: App, ev: Ev) {
+    let dragged: Option<u64> = .None
+    if a.ui.carried is .Some(c) && c.what is .Layer(row) { dragged = .Some(row.id) }
+    let layers = a.canvas.doc.layers
+    let count = layers.len()
+    let (slot, inside) = list_places(layers).landing(ev.y - ev.at.y, { row => dragged != Option<u64>.Some(layers[count - 1 - row].id) })
+    a.canvas.drop_slot = slot
+    a.canvas.drop_inside = inside
+}
+
+/// Moves a dragged row to where the list marks, out of the layer it was inside, or puts it inside
+/// the row it was let go on.
+pub fn drop_layer(mut a: App, row: LayerRow) needs { Outside } {
+    let (slot, inside) = (a.canvas.drop_slot, a.canvas.drop_inside)
+    a.canvas.drop_slot = .None
+    a.canvas.drop_inside = .None
+    let .Some(from) = a.canvas.index_of(row.id) else { return }
+    let clipped = a.canvas.doc.layers[from].clip_to_below
+    canvas_commands(mut a, landing_commands(row.id, from, a.canvas.doc.layers.len(), clipped, slot, inside))
+}
+
+/// `from` counts from the bottom, as the engine does; `slot` and `inside` from the top, as the list.
+pub fn landing_commands(id: u64, from: u64, count: u64, clipped: bool, slot: Option<u64>, inside: Option<u64>) -> Vec<sp.canvas.Command> {
+    let out: Vec<sp.canvas.Command> = []
+    if inside is .Some(row) {
+        // Directly above it, and cut to it.
+        let target = count - 1 - std.num.min(row, count - 1)
+        let index = if from > target { target + 1 } else { target }
+        if index != from { out.push(.MoveLayer { id, index }) }
+        out.push(.SetClipping { id, enabled: true })
+        return out
+    }
+    let .Some(s) = slot else { return out }
+    let shown = count - 1 - from
+    let to = if s > shown { s - 1 } else { s }
+    let index = count - 1 - std.num.min(to, count - 1)
+    if index == from { return out }
+    out.push(.MoveLayer { id, index })
+    if clipped { out.push(.SetClipping { id, enabled: false }) }
+    out
+}
+
+/// What follows the pointer while a row is dragged.
+pub fn layer_ghost(a: App, row: LayerRow) -> El {
+    let name = if a.canvas.index_of(row.id) is .Some(i) { a.canvas.doc.layers[i].name.clone() } else { "" }
+    div().px(u(3.0)).py(u(1.5)).rounded_md().bg(rgb(SELECTED)).shadow_lg().text_sm().say(name)
+}
+
+pub fn ask_layer_name(mut a: App, id: u64) needs { Outside } {
+    let .Some(i) = a.canvas.index_of(id) else { return }
+    let name = a.canvas.doc.layers[i].name.clone()
+    open_rename(mut a, "Rename layer", name, .Layer(id))
+}
+
+/// Gives a layer the name typed. An empty one keeps the dialog open.
+pub fn rename_layer(mut a: App, id: u64, name: str) -> bool needs { Outside } {
+    let trimmed = name.trim()
+    if trimmed.is_empty() { return false }
+    canvas_commands(mut a, [.RenameLayer { id, name: trimmed }])
+    true
+}
+
+priv fn does(move c: sp.canvas.Command) -> Msg { .Canvas(.Side(.Do(Box.new(c)))) }
+
+pub fn open_layer_menu(mut a: App, id: u64) needs { Outside } {
+    let .Some(i) = a.canvas.index_of(id) else { return }
+    let l = a.canvas.doc.layers[i]
+    let m = menu().min_w(200.0)
+        .item("Rename…", .Canvas(.Side(.Rename(id))))
+        .item("Duplicate", does(.DuplicateLayer { id }))
+        .item(if l.visible { "Hide" } else { "Show" }, does(.SetVisibility { id, visible: !l.visible }))
+    if l.clip_to_below {
+        m = m.item("Take out", does(.SetClipping { id, enabled: false }))
+    } else if i > 0 {
+        m = m.item("Put inside the layer below", does(.SetClipping { id, enabled: true }))
+    }
+    if l.kind is .Raster { .. } { m = m.item("Replace image…", .Picker(.Replace(id))) }
+    open_menu(mut a, m.separator().item("Delete", does(.RemoveLayer { id })), .Pointer)
+}
+
+pub fn layers_sidebar(a: App) -> El {
+    if !a.canvas.is_open() { return div() }
+    let e = group("Layers", .None).gap(u(0.5))
+    if a.canvas.doc.layers.is_empty() { e = e.child(div().text_sm().text_color(rgb(FAINT)).say("Add text, a shape, or an image.")) }
+    div().flex().flex_col().gap(u(5.0)).child(e.child(layer_list(a)))
+}
+
+priv fn layer_list(a: App) -> El {
+    let layers = a.canvas.doc.layers
+    let count = layers.len()
+    let p = list_places(layers)
+    let e = div().id("layer-list").relative().flex().flex_col().on(.DragMove(.Layer), .Canvas(.Side(.OverList)))
+    for b in p.boxes {
+        let top = p.tops[b.0]
+        let bottom = p.tops[b.0 + b.1 - 1] + LAYER_ROW
+        e = e.child(div().absolute().left(-4.0).right(-4.0).top(top - 4.0).h(bottom - top + 8.0).rounded_lg().border_1().border_color(rgb(0x333333)).bg(rgb(0x1c1c1c)))
+    }
+    for row in 0..count {
+        let above = if row > 0 { p.tops[row - 1] + LAYER_ROW } else { 0.0 }
+        let l = layers[count - 1 - row]
+        e = e.child(div().mt(p.tops[row] - above).child(layer_row(l, a.canvas.selected == .Some(l.id))))
+    }
+    if a.ui.carried.is_none() { return e }
+    if a.canvas.drop_slot is .Some(slot) {
+        e = e.child(div().absolute().left(0.0).right(0.0).top(std.f32.max(p.gap(slot) - 1.0, -1.0)).h(2.0).rounded_full().bg(rgb(0x4a7fe0)))
+    }
+    if a.canvas.drop_inside is .Some(row) && row < count {
+        e = e.child(div().absolute().left(0.0).right(0.0).top(p.tops[row]).h(LAYER_ROW).rounded_md().border_2().border_color(rgb(0x4a7fe0))
+            .flex().items_center().justify_end().pr(u(10.0))
+            .child(div().text_xs().text_color(rgb(0x8fb3f0)).say("Put inside ${layers[count - 1 - row].name}")))
+    }
+    e
+}
+
+priv fn layer_row(l: sp.canvas.Layer, selected: bool) -> El {
+    let e = div().id_of("layer-row", l.id).h(LAYER_ROW).pl(u(2.5)).pr(u(1.0)).flex().items_center().gap(u(2.5)).rounded_md().relative()
+    e = if selected { e.bg(rgb(SELECTED)) } else { e.hover(lit(HOVER)) }
+    // A layer inside another sits indented in its box.
+    if l.clip_to_below { e = e.pl(24.0) }
+    e = e.on_drag(.Layer(LayerRow { id: l.id }))
+        .child(icon_small(layer_icon(l.kind)).text_color(rgb(MUTED)))
+        .child(div().flex_1().min_w(0.0).text_sm().truncate().text_color(rgb(if l.visible { TEXT } else { FAINT })).say(l.name.clone()))
+    if l.vector_mask is .Some(m) && m.enabled {
+        e = e.child(div().size(12.0).rounded_sm().border_1().border_color(rgb(MUTED))
+            .fill(.Gradient { angle: 90.0, from: rgb(0xf4f4f4), from_at: 0.5, to: rgb(0x141414), to_at: 0.5 }))
+    }
+    e.child(button_of("visible", l.id).ghost().xsmall().icon(if l.visible { .Eye } else { .EyeOff }).on_click(.Canvas(.Side(.See(l.id)))).el())
+        .on_click(.Canvas(.Side(.Layer(l.id))))
+        .on(.Down(.Right), .Canvas(.Side(.LayerMenu(l.id))))
+}

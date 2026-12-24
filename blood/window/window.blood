@@ -181,6 +181,15 @@ pub fn Window.replace_image(mut w: Window, id: ImageId, pixels: [u8], wide: u32,
     let _ = w.drawing.picture(.Some(id), wide.to_i32(), tall.to_i32(), pixels)
 }
 
+/// Room for a picture whose pixels come in parts, with `update_image`. What is in the rest of it is
+/// anyone's guess.
+pub fn Window.blank_image(mut w: Window, wide: u32, tall: u32) -> ImageId needs { Native } { w.drawing.blank_picture(wide.to_i32(), tall.to_i32()) }
+
+/// Changes the part of a picture that starts at `x`, `y`.
+pub fn Window.update_image(mut w: Window, id: ImageId, x: u32, y: u32, pixels: [u8], wide: u32, tall: u32) needs { Native } {
+    w.drawing.update_picture(id, x.to_i32(), y.to_i32(), wide.to_i32(), tall.to_i32(), pixels)
+}
+
 pub fn Window.free_image(mut w: Window, id: ImageId) needs { Native } { w.drawing.free_picture(id) }
 
 /// The shape of an icon for `Scene.icon`: how much each pixel is covered. `Scene.mask_size` says how

@@ -217,6 +217,11 @@ priv fn show_stand_in(s: Service, mut layer: sp.canvas.Layer, id: sp.revisions.I
 /// Long edge of a picture that stands in for a full one still to draw.
 const STAND_IN: u32 = 2048
 
+/// Points every layer that shows a library image at the image's full-size picture, as exporting does.
+pub fn Service.resolve_canvas(s: Service, mut d: sp.canvas.Document) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    show_images(s, mut d)?
+}
+
 /// Points a canvas drawn at `density` device pixels per canvas unit at pictures it can show now: each
 /// image's full picture when it is drawn already, or else a stand-in stretched to the same place.
 /// Layers with masks, which are measured in full-size pixels, wait for the full one. Returns the

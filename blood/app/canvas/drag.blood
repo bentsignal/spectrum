@@ -1,0 +1,167 @@
+/// A layer under the pointer: moved, resized from a corner, or turned by the handle above it. The
+/// document changes once it is let go, with one command; until then this says where the layer is.
+namespace sp.app
+
+@derive(Copy, std.Eq)
+pub struct LayerDrag {
+    pub id: u64
+    /// Where it started and where the pointer is, on the canvas.
+    pub start: (f32, f32)
+    pub now: (f32, f32)
+    /// The corner it is resized from: whether the right one, and whether the bottom one.
+    pub corner: Option<(bool, bool)> = .None
+    pub rotate: bool = false
+    /// Shift is held: turn in steps.
+    pub constrain: bool = false
+}
+
+pub fn LayerDrag.reshapes(d: LayerDrag) -> bool { d.corner.is_some() || d.rotate }
+
+/// How near a corner counts as on it, on screen.
+priv const CORNER_REACH: f32 = 8.0
+
+/// `b` while it is resized: the corner opposite the one held stays put, and the layer scales evenly
+/// from it. The last answer is by how much.
+pub fn resized_box(b: sp.canvas.Box, corner: (bool, bool), start: (f32, f32), now: (f32, f32)) -> (sp.canvas.Box, f32) {
+    let width = std.f32.max(box_width(b), 1.0)
+    let height = std.f32.max(box_height(b), 1.0)
+    let fx = (width + (if corner.0 { 1.0 } else { -1.0 }) * (now.0 - start.0)) / width
+    let fy = (height + (if corner.1 { 1.0 } else { -1.0 }) * (now.1 - start.1)) / height
+    let factor = std.f32.max(if std.f32.abs(fx - 1.0) > std.f32.abs(fy - 1.0) { fx } else { fy }, 0.02)
+    let (w, h) = (width * factor, height * factor)
+    let left = if corner.0 { b.min.x } else { b.max.x - w }
+    let top = if corner.1 { b.min.y } else { b.max.y - h }
+    (box_of(left, top, left + w, top + h), factor)
+}
+
+/// The transform and bounds of a layer being resized, or nothing when it is not.
+pub fn CanvasState.resized_to(c: CanvasState, drag: LayerDrag) -> Option<(sp.canvas.Transform, sp.canvas.Box)> {
+    let .Some(corner) = drag.corner else { return .None }
+    let .Some(b) = c.bounds.get_cloned(drag.id) else { return .None }
+    let .Some(i) = c.index_of(drag.id) else { return .None }
+    let t = c.doc.layers[i].transform
+    let (to, factor) = resized_box(b, corner, drag.start, drag.now)
+    // The layer's corner is some way from its origin, which scales as well.
+    .Some((sp.canvas.Transform {
+        x: to.min.x - (b.min.x - t.x) * factor
+        y: to.min.y - (b.min.y - t.y) * factor
+        scale_x: t.scale_x * factor
+        scale_y: t.scale_y * factor
+        ..t
+    }, to))
+}
+
+/// The transform of a layer being turned, or nothing when it is not.
+pub fn CanvasState.turned_to(c: CanvasState, drag: LayerDrag) -> Option<sp.canvas.Transform> {
+    if !drag.rotate { return .None }
+    let .Some(b) = c.bounds.get_cloned(drag.id) else { return .None }
+    let .Some(i) = c.index_of(drag.id) else { return .None }
+    let t = c.doc.layers[i].transform
+    .Some(sp.canvas.Transform { rotation: rotated(t.rotation, b, drag.start, drag.now, drag.constrain), ..t })
+}
+
+/// Where the layer being moved lands: at the lines it snaps to, if snapping is on.
+pub fn App.drag_snap(a: App) -> Option<sp.canvas.Snapped> {
+    let c = a.canvas
+    let .Some(drag) = c.drag else { return .None }
+    if drag.reshapes() || drag.now == drag.start { return .None }
+    let (dx, dy) = (drag.now.0 - drag.start.0, drag.now.1 - drag.start.1)
+    if !c.doc.snapping_enabled { return .Some(sp.canvas.Snapped { dx, dy, vertical: .None, horizontal: .None }) }
+    let .Some(b) = c.bounds.get_cloned(drag.id) else { return .None }
+    let others: Vec<sp.canvas.Box> = []
+    for l in c.doc.layers {
+        if !l.visible || l.id == drag.id { continue }
+        if c.bounds.get_cloned(l.id) is .Some(o) { others.push(o) }
+    }
+    let (_, scale) = a.canvas_rect()
+    .Some(sp.canvas.snap_move(b, dx, dy, sp.canvas.snap_targets(c.doc, others), GUIDE_REACH / std.f32.max(scale, 0.001)))
+}
+
+/// How far the layer being moved has moved: exactly to what it lines up with, and elsewhere by whole
+/// pixels of its picture, so that it looks the same once it is let go.
+pub fn App.drag_delta(a: App) -> Option<(f32, f32)> {
+    let .Some(s) = a.drag_snap() else { return .None }
+    let density = a.canvas.density
+    .Some((if s.vertical.is_some() { s.dx } else { whole_pixels(s.dx, density) }, if s.horizontal.is_some() { s.dy } else { whole_pixels(s.dy, density) }))
+}
+
+pub fn whole_pixels(delta: f32, density: f32) -> f32 { std.f32.round(delta * density) / std.f32.max(density, 1.1920929e-7) }
+
+/// The selected layer's corner under a place in the window.
+pub fn App.corner_at(a: App, x: f32, y: f32) -> Option<(u64, (bool, bool))> {
+    let .Some(id) = a.canvas.selected else { return .None }
+    let .Some(b) = a.canvas.bounds.get_cloned(id) else { return .None }
+    let (r, scale) = a.canvas_rect()
+    for corner in [(false, false), (true, false), (false, true), (true, true)] {
+        let cx = r.x + (if corner.0 { b.max.x } else { b.min.x }) * scale
+        let cy = r.y + (if corner.1 { b.max.y } else { b.min.y }) * scale
+        if std.f32.abs(cx - x) <= CORNER_REACH && std.f32.abs(cy - y) <= CORNER_REACH { return .Some((id, corner)) }
+    }
+    .None
+}
+
+/// The top of the selected layer in the window, which the handle that turns it hangs from, if it can be
+/// turned.
+pub fn App.turned_from(a: App) -> Option<(f32, f32)> {
+    let c = a.canvas
+    let .Some(id) = c.selected else { return .None }
+    let .Some(i) = c.index_of(id) else { return .None }
+    if c.doc.layers[i].locked || c.editing.is_some() || c.tool != .Move { return .None }
+    let .Some(b) = a.bounds_now(id) else { return .None }
+    let (r, scale) = a.canvas_rect()
+    .Some(rotate_top(b, r, scale))
+}
+
+/// Ends turning a layer.
+priv fn finish_turn(mut a: App, drag: LayerDrag) needs { Outside } {
+    let .Some(transform) = a.canvas.turned_to(drag) else { return }
+    let .Some(i) = a.canvas.index_of(drag.id) else { return }
+    a.canvas.doc.layers[i].transform = transform
+    // Its new bounds, measured as they will be drawn.
+    if (try sp.canvas.layer_geometry(a.canvas.doc, a.canvas.doc.layers[i])).ok() is .Some(g) { a.canvas.bounds.insert(drag.id, g.bounds) }
+    canvas_commands(mut a, [.SetTransform { id: drag.id, transform }])
+}
+
+/// Moves a layer now, so repeated moves build on each other. One that holds others takes them along,
+/// as its box shows.
+pub fn move_layer_by(mut a: App, id: u64, dx: f32, dy: f32) needs { Outside } {
+    let .Some(i) = a.canvas.index_of(id) else { return }
+    let moving: Vec<u64> = if is_inside(a.canvas.doc, i) { [id] } else { unit_members(a.canvas.doc, i) }
+    let commands: Vec<sp.canvas.Command> = []
+    let was: Vec<(u64, sp.canvas.Transform)> = []
+    for one in moving {
+        let .Some(k) = a.canvas.index_of(one) else { continue }
+        let t = a.canvas.doc.layers[k].transform
+        was.push((one, t))
+        commands.push(.SetTransform { id: one, transform: sp.canvas.Transform { x: t.x + dx, y: t.y + dy, ..t } })
+    }
+    canvas_commands(mut a, commands)
+    for (one, t) in was {
+        let .Some(k) = a.canvas.index_of(one) else { continue }
+        if a.canvas.doc.layers[k].transform != t { a.canvas.move_bounds(one, dx, dy) }
+    }
+}
+
+/// The arrow keys move the selected layer.
+pub fn nudge(mut a: App, x: f32, y: f32) needs { Outside } {
+    let .Some(id) = a.canvas.selected else { return }
+    prepare_split(mut a, id)
+    a.canvas.settling = true
+    move_layer_by(mut a, id, x, y)
+}
+
+test "resizing keeps the corner opposite the one held" {
+    let b = box_of(10.0, 20.0, 110.0, 70.0)
+    let (out, by) = resized_box(b, (true, true), (110.0, 70.0), (210.0, 70.0))
+    assert by == 2.0 && out == box_of(10.0, 20.0, 210.0, 120.0)
+    let (left, half) = resized_box(b, (false, false), (10.0, 20.0), (60.0, 20.0))
+    assert half == 0.5 && left == box_of(60.0, 45.0, 110.0, 70.0)
+    // It never turns inside out.
+    let (_, least) = resized_box(b, (true, true), (110.0, 70.0), (-900.0, 70.0))
+    assert least == 0.02
+}
+
+test "a dragged layer moves by whole pixels until it lines up with something" {
+    assert whole_pixels(10.3, 2.0) == 10.5
+    assert whole_pixels(10.3, 1.0) == 10.0
+}
