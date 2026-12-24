@@ -93,7 +93,8 @@ pub struct Scroll {
     pub seen: u64 = 0
 }
 
-pub fn contains(r: sp.window.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+/// The edges count, on every side, as in GPUI.
+pub fn contains(r: sp.window.Rect, x: f32, y: f32) -> bool { x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h }
 
 pub fn overlap(a: sp.window.Rect, b: sp.window.Rect) -> sp.window.Rect {
     let x = std.f32.max(a.x, b.x)

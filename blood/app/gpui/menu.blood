@@ -210,7 +210,7 @@ pub fn press_behind(mut a: App, x: f32, y: f32) needs { Outside } {
     let found: Vec<(sp.window.Rect, Msg)> = []
     for back in 0..a.ui.frame.hits.len() {
         let h = a.ui.frame.hits[a.ui.frame.hits.len() - 1 - back]
-        if !contains(overlap(h.at, h.clip), x, y) { continue }
+        if !contains(h.at, x, y) || !contains(h.clip, x, y) { continue }
         for on in a.ui.frame.spots[h.spot.to_u64()].node.on {
             if on.when == .Down(.Right) && !(on.msg is .Ui(_)) { found.push((h.at, on.msg.clone())) }
         }

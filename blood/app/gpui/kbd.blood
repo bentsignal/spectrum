@@ -87,12 +87,12 @@ pub fn overlay_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
         // The menu of a text field leaves the keys to the field.
         if m.what is .List(_) && (m.field.is_none() || a.ui.focus == .On(FLOATING)) { return plain && menu_key(mut a, k.key) }
         if m.what is .Choices { return choices_key(mut a, id, k.key, plain) }
-        if plain && k.key == "escape" && a.ui.focus_inside(FLOATING) { close_menu(mut a); return true }
+        if plain && k.key == "escape" && a.ui.focus_inside(FLOATING) && !a.ui.in_a_box() { close_menu(mut a); return true }
     }
     if plain && a.ui.dialogs.len() > 0 {
         let top = dialog_id(a.ui.dialogs.len() - 1)
         let has = a.ui.focus == .On(top) || a.ui.focus_inside(top)
-        if has && k.key == "escape" { close_dialog(mut a); return true }
+        if has && k.key == "escape" && !a.ui.in_a_box() { close_dialog(mut a); return true }
         if has && k.key == "enter" { accept_dialog(mut a); return true }
     }
     if plain && a.ui.focus is .On(id) && a.ui.selects.contains(id) {
@@ -101,6 +101,13 @@ pub fn overlay_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
     }
     if k.key == "tab" && !k.mods.ctrl && !k.mods.alt && !k.mods.meta { focus_next(mut a, k.mods.shift); return true }
     false
+}
+
+/// Whether a field or a select has the keyboard. Escape is then the app's own shortcut and never
+/// reaches the dialog or popover around it: GPUI ranks a shortcut that works anywhere above those of
+/// everything but the innermost element.
+priv fn Ui.in_a_box(ui: Ui) -> bool {
+    match ui.focus { .Field(_) => true, .On(id) => ui.selects.contains(id), _ => false }
 }
 
 /// Left and right are for submenus, which the app has none of, so they go on to the app.

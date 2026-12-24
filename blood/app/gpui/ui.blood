@@ -166,7 +166,7 @@ pub fn Ui.look_under(mut ui: Ui) {
         for back in 0..ui.frame.hits.len() {
             let i = ui.frame.hits.len() - 1 - back
             let h = ui.frame.hits[i]
-            if !contains(overlap(h.at, h.clip), ui.mouse.0, ui.mouse.1) { continue }
+            if !contains(h.at, ui.mouse.0, ui.mouse.1) || !contains(h.clip, ui.mouse.0, ui.mouse.1) { continue }
             ui.under.push(i.to_u32())
             if counted.is_none() && h.block == .MouseNotWheel { counted = .Some(ui.under.len()) }
             if h.block == .Mouse { break }
