@@ -34,8 +34,9 @@ priv fn prepared(image: Pixels, a: Adjustments, max_size: u32) -> Pixels needs {
 
 /// Color and tone, spot removal, then sharpening.
 priv fn develop(mut image: Pixels, a: Adjustments) needs { std.tasks.Tasks } {
-    apply_color(mut image, a, Placement { x: 0, y: 0, full_width: image.width, full_height: image.height })
-    repair_spots(mut image, a.spots)
+    let whole = Placement { x: 0, y: 0, full_width: image.width, full_height: image.height }
+    apply_color(mut image, a, whole)
+    if !a.spots.is_empty() { repair_spots(mut image, a.spots, whole, PixelRegion { x: 0, y: 0, width: image.width, height: image.height }) }
     if a.sharpening > 0.0 {
         let soft = blur(image, 1.1)
         unsharp(mut image, soft, a.sharpening / 100.0 * 1.8)

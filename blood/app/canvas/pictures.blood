@@ -95,23 +95,11 @@ priv fn whole_drawn(mut a: App, token: u64, whole: Whole, move made: std.Result<
     }
 }
 
-/// Draws the full pictures of linked images shown from stand-ins, unless that is under way, and then
-/// the layers that show them again.
-pub fn ask_full_pictures(mut a: App, images: Vec<sp.revisions.Id>) {
-    for image in images {
-        if a.canvas.art.full.contains(image) { continue }
-        a.canvas.art.full.push(image)
-        a.send(.Now, .Canvas(.FullPicture { token: a.canvas.token, image }))
-    }
-}
+/// Asks for the full pictures of the images a picture shows from stand-ins.
+priv fn want_full_pictures(mut a: App, images: Vec<sp.revisions.Id>) { if a.canvas.id is .Some(id) { make_full_previews(mut a, id, images) } }
 
-priv fn draw_full_picture(root: str, image: sp.revisions.Id) needs { Away } fails { sp.base.Fault } { let _ = sp.assets.Service.open(root)?.preview(image)? }
-
-priv fn full_picture_drawn(mut a: App, token: u64, image: sp.revisions.Id, wrong: str, ms: f64) needs { Outside } {
-    if a.canvas.token != token { return }
-    a.record_value("full_preview", ms)
-    a.canvas.art.full.retain({ i => i != image })
-    if wrong != "" { a.say_error(wrong); return }
+/// Draws the layers that show an image from a stand-in again: its full picture is there.
+pub fn show_full_preview(mut a: App, image: sp.revisions.Id) needs { Outside } {
     let name = "$image"
     let holders: Vec<u64> = []
     for l in a.canvas.doc.layers { if l.image_asset is .Some(asset) && asset == name && holder_of(a.canvas.doc, l.id) is .Some(id) { holders.push(id) } }

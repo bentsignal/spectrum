@@ -128,7 +128,7 @@ priv fn layer_drawn(mut a: App, ask: LayerAsk, move made: std.Result<LayerPictur
             let parts = a.canvas.art.unit is .Some(u) && u.holder == ask.id
             if parts && !ask.draft && a.canvas.drag.is_none() { drop_unit_drag(mut a) }
             keep_bounds(mut a.canvas, ask, p)
-            ask_full_pictures(mut a, p.pending)
+            want_full_pictures(mut a, p.pending)
         }
     }
     refresh_layers(mut a)

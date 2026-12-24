@@ -1,5 +1,5 @@
-/// Where the photo editor's controls meet the canvas: the selected layer's color, and the header's
-/// zoom. The canvas editor fills these in.
+/// Where the photo editor's controls meet the canvas: Color edits the selected layer there, or the
+/// image it shows wherever that is used.
 namespace sp.app
 
 /// What Color edits on a canvas: the selected layer.
@@ -14,14 +14,39 @@ pub struct ColorLayer {
 }
 
 /// The selected layer, if there is one.
-pub fn App.color_layer(a: App) -> Option<ColorLayer> { .None }
+pub fn App.color_layer(a: App) -> Option<ColorLayer> {
+    let .Some(i) = a.canvas.selected_index() else { return .None }
+    let l = a.canvas.doc.layers[i]
+    let image: Option<sp.revisions.Id> = .None
+    if l.image_asset is .Some(name) { image = sp.revisions.Id.parse(name) }
+    .Some(ColorLayer { id: l.id, name: l.name.clone(), image, everywhere: image.is_some() && a.canvas.global, adjustments: l.adjustments.clone() })
+}
 
 /// Whether edits to the selected image layer change its image everywhere.
-pub fn set_color_everywhere(mut a: App, yes: bool) needs { Outside } {}
+pub fn set_color_everywhere(mut a: App, yes: bool) needs { Outside } {
+    a.canvas.global = yes
+    a.ui.stale = true
+}
 
 /// Gives a layer its adjustments, shown and saved as every other canvas edit.
-pub fn color_a_layer(mut a: App, id: u64, edits: sp.imaging.Adjustments) needs { Outside } {}
+pub fn color_a_layer(mut a: App, id: u64, edits: sp.imaging.Adjustments) needs { Outside } {
+    canvas_commands(mut a, [.SetLayerAdjustments { id, adjustments: edits.clone() }])
+}
 
-/// Shows an image behind the canvas's layers with `edits` before they are saved; `None` once its new
-/// look can be read from the library again.
-pub fn show_shared_edits(mut a: App, image: sp.revisions.Id, edits: Option<sp.imaging.Adjustments>) needs { Outside } {}
+/// Shows an image behind the canvas's layers with `edits` before they are saved, drawn from the
+/// original file; `None` once its new look can be read from the library again.
+pub fn show_shared_edits(mut a: App, image: sp.revisions.Id, edits: Option<sp.imaging.Adjustments>) needs { Outside } {
+    let .Some(e) = edits else {
+        a.canvas.shared_edit = .None
+        rerender_canvas(mut a)
+        return
+    }
+    let original: Option<str> = .None
+    if a.store is .Some(s) { original = (try original_of(s.service, image)).ok() }
+    let .Some(path) = original else { return }
+    a.canvas.shared_edit = .Some(SharedEdit { asset: "$image", original: path, edits: e.clone() })
+    a.canvas.version += 1
+    draw_canvas(mut a)
+}
+
+priv fn original_of(s: sp.assets.Service, image: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.path(s.asset(image)?)? }

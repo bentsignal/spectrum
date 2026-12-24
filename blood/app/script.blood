@@ -16,13 +16,17 @@ pub struct Script {
     priv coming: Vec<(i64, sp.window.Event)> = []
     priv shot: str = ""
     priv started: bool = false
+    /// Where to write how long things took, from `SPECTRUM_PERF_LOG`.
+    priv timings: str = ""
+    /// When the last turn of the loop was.
+    priv turned: i64 = 0
 }
 
-pub fn Script.read(path: str) -> Script needs { std.sys.Fs } fails { sp.base.Fault } {
+pub fn Script.read(path: str) -> Script needs { std.sys.Fs, std.sys.Env } fails { sp.base.Fault } {
     let text = std.sys.Fs.read_text(path) catch { _ => fail sp.base.Fault.new("could not read $path") }
     let lines: Vec<str> = []
     for l in text.lines() { lines.push(l.trim().clone()) }
-    Script { lines }
+    Script { lines, timings: std.sys.Env.var("SPECTRUM_PERF_LOG") ?? "" }
 }
 
 /// The size `size W H` asks for.
@@ -46,7 +50,10 @@ priv fn button_in(w: Vec<str>) -> sp.window.Button { if w.contains("right") { .R
 /// Runs what is due. The answer is false once the script is over.
 pub fn Script.step(mut s: Script, mut a: App) -> bool needs { Outside, std.sys.Stdio } {
     let now = a.ui.now
-    if !s.started { s.started = true; s.due = now + 1500 * MS }
+    // A turn waits at most 5 ms for something to happen; the rest is the loop being late.
+    if s.started { a.record_value("main_thread_lag", std.num.max(now - s.turned - 5 * MS, 0).to_f64() / MS.to_f64()) }
+    s.turned = now
+    if !s.started { s.started = true; s.due = now + 1500 * MS; a.perf.on = s.timings != "" }
     while s.coming.len() > 0 && s.coming[0].0 <= now {
         let first = (try s.coming.remove(0)).ok()
         if move first is .Some(e) { handle(mut a, e.1) }
@@ -59,7 +66,10 @@ pub fn Script.step(mut s: Script, mut a: App) -> bool needs { Outside, std.sys.S
         s.due = now + 16 * MS
         return true
     }
-    if s.next >= s.lines.len() { return false }
+    if s.next >= s.lines.len() {
+        if s.timings != "" { write_perf(a, s.timings) }
+        return false
+    }
     let line = s.lines[s.next].clone()
     s.next += 1
     if line == "" || line.starts_with("#") || line.starts_with("size ") { return true }

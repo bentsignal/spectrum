@@ -19,11 +19,6 @@ pub fn LayerDrag.reshapes(d: LayerDrag) -> bool { d.corner.is_some() || d.rotate
 
 /// How near a corner counts as on it, on screen.
 priv const CORNER_REACH: f32 = 8.0
-/// How far the handle that turns a layer is above it, and how close a press must be.
-priv const TURN_LIFT: f32 = 26.0
-priv const TURN_REACH: f32 = 9.0
-/// Angles this near a multiple of 45 degrees become it.
-priv const TURN_SNAP: f32 = 3.0
 
 /// `b` while it is resized: the corner opposite the one held stays put, and the layer scales evenly
 /// from it. The last answer is by how much.
@@ -62,20 +57,7 @@ pub fn CanvasState.turned_to(c: CanvasState, drag: LayerDrag) -> Option<sp.canva
     let .Some(b) = c.bounds.get_cloned(drag.id) else { return .None }
     let .Some(i) = c.index_of(drag.id) else { return .None }
     let t = c.doc.layers[i].transform
-    let center = ((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0)
-    let turn = angle_about(center, drag.now) - angle_about(center, drag.start)
-    .Some(sp.canvas.Transform { rotation: settled_angle(t.rotation + turn, drag.constrain), ..t })
-}
-
-priv fn angle_about(center: (f32, f32), p: (f32, f32)) -> f32 { std.f32.atan2(p.1 - center.1, p.0 - center.0) * DEGREES }
-
-/// Shift turns in steps of 15 degrees, as in Photoshop; without it the angle settles on multiples of
-/// 45 nearby.
-priv fn settled_angle(angle: f32, stepped: bool) -> f32 {
-    let r = std.f32.rem_euclid(angle, 360.0)
-    if stepped { return std.f32.rem_euclid(std.f32.round(r / 15.0) * 15.0, 360.0) }
-    let nearest = std.f32.round(r / 45.0) * 45.0
-    if std.f32.abs(r - nearest) <= TURN_SNAP { std.f32.rem_euclid(nearest, 360.0) } else { r }
+    .Some(sp.canvas.Transform { rotation: rotated(t.rotation, b, drag.start, drag.now, drag.constrain), ..t })
 }
 
 /// Where the layer being moved lands: at the lines it snaps to, if snapping is on.
@@ -118,30 +100,16 @@ pub fn App.corner_at(a: App, x: f32, y: f32) -> Option<(u64, (bool, bool))> {
     .None
 }
 
-/// Where the selected layer's handle for turning it is in the window, and the top of the layer it
-/// hangs from.
-pub fn App.turn_handle(a: App) -> Option<((f32, f32), (f32, f32))> {
+/// The top of the selected layer in the window, which the handle that turns it hangs from, if it can be
+/// turned.
+pub fn App.turned_from(a: App) -> Option<(f32, f32)> {
     let c = a.canvas
     let .Some(id) = c.selected else { return .None }
     let .Some(i) = c.index_of(id) else { return .None }
     if c.doc.layers[i].locked || c.editing.is_some() || c.tool != .Move { return .None }
     let .Some(b) = a.bounds_now(id) else { return .None }
     let (r, scale) = a.canvas_rect()
-    let top = (r.x + (b.min.x + b.max.x) / 2.0 * scale, r.y + b.min.y * scale)
-    .Some(((top.0, top.1 - TURN_LIFT), top))
-}
-
-pub fn App.is_on_turn_handle(a: App, x: f32, y: f32) -> bool {
-    if a.turn_handle() is .Some((at, _)) { std.f32.hypot(x - at.0, y - at.1) <= TURN_REACH } else { false }
-}
-
-/// What the layer being turned says beside the pointer: how far it has turned, and its angle.
-pub fn App.turn_words(a: App) -> Option<(str, (f32, f32))> {
-    let .Some(drag) = a.canvas.drag else { return .None }
-    let .Some(i) = a.canvas.index_of(drag.id) else { return .None }
-    let .Some(t) = a.canvas.turned_to(drag) else { return .None }
-    let turned = std.f32.rem_euclid(t.rotation - a.canvas.doc.layers[i].transform.rotation + 540.0, 360.0) - 180.0
-    .Some(("${if turned < 0.0 { "" } else { "+" }}${fixed(turned, 0)}° · ${fixed(t.rotation, 0)}°", drag.now))
+    .Some(rotate_top(b, r, scale))
 }
 
 /// Ends turning a layer.
@@ -191,14 +159,6 @@ test "resizing keeps the corner opposite the one held" {
     // It never turns inside out.
     let (_, least) = resized_box(b, (true, true), (110.0, 70.0), (-900.0, 70.0))
     assert least == 0.02
-}
-
-test "angles settle on multiples of 45, or of 15 with Shift" {
-    assert settled_angle(43.0, false) == 45.0
-    assert settled_angle(-2.0, false) == 0.0
-    assert settled_angle(50.0, false) == 50.0
-    assert settled_angle(50.0, true) == 45.0
-    assert settled_angle(-14.0, true) == 345.0
 }
 
 test "a dragged layer moves by whole pixels until it lines up with something" {

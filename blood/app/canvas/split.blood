@@ -141,7 +141,7 @@ priv fn split_layer_drawn(mut a: App, layer: u64, move made: std.Result<LayerPic
         let hung = a.hang(p, old, 0, false)
         let _ = a.with_split(layer) { mut s => s.alone = .Some(hung) }
         if a.canvas.drag.is_none() { a.canvas.bounds.insert(layer, p.bounds) }
-        ask_full_pictures(mut a, p.pending)
+        want_full_pictures(mut a, p.pending)
     }
     if again { draw_split_layer(mut a) }
 }

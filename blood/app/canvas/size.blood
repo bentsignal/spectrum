@@ -94,32 +94,9 @@ priv fn edge_field(a: App, f: SizeField, label: str) -> El {
 }
 
 /// Crops the canvas to what was dragged with the Crop tool.
-priv fn crop_canvas_to(mut a: App, start: (f32, f32), end: (f32, f32)) needs { Outside } {
+priv fn crop_canvas_to(mut a: App, from: (f32, f32), to: (f32, f32)) needs { Outside } {
     a.canvas.tool = .Move
-    let b = dragged_box(start, end)
-    let (w, h) = (a.canvas.doc.width.to_f32(), a.canvas.doc.height.to_f32())
-    let x0 = std.f32.round(sp.imaging.clamp(b.min.x, 0.0, w))
-    let y0 = std.f32.round(sp.imaging.clamp(b.min.y, 0.0, h))
-    let x1 = std.f32.round(sp.imaging.clamp(b.max.x, 0.0, w))
-    let y1 = std.f32.round(sp.imaging.clamp(b.max.y, 0.0, h))
-    if x1 - x0 < 2.0 || y1 - y0 < 2.0 { return }
-    canvas_commands(mut a, [.CropCanvas { x: x0.to_u32(), y: y0.to_u32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() }])
-}
-
-/// The area being kept, with the rest of the canvas shaded.
-priv fn paint_canvas_crop(a: App, b: Board, mut pen: Pen) {
-    if a.canvas.tool != .Crop { return }
-    let .Some((from, to)) = a.canvas.creating else { return }
-    let keep = b.box(dragged_box(from, to))
-    let (right, bottom) = (b.x + b.w, b.y + b.h)
-    let parts = [
-        rect(b.x, b.y, b.w, keep.y - b.y)
-        rect(b.x, keep.y + keep.h, b.w, bottom - keep.y - keep.h)
-        rect(b.x, keep.y, keep.x - b.x, keep.h)
-        rect(keep.x + keep.w, keep.y, right - keep.x - keep.w, keep.h)
-    ]
-    for part in parts { if part.w > 0.0 && part.h > 0.0 { pen.fill(part, black(0.55)) } }
-    pen.outline(keep, 1.0, white(0.9))
+    if crop_command(from, to, a.canvas.doc.width, a.canvas.doc.height) is .Some(c) { canvas_commands(mut a, [c]) }
 }
 
 /// The box between two corners, whichever they are.

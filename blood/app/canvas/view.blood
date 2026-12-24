@@ -26,11 +26,11 @@ pub fn paint_board(a: App, p: CanvasPaint, at: sp.window.Rect, mut pen: Pen) nee
             paint_ants(a, b, at, mut pen)
             paint_brush(a, b, mut pen)
             paint_pen(a, b, mut pen)
-            paint_canvas_crop(a, b, mut pen)
+            if a.canvas.tool == .Crop && a.canvas.creating is .Some((from, to)) { paint_crop(from, to, b.rect(), b.scale, mut pen) }
         }
         .Handles => {
             paint_gradient_line(a, a.board(at), mut pen)
-            paint_turn_handle(a, mut pen)
+            if a.turned_from() is .Some(top) { paint_rotate_handle(top, mut pen) }
         }
         .Loupe => paint_loupe(a, at, mut pen)
     }
@@ -61,10 +61,9 @@ pub fn canvas_main(a: App) -> El {
     if c.pointer is .Some(p) { area = area.maybe(loupe(a, left + p.0 * b.scale, top + p.1 * b.scale)) }
     area = area.child(canvas(.Canvas(.Handles)).absolute().size_full())
     if edge is .Some(e) { area = area.child(div().absolute().left(e.x - 1.0).top(e.y - 1.0).w(e.w + 2.0).h(e.h + 2.0).border_1().border_color(white(0.9))) }
-    if a.turn_words() is .Some((words, at)) {
+    if c.drag is .Some(d) && c.turned_to(d) is .Some(t) && c.index_of(d.id) is .Some(i) {
         let (r, scale) = a.canvas_rect()
-        area = area.child(div().absolute().left(r.x - view.x + at.0 * scale + 18.0).top(r.y - view.y + at.1 * scale + 18.0).px(u(2.0)).py(u(1.0)).rounded_md()
-            .bg(rgb(0x1a1a1a)).border_1().border_color(rgb(BORDER)).text_xs().say(words))
+        area = area.child(rotate_readout(c.doc.layers[i].transform.rotation, t.rotation, r.x - view.x + d.now.0 * scale, r.y - view.y + d.now.1 * scale))
     }
     if edge is .Some(e) {
         for (x, y) in [(e.x, e.y), (e.x + e.w, e.y), (e.x, e.y + e.h), (e.x + e.w, e.y + e.h)] {
@@ -198,11 +197,4 @@ priv fn paint_gradient_line(a: App, b: Board, mut pen: Pen) {
         dot.arc_to(3.5, 3.5, 0.0, false, true, end.0 + 3.5, end.1)
         pen.path(dot.build(), white(0.95))
     }
-}
-
-/// The handle above the selected layer that turns it.
-priv fn paint_turn_handle(a: App, mut pen: Pen) {
-    let .Some((at, top)) = a.turn_handle() else { return }
-    paint_line(at, top, 1.0, white(0.9), mut pen)
-    pen.quad(rect(at.0 - 5.0, at.1 - 5.0, 10.0, 10.0), round(5.0), .Solid(rgb(0xf4f4f4)), HAIRLINE, rgb(0x2a2a2a))
 }

@@ -113,7 +113,7 @@ priv fn canvas_drawn_whole(mut a: App, ask: WholeAsk, move made: std.Result<Whol
                 for (id, b) in p.bounds { a.canvas.bounds.insert(id, b) }
                 a.canvas.settling = false
             }
-            ask_full_pictures(mut a, p.pending)
+            want_full_pictures(mut a, p.pending)
         }
     }
     draw_whole_canvas(mut a)

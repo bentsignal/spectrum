@@ -95,8 +95,6 @@ pub struct CanvasArt {
     pub drawn_drag: Option<(f32, f32)> = .None
     /// How many of `points` the screen shows, for the benchmark.
     pub stroke_shown: u64 = 0
-    /// Linked images whose full pictures are being drawn.
-    pub full: Vec<sp.revisions.Id> = []
     /// The graphics card started over: everything is drawn again.
     pub lost: bool = false
 }

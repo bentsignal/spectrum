@@ -1,0 +1,163 @@
+/// Zooming and panning the open photo, as on the canvas: two-finger gestures, the keys, and the
+/// header's zoom. 100% shows each of the edited photo's pixels on one pixel of the screen.
+namespace sp.app
+
+/// The zooms the keys step through, in screen pixels per photo pixel.
+priv const PHOTO_ZOOMS: [f32; 12] = [0.0625, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1.0, 2.0, 4.0, 8.0, 16.0]
+priv const PHOTO_ZOOM_MOST: f32 = 16.0
+/// Room around the fitted photo.
+pub const PHOTO_PAD: f32 = 32.0
+pub const PHOTO_PAD_BOTTOM: f32 = 40.0
+
+pub struct PhotoView {
+    /// Screen pixels per pixel of the edited photo; `None` fits it.
+    pub zoom: Option<f32> = .None
+    /// Where the photo's middle is from the view's middle.
+    pub pan: (f32, f32) = ORIGIN
+    pub anim: Option<ZoomAnim> = .None
+    /// A drag that pans: where it started, and the pan then.
+    priv grabbed: Option<((f32, f32), (f32, f32))> = .None
+    pub detail: Option<Detail> = .None
+    pub detail_busy: bool = false
+    /// A timer will look whether the part on screen needs drawing.
+    pub detail_timed: bool = false
+    pub detail_due: i64 = 0
+    /// The photo at its own size, read when first zoomed in, unless a thread draws from it.
+    pub full: Option<sp.imaging.Pixels> = .None
+    pub full_size: Option<(u32, u32)> = .None
+}
+
+/// Whether the open photo can zoom: shown alone, not being cropped or compared.
+pub fn App.image_zooms(a: App) -> bool { a.open is .Image(_) && a.mode != .Crop && a.mode != .History && !a.image.compare }
+
+/// The edited photo's full size.
+pub fn App.photo_size(a: App) -> Option<(f32, f32)> {
+    let size = a.image.view.full_size
+    if size.is_none() && a.image.photo is .Some(p) { size = .Some((p.width, p.height)) }
+    let .Some((w, h)) = size else { return .None }
+    let (w, h) = sp.imaging.adjusted_size(w, h, a.image.adjust)
+    if w == 0 || h == 0 { .None } else { .Some((w.to_f32(), h.to_f32())) }
+}
+
+/// The box the photo fits in: the view less its padding. The crop view fits the whole frame in the
+/// same box, so switching moves nothing.
+pub fn App.photo_box(a: App) -> sp.window.Rect {
+    let at = a.ui.at("image-area")
+    rect(at.x + PHOTO_PAD, at.y + PHOTO_PAD, std.f32.max(at.w - 2.0 * PHOTO_PAD, 1.0), std.f32.max(at.h - (PHOTO_PAD + PHOTO_PAD_BOTTOM), 1.0))
+}
+
+/// The zoom that fits the photo.
+pub fn App.photo_fit(a: App) -> Option<f32> {
+    let .Some((w, h)) = a.photo_size() else { return .None }
+    let fit = a.photo_box()
+    .Some(std.f32.min(fit.w / w, fit.h / h) * a.ui.scale)
+}
+
+/// Where the photo is drawn once a zoom on its way arrives, and its zoom.
+pub fn App.photo_rect_target(a: App) -> Option<(sp.window.Rect, f32)> {
+    let .Some((w, h)) = a.photo_size() else { return .None }
+    let .Some(fit) = a.photo_fit() else { return .None }
+    let view = a.image.view
+    let zoom = view.zoom ?? fit
+    let scale = zoom / a.ui.scale
+    let box = a.photo_box()
+    let (cx, cy) = (box.x + box.w / 2.0 + view.pan.0, box.y + box.h / 2.0 + view.pan.1)
+    .Some((rect(cx - w * scale / 2.0, cy - h * scale / 2.0, w * scale, h * scale), zoom))
+}
+
+/// Where the photo is drawn now.
+pub fn App.photo_rect(a: App) -> Option<(sp.window.Rect, f32)> {
+    let .Some((to, zoom)) = a.photo_rect_target() else { return .None }
+    if a.image.view.anim is .Some(z) { return .Some(z.at(to, zoom, a.ui.now)) }
+    .Some((to, zoom))
+}
+
+/// Keeps at least part of the photo on screen.
+priv fn clamp_pan(mut a: App) {
+    let .Some((at, _)) = a.photo_rect_target() else { return }
+    let box = a.photo_box()
+    let rx = std.f32.max((box.w + at.w) / 2.0 - 80.0, 0.0)
+    let ry = std.f32.max((box.h + at.h) / 2.0 - 80.0, 0.0)
+    let (x, y) = a.image.view.pan
+    a.image.view.pan = (sp.imaging.clamp(x, 0.0 - rx, rx), sp.imaging.clamp(y, 0.0 - ry, ry))
+}
+
+/// Zooms to `zoom`, or to fit, keeping the point of the photo under `about` where it is.
+pub fn photo_zoom_to(mut a: App, zoom: Option<f32>, about: Option<(f32, f32)>, smooth: bool) needs { Outside } {
+    let .Some((at, current)) = a.photo_rect_target() else { return }
+    let .Some(fit) = a.photo_fit() else { return }
+    let from = a.photo_rect()
+    let to: Option<f32> = .None
+    if zoom is .Some(z) { to = .Some(sp.imaging.clamp(z, std.f32.min(fit, 1.0), PHOTO_ZOOM_MOST)) }
+    if to is .Some(z) && z > fit * 1.001 {
+        let box = a.photo_box()
+        let (mx, my) = (box.x + box.w / 2.0, box.y + box.h / 2.0)
+        let (x, y) = about ?? (mx, my)
+        let k = z / current
+        a.image.view.zoom = .Some(z)
+        a.image.view.pan = (x - (x - at.x) * k + at.w * k / 2.0 - mx, y - (y - at.y) * k + at.h * k / 2.0 - my)
+    } else {
+        a.image.view.zoom = .None
+        a.image.view.pan = ORIGIN
+    }
+    clamp_pan(mut a)
+    a.image.view.anim = .None
+    if smooth && from is .Some((r, scale)) { a.image.view.anim = .Some(ZoomAnim { from: r, scale, since: a.ui.now }) }
+    detail_soon(mut a)
+    a.ui.stale = true
+}
+
+/// Steps to the next zoom in (`1`) or out (`-1`).
+pub fn photo_zoom_step(mut a: App, steps: i32) needs { Outside } {
+    let .Some((_, now)) = a.photo_rect_target() else { return }
+    let .Some(fit) = a.photo_fit() else { return }
+    if next_zoom(now, fit, steps > 0) is .Some(z) { photo_zoom_to(mut a, .Some(z), .None, true) }
+}
+
+/// The nearest step past `now`, where fitting is a step too.
+priv fn next_zoom(now: f32, fit: f32, more: bool) -> Option<f32> {
+    let best: Option<f32> = .None
+    for i in 0..PHOTO_ZOOMS.len() + 1 {
+        let z = if i < PHOTO_ZOOMS.len() { PHOTO_ZOOMS[i] } else { fit }
+        if more && z > now * 1.01 { best = .Some(std.f32.min(best ?? z, z)) }
+        if !more && z < now * 0.99 { best = .Some(std.f32.max(best ?? z, z)) }
+    }
+    best
+}
+
+/// Two-finger gestures and the wheel over the photo.
+priv fn photo_wheel(mut a: App, mut ev: Ev) needs { Outside } {
+    ev.stop = true
+    let now = a.ui.now
+    let .Some(s) = a.image.gestures.read(ev, now) else { return }
+    if s.gesture == .Pan {
+        if a.image.view.zoom.is_none() { return }
+        a.image.view.anim = .None
+        let from = a.image.view.pan
+        pan_photo(mut a, from, s.dx, s.dy)
+        return
+    }
+    let .Some((_, zoom)) = a.photo_rect_target() else { return }
+    a.image.view.anim = .None
+    photo_zoom_to(mut a, .Some(zoom * s.factor), .Some((ev.x, ev.y)), false)
+}
+
+priv fn pan_photo(mut a: App, from: (f32, f32), dx: f32, dy: f32) needs { Outside } {
+    a.image.view.pan = (from.0 + dx, from.1 + dy)
+    clamp_pan(mut a)
+    detail_soon(mut a)
+}
+
+/// Dragging the zoomed-in photo pans it.
+priv fn grab_photo(mut a: App, ev: Ev) { if a.image.view.zoom.is_some() { a.image.view.grabbed = .Some(((ev.x, ev.y), a.image.view.pan)) } }
+
+priv fn drag_photo(mut a: App, ev: Ev) needs { Outside } {
+    if ev.held != .Some(.Left) { a.image.view.grabbed = .None; return }
+    if a.image.view.grabbed is .Some((start, pan)) { pan_photo(mut a, pan, ev.x - start.0, ev.y - start.1) }
+}
+
+/// Ends a zoom that has arrived, and keeps frames coming while it has not.
+priv fn step_photo_zoom(mut a: App) {
+    let .Some(z) = a.image.view.anim else { return }
+    if z.done(a.ui.now) { a.image.view.anim = .None } else { a.ui.moving = true }
+}

@@ -12,7 +12,7 @@ priv fn canvas_down(mut a: App, mut ev: Ev) needs { Outside } {
     // A color picker waiting for a color takes this press, whatever the tool.
     if a.is_sampling() { pick_canvas_color(mut a, p, false); return }
     if a.canvas.tool != .Move { tool_down(mut a, p, ev); return }
-    if a.is_on_turn_handle(ev.x, ev.y) {
+    if a.turned_from() is .Some(top) && on_rotate_handle(top, ev.x, ev.y) {
         if a.canvas.selected is .Some(id) { a.canvas.drag = .Some(LayerDrag { id, start: p, now: p, rotate: true, constrain: ev.mods.shift }) }
         return
     }

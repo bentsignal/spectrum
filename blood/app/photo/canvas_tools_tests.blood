@@ -1,0 +1,37 @@
+namespace sp.app
+
+priv fn cropped(from: (f32, f32), to: (f32, f32)) -> (u32, u32, u32, u32) {
+    if crop_command(from, to, 400, 300) is .Some(.CropCanvas { x, y, width, height }) { (x, y, width, height) } else { (0, 0, 0, 0) }
+}
+
+test "the crop tool keeps whole pixels inside the canvas, whichever way it is dragged" {
+    assert cropped((300.4, 200.6), (100.5, 50.2)) == (101, 50, 199, 151)
+    assert cropped((-50.0, -20.0), (500.0, 100.0)) == (0, 0, 400, 100)
+    // A click, or a drag beside the canvas, crops nothing.
+    assert crop_command((10.0, 10.0), (11.0, 90.0), 400, 300).is_none()
+    assert crop_command((-30.0, 10.0), (-5.0, 90.0), 400, 300).is_none()
+}
+
+test "a layer turned by its handle snaps near eighths of a turn, and in steps with Shift" {
+    let b = sp.canvas.Box { min: sp.imaging.Point.new(0.0, 0.0), max: sp.imaging.Point.new(100.0, 100.0) }
+    let top = (50.0f32, -20.0f32)
+    // A quarter turn to the right, and nearly one.
+    assert rotated(0.0, b, top, (120.0, 50.0), false) == 90.0
+    assert rotated(0.0, b, top, (120.0, 52.0), false) == 90.0
+    let free = rotated(0.0, b, top, (120.0, 57.0), false)
+    assert free > 95.0 && free < 96.5
+    assert rotated(0.0, b, top, (120.0, 57.0), true) == 90.0
+    assert rotated(20.0, b, top, (120.0, 57.0), true) == 120.0
+    // Just left of straight up is straight up, not 360.
+    assert rotated(0.0, b, top, (49.0, -20.0), false) == 0.0
+    assert turned_words(350.0, 20.0) == "+30° · 20°"
+    assert turned_words(20.0, 350.0) == "-30° · 350°"
+}
+
+test "the rotate handle is taken near its dot above the layer" {
+    let b = sp.canvas.Box { min: sp.imaging.Point.new(10.0, 20.0), max: sp.imaging.Point.new(110.0, 100.0) }
+    let top = rotate_top(b, rect(100.0, 50.0, 400.0, 300.0), 0.5)
+    assert top == (130.0, 60.0)
+    assert on_rotate_handle(top, 130.0, 34.0) && on_rotate_handle(top, 138.0, 34.0)
+    assert !on_rotate_handle(top, 130.0, 60.0)
+}
