@@ -1,0 +1,162 @@
+/// Color as text: hex, RGB, HSL, or OKLCH. Any of them can be typed, whichever is shown.
+namespace sp.app
+
+@derive(Copy, std.Eq)
+pub enum ColorFormat { Hex, Rgb, Hsl, Oklch }
+
+pub const COLOR_FORMATS: [ColorFormat; 4] = [.Hex, .Rgb, .Hsl, .Oklch]
+
+/// What people call it, and how the preference is saved.
+pub fn ColorFormat.name(f: ColorFormat) -> str { match f { .Hex => "Hex", .Rgb => "RGB", .Hsl => "HSL", .Oklch => "OKLCH" } }
+
+priv fn to_linear(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+
+priv fn from_linear(c: f32) -> f32 { if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 } }
+
+priv const DEGREES: f32 = 57.295779513
+
+priv fn unit_of(c: u8) -> f32 { c.to_f32() / 255.0 }
+
+priv fn byte_of(v: f32) -> u8 { (std.f32.max(std.f32.min(v, 1.0), 0.0) * 255.0).round().to_u8() }
+
+priv fn cube(x: f32) -> f32 { x * x * x }
+
+/// Lightness from 0 to 1, chroma, and hue in degrees.
+priv fn to_oklch(c: sp.imaging.Rgba) -> (f32, f32, f32) {
+    let (r, g, b) = (to_linear(unit_of(c.r)), to_linear(unit_of(c.g)), to_linear(unit_of(c.b)))
+    let l = std.f32.cbrt(0.41222146 * r + 0.53633255 * g + 0.051445995 * b)
+    let m = std.f32.cbrt(0.2119035 * r + 0.6806995 * g + 0.10739696 * b)
+    let s = std.f32.cbrt(0.08830246 * r + 0.28171885 * g + 0.6299787 * b)
+    let light = 0.21045426 * l + 0.7936178 * m - 0.004072047 * s
+    let across = 1.9779985 * l - 2.4285922 * m + 0.4505937 * s
+    let along = 0.025904037 * l + 0.78277177 * m - 0.80867577 * s
+    (light, std.f32.hypot(across, along), std.f32.rem_euclid(std.f32.atan2(along, across) * DEGREES, 360.0))
+}
+
+priv fn from_oklch(light: f32, chroma: f32, hue: f32) -> (f32, f32, f32) {
+    let a = chroma * std.f32.cos(hue / DEGREES)
+    let b = chroma * std.f32.sin(hue / DEGREES)
+    let l = cube(light + 0.39633778 * a + 0.21580376 * b)
+    let m = cube(light - 0.105561346 * a - 0.06385417 * b)
+    let s = cube(light - 0.08948418 * a - 1.2914855 * b)
+    let r = 4.0767417 * l - 3.3077116 * m + 0.23096994 * s
+    let g = -1.268438 * l + 2.6097574 * m - 0.34131938 * s
+    let blue = -0.0041960863 * l - 0.7034186 * m + 1.7076147 * s
+    (from_linear(clamp_unit(r)), from_linear(clamp_unit(g)), from_linear(clamp_unit(blue)))
+}
+
+priv fn clamp_unit(v: f32) -> f32 { std.f32.max(std.f32.min(v, 1.0), 0.0) }
+
+/// The hue in degrees, saturation, and lightness from 0 to 1.
+priv fn to_hsl(c: sp.imaging.Rgba) -> (f32, f32, f32) {
+    let (r, g, b) = (unit_of(c.r), unit_of(c.g), unit_of(c.b))
+    let max = std.f32.max(std.f32.max(r, g), b)
+    let min = std.f32.min(std.f32.min(r, g), b)
+    let light = (max + min) / 2.0
+    let delta = max - min
+    if delta == 0.0 { return (0.0, 0.0, light) }
+    (hue_of(r, g, b), delta / (1.0 - std.f32.abs(2.0 * light - 1.0)), light)
+}
+
+priv fn from_hsl(hue: f32, saturation: f32, light: f32) -> (f32, f32, f32) {
+    let c = (1.0 - std.f32.abs(2.0 * light - 1.0)) * saturation
+    let (r, g, b) = pure_hue(hue, c)
+    let m = light - c / 2.0
+    (r + m, g + m, b + m)
+}
+
+priv fn alpha_words(alpha: u8) -> str { if alpha == 255 { "" } else { " / ${fixed(alpha.to_f32() / 2.55, 0)}%" } }
+
+/// Two hex digits a channel.
+priv fn hex_pair(mut out: str, v: u8) {
+    let digits = "0123456789ABCDEF"
+    let (high, low) = ((v >> 4).to_u64(), (v & 15).to_u64())
+    out.push(digits[high..high + 1])
+    out.push(digits[low..low + 1])
+}
+
+/// The color in a format, as the pickers show and copy it.
+pub fn color_words(c: sp.imaging.Rgba, f: ColorFormat) -> str {
+    match f {
+        .Hex => {
+            let out = ""
+            hex_pair(mut out, c.r)
+            hex_pair(mut out, c.g)
+            hex_pair(mut out, c.b)
+            if c.a != 255 { hex_pair(mut out, c.a) }
+            out
+        }
+        .Rgb => "rgb(${c.r} ${c.g} ${c.b}${alpha_words(c.a)})"
+        .Hsl => {
+            let (h, s, l) = to_hsl(c)
+            "hsl(${fixed(h, 0)} ${fixed(s * 100.0, 0)}% ${fixed(l * 100.0, 0)}%${alpha_words(c.a)})"
+        }
+        .Oklch => {
+            let (l, chroma, h) = to_oklch(c)
+            "oklch(${fixed(l * 100.0, 1)}% ${fixed(chroma, 3)} ${fixed(h, 1)}${alpha_words(c.a)})"
+        }
+    }
+}
+
+/// A number typed in a color, and whether it ended in `%`.
+@derive(Copy)
+priv struct Amount { value: f32, percent: bool }
+
+/// As a part of a whole that is `scale` when it is not a percentage.
+priv fn Amount.part(a: Amount, scale: f32) -> f32 { if a.percent { a.value / 100.0 } else { a.value / scale } }
+
+priv fn amounts(words: str) -> Vec<Amount> {
+    let out: Vec<Amount> = []
+    let from = 0u64
+    for i in 0..words.len() + 1 {
+        if i < words.len() && !is_between(words.byte(i)) { continue }
+        if i > from {
+            let word = words[from..i].clone()
+            let percent = word.ends_with("%")
+            while word.ends_with("%") { word = word[..word.len() - 1].clone() }
+            if word.ends_with("deg") { word = word[..word.len() - 3].clone() }
+            if (try std.num.parse_f64(word)).ok() is .Some(v) && v.is_finite() { out.push(Amount { value: v.to_f32(), percent }) }
+        }
+        from = i + 1
+    }
+    out
+}
+
+priv fn is_between(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' || c == '/' || c == '(' || c == ')' }
+
+priv fn hex_value(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    .None
+}
+
+/// Six digits, or eight with how opaque it is.
+priv fn read_hex(digits: str) -> Option<sp.imaging.Rgba> {
+    if digits.len() != 6 && digits.len() != 8 { return .None }
+    let bytes = [0u8, 0u8, 0u8, 255u8]
+    for i in 0..digits.len() / 2 {
+        let .Some(high) = hex_value(digits.byte(i * 2)) else { return .None }
+        let .Some(low) = hex_value(digits.byte(i * 2 + 1)) else { return .None }
+        bytes[i] = high * 16 + low
+    }
+    .Some(sp.imaging.Rgba { r: bytes[0], g: bytes[1], b: bytes[2], a: bytes[3] })
+}
+
+/// Reads a color in any format. Bare numbers are read as `shown`.
+pub fn read_color(typed: str, shown: ColorFormat) -> Option<sp.imaging.Rgba> {
+    let words = std.text.ascii_lower_str(typed.trim().to_owned())
+    let format = if words.starts_with("rgb") { ColorFormat.Rgb } else if words.starts_with("hsl") { .Hsl } else if words.starts_with("oklch") { .Oklch } else if words.starts_with("#") { .Hex } else { shown }
+    if format == .Hex {
+        while words.starts_with("#") { words = words[1..].clone() }
+        return read_hex(words)
+    }
+    let n = amounts(words)
+    if n.len() < 3 { return .None }
+    let (r, g, b) = match format {
+        .Rgb | .Hex => (n[0].part(255.0), n[1].part(255.0), n[2].part(255.0))
+        .Hsl => from_hsl(n[0].value, n[1].value / 100.0, n[2].value / 100.0)
+        .Oklch => from_oklch(n[0].part(1.0), n[1].part(1.0), n[2].value)
+    }
+    let alpha = if n.len() > 3 { byte_of(if n[3].percent { n[3].value * 2.55 / 255.0 } else { n[3].value }) } else { 255 }
+    .Some(sp.imaging.Rgba { r: byte_of(r), g: byte_of(g), b: byte_of(b), a: alpha })
+}

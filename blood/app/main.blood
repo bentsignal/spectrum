@@ -35,6 +35,7 @@ priv fn start(args: Vec<str>) needs { Outside, std.sys.Process } fails { sp.base
     a.ui.caret.active = a.ui.win.active()
     add_fields(mut a)
     a.updates.track = a.saved_track()
+    load_color_format(mut a)
     open_library(mut a, false)
     start_following(mut a)
     watch_for_updates(mut a)

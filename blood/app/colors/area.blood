@@ -1,0 +1,134 @@
+/// Colors: the pickers, wherever they are, and the colors new things on a canvas start with. What
+/// the rest of the app asks of them.
+///
+/// A well is one element: `color_well(a, "fill-color", color, .Canvas(.PickFill))`. It opens the
+/// picker in a popover, and the message given hears each color picked, in `ev.color`. When the color
+/// changes some other way, such as by undo or by selecting another layer, call `show_color` with
+/// the well's name, so an open picker follows.
+namespace sp.app
+
+pub struct Colors {
+    /// New layers take the foreground.
+    pub fore: sp.imaging.Rgba = START_FORE
+    pub back: sp.imaging.Rgba = START_BACK
+    /// How every picker writes colors.
+    pub format: ColorFormat = .Hex
+    pub picking: Picking = Picking {}
+}
+
+pub const START_FORE: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 }
+pub const START_BACK: sp.imaging.Rgba = sp.imaging.Rgba { r: 214, g: 214, b: 214, a: 255 }
+
+pub enum ColorMsg {
+    /// A well was pressed.
+    Open { well: u64, color: sp.imaging.Rgba, on: Box<Msg> }
+    Shut
+    Press(PickPart)
+    /// The pointer moved, or was let go, during a drag in the picker.
+    Drag
+    Free
+    Formats
+    Format(ColorFormat)
+    /// Asks for the next color clicked on the canvas, or stops asking.
+    Sample
+    Copy
+    /// Some time after a copy.
+    CopyShown
+    Paste
+    Swatch(u64)
+    /// Takes the foreground, or the background, from `ev.color`.
+    Default { back: bool }
+    Swap
+}
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum ColorField { Hex }
+
+@derive(Copy)
+pub enum ColorPaint { Hues }
+
+pub fn color_update(mut a: App, move m: ColorMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Open { well, color, on } => open_color_picker(mut a, well, color, on.get())
+        .Shut => a.colors.picking.sampling = false
+        .Press(part) => {
+            a.colors.picking.drag = .Some(part)
+            pick_at(mut a, part, ev)
+        }
+        .Drag => { if a.colors.picking.drag is .Some(part) && ev.held == .Some(.Left) { pick_at(mut a, part, ev) } }
+        .Free => a.colors.picking.drag = .None
+        .Formats => a.colors.picking.choosing = !a.colors.picking.choosing
+        .Format(f) => {
+            // The press goes no further, or it would pick a color underneath.
+            ev.stop = true
+            a.colors.format = f
+            a.set_pref("color_format", .Str { value: f.name() })
+            a.colors.picking.choosing = false
+            write_picked(mut a)
+        }
+        .Sample => {
+            a.colors.picking.sampling = !a.colors.picking.sampling
+            if a.colors.picking.sampling { start_sampling(mut a) }
+        }
+        .Copy => {
+            let words = color_words(a.colors.picking.color(), a.colors.format)
+            a.ui.win.set_clipboard(words)
+            a.colors.picking.copied = true
+            let _ = a.ui.after(1200, .Color(.CopyShown))
+        }
+        .CopyShown => a.colors.picking.copied = false
+        .Paste => { if a.ui.win.clipboard() is .Some(words) && read_color(words, a.colors.format) is .Some(c) { take_color(mut a, c) } }
+        .Swatch(i) => { if i < SWATCHES.len() { take_color(mut a, SWATCHES[i]) } }
+        .Default { back } => { if back { a.colors.back = ev.color } else { a.colors.fore = ev.color } }
+        .Swap => {
+            let (fore, back) = (a.colors.fore, a.colors.back)
+            set_default_color(mut a, back, false)
+            set_default_color(mut a, fore, true)
+        }
+    }
+}
+
+pub fn paint_color(a: App, p: ColorPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {
+    match p { .Hues => paint_hues(at, mut pen) }
+}
+
+pub fn add_color_fields(mut a: App) { a.ui.add_field(.Color(.Hex), "") }
+
+/// Reads how colors were written last time.
+pub fn load_color_format(mut a: App) needs { std.sys.Fs } {
+    if a.pref("color_format") is .Some(v) && v.as_str() is .Some(name) {
+        for f in COLOR_FORMATS { if f.name() == name { a.colors.format = f } }
+    }
+}
+
+/// Sets the foreground color, or the background color, and shows it if its picker is open.
+pub fn set_default_color(mut a: App, color: sp.imaging.Rgba, back: bool) {
+    if back { a.colors.back = color } else { a.colors.fore = color }
+    show_color(mut a, if back { "back" } else { "fore" }, color)
+    a.ui.stale = true
+}
+
+/// A label with a color well at the right.
+pub fn color_row(label: str, move well: El) -> El {
+    div().flex().items_center().justify_between().child(div().text_sm().text_color(rgb(MUTED)).say(label.clone())).child(move well)
+}
+
+/// Foreground and background, each with its code, and a curved arrow at the right that swaps them.
+pub fn color_pair(a: App) -> El {
+    div().flex().items_center().gap(u(1.0))
+        .child(div().flex_1().flex().flex_col().gap(u(2.0))
+            .child(default_row(a, "fore", "Foreground", a.colors.fore, false))
+            .child(default_row(a, "back", "Background", a.colors.back, true)))
+        .child(div().id("swap-colors").w(30.0).h(56.0).flex().items_center().justify_center().rounded_md().text_color(rgb(MUTED))
+            .hover(Change { fill: .Some(.Solid(rgb(HOVER))), color: .Some(rgb(TEXT)) })
+            .child(svg_icon(.Swap).size(22.0))
+            .tooltip("Swap foreground and background (X)").on_click(.Color(.Swap)))
+}
+
+priv fn default_row(a: App, name: str, label: str, c: sp.imaging.Rgba, back: bool) -> El {
+    let code = color_words(sp.imaging.Rgba { a: 255, ..c }, .Hex)
+    div().flex().items_center().gap(u(2.5))
+        .child(color_well(a, name, c, .Color(.Default { back })))
+        .child(div().flex_1().text_sm().say(label.clone()))
+        .child(div().text_xs().text_color(rgb(FAINT)).say("#$code"))
+}
