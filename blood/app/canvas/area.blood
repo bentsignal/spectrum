@@ -113,6 +113,8 @@ pub enum CanvasWork {
     Sample { token: u64, doc: sp.canvas.Document, x: u32, y: u32, background: bool }
     /// Finds the installed fonts.
     Fonts(Vec<str>)
+    /// Forgets what drawing kept of the canvas open before.
+    TurnTo { token: u64 }
 }
 
 pub enum CanvasDone {
@@ -125,6 +127,7 @@ pub enum CanvasDone {
     FlatDrawn { token: u64, key: u64, made: std.Result<sp.imaging.Pixels, sp.base.Fault> }
     Sampled { token: u64, color: std.Result<sp.imaging.Rgba, sp.base.Fault>, background: bool }
     Fonts(Vec<FontFamily>)
+    Turned
 }
 
 @derive(Copy, std.Eq, std.Hash)
@@ -193,14 +196,35 @@ pub fn canvas_work(root: str, move w: CanvasWork) -> CanvasDone needs { Away } {
         .Save { token, id, base, commands } => .Saved { token, id, saved: try write_canvas(root, id, base, commands) }
         .Place { token, ids } => .Placed { token, commands: try commands_to_place(root, ids) }
         .Draw { token, piece, scene, clip } => {
-            let made = try draw_piece(root, piece, move scene, clip)
+            let kept = Desk.pictures(token)
+            let made = try draw_piece(root, piece, move scene, clip, kept)
+            kept.release()
             .Drawn { token, piece, made }
         }
-        .DrawAll { token, whole, scene } => .DrawnAll { token, whole, made: try draw_whole(root, move scene) }
-        .Wand { token, ask } => .Wanded { token, made: try work_wand(root, move ask) }
-        .Flat { token, key, doc } => .FlatDrawn { token, key, made: try draw_flat(root, move doc) }
+        .DrawAll { token, whole, scene } => {
+            let kept = Desk.pictures(token)
+            let made = try draw_whole(root, move scene, kept)
+            kept.release()
+            .DrawnAll { token, whole, made }
+        }
+        .Wand { token, ask } => {
+            let kept = Desk.pictures(token)
+            let made = try work_wand(root, move ask, kept)
+            kept.release()
+            .Wanded { token, made }
+        }
+        .Flat { token, key, doc } => {
+            let kept = Desk.pictures(token)
+            let made = try draw_flat(root, move doc, kept)
+            kept.release()
+            .FlatDrawn { token, key, made }
+        }
         .Sample { token, doc, x, y, background } => .Sampled { token, color: try sample_canvas(root, move doc, x, y), background }
         .Fonts(folders) => .Fonts(installed_families(folders))
+        .TurnTo { token } => {
+            Desk.turn_to(token)
+            .Turned
+        }
     }
 }
 
@@ -209,6 +233,7 @@ pub fn canvas_done(mut a: App, move d: CanvasDone) needs { Outside } {
         .Loaded { token, edits, view } => canvas_loaded(mut a, token, edits, move view)
         .Saved { token, id, saved } => canvas_saved(mut a, token, id, saved)
         .Fonts(all) => fonts_found(mut a, all)
+        .Turned => {}
         .Placed { token, commands } => {
             if a.canvas.token != token { return }
             match move commands { .Ok(c) => canvas_commands(mut a, c), .Err(e) => a.say_error(e.message) }

@@ -108,17 +108,25 @@ priv fn Flags.put(f: Flags, i: u64, to: u64) {
     match i { 0 => f.a.store(to, .Release), 1 => f.b.store(to, .Release), 2 => f.c.store(to, .Release), 3 => f.d.store(to, .Release), _ => f.e.store(to, .Release) }
 }
 
-/// The way to the other threads and back: work for each lane, what is done, and the flags.
-pub struct Works { priv lanes: Vec<std.sync.Channel<Work>>, priv done: std.sync.Channel<Done>, priv flags: Flags }
+/// The way to the other threads and back: work for each lane, what is done, and the flags; and what
+/// drawing keeps of the open canvas, which is the one opened as `token`.
+pub struct Works {
+    priv lanes: Vec<std.sync.Channel<Work>>
+    priv done: std.sync.Channel<Done>
+    priv flags: Flags
+    priv pictures: sp.canvas.Pictures
+    priv token: std.sync.Atomic<u64>
+}
 
 priv fn Works.new() -> Works {
     let lanes: Vec<std.sync.Channel<Work>> = Vec.new_linear<std.sync.Channel<Work>>()
     for _ in WORKERS { lanes.push_linear(std.sync.Channel.unbounded<Work>()) }
-    Works { lanes: move lanes, done: std.sync.Channel.unbounded<Done>(), flags: Flags {} }
+    Works { lanes: move lanes, done: std.sync.Channel.unbounded<Done>(), flags: Flags {}, pictures: sp.canvas.Pictures.interactive(), token: std.sync.Atomic.new(0u64) }
 }
 
 priv fn Works.release(move w: Works) {
-    let Works { lanes, done, .. } = move w
+    let Works { lanes, done, pictures, .. } = move w
+    pictures.release()
     Vec.drain_with(move lanes) { move c => c.release() }
     done.release()
 }
@@ -129,6 +137,11 @@ priv layer Office(works: Works): Desk needs { sp.window.Native } {
     fn tell(move d: Done) {
         let _ = works.done.send(d)
         sp.window.wake()
+    }
+    fn pictures(token: u64) -> sp.canvas.Pictures { if works.token.load(.Acquire) == token { works.pictures.share() } else { sp.canvas.Pictures.new() } }
+    fn turn_to(token: u64) {
+        works.token.store(token, .Release)
+        works.pictures.clear()
     }
 }
 

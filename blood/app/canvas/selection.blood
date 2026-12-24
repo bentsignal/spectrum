@@ -84,9 +84,9 @@ priv fn magic_wand(mut a: App, at: (f32, f32)) needs { Outside } {
     a.send(.Now, .Canvas(.Wand { token: a.canvas.token, ask }))
 }
 
-priv fn work_wand(root: str, move w: WandAsk) -> Wanded needs { Away } fails { sp.base.Fault } {
-    let WandAsk { x, y, tolerance, contiguous, mode, selection, key, flat: kept, doc } = move w
-    let flat = if move kept is .Some(f) { f } else { draw_flat(root, move doc)? }
+priv fn work_wand(root: str, move w: WandAsk, kept: sp.canvas.Pictures) -> Wanded needs { Away } fails { sp.base.Fault } {
+    let WandAsk { x, y, tolerance, contiguous, mode, selection, key, flat: had, doc } = move w
+    let flat = if move had is .Some(f) { f } else { draw_flat(root, move doc, kept)? }
     let picked = sp.canvas.magic_wand_on(flat, x, y, tolerance, contiguous, true)?
     Wanded { selection: sp.canvas.combine_selections(selection, picked, mode)?, key, flat }
 }
