@@ -1,0 +1,485 @@
+namespace sp.raw
+
+// Reads the sections of a JPEG XL frame and makes planes of samples of them. A section holds what
+// is common to all, a part (8 by 8 groups), or a group in one pass; parts and groups can be read
+// at the same time.
+
+/// How much of the color planes comes from luma in a frame of blocks.
+@derive(std.Copy)
+priv struct JxlTint { factor: f32 = 84.0, x: f32 = 0.0, b: f32 = 1.0, x_mean: i32 = 128, b_mean: i32 = 128 }
+
+/// What a frame's first section says.
+priv struct JxlGlobal {
+    patches: Vec<JxlPatch> = []
+    splines: JxlSplines = JxlSplines {}
+    noise: Option<[f32; 8]> = .None
+    /// What one step of an average stands for, in the order of the planes.
+    steps: [f32; 3] = [0.03125, 0.25, 0.5]
+    /// How finely frequencies are rounded, and averages in relation to that.
+    scale: u32 = 1
+    mean_scale: u32 = 1
+    contexts: Vec<JxlContexts> = []
+    tint: JxlTint = JxlTint {}
+    trees: Vec<JxlTree> = []
+    form: Vec<JxlForm> = []
+    planes: Vec<JxlPlane> = []
+    /// How many channels are in this section, and not in the parts and groups.
+    ready: u64 = 0
+}
+
+/// A piece of a channel that a part or group holds.
+priv struct JxlPiece { channel: u64, x: u64, y: u64, plane: JxlPlane }
+
+/// A frame before anything is done to its samples.
+pub struct JxlDecoded {
+    grids: Vec<JxlGrid>
+    global: JxlGlobal
+    strength: JxlStrength
+    /// Whether these are averages because the frame has no more.
+    colors: u64
+}
+
+priv fn JxlGlobal.read(src: [u8], mut b: JxlBits, f: JxlFrameHeader, of: JxlHeader) -> JxlGlobal fails { sp.base.Fault } {
+    let g = JxlGlobal {}
+    if f.patches { g.patches = read_patches(src, mut b, of, f.wide, f.high)? }
+    if f.splines { g.splines = JxlSplines.read(src, mut b, f.wide, f.high)? }
+    if f.noise { g.noise = .Some(read_noise(src, mut b)) }
+    if !b.flag(src) {
+        for i in 0..3u64 {
+            g.steps[i] = b.half(src)?
+            if g.steps[i] / 128.0 < 1e-8 { fail jxl_damaged() }
+        }
+    }
+    if !f.plain {
+        g.scale = b.pick(src, [(1, 11), (2049, 11), (4097, 12), (8193, 16)])
+        g.mean_scale = b.pick(src, [(16, 0), (1, 5), (1, 8), (1, 16)])
+        g.contexts.push(JxlContexts.read(src, mut b)?)
+        if !b.flag(src) {
+            g.tint.factor = b.pick(src, [(84, 0), (256, 0), (2, 8), (258, 16)]).to_f32()
+            g.tint.x = b.half(src)?
+            g.tint.b = b.half(src)?
+            g.tint.x_mean = b.take(src, 8).to_i32()
+            g.tint.b_mean = b.take(src, 8).to_i32()
+        }
+    }
+    let count = (if f.plain { f.colors } else { 0 }) + of.extras.len()
+    if b.flag(src) { g.trees.push(JxlTree.read(src, mut b, std.num.min(1u64 << 22, 1024 + f.wide.to_u64() * f.high.to_u64() * (f.colors + of.extras.len()) / 16))?) }
+    b.check()?
+    if count == 0 { return g }
+    let (w, h) = f.size()
+    let channels: Vec<JxlChannel> = []
+    if f.plain {
+        for c in 0..f.colors {
+            let halved = if f.ycc { f.thin.halved(c) } else { (0u64, 0u64) }
+            channels.push(JxlChannel { wide: ((w + halved.0) >> halved.0).to_u32(), high: ((h + halved.1) >> halved.1).to_u32(), across: halved.0.to_i32(), down: halved.1.to_i32() })
+        }
+    }
+    for i in 0..of.extras.len() {
+        let shift = f.extra_grow[i] + of.extras[i].shift - f.grow
+        let more = (1u64 << shift.to_u64()) - 1
+        channels.push(JxlChannel { wide: ((w + more) >> shift.to_u64()).to_u32(), high: ((h + more) >> shift.to_u64()).to_u32(), across: shift.to_i32(), down: shift.to_i32() })
+    }
+    let form = JxlForm.read(src, mut b, move channels)?
+    g.planes = form.planes()
+    g.ready = form.palettes
+    while g.ready < form.channels.len() && form.channels[g.ready].wide.to_u64() <= f.group && form.channels[g.ready].high.to_u64() <= f.group { g.ready += 1 }
+    form.decode(src, mut b, g.trees, 0, mut g.planes, g.ready)?
+    g.form.push(move form)
+    g
+}
+
+/// Reads the pieces of the larger channels at a place in the frame. Parts have the channels that
+/// were halved at least three times both ways, and groups the others that belong to the pass.
+priv fn JxlGlobal.pieces(g: JxlGlobal, src: [u8], mut b: JxlBits, f: JxlFrameHeader, at: (u64, u64), pass: Option<u64>, stream: u32, depth: u32) -> Vec<JxlPiece> fails { sp.base.Fault } {
+    let out: Vec<JxlPiece> = []
+    if g.form.len() == 0 { return out }
+    let channels: Vec<JxlChannel> = []
+    let size = if pass is .Some(_) { f.group } else { f.group * 8 }
+    for i in g.ready..g.form[0].channels.len() {
+        let c = g.form[0].channels[i]
+        let coarse = c.across >= 3 && c.down >= 3
+        if pass is .Some(p) {
+            let least = std.num.min(c.across, c.down)
+            if coarse || least < f.halvings[p].0 || least >= f.halvings[p].1 { continue }
+        } else if !coarse { continue }
+        let (w, h) = (size >> std.num.max(c.across, 0i32).to_u64(), size >> std.num.max(c.down, 0i32).to_u64())
+        if w == 0 || h == 0 { fail jxl_damaged() }
+        let (x, y) = (at.0 * w, at.1 * h)
+        if x >= c.wide.to_u64() || y >= c.high.to_u64() { continue }
+        channels.push(JxlChannel { wide: std.num.min(w, c.wide.to_u64() - x).to_u32(), high: std.num.min(h, c.high.to_u64() - y).to_u32(), across: c.across, down: c.down })
+        out.push(JxlPiece { channel: i, x, y, plane: JxlPlane { wide: 0, high: 0, data: [] } })
+    }
+    if channels.len() == 0 { return out }
+    let i: u64 = 0
+    for p in move read_channels(src, mut b, move channels, g.trees, stream, depth)? {
+        out[i].plane = p
+        i += 1
+    }
+    out
+}
+
+priv fn JxlPlane.put(mut p: JxlPlane, x: u64, y: u64, piece: JxlPlane) {
+    for k in 0..piece.high {
+        let at = (y + k) * p.wide + x
+        let _ = std.slice.copy_from(mut p.data[at..at + piece.wide], piece.data[k * piece.wide..(k + 1) * piece.wide])
+    }
+}
+
+/// Where a reader for a section starts, and what it may read of the file.
+priv fn section_bits(s: (u64, u64)) -> JxlBits { JxlBits { at: s.0 * 8, over: false } }
+
+/// Everything a frame's groups need.
+priv struct JxlBlocks {
+    weights: JxlWeights
+    presets: u32
+    passes: Vec<JxlPass>
+    waves: JxlWaves
+    /// The averages of all blocks, for the three planes.
+    means: Vec<JxlGrid>
+}
+
+/// `part` is empty for frames without blocks.
+priv struct JxlPartDone { part: Vec<JxlPart>, pieces: Vec<JxlPiece> }
+priv struct JxlGroupDone { shares: Vec<Vec<f32>>, line: u64, pieces: Vec<JxlPiece> }
+
+/// Reads a frame. `lent` has the averages for a frame that keeps them in an earlier one.
+pub fn read_frame(src: [u8], f: JxlFrameHeader, of: JxlHeader, sections: [(u64, u64)], lent: Option<JxlStored>) -> JxlDecoded needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (groups_wide, groups_high) = f.groups()
+    let (parts_wide, parts_high) = f.parts()
+    let parts = parts_wide * parts_high
+    let single = sections.len() == 1
+    let run = section_bits(sections[0])
+    let ends = src[0..sections[0].0 + sections[0].1]
+    let g = JxlGlobal.read(ends, mut run, f, of)?
+    run.check()?
+    let done: Vec<JxlPartDone> = []
+    if single { done.push(read_part(ends, mut run, f, of, g, (0, 0), 0, 1)?) }
+    else {
+        let numbers: Vec<u64> = []
+        for i in 0..parts { numbers.push(i) }
+        let all = std.tasks.par_map_dynamic(numbers, 1) { i =>
+            let b = section_bits(sections[1 + i])
+            try read_part(src[0..sections[1 + i].0 + sections[1 + i].1], mut b, f, of, g, (i % parts_wide, i / parts_wide), i, parts)
+        }
+        for t in move all { done.push(t?) }
+    }
+    let ready: Vec<JxlPart> = []
+    for t in move done {
+        let JxlPartDone { part, pieces } = t
+        for p in pieces { g.planes[p.channel].put(p.x, p.y, p.plane) }
+        for p in move part { ready.push(p) }
+    }
+    let blocks: Vec<JxlBlocks> = []
+    let strength = JxlStrength { whole: 0.0 }
+    if f.smooth is .Some(s) { strength.whole = s.whole }
+    if !f.plain {
+        if single { blocks.push(read_common(ends, mut run, f, g, ready, parts, of.depth.bits)?) }
+        else {
+            let s = sections[1 + parts]
+            let b = section_bits(s)
+            blocks.push(read_common(src[0..s.0 + s.1], mut b, f, g, ready, parts, of.depth.bits)?)
+        }
+        blocks[0].means = if lent is .Some(l) { lent_means(l, f)? } else { all_means(f, g, ready)? }
+        strength = all_strengths(f, ready)
+    }
+    let made: Vec<JxlGroupDone> = []
+    if single { made.push(read_group(src[0..sections[0].0 + sections[0].1], mut run, f, of, g, ready, blocks, sections, 0)?) }
+    else {
+        let numbers: Vec<u64> = []
+        for i in 0..groups_wide * groups_high { numbers.push(i) }
+        let all = std.tasks.par_map_dynamic(numbers, 1) { i =>
+            let b = JxlBits { at: 0, over: false }
+            try read_group(src, mut b, f, of, g, ready, blocks, sections, i)
+        }
+        for t in move all { made.push(t?) }
+    }
+    let grids: Vec<JxlGrid> = []
+    if !f.plain { for c in 0..3u64 { grids.push(JxlGrid.new(blocks[0].means[c].wide * 8, blocks[0].means[c].high * 8)) } }
+    let i: u64 = 0
+    for t in move made {
+        for p in t.pieces { g.planes[p.channel].put(p.x, p.y, p.plane) }
+        if !f.plain { for c in 0..3u64 { place_group(mut grids[c], t.shares[c], t.line, f, c, (i % groups_wide, i / groups_wide)) } }
+        i += 1
+    }
+    if g.form.len() > 0 { g.form[0].undo(mut g.planes, of.depth.bits)? }
+    for p in move std.mem.take(mut g.planes) { grids.push(JxlGrid.of(p)) }
+    if grids.len() != f.colors + of.extras.len() { fail jxl_damaged() }
+    JxlDecoded { grids: move grids, global: move g, strength: move strength, colors: f.colors }
+}
+
+priv fn read_part(src: [u8], mut b: JxlBits, f: JxlFrameHeader, of: JxlHeader, g: JxlGlobal, at: (u64, u64), i: u64, parts: u64) -> JxlPartDone fails { sp.base.Fault } {
+    let (w, h) = f.size()
+    let across = f.group * 8
+    let size = (std.num.min(across, w - at.0 * across), std.num.min(across, h - at.1 * across))
+    let units = ((size.0 + 7) / 8, (size.1 + 7) / 8)
+    let (number, count) = (i.to_u32(), parts.to_u32())
+    let part: Vec<JxlPart> = []
+    let extra: u32 = 0
+    let means: Vec<JxlPlane> = []
+    if !f.plain && !f.borrows {
+        extra = b.take(src, 2)
+        let channels: Vec<JxlChannel> = []
+        for c in [1u64, 0, 2] {
+            let halved = f.thin.halved(c)
+            channels.push(JxlChannel { wide: ((units.0 + halved.0) >> halved.0).to_u32(), high: ((units.1 + halved.1) >> halved.1).to_u32(), across: halved.0.to_i32(), down: halved.1.to_i32() })
+        }
+        means = read_channels(src, mut b, move channels, g.trees, 1 + number, of.depth.bits)?
+    }
+    let pieces = g.pieces(src, mut b, f, at, .None, 1 + count + number, of.depth.bits)?
+    if !f.plain {
+        let p = JxlPart {
+            means: move means
+            extra
+            wide: if f.thin.any_across() { (units.0 + 1) / 2 * 2 } else { units.0 }
+            high: if f.thin.any_down() { (units.1 + 1) / 2 * 2 } else { units.1 }
+            kinds: []
+            fine: []
+            sharp: []
+            x_from_y: JxlPlane { wide: 0, high: 0, data: [] }
+            b_from_y: JxlPlane { wide: 0, high: 0, data: [] }
+        }
+        let sharp: Option<JxlSharp> = .None
+        if f.smooth is .Some(s) { sharp = .Some(JxlSharp { times: s.fineness * 65536.0 / g.scale.to_f32(), levels: s.levels }) }
+        p.read_blocks(src, mut b, size, g.trees, 1 + 2 * count + number, of.depth.bits, sharp)?
+        part.push(p)
+    }
+    b.check()?
+    JxlPartDone { part: move part, pieces: move pieces }
+}
+
+priv fn read_common(src: [u8], mut b: JxlBits, f: JxlFrameHeader, g: JxlGlobal, ready: [JxlPart], parts: u64, depth: u32) -> JxlBlocks fails { sp.base.Fault } {
+    let tables: [bool; 17] = [false; 17]
+    let orders: [bool; 13] = [false; 13]
+    for p in ready { for k in p.kinds {
+        if k > 26 { continue }
+        tables[JXL_KINDS[k.to_u64()].2.to_u64()] = true
+        orders[JXL_KINDS[k.to_u64()].3.to_u64()] = true
+    } }
+    let weights = JxlWeights.read(src, mut b, g.trees, 1 + 3 * parts.to_u32(), depth, tables)?
+    let (w, h) = f.groups()
+    let presets = b.take(src, jxl_ceil_log2((w * h).to_u32())) + 1
+    let passes: Vec<JxlPass> = []
+    for _ in 0..f.shifts.len() { passes.push(JxlPass.read(src, mut b, 495 * presets * g.contexts[0].count, orders)?) }
+    b.check()?
+    JxlBlocks { weights: move weights, presets, passes: move passes, waves: JxlWaves.new(), means: [] }
+}
+
+/// The size of the frame in units of 8 by 8 samples.
+priv fn JxlFrameHeader.units(f: JxlFrameHeader) -> (u64, u64) {
+    let (w, h) = f.size()
+    let (uw, uh) = ((w + 7) / 8, (h + 7) / 8)
+    (if f.thin.any_across() { (uw + 1) / 2 * 2 } else { uw }, if f.thin.any_down() { (uh + 1) / 2 * 2 } else { uh })
+}
+
+priv fn lent_means(l: JxlStored, f: JxlFrameHeader) -> Vec<JxlGrid> fails { sp.base.Fault } {
+    let (w, h) = f.units()
+    let out: Vec<JxlGrid> = []
+    for c in 0..3u64 {
+        if l.colors != 3 || !l.grids[c].real { fail jxl_damaged() }
+        let halved = f.thin.halved(c)
+        let g = l.grids[c].to_copy()
+        g.crop(w >> halved.0, h >> halved.1)
+        out.push(g)
+    }
+    out
+}
+
+/// Puts the averages of all parts together.
+priv fn all_means(f: JxlFrameHeader, g: JxlGlobal, ready: [JxlPart]) -> Vec<JxlGrid> fails { sp.base.Fault } {
+    let (w, h) = f.units()
+    let (parts_wide, _) = f.parts()
+    let out: Vec<JxlGrid> = []
+    let whole = g.scale.to_u64() * g.mean_scale.to_u64()
+    for c in 0..3u64 {
+        let halved = f.thin.halved(c)
+        let grid = JxlGrid.new(w >> halved.0, h >> halved.1)
+        for i in 0..ready.len() {
+            let p = ready[i].means[[1u64, 0, 2][c]]
+            let step = (g.steps[c].to_f64() * (1u32 << (9 - ready[i].extra)).to_f64() / whole.to_f64()).to_f32()
+            let (x, y) = ((i % parts_wide * f.group) >> halved.0, (i / parts_wide * f.group) >> halved.1)
+            for k in 0..p.high { for j in 0..p.wide { grid.shares[(y + k) * grid.wide + x + j] = p.data[k * p.wide + j].to_f32() * step } }
+        }
+        out.push(move grid)
+    }
+    if !f.thin.any() {
+        let kx = g.tint.x + (g.tint.x_mean - 128).to_f32() / g.tint.factor
+        let kb = g.tint.b + (g.tint.b_mean - 128).to_f32() / g.tint.factor
+        for i in 0..out[0].shares.len() {
+            let y = out[1].shares[i]
+            out[0].shares[i] += kx * y
+            out[2].shares[i] += kb * y
+        }
+    }
+    if !f.rough_means {
+        if f.thin.any() { fail jxl_damaged() }
+        even_means(mut out, [mean_step(g.steps[0], whole), mean_step(g.steps[1], whole), mean_step(g.steps[2], whole)])
+    }
+    out
+}
+
+priv fn mean_step(step: f32, whole: u64) -> f32 { (512.0 * step.to_f64() / whole.to_f64()).to_f32() }
+
+/// Evens out averages that differ from those around them by no more than rounding may have done.
+priv fn even_means(mut g: Vec<JxlGrid>, steps: [f32; 3]) {
+    let (w, h) = (g[0].wide, g[0].high)
+    if w <= 2 || h <= 2 { return }
+    let from = [std.mem.take(mut g[0].shares), std.mem.take(mut g[1].shares), std.mem.take(mut g[2].shares)]
+    for c in 0..3u64 { g[c].shares = from[c].clone() }
+    for y in 1..h - 1 { for x in 1..w - 1 {
+        let at = y * w + x
+        let gap: f32 = 0.5
+        let (own, mixed): ([f32; 3], [f32; 3]) = ([0.0; 3], [0.0; 3])
+        for c in 0..3u64 {
+            let (up, down) = (at - w, at + w)
+            own[c] = from[c][at]
+            let sides = from[c][at - 1] + from[c][at + 1] + (from[c][up] + from[c][down])
+            let corners = (from[c][up - 1] + from[c][down - 1]) + (from[c][up + 1] + from[c][down + 1])
+            mixed[c] = own[c] * 0.052262735 + sides * 0.2034514 + corners * 0.03348292
+            gap = std.num.max(gap, (mixed[c] - own[c]).abs() / steps[c])
+        }
+        let share = std.num.max(3.0 - 4.0 * gap, 0.0f32)
+        for c in 0..3u64 { g[c].shares[at] = (mixed[c] - own[c]) * share + own[c] }
+    } }
+}
+
+priv fn all_strengths(f: JxlFrameHeader, ready: [JxlPart]) -> JxlStrength {
+    let (w, h) = f.units()
+    let (parts_wide, _) = f.parts()
+    let s = JxlStrength { whole: 0.0, each: Vec.filled(w * h, 0.0f32), line: w }
+    for i in 0..ready.len() {
+        let p = ready[i]
+        let at = i / parts_wide * f.group * w + i % parts_wide * f.group
+        for y in 0..p.high { let _ = std.slice.copy_from(mut s.each[at + y * w..at + y * w + p.wide], p.sharp[y * p.wide..(y + 1) * p.wide]) }
+    }
+    s
+}
+
+/// Copies a group's samples to where they belong.
+priv fn place_group(mut grid: JxlGrid, d: [f32], line: u64, f: JxlFrameHeader, c: u64, at: (u64, u64)) {
+    let halved = f.thin.halved(c)
+    let (x, y) = ((at.0 * f.group) >> halved.0, (at.1 * f.group) >> halved.1)
+    let w = std.num.min(f.group >> halved.0, grid.wide - x)
+    for k in 0..std.num.min(f.group >> halved.1, grid.high - y) {
+        let to = (y + k) * grid.wide + x
+        let _ = std.slice.copy_from(mut grid.shares[to..to + w], d[k * line..k * line + w])
+    }
+}
+
+priv fn read_group(src: [u8], mut b: JxlBits, f: JxlFrameHeader, of: JxlHeader, g: JxlGlobal, ready: [JxlPart], blocks: [JxlBlocks], sections: [(u64, u64)], i: u64) -> JxlGroupDone fails { sp.base.Fault } {
+    let (across, down) = f.groups()
+    let (parts_wide, parts_high) = f.parts()
+    let parts = parts_wide * parts_high
+    let at = (i % across, i / across)
+    let out = JxlGroupDone { shares: [], line: 0, pieces: [] }
+    let units = f.units()
+    let step = f.group / 8
+    let spot = JxlSpot { x: at.0 % 8 * step, y: at.1 % 8 * step, wide: std.num.min(step, units.0 - at.0 * step), high: std.num.min(step, units.1 - at.1 * step) }
+    let wave = JxlGroup { wide: spot.wide * 8, high: spot.high * 8, planes: [[], [], []] }
+    if !f.plain { for c in 0..3u64 { wave.planes[c] = Vec.filled(wave.wide * wave.high, 0i32) } }
+    let which = at.1 / 8 * parts_wide + at.0 / 8
+    for p in 0..f.shifts.len() {
+        let end = src.len()
+        if sections.len() > 1 {
+            let s = sections[2 + parts + p * across * down + i]
+            // A pass that has nothing for this group.
+            if s.1 == 0 { continue }
+            b = section_bits(s)
+            end = s.0 + s.1
+        }
+        if !f.plain { wave.read(src[0..end], mut b, blocks[0].passes[p], blocks[0].presets, g.contexts[0], ready[which], spot, f.thin, f.shifts[p])? }
+        for piece in move g.pieces(src[0..end], mut b, f, at, .Some(p), (1 + 3 * parts + 17 + p * across * down + i).to_u32(), of.depth.bits)? { out.pieces.push(piece) }
+        b.check()?
+    }
+    if f.plain { return out }
+    out.line = wave.wide
+    out.shares = blocks[0].samples(wave, f, of, g, ready[which], spot, (at.0 * step, at.1 * step))
+    out
+}
+
+/// From a group's frequencies to its samples.
+priv fn JxlBlocks.samples(k: JxlBlocks, wave: JxlGroup, f: JxlFrameHeader, of: JxlHeader, g: JxlGlobal, part: JxlPart, spot: JxlSpot, at: (u64, u64)) -> Vec<Vec<f32>> {
+    let line = wave.wide
+    let out: Vec<Vec<f32>> = []
+    for _ in 0..3u64 { out.push(Vec.filled(line * wave.high, 0.0f32)) }
+    let fine = [tenths(f.x_fine), 1.0f32, tenths(f.b_fine)]
+    for c in 0..3u64 { for own in blocks_of(part, spot, f.thin.halved(c)) {
+        let (kind, x, y, unit) = (own.kind, own.x, own.y, own.unit)
+        let (wide, high) = (JXL_KINDS[kind].0.to_u64() * 8, JXL_KINDS[kind].1.to_u64() * 8)
+        let table = JXL_KINDS[kind].2.to_u64() * 3 + c
+        let by = 65536.0 / (g.scale.to_f32() * part.fine[unit].to_f32()) * fine[c]
+        let weights: [f32] = if jxl_swapped(kind) { k.weights.swapped[table] } else { k.weights.as_is[table] }
+        for row in 0..high { scale_waves(wave.planes[c], weights, (y * 8 + row) * line + x * 8, row * wide, wide, of.lone[c], of.pull, by, mut out[c]) }
+    } }
+    if !f.thin.any() { tint_waves(mut out, line, wave.high, g.tint, part, spot) }
+    let room = JxlRoom.new()
+    for c in 0..3u64 {
+        let halved = f.thin.halved(c)
+        let means = k.means[c]
+        for own in blocks_of(part, spot, halved) {
+            let mean_at = ((at.1 >> halved.1) + own.y) * means.wide + (at.0 >> halved.0) + own.x
+            k.waves.show(mut room, mut out[c], own.y * 8 * line + own.x * 8, line, own.kind, means.shares, mean_at, means.wide)
+        }
+    }
+    out
+}
+
+/// 0.8 to a power that is two less, multiplied in the order that rounds as rawler's decoder does.
+priv fn tenths(fine: u32) -> f32 {
+    let left = if fine < 2 { 2 - fine } else { fine - 2 }
+    let (v, by) = (1.0f32, 0.8f32)
+    while left > 0 {
+        if left & 1 == 1 { v *= by }
+        left = left >> 1
+        by *= by
+    }
+    if fine < 2 { 1.0 / v } else { v }
+}
+
+/// A block in a plane of a group: its place there in units, and its unit in the part.
+@derive(std.Copy)
+priv struct JxlBlock { kind: u64, x: u64, y: u64, unit: u64 }
+
+priv fn blocks_of(part: JxlPart, spot: JxlSpot, halved: (u64, u64)) -> Vec<JxlBlock> {
+    let out: Vec<JxlBlock> = []
+    for y in 0..spot.high { for x in 0..spot.wide {
+        let unit = (spot.y + y) * part.wide + spot.x + x
+        if part.kinds[unit] > 26 { continue }
+        let (sx, sy) = (x >> halved.0, y >> halved.1)
+        if sx << halved.0 != x || sy << halved.1 != y { continue }
+        if part.kinds[(spot.y + sy) * part.wide + spot.x + sx] > 26 { continue }
+        out.push(JxlBlock { kind: part.kinds[unit].to_u64(), x: sx, y: sy, unit })
+    } }
+    out
+}
+
+/// Turns a row of a block's frequencies from the steps they are written in into what they are.
+priv fn scale_waves(from: [i32], weights: [f32], at: u64, weight_at: u64, wide: u64, lone: f32, pull: f32, by: f32, mut out: [f32]) {
+    let (one, lone8, pull8, by8) = (all8(1.0), all8(lone), all8(pull), all8(by))
+    let i: u64 = 0
+    while i < wide {
+        let v = std.simd.i32x8.to_f32(std.simd.i32x8.load_slice(from, at + i))
+        let near = std.simd.f32x8.select(std.simd.f32x8.abs(v) <= one, v * lone8, v - pull8 / v)
+        std.simd.f32x8.store_slice(near * std.simd.f32x8.load_slice(weights, weight_at + i) * by8, mut out, at + i)
+        i += 8
+    }
+}
+
+priv fn tint_waves(mut out: Vec<Vec<f32>>, line: u64, high: u64, t: JxlTint, part: JxlPart, spot: JxlSpot) {
+    let (x, y, b) = (std.mem.take(mut out[0]), std.mem.take(mut out[1]), std.mem.take(mut out[2]))
+    for row in 0..high {
+        let tile = (spot.y * 8 + row) / 64 * part.x_from_y.wide + spot.x / 8
+        let i: u64 = 0
+        while i < line {
+            let kx = all8(t.x + part.x_from_y.data[tile + i / 64].to_f32() / t.factor)
+            let kb = all8(t.b + part.b_from_y.data[tile + i / 64].to_f32() / t.factor)
+            let at = row * line + i
+            let own = std.simd.f32x8.load_slice(y, at)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(x, at) + kx * own, mut x, at)
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(b, at) + kb * own, mut b, at)
+            i += 8
+        }
+    }
+    out[0] = move x
+    out[1] = move y
+    out[2] = move b
+}

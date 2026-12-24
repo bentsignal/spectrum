@@ -1,0 +1,285 @@
+namespace sp.raw
+
+// From JPEG XL frames to a picture: what a frame does to its samples after decoding, and laying
+// frames over each other.
+
+/// The first picture in a JPEG XL file. Shares of the most there is, or whole numbers when the
+/// file holds them as such.
+pub struct JxlPicture { header: JxlHeader, grids: Vec<JxlGrid>, colors: u64 }
+
+/// A frame's planes on the way to being shown. `painted` says that they are in the picture's
+/// colors already.
+priv struct JxlLayer { grids: Vec<JxlGrid>, colors: u64, painted: bool = false }
+
+pub fn read_jxl(src: [u8]) -> JxlPicture needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let b = JxlBits { at: 0, over: false }
+    let h = JxlHeader.read(src, mut b)?
+    // A small copy may stand in front. It is stepped over, read as if it were as large as the picture, as rawler does.
+    if h.preview { let _ = JxlFrameHeader.read(src, mut b, h)?.sections(src, mut b)? }
+    let kept: [Option<JxlStored>; 4] = [.None, .None, .None, .None]
+    let means: [Option<JxlStored>; 4] = [.None, .None, .None, .None]
+    let frames: u64 = 0
+    while true {
+        let f = JxlFrameHeader.read(src, mut b, h)?
+        let sections = f.sections(src, mut b)?
+        let lent: Option<JxlStored> = .None
+        if f.borrows {
+            if f.level >= 4 { fail jxl_damaged() }
+            lent = std.mem.replace(mut means[f.level.to_u64()], .None)
+            if !(lent is .Some(_)) { fail jxl_damaged() }
+        }
+        let read = read_frame(src, f, h, sections, lent)?
+        if f.borrows { means[f.level.to_u64()] = move lent }
+        let shown = f.shows() && (f.last || f.lasts != 0)
+        let layer = finish_frame(move read, f, h, kept, if shown { (1, 0) } else { (0, 1 + frames) })?
+        frames += 1
+        let stays = !f.shows() || f.covers
+        // Colors are converted before anything is laid over, and before later frames use them.
+        if !layer.painted && !f.unconverted && !(stays && f.last) { layer.paint(f, h, false)? }
+        if f.kind == FRAME_MEANS && f.level > 0 {
+            means[(f.level - 1).to_u64()] = .Some(JxlStored { colors: layer.colors, grids: move layer.grids })
+            continue
+        }
+        if !stays { layer = laid_over(move layer, f, h, kept)? }
+        if shown {
+            if !layer.painted { layer.paint(f, h, true)? }
+            let JxlLayer { grids, colors, painted } = layer
+            return JxlPicture { header: move h, grids: move grids, colors }
+        }
+        if f.last { fail jxl_damaged() }
+        if f.keeps() {
+            for i in 0..layer.grids.len() { layer.grids[i].to_shares(if i < layer.colors { h.depth } else { h.extras[i - layer.colors].depth }) }
+            let place: (i64, i64) = if f.shows() && !f.covers { (f.left.to_i64(), f.top.to_i64()) } else { (0, 0) }
+            kept[f.slot.to_u64()] = .Some(JxlStored { colors: layer.colors, grids: move layer.grids, left: place.0, top: place.1 })
+        }
+    }
+    fail jxl_damaged()
+}
+
+/// Has planes in the picture's colors. `ends` is for the picture as it is given out, where one
+/// with a profile of its own becomes sRGB if it was in cone colors.
+priv fn JxlLayer.paint(mut l: JxlLayer, f: JxlFrameHeader, h: JxlHeader, ends: bool) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if f.ycc {
+        if l.colors != 3 { fail jxl_damaged() }
+        for c in 0..3u64 { l.grids[c].to_shares(h.depth) }
+        from_ycc(mut l.grids)
+        l.painted = true
+        if h.color.space == JXL_GRAY { l.keep_colors(1) }
+        return
+    }
+    if !h.xyb || (h.color.profile && !ends) { return }
+    if l.colors != 3 { fail jxl_damaged() }
+    let paint = JxlPaint.of(h)
+    paint.apply(mut l.grids)
+    l.painted = true
+    if h.color.space == JXL_GRAY { l.keep_colors(1) }
+}
+
+/// Drops color planes that only repeat the first.
+priv fn JxlLayer.keep_colors(mut l: JxlLayer, count: u64) {
+    if l.colors <= count { return }
+    let left: Vec<JxlGrid> = []
+    let i: u64 = 0
+    for g in move std.mem.take(mut l.grids) {
+        if i < count || i >= l.colors { left.push(g) }
+        i += 1
+    }
+    l.grids = move left
+    l.colors = count
+}
+
+/// What a frame's header asks to be done to its samples.
+priv fn finish_frame(move d: JxlDecoded, f: JxlFrameHeader, h: JxlHeader, kept: [Option<JxlStored>], before: (u64, u64)) -> JxlLayer needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let JxlDecoded { grids, global, strength, colors } = d
+    let l = JxlLayer { grids: move grids, colors }
+    let (w, ht) = f.size()
+    if f.plain && h.xyb { from_plain_cones(mut l.grids, global.steps)? }
+    if f.ycc { for c in 0..3u64 { l.grids[c].to_shares(h.depth) } }
+    for c in 0..colors {
+        let halved = if f.ycc { f.thin.halved(c) } else { (0u64, 0u64) }
+        l.grids[c].crop((w + halved.0) >> halved.0, (ht + halved.1) >> halved.1)
+        if halved != (0u64, 0u64) { l.grids[c] = l.grids[c].fatten(halved, w, ht) }
+    }
+    if f.blur is .Some(by) {
+        l.as_three(h)
+        for c in 0..3u64 { l.grids[c].sharpen(by[c]) }
+    }
+    if f.smooth is .Some(s) {
+        l.as_three(h)
+        smooth_planes(mut l.grids, s, strength)
+    }
+    l.keep_colors(colors)
+    let tint = if f.plain { (0.0f32, 1.0f32) } else { (global.tint.x, global.tint.b) }
+    if global.patches.len() > 0 {
+        for i in 0..l.grids.len() { l.grids[i].to_shares(if i < colors { h.depth } else { h.extras[i - colors].depth }) }
+        for i in 0..h.extras.len() {
+            let more = h.extras[i].shift + f.extra_grow[i] - f.grow
+            if more > 0 { l.grids[colors + i].enlarge(more, h) }
+            l.grids[colors + i].crop(w, ht)
+        }
+        for p in global.patches {
+            if kept[p.from] is .Some(from) { p.lay(from, mut l.grids, colors)? } else { fail jxl_damaged() }
+        }
+    }
+    if colors == 3 {
+        if global.splines.all.len() > 0 || (global.noise is .Some(_)) { for c in 0..3u64 { l.grids[c].to_shares(h.depth) } }
+        if global.splines.all.len() > 0 { global.splines.draw(mut l.grids, (f.wide.to_u64(), f.high.to_u64()), tint) }
+        if global.noise is .Some(levels) { add_noise(mut l.grids, levels, (f.wide.to_u64(), f.high.to_u64()), f.group, before, tint) }
+    }
+    if f.level > 0 { return l }
+    for i in 0..l.grids.len() {
+        let more = if i < colors { f.grow } else if global.patches.len() > 0 { f.grow } else { h.extras[i - colors].shift + f.extra_grow[i - colors] }
+        if more > 0 {
+            l.grids[i].to_shares(if i < colors { h.depth } else { h.extras[i - colors].depth })
+            l.grids[i].enlarge(more, h)
+        }
+        l.grids[i].crop(f.wide.to_u64(), f.high.to_u64())
+    }
+    l
+}
+
+/// Three planes of shares, for steps that need them even when the picture is gray.
+priv fn JxlLayer.as_three(mut l: JxlLayer, h: JxlHeader) needs { std.tasks.Tasks } {
+    if l.colors == 1 {
+        let all: Vec<JxlGrid> = []
+        for g in move std.mem.take(mut l.grids) {
+            if all.len() == 0 { all.push(g.to_copy()); all.push(g.to_copy()) }
+            all.push(g)
+        }
+        l.grids = move all
+        l.colors = 3
+    }
+    for c in 0..3u64 { l.grids[c].to_shares(h.depth) }
+}
+
+/// Cone colors written sample by sample: luma, then the two others, the last of them as what it
+/// has more than luma.
+priv fn from_plain_cones(mut g: Vec<JxlGrid>, steps: [f32; 3]) fails { sp.base.Fault } {
+    if g.len() < 3 { fail jxl_damaged() }
+    let (y, x, b) = (std.mem.take(mut g[0].ints), std.mem.take(mut g[1].ints), std.mem.take(mut g[2].ints))
+    let n = y.len()
+    let by = [steps[0] / 128.0, steps[1] / 128.0, steps[2] / 128.0]
+    let (nx, ny, nb): (Vec<f32>, Vec<f32>, Vec<f32>) = (Vec.with_capacity(n), Vec.with_capacity(n), Vec.with_capacity(n))
+    for i in 0..n {
+        nx.push(x[i].to_f32() * by[0])
+        ny.push(y[i].to_f32() * by[1])
+        nb.push(std.num.clamp(b[i].to_i64() + y[i].to_i64(), i32.MIN.to_i64(), i32.MAX.to_i64()).to_i32().to_f32() * by[2])
+    }
+    g[0].shares = move nx
+    g[1].shares = move ny
+    g[2].shares = move nb
+    for c in 0..3u64 { g[c].real = true }
+}
+
+/// Lays a frame over what is there already.
+priv fn laid_over(move l: JxlLayer, f: JxlFrameHeader, h: JxlHeader, kept: [Option<JxlStored>]) -> JxlLayer needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (wide, high) = (h.wide.to_u64(), h.high.to_u64())
+    let (left, top) = (f.left.to_i64(), f.top.to_i64())
+    let colors = l.colors
+    for i in 0..l.grids.len() { l.grids[i].to_shares(if i < colors { h.depth } else { h.extras[i - colors].depth }) }
+    let (x0, x1) = (std.num.max(left, 0i64), std.num.min(left + f.wide.to_i64(), wide.to_i64()))
+    let (y0, y1) = (std.num.max(top, 0i64), std.num.min(top + f.high.to_i64(), high.to_i64()))
+    let out: Vec<JxlGrid> = []
+    for i in 0..l.grids.len() {
+        let mixing = if i < colors { f.mixing } else { f.extra_mixing[i - colors] }
+        let by_alpha = f.extra_mixing.len() > 0 && (mixing.mode == MIX_BLEND || mixing.mode == MIX_ADD_ALPHA)
+        let alpha = colors + mixing.alpha.to_u64()
+        let laying = JxlLaying {
+            way: match mixing.mode {
+                MIX_REPLACE => LAY_IN_PLACE
+                MIX_ADD => LAY_SUM
+                MIX_BLEND => if i == alpha { LAY_ALPHA } else { LAY_OVER }
+                MIX_ADD_ALPHA => if i == alpha { LAY_NOTHING } else { LAY_SHARE }
+                _ => LAY_PRODUCT
+            }
+            clamp: mixing.clamp
+            multiplied: by_alpha && h.extras[mixing.alpha.to_u64()].multiplied
+        }
+        let base = JxlGrid.new(wide, high)
+        let base_alpha: Vec<f32> = []
+        if kept[mixing.below.to_u64()] is .Some(from) {
+            if from.colors != colors || from.grids.len() != l.grids.len() || from.grids[i].wide < wide || from.grids[i].high < high { fail jxl_damaged() }
+            base = from.grids[i].to_copy()
+            base.crop(wide, high)
+            if by_alpha && i != alpha {
+                let a = from.grids[alpha].to_copy()
+                a.crop(wide, high)
+                base_alpha = std.mem.take(mut a.shares)
+            }
+        }
+        if x1 > x0 {
+            let n = (x1 - x0).to_u64()
+            for y in y0..std.num.max(y0, y1) {
+                let at = y.to_u64() * wide + x0.to_u64()
+                let there = (y - top).to_u64() * f.wide.to_u64() + (x0 - left).to_u64()
+                let under: [f32] = if base_alpha.len() > 0 { base_alpha[at..at + n] } else { [] }
+                let over: [f32] = if by_alpha { l.grids[alpha].shares[there..there + n] } else { [] }
+                laying.row(mut base.shares[at..at + n], l.grids[i].shares[there..there + n], under, over)
+            }
+        }
+        out.push(move base)
+    }
+    JxlLayer { grids: move out, colors, painted: l.painted }
+}
+
+/// A strip or tile of a raw file that is a JPEG XL picture, as samples of so many bits.
+pub fn jxl_samples(src: [u8], bits: u32, width: u64, rows: u64) -> Vec<u16> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let p = read_jxl(jxl_unwrapped(src)?)?
+    let h = p.header
+    if h.depth.bits != 8 && h.depth.bits != 16 { fail sp.base.Fault.new("JPEG XL with ${h.depth.bits} bits is not supported") }
+    if bits < 8 || bits > 16 { fail unknown_packing() }
+    let (w, high) = (p.grids[0].wide, p.grids[0].high)
+    let n = w * high * p.colors
+    if n < width * rows { fail cut_short() }
+    let most: f32 = if bits == 8 { 255.0 } else { 65535.0 }
+    let out: Vec<u16> = Vec.filled(n, 0u16)
+    for c in 0..p.colors {
+        let flat = p.flat(c, most)
+        if h.turned == 1 {
+            for i in 0..flat.len() { out[i * p.colors + c] = flat[i] }
+            continue
+        }
+        let swapped = h.turned > 4
+        let (tw, th) = if swapped { (high, w) } else { (w, high) }
+        for y in 0..th { for x in 0..tw {
+            let (sx, sy) = match h.turned {
+                2 => (tw - 1 - x, y)
+                3 => (tw - 1 - x, th - 1 - y)
+                4 => (x, th - 1 - y)
+                5 => (y, x)
+                6 => (y, tw - 1 - x)
+                7 => (th - 1 - y, tw - 1 - x)
+                _ => (th - 1 - y, x)
+            }
+            out[(y * tw + x) * p.colors + c] = flat[sy * w + sx]
+        } }
+    }
+    out
+}
+
+/// One color as whole numbers up to `most`, with spot colors mixed in.
+priv fn JxlPicture.flat(p: JxlPicture, c: u64, most: f32) -> Vec<u16> needs { std.tasks.Tasks } {
+    let g = p.grids[c]
+    let out: Vec<u16> = Vec.filled(g.wide * g.high, 0u16)
+    let spots: Vec<u64> = []
+    if p.colors == 3 { for i in 0..p.header.extras.len() { if p.header.extras[i].kind == JXL_SPOT { spots.push(i) } } }
+    let d = p.header.depth
+    if !g.real && spots.len() == 0 && d.power == 0 && (1u32 << d.bits) - 1 == most.to_u32() {
+        for i in 0..out.len() { out[i] = std.num.clamp(g.ints[i], 0i32, most.to_i32()).to_u16() }
+        return out
+    }
+    std.tasks.par_for_chunks_mut(mut out, 65536) { k, mut part =>
+        for j in 0..part.len() {
+            let i = k * 65536 + j
+            let v = if g.real { g.shares[i] } else { d.share(g.ints[i]) }
+            for s in spots {
+                let own = p.grids[p.colors + s]
+                let e = p.header.extras[s]
+                let mix = (if own.real { own.shares[i] } else { e.depth.share(own.ints[i]) }) * e.spot[3]
+                v = e.spot[c] * mix + v * (1.0 - mix)
+            }
+            part[j] = std.num.clamp(v * most + 0.5, 0.0f32, most).to_u16()
+        }
+    }
+    out
+}

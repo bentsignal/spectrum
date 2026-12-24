@@ -321,10 +321,11 @@ priv fn footage_frame(mut p: Program, at: u64, index: i64, fit: Size) -> sp.imag
     decoded_frame(mut p, at, index, fit)?
 }
 
-/// Makes sure a frame is among the recent ones.
+/// Makes sure a frame is among the recent ones, and the last to be forgotten.
 priv fn keep_frame(mut p: Program, at: u64, index: i64, fit: Size) needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
-    if recent_at(p, p.readers[at].asset, index, fit) is .Some(_) {
+    if recent_at(p, p.readers[at].asset, index, fit) is .Some(i) {
         p.readers[at].last = .Some(index)
+        if p.recent.try_remove(i) is .Some(frame) { p.recent.push(move frame) }
         return
     }
     // Going backward, the group just decoded stays too.

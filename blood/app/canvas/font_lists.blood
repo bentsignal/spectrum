@@ -1,0 +1,118 @@
+/// The font list's favorites, which come first, and hidden fonts, which stay out of the way until
+/// shown. Fonts without Latin letters can be left out too. All of it is kept between launches.
+namespace sp.app
+
+/// An installed family: its regular face's file, and every face.
+pub struct FontFamily {
+    pub name: str
+    pub path: str
+    /// Has Latin letters; other fonts show boxes for English text.
+    pub latin: bool = true
+    /// Each weight and style with its file, lightest first, upright before italic.
+    pub faces: Vec<(str, str)> = []
+    /// The name in lower case, for searching.
+    pub plain: str = ""
+}
+
+pub struct FontLists {
+    pub favorites: Vec<str> = []
+    pub hidden: Vec<str> = []
+    /// Leaves out fonts that cannot show English text.
+    pub latin_only: bool = true
+    /// Shows only hidden fonts, to bring them back.
+    pub show_hidden: bool = false
+    pub favorites_only: bool = false
+}
+
+pub fn App.saved_font_lists(a: App) -> FontLists needs { std.sys.Fs } {
+    FontLists {
+        favorites: a.saved_names("font_favorites")
+        hidden: a.saved_names("font_hidden")
+        latin_only: a.saved_switch("font_latin_only", true)
+        favorites_only: a.saved_switch("font_favorites_only", false)
+    }
+}
+
+priv fn App.saved_names(a: App, key: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if a.pref(key) is .Some(v) && v is .List { items } { for i in 0..items.len() { if items[i] is .Str { value } { out.push(value.clone()) } } }
+    out
+}
+
+priv fn App.saved_switch(a: App, key: str, usual: bool) -> bool needs { std.sys.Fs } {
+    if a.pref(key) is .Some(v) && v is .Bool { value } { value } else { usual }
+}
+
+pub fn App.save_font_lists(a: App) needs { std.sys.Fs } {
+    let l = a.canvas_ui.side.fonts.lists
+    a.set_pref("font_favorites", names_value(l.favorites))
+    a.set_pref("font_hidden", names_value(l.hidden))
+    a.set_pref("font_latin_only", .Bool { value: l.latin_only })
+    a.set_pref("font_favorites_only", .Bool { value: l.favorites_only })
+}
+
+priv fn names_value(names: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for n in names { items.push(.Str { value: n.clone() }) }
+    .List { items: move items }
+}
+
+/// Adds a name, or takes it out. They stay in order.
+priv fn toggle_name(mut names: Vec<str>, name: str) {
+    if names.contains(name) { names.retain({ n => n != name }); return }
+    names.push(name.clone())
+    names.sort()
+}
+
+/// Makes a family a favorite or hides it, or takes it back out.
+pub fn FontLists.mark(mut l: FontLists, name: str, favorite: bool) {
+    if favorite { toggle_name(mut l.favorites, name) } else { toggle_name(mut l.hidden, name) }
+    if l.hidden.is_empty() { l.show_hidden = false }
+    if l.favorites.is_empty() { l.favorites_only = false }
+}
+
+/// The families the list shows for what is typed: favorites first, each part by name.
+pub fn FontLists.shown(l: FontLists, all: [FontFamily], typed: str) -> Vec<u64> {
+    let want = std.text.lower(typed.trim())
+    let first: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for i in 0..all.len() {
+        let f = all[i]
+        let (favorite, hidden) = (l.favorites.contains(f.name), l.hidden.contains(f.name))
+        let listed = if l.show_hidden { hidden } else if l.favorites_only { favorite } else { !hidden && (f.latin || !l.latin_only) }
+        if !listed || !want.is_empty() && !std.text.contains(f.plain, want) { continue }
+        if favorite { first.push(i) } else { rest.push(i) }
+    }
+    for i in rest { first.push(i) }
+    first
+}
+
+/// Every family with a font in these folders, by name.
+pub fn installed_families(folders: [str]) -> Vec<FontFamily> needs { std.sys.Fs } {
+    let out: Vec<FontFamily> = []
+    let fonts = sp.fonts.fonts_in(folders)
+    let i = 0u64
+    while i < fonts.len() {
+        // Names that differ only in case sort together, and each is a family of its own.
+        let name = fonts[i].family.clone()
+        let seen = false
+        let before = out.len()
+        while !seen && before > 0 && std.text.eq_ignore_ascii_case(out[before - 1].name, name) {
+            before -= 1
+            seen = out[before].name == name
+        }
+        i += 1
+        if seen { continue }
+        let faces: Vec<sp.fonts.SystemFont> = []
+        let k = i - 1
+        while k < fonts.len() && std.text.eq_ignore_ascii_case(fonts[k].family, name) {
+            if fonts[k].family == name { faces.push(fonts[k].clone()) }
+            k += 1
+        }
+        let .Some(face) = sp.fonts.regular_face(faces) else { continue }
+        let files: Vec<(str, str)> = []
+        for f in faces { files.push((f.style.clone(), f.path.clone())) }
+        out.push(FontFamily { plain: std.text.lower(name.clone()), name, path: face.path, latin: face.latin, faces: files })
+    }
+    out
+}

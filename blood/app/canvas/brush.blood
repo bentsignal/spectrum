@@ -1,0 +1,215 @@
+/// The Brush and the Eraser. A stroke shows as it is painted, exactly as it will be once the pointer is
+/// let go, which runs one command, the command line's `canvas paint`.
+///
+/// On a Paint layer the pixels a stroke passes over are drawn on this thread as each point comes: a
+/// patch over the layer's picture (`patch`), on which only what the last points touched is drawn
+/// again. The Eraser works on whatever layer it starts on; one of another kind keeps what is erased in
+/// its mask, and its picture is drawn again with the stroke on another thread.
+namespace sp.app
+
+/// A stroke cannot have more points.
+priv const MOST_POINTS: u64 = 4096
+
+/// The Paint layer a stroke goes on: the selected one for the Brush, and the one it started on for the
+/// Eraser.
+priv fn CanvasState.paint_target(c: CanvasState) -> Option<u64> {
+    let on = if c.tool == .Eraser { c.erase_target } else { c.selected }
+    let .Some(id) = on else { return .None }
+    let .Some(i) = c.index_of(id) else { return .None }
+    if c.doc.layers[i].kind is .Paint { .. } { .Some(id) } else { .None }
+}
+
+/// Whether a stroke can start at a point. The Eraser takes the selected layer if it starts on it, or
+/// else the topmost one there. With nothing there, there is nothing to erase.
+priv fn can_stroke(mut a: App, at: (f32, f32)) -> bool {
+    a.canvas.erase_target = .None
+    if a.canvas.tool != .Eraser { return true }
+    let reach = a.canvas_ui.brush_size / 2.0
+    if a.canvas.selected is .Some(id) {
+        if a.canvas.is_erasable(id, at, reach) { a.canvas.erase_target = .Some(id); return true }
+    }
+    for back in 0..a.canvas.doc.layers.len() {
+        let id = a.canvas.doc.layers[a.canvas.doc.layers.len() - 1 - back].id
+        if a.canvas.is_erasable(id, at, reach) { a.canvas.erase_target = .Some(id); return true }
+    }
+    false
+}
+
+/// Whether the brush at a point is over something of this layer.
+priv fn CanvasState.is_erasable(c: CanvasState, id: u64, at: (f32, f32), reach: f32) -> bool {
+    let .Some(i) = c.index_of(id) else { return false }
+    if !c.doc.layers[i].visible || c.doc.layers[i].locked { return false }
+    let .Some(b) = c.bounds.get_cloned(id) else { return false }
+    let g = grown(b, reach)
+    if at.0 < g.min.x || at.0 > g.max.x || at.1 < g.min.y || at.1 > g.max.y { return false }
+    // One drawn inside another, or with the rest of the canvas, has no picture of its own to look at.
+    let .Some(s) = c.art.solid.get_view(id) else { return true }
+    if s.is_solid(at.0, at.1) { return true }
+    // Two rings of points across the brush.
+    for ring in [0.5f32, 1.0] {
+        for step in 0..8 {
+            let turn = step.to_f32() * (std.f32.PI / 4.0)
+            if s.is_solid(at.0 + std.f32.cos(turn) * reach * ring, at.1 + std.f32.sin(turn) * reach * ring) { return true }
+        }
+    }
+    false
+}
+
+/// Where a layer's picture shows anything.
+pub struct Solid { pub x: f32, pub y: f32, pub wide: u32, pub tall: u32, pub density: f32, pub alpha: Vec<u8> }
+
+priv fn Solid.is_solid(s: Solid, x: f32, y: f32) -> bool {
+    let px = std.f32.floor(x * s.density - s.x)
+    let py = std.f32.floor(y * s.density - s.y)
+    if px < 0.0 || py < 0.0 || px >= s.wide.to_f32() || py >= s.tall.to_f32() { return false }
+    s.alpha[py.to_u64() * s.wide.to_u64() + px.to_u64()] > 0
+}
+
+priv fn App.brush_style(a: App) -> sp.canvas.BrushStyle {
+    let c = a.canvas_ui
+    sp.canvas.BrushStyle {
+        mode: if a.canvas.tool == .Eraser { .Erase } else { .Paint }
+        color: c.fore, size: c.brush_size, hardness: c.brush_hardness / 100.0, opacity: c.brush_opacity / 100.0
+    }
+}
+
+/// A point of the stroke in the pixels of the layer it goes on, or on the canvas for one that is new.
+priv fn CanvasState.brush_sample(c: CanvasState, p: (f32, f32), on: Option<u64>) -> sp.canvas.BrushSample {
+    let (x, y) = p
+    if on is .Some(id) {
+        if c.index_of(id) is .Some(i) {
+            let t = c.doc.layers[i].transform
+            x = (x - t.x) / std.f32.max(t.scale_x, 0.001)
+            y = (y - t.y) / std.f32.max(t.scale_y, 0.001)
+        }
+    }
+    sp.canvas.BrushSample { x: sp.imaging.clamp(x, 0.0, c.doc.width.to_f32()), y: sp.imaging.clamp(y, 0.0, c.doc.height.to_f32()), pressure: 1.0 }
+}
+
+/// The command that paints what has been drawn: onto the selected Paint layer, or a new one over the
+/// canvas.
+priv fn App.stroke_command(a: App) -> Option<sp.canvas.Command> {
+    let c = a.canvas
+    if c.points.is_empty() { return .None }
+    let on = c.paint_target()
+    let masks = c.tool == .Eraser && on.is_none()
+    let samples: Vec<sp.canvas.BrushSample> = Vec.with_capacity(c.points.len() + 1)
+    for p in c.points { samples.push(if masks { sp.canvas.BrushSample { x: p.0, y: p.1, pressure: 1.0 } } else { c.brush_sample(p, on) }) }
+    if samples.len() == 1 { samples.push(samples[0]) }
+    let stroke = sp.canvas.BrushStroke.new(a.brush_style(), move samples) catch { _ => return .None }
+    if masks { return if c.erase_target is .Some(id) { .Some(.EraseLayer { id, stroke }) } else { .None } }
+    if on is .Some(id) { return .Some(.AddBrushStroke { id, stroke, selection: .Current }) }
+    .Some(.AddPaintLayerWithStroke { name: .Some("Paint"), width: c.doc.width, height: c.doc.height, stroke, selection: .Current })
+}
+
+/// Another point of a stroke, unless it has all it can hold.
+priv fn add_stroke_point(mut a: App, p: (f32, f32)) needs { Outside } {
+    if a.canvas.points.len() >= MOST_POINTS { return }
+    a.canvas.points.push(p)
+    show_stroke(mut a)
+}
+
+/// Shows the stroke with its last point.
+priv fn show_stroke(mut a: App) needs { Outside } {
+    if a.canvas.tool == .Eraser && a.canvas.paint_target().is_none() {
+        a.canvas.erasing = a.stroke_command()
+        a.canvas.version += 1
+        draw_canvas(mut a)
+        return
+    }
+    if a.canvas.live.is_none() { start_live(mut a) } else { extend_live(mut a) }
+    if a.canvas.live.is_none() { return }
+    if stackable(a.canvas.doc) {
+        paint_patch(mut a, a.canvas.live_layer())
+        a.canvas.art.stroke_shown = a.canvas.points.len()
+    } else {
+        a.canvas.version += 1
+        draw_canvas(mut a)
+    }
+}
+
+/// Paints the stroke on a copy of the document. Points to come are added to it there: painting it
+/// again from the start for each would take longer the longer it gets.
+priv fn start_live(mut a: App) needs { Outside } {
+    let .Some(command) = a.stroke_command() else { return }
+    let d = a.canvas.doc.clone()
+    if (try sp.canvas.apply(mut d, command)).is_ok() { a.canvas.live = .Some(d) }
+}
+
+/// The layer being painted on: the one the stroke is for, or the new one.
+priv fn CanvasState.live_layer(c: CanvasState) -> u64 { c.paint_target() ?? c.doc.next_id }
+
+priv fn extend_live(mut a: App) {
+    let id = a.canvas.live_layer()
+    let count = a.canvas.points.len()
+    let sample = a.canvas.brush_sample(a.canvas.points[count - 1], a.canvas.paint_target())
+    let held = std.mem.take(mut a.canvas.live)
+    if move held is .Some(d) {
+        for l in mut d.layers {
+            if l.id != id { continue }
+            let kind = std.mem.replace(mut l.kind, sp.canvas.LayerKind.Raster { path: "" })
+            if move kind is .Paint { program } {
+                let last = program.strokes.len() - 1
+                // A single point is there twice, as a stroke has two at least.
+                if count == 2 { program.strokes[last].samples[1] = sample } else { program.strokes[last].samples.push(sample) }
+                l.kind = .Paint { program }
+            }
+        }
+        a.canvas.live = .Some(d)
+    }
+}
+
+/// Ends a stroke: the command that was shown is run and saved.
+priv fn finish_stroke(mut a: App) needs { Outside } {
+    let command = a.stroke_command()
+    a.canvas.points.clear()
+    a.canvas.art.stroke_shown = 0
+    a.canvas.live = .None
+    a.canvas.erasing = .None
+    a.canvas.erase_target = .None
+    let edits = a.canvas.edits
+    if move command is .Some(c) { canvas_commands(mut a, [c]) }
+    keep_patch(mut a, a.canvas.edits != edits)
+    refresh_layers(mut a)
+    a.ui.stale = true
+}
+
+/// The brush's outline and a small cross at the pointer. The system's cursor is hidden over the canvas
+/// with a brush, so these are all there is and move together.
+priv fn paint_brush(a: App, b: Board, mut pen: Pen) {
+    if !a.canvas.tool.paints() { return }
+    let .Some(p) = a.canvas.pointer else { return }
+    let (x, y) = b.at(p)
+    let radius = std.f32.max(a.canvas_ui.brush_size * b.scale / 2.0, 1.0)
+    // A dark ring inside a light one shows on any color.
+    paint_ring(x, y, radius, radius, white(0.85), mut pen)
+    paint_ring(x, y, std.f32.max(radius - 1.0, 0.5), radius - 1.0, black(0.5), mut pen)
+    paint_line((x - 4.0, y), (x + 4.0, y), 1.0, white(0.9), mut pen)
+    paint_line((x, y - 4.0), (x, y + 4.0), 1.0, white(0.9), mut pen)
+}
+
+priv fn paint_ring(x: f32, y: f32, radius: f32, corner: f32, c: sp.window.Color, mut pen: Pen) {
+    pen.quad(rect(x - radius, y - radius, radius * 2.0, radius * 2.0), round(corner), .Clear, HAIRLINE, c)
+}
+
+/// One point on every side.
+pub const HAIRLINE: sp.window.Sides = sp.window.Sides { top: 1.0, right: 1.0, bottom: 1.0, left: 1.0 }
+
+pub fn paint_line(from: (f32, f32), to: (f32, f32), wide: f32, c: sp.window.Color, mut pen: Pen) {
+    let p = sp.window.PathBuilder.stroke(wide)
+    p.move_to(from.0, from.1)
+    p.line_to(to.0, to.1)
+    pen.path(p.build(), c)
+}
+
+test "a point of a stroke is in its layer's pixels, and on it" {
+    let c = CanvasState { loaded: true, tool: .Brush }
+    c.doc.width = 200
+    c.doc.height = 100
+    assert c.brush_sample((-5.0, 120.0), .None) == sp.canvas.BrushSample { x: 0.0, y: 100.0, pressure: 1.0 }
+    let program = sp.canvas.BrushProgram { version: 1, width: 200, height: 100, strokes: [] }
+    c.doc.layers.push(sp.canvas.Layer { id: 7, kind: .Paint { program }, transform: sp.canvas.Transform { x: 10.0, y: 20.0, scale_x: 2.0, scale_y: 2.0 } })
+    c.selected = .Some(7)
+    assert c.paint_target() == .Some(7)
+    assert c.brush_sample((30.0, 40.0), .Some(7)) == sp.canvas.BrushSample { x: 10.0, y: 10.0, pressure: 1.0 }
+}

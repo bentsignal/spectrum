@@ -93,6 +93,8 @@ pub fn shortcut_of(k: KeyIn) -> Option<Shortcut> {
 pub fn key_down(mut a: App, k: KeyIn) needs { Outside } {
     if a.ui.focus is .Field(key) && a.ui.menu.is_none() && field_key(mut a, key, k) { return }
     if overlay_key(mut a, k) { return }
+    // A list's search and the fields of a popover get what the list or popover itself does not take.
+    if a.ui.focus is .Field(key) && a.ui.menu.is_some() && field_key(mut a, key, k) { return }
     let plain = !k.mods.ctrl && !k.mods.shift && !k.mods.alt && !k.mods.meta
     if a.palette.open && plain && (k.key == "up" || k.key == "down") && palette_key(mut a, k.key) { return }
     if a.ui.focus == .Field(.Slider) && plain && k.key == "escape" { finish_typing(mut a, false); set_focus(mut a, .Workspace); return }

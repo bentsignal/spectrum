@@ -1,0 +1,69 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key m
+wait 200
+shot marquee-tool
+move 550 150
+down 550 150
+drag 650 300
+wait 50
+shot marquee-drawing
+up 650 300
+wait 700
+move 620 280
+down 620 280 shift
+drag 750 400 shift
+up 750 400 shift
+wait 700
+shot marquee-added
+key shift-m
+move 600 200
+down 600 200 alt
+drag 700 300 alt
+up 700 300 alt
+wait 700
+shot ellipse-taken
+key l
+move 800 500
+down 800 500 shift
+drag 900 520 shift
+drag 950 600 shift
+drag 850 700 shift
+drag 780 600 shift
+wait 50
+shot lasso-drawing
+up 780 600 shift
+wait 700
+shot lasso-done
+key w
+wait 300
+shot wand-tool
+click 783 319
+wait 1500
+shot wand-circle
+key ctrl-shift-i
+wait 900
+shot inverted
+click 60 650
+wait 400
+key ctrl-d
+wait 700
+shot none
+key ctrl-a
+wait 700
+shot all
+key ctrl-d
+key m
+move 700 250
+down 700 250
+drag 850 400
+up 850 400
+wait 700
+key delete
+wait 1200
+shot hidden
+key ctrl-3
+wait 700
+shot hidden-style

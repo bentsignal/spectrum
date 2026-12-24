@@ -1,0 +1,104 @@
+namespace sp.app
+
+/// Layers from the bottom up; `inside` says which are inside the one below.
+priv fn layers_of(inside: [bool]) -> Vec<sp.canvas.Layer> {
+    let out: Vec<sp.canvas.Layer> = []
+    for i in 0..inside.len() { out.push(sp.canvas.Layer { id: i + 1, clip_to_below: inside[i] }) }
+    out
+}
+
+test "rows of layers are apart, and a box of layers has room around it" {
+    let flat = list_places(layers_of([false, false, false]))
+    assert flat.tops == [0.0, 38.0, 76.0] && flat.end == 112.0 && flat.boxes.is_empty()
+    // The two at the bottom are one inside the other, so the box starts at the second row.
+    let boxed = list_places(layers_of([false, true, false]))
+    assert boxed.tops == [0.0, 46.0, 84.0] && boxed.boxes.len() == 1 && boxed.boxes[0] == (1, 2)
+    assert list_places(layers_of([])).end == 0.0
+}
+
+test "a dragged row lands between rows, or inside the one it is over the middle of" {
+    let p = list_places(layers_of([false, false, false]))
+    assert p.landing(2.0, { _ => true }) == (.Some(0), .None)
+    assert p.landing(18.0, { _ => true }) == (.None, .Some(0))
+    // Not inside itself.
+    assert p.landing(18.0, { row => row != 0 }) == (.Some(0), .None)
+    assert p.landing(36.0, { _ => true }) == (.Some(1), .None)
+    assert p.landing(500.0, { _ => true }) == (.Some(3), .None)
+}
+
+priv fn moves(commands: [sp.canvas.Command]) -> str {
+    let out = ""
+    for c in commands {
+        match c {
+            .MoveLayer { index, .. } => out = "${out}to $index,"
+            .SetClipping { enabled, .. } => out = "${out}inside $enabled,"
+            _ => out = "${out}?"
+        }
+    }
+    out
+}
+
+test "where a row lands becomes moves in the document" {
+    // The bottom one of three, to the top.
+    assert moves(landing_commands(1, 0, 3, false, .Some(0), .None)) == "to 2,"
+    // Either side of itself is where it is.
+    assert moves(landing_commands(1, 0, 3, false, .Some(3), .None)) == ""
+    assert moves(landing_commands(1, 0, 3, false, .Some(2), .None)) == ""
+    // Out of the layer it was inside.
+    assert moves(landing_commands(2, 1, 3, true, .Some(0), .None)) == "to 2,inside false,"
+    // Inside the one below it, where it is already in place, and inside the bottom one from the top.
+    assert moves(landing_commands(2, 1, 3, false, .None, .Some(2))) == "inside true,"
+    assert moves(landing_commands(3, 2, 3, false, .None, .Some(2))) == "to 1,inside true,"
+}
+
+test "every effect turns on with its defaults, changes one thing at a time, and turns off" {
+    let (black, white) = (sp.imaging.Rgba.new(0, 0, 0, 255), sp.imaging.Rgba.new(255, 255, 255, 255))
+    for e in [Effect.Shadow, Effect.Stroke, Effect.OuterGlow, Effect.InnerShadow, Effect.InnerGlow, Effect.Bevel, Effect.Satin, Effect.ColorOverlay, Effect.GradientOverlay] {
+        let s = sp.canvas.LayerStyle {}
+        assert !e.read(s).on
+        e.change(mut s, true, .On, 0.0, white, black, white)
+        let first = e.read(s)
+        assert first.on
+        if !first.values.is_empty() {
+            e.change(mut s, true, .Slide(0), 20.0, white, black, white)
+            let now = e.read(s)
+            assert std.f32.abs(now.values[0] - 20.0) < 0.01
+            for k in 1..now.values.len() { assert std.f32.abs(now.values[k] - first.values[k]) < 0.01 }
+        }
+        if e != .GradientOverlay {
+            e.change(mut s, true, .Color, 0.0, sp.imaging.Rgba.new(9, 8, 7, 6), black, white)
+            assert e.read(s).color == sp.imaging.Rgba.new(9, 8, 7, 6)
+        }
+        e.change(mut s, false, .Switch(false), 0.0, white, black, white)
+        assert !e.read(s).on
+    }
+}
+
+test "blend modes are written in lower case, without what is in brackets" {
+    assert blend_name(.LinearDodge) == "Linear dodge"
+    assert blend_name(.ColorBurn) == "Color burn"
+    assert blend_name(.Normal) == "Normal"
+}
+
+priv fn a_family(name: str, latin: bool) -> FontFamily { FontFamily { name: name.clone(), path: name.clone(), latin, plain: std.text.lower(name) } }
+
+test "the font list shows favorites first, and leaves out hidden and other scripts' fonts" {
+    let all = [a_family("Arial", true), a_family("Batang", false), a_family("Calibri", true), a_family("Dosis", true)]
+    let l = FontLists {}
+    assert l.shown(all, "") == [0, 2, 3]
+    l.mark("Dosis", true)
+    l.mark("Arial", false)
+    assert l.shown(all, "") == [3, 2]
+    assert l.shown(all, " CAL") == [2]
+    l.latin_only = false
+    assert l.shown(all, "") == [3, 1, 2]
+    l.show_hidden = true
+    assert l.shown(all, "") == [0]
+    // With nothing left there, the list goes back to every font.
+    l.mark("Arial", false)
+    assert !l.show_hidden && l.shown(all, "") == [3, 0, 1, 2]
+    l.favorites_only = true
+    assert l.shown(all, "") == [3]
+    l.mark("Dosis", true)
+    assert !l.favorites_only
+}

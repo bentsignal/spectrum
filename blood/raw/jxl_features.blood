@@ -1,0 +1,247 @@
+namespace sp.raw
+
+// What a JPEG XL frame draws on its samples after decoding: parts of earlier frames, curves, and
+// noise. The noise is made up, but every decoder must make up the same.
+
+/// What laying one sample over another does.
+pub const LAY_NOTHING: u32 = 0
+pub const LAY_IN_PLACE: u32 = 1
+pub const LAY_SUM: u32 = 2
+pub const LAY_PRODUCT: u32 = 3
+pub const LAY_OVER: u32 = 4
+pub const LAY_SHARE: u32 = 5
+/// For the alpha channel itself.
+pub const LAY_ALPHA: u32 = 6
+
+/// How samples are laid over others. `under` has the new ones go below, and `multiplied` says
+/// that colors already contain their alpha.
+@derive(std.Copy)
+pub struct JxlLaying { way: u32, clamp: bool = false, under: bool = false, multiplied: bool = false }
+
+/// Lays a row over another. Alphas may be missing, and are then empty.
+pub fn JxlLaying.row(l: JxlLaying, mut base: [f32], new: [f32], base_alpha: [f32], new_alpha: [f32]) {
+    let n = base.len()
+    let way = l.way
+    if new_alpha.len() == 0 {
+        if way == LAY_OVER { way = LAY_IN_PLACE }
+        if way == LAY_SHARE { way = LAY_SUM }
+    }
+    if way == LAY_IN_PLACE { for i in 0..n { base[i] = new[i] } }
+    if way == LAY_SUM { for i in 0..n { base[i] += new[i] } }
+    if way == LAY_PRODUCT { for i in 0..n { base[i] *= if l.clamp { std.num.clamp(new[i], 0.0f32, 1.0f32) } else { new[i] } } }
+    if way == LAY_ALPHA {
+        for i in 0..n {
+            let (low, high) = if l.under { (new[i], base[i]) } else { (base[i], new[i]) }
+            if l.clamp { high = std.num.clamp(high, 0.0f32, 1.0f32) }
+            base[i] = low + high * (1.0 - low)
+        }
+    }
+    if way != LAY_OVER && way != LAY_SHARE { return }
+    for i in 0..n {
+        let own: f32 = if base_alpha.len() == 0 { 0.0 } else { base_alpha[i] }
+        let (low, high, low_alpha, high_alpha) = if l.under { (new[i], base[i], new_alpha[i], own) } else { (base[i], new[i], own, new_alpha[i]) }
+        if l.clamp { high_alpha = std.num.clamp(high_alpha, 0.0f32, 1.0f32) }
+        if way == LAY_SHARE { base[i] = low + high_alpha * high; continue }
+        if l.multiplied { base[i] = high + low * (1.0 - high_alpha); continue }
+        let rest = 1.0 - high_alpha
+        let both = 1.0 - rest * (1.0 - low_alpha)
+        base[i] = (high_alpha * high + low_alpha * low * rest) * (if both > 0.0 { 1.0 / both } else { 0.0f32 })
+    }
+}
+
+/// A frame other frames build on, and where it lies on the picture.
+pub struct JxlStored { grids: Vec<JxlGrid>, colors: u64, left: i64 = 0, top: i64 = 0 }
+
+/// Where a part of an earlier frame goes, and how each channel is laid there.
+pub struct JxlPatch { from: u64, x: i64, y: i64, wide: i64, high: i64, to_x: i64, to_y: i64, ways: Vec<(JxlLaying, u64)> }
+
+/// Reads the parts a frame takes from earlier ones. Each channel's way comes with the number of
+/// the alpha it goes by.
+pub fn read_patches(src: [u8], mut b: JxlBits, of: JxlHeader, wide: u32, high: u32) -> Vec<JxlPatch> fails { sp.base.Fault } {
+    let alphas: Vec<u32> = []
+    for i in 0..of.extras.len() { if of.extras[i].kind == JXL_ALPHA { alphas.push(i.to_u32()) } }
+    let c = JxlCodes.read(src, mut b, 10)?
+    let s = c.begin(src, mut b)
+    let most = std.num.min(wide.to_u64() * high.to_u64() / 16, 1u64 << 24)
+    let count = c.next(src, mut b, mut s, 0).to_u64()
+    if count > most { fail jxl_damaged() }
+    let out: Vec<JxlPatch> = []
+    for _ in 0..count {
+        b.check()?
+        let from = c.next(src, mut b, mut s, 1).to_u64()
+        if from >= 4 { fail jxl_damaged() }
+        let (x, y) = (c.next(src, mut b, mut s, 3).to_i64(), c.next(src, mut b, mut s, 3).to_i64())
+        let (w, h) = (c.next(src, mut b, mut s, 2).to_i64() + 1, c.next(src, mut b, mut s, 2).to_i64() + 1)
+        let times = c.next(src, mut b, mut s, 7).to_u64() + 1
+        if out.len() + times > most * 4 { fail jxl_damaged() }
+        let (to_x, to_y): (i64, i64) = (0, 0)
+        for t in 0..times {
+            b.check()?
+            if t == 0 {
+                to_x = c.next(src, mut b, mut s, 4).to_i32().to_i64()
+                to_y = c.next(src, mut b, mut s, 4).to_i32().to_i64()
+            } else {
+                to_x += jxl_signed(c.next(src, mut b, mut s, 6)).to_i64()
+                to_y += jxl_signed(c.next(src, mut b, mut s, 6)).to_i64()
+            }
+            let ways: Vec<(JxlLaying, u64)> = []
+            for k in 0..of.extras.len() + 1 {
+                let mode = c.next(src, mut b, mut s, 5)
+                if mode > 7 { fail jxl_damaged() }
+                let alpha = if mode >= 4 && alphas.len() >= 2 { c.next(src, mut b, mut s, 8) } else if alphas.len() > 0 { alphas[0] } else { 0 }
+                let clamp = mode >= 3 && c.next(src, mut b, mut s, 9) != 0
+                if mode >= 4 && alpha.to_u64() >= of.extras.len() { fail jxl_damaged() }
+                let own = k > 0 && k - 1 == alpha.to_u64()
+                let multiplied = mode >= 4 && of.extras[alpha.to_u64()].multiplied
+                let way = match mode {
+                    0 | 1 | 2 | 3 => mode
+                    4 | 5 => if own { LAY_ALPHA } else { LAY_OVER }
+                    6 => if own { LAY_NOTHING } else { LAY_SHARE }
+                    _ => if own { LAY_IN_PLACE } else { LAY_SHARE }
+                }
+                ways.push((JxlLaying { way, clamp, under: mode == 5 || mode == 7, multiplied }, alpha.to_u64()))
+            }
+            out.push(JxlPatch { from, x, y, wide: w, high: h, to_x, to_y, ways: move ways })
+        }
+    }
+    c.finish(s)?
+    b.check()?
+    move out
+}
+
+/// Lays a part of an earlier frame on this one.
+pub fn JxlPatch.lay(p: JxlPatch, from: JxlStored, mut grids: Vec<JxlGrid>, colors: u64) fails { sp.base.Fault } {
+    if from.colors != colors || from.grids.len() != grids.len() { fail jxl_damaged() }
+    for i in 0..grids.len() {
+        let (l, alpha) = p.ways[if i < colors { 0 } else { i - colors + 1 }]
+        if l.way == LAY_NOTHING { continue }
+        let base = std.mem.take(mut grids[i].shares)
+        let line = grids[i].wide
+        let (left, top) = (std.num.max(-p.to_x, 0i64), std.num.max(-p.to_y, 0i64))
+        let right = std.num.min(std.num.min(p.wide, line.to_i64() - p.to_x), from.grids[i].wide.to_i64() - from.left - p.x)
+        let low = std.num.min(std.num.min(p.high, grids[i].high.to_i64() - p.to_y), from.grids[i].high.to_i64() - from.top - p.y)
+        if right > left && p.x + left + from.left >= 0 && p.y + top + from.top >= 0 {
+            let n = (right - left).to_u64()
+            for y in top..std.num.max(low, top) {
+                let at = (p.to_y + y).to_u64() * line + (p.to_x + left).to_u64()
+                let there = (p.y + y + from.top).to_u64() * from.grids[i].wide + (p.x + left + from.left).to_u64()
+                if l.way == LAY_OVER || l.way == LAY_SHARE {
+                    let a = colors + alpha
+                    l.row(mut base[at..at + n], from.grids[i].shares[there..there + n], grids[a].shares[at..at + n], from.grids[a].shares[there..there + n])
+                } else {
+                    l.row(mut base[at..at + n], from.grids[i].shares[there..there + n], [], [])
+                }
+            }
+        }
+        grids[i].shares = move base
+    }
+}
+
+/// Eight levels of noise, for darker to brighter samples.
+pub fn read_noise(src: [u8], mut b: JxlBits) -> [f32; 8] {
+    let out: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { out[i] = b.take(src, 10).to_f32() / 1024.0 }
+    out
+}
+
+@overflow(wrap)
+priv fn stirred(v: u64) -> u64 {
+    let z = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+priv struct JxlDice { a: [u64; 8], b: [u64; 8] }
+
+@overflow(wrap)
+priv fn JxlDice.new(first: u64, second: u64) -> JxlDice {
+    let d = JxlDice { a: [0; 8], b: [0; 8] }
+    d.a[0] = stirred(first + 0x9E3779B97F4A7C15)
+    d.b[0] = stirred(second + 0x9E3779B97F4A7C15)
+    for i in 1..8u64 {
+        d.a[i] = stirred(d.a[i - 1])
+        d.b[i] = stirred(d.b[i - 1])
+    }
+    d
+}
+
+/// Sixteen numbers from 1 up to 2.
+@overflow(wrap)
+priv fn JxlDice.roll(mut d: JxlDice) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for i in 0..8u64 {
+        let (x, y) = (d.a[i], d.b[i])
+        let sum = x + y
+        d.a[i] = y
+        x ^= x << 23
+        d.b[i] = x ^ (y ^ (x >> 18) ^ (y >> 5))
+        out[i * 2] = std.f32.from_bits((sum.to_u32() >> 9) | 0x3f80_0000)
+        out[i * 2 + 1] = std.f32.from_bits(((sum >> 32).to_u32() >> 9) | 0x3f80_0000)
+    }
+    out
+}
+
+/// Three planes of random numbers, for the `before.0`th picture and the `before.1`th frame since.
+priv fn random_planes(wide: u64, high: u64, group: u64, before: (u64, u64)) -> Vec<Vec<f32>> {
+    let planes: Vec<Vec<f32>> = []
+    for _ in 0..3u64 { planes.push(Vec.filled(wide * high, 0.0f32)) }
+    for gy in 0..(high + group - 1) / group { for gx in 0..(wide + group - 1) / group {
+        let (left, top) = (gx * group, gy * group)
+        let (w, h) = (std.num.min(group, wide - left), std.num.min(group, high - top))
+        let d = JxlDice.new((before.0 << 32) + before.1, (left << 32) + top)
+        for c in 0..3u64 { for y in 0..h {
+            let x: u64 = 0
+            while x < w {
+                let r = d.roll()
+                for k in 0..std.num.min(16u64, w - x) { planes[c][(top + y) * wide + left + x + k] = r[k] }
+                x += 16
+            }
+        } }
+    } }
+    planes
+}
+
+/// What a plane has more than around it.
+priv fn roughened(d: [f32], wide: u64, high: u64, group: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out: Vec<f32> = Vec.filled(wide * high, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut out, wide) { y, mut row =>
+        // Rows are added up in the order they have in a ring of five that starts with the group,
+        // since the order decides how sums are rounded.
+        let turn = y % group
+        let rows: [u64; 5] = [0; 5]
+        for k in 0..5u64 { rows[(turn + k) % 5] = at_mirror(y.to_i64() + k.to_i64() - 2, high) * wide }
+        for x in 0..wide {
+            let near: [u64; 5] = [x, x, x, x, x]
+            if x >= 2 && x + 2 < wide { near = [x - 2, x - 1, x, x + 1, x + 2] } else { for k in 0..5u64 { near[k] = at_mirror(x.to_i64() + k.to_i64() - 2, wide) } }
+            let sum: f32 = 0.0
+            for r in rows { for k in near { sum += d[r + k] * 0.16 } }
+            row[x] = sum - d[y * wide + x] * 4.0
+        }
+    }
+    out
+}
+
+/// Adds noise to cone colors. `tint` is how much of it goes into the first and last plane.
+pub fn add_noise(mut grids: Vec<JxlGrid>, levels: [f32; 8], size: (u64, u64), group: u64, before: (u64, u64), tint: (f32, f32)) needs { std.tasks.Tasks } {
+    let made = random_planes(size.0, size.1, group, before)
+    let rough: Vec<Vec<f32>> = []
+    for p in made { rough.push(roughened(p[..], size.0, size.1, group)) }
+    let line = grids[0].wide
+    for y in 0..std.num.min(grids[0].high, size.1) { for x in 0..std.num.min(line, size.0) {
+        let (at, from) = (y * line + x, y * size.0 + x)
+        let (gx, gy) = (grids[0].shares[at], grids[1].shares[at])
+        let (a, c) = (noise_level(levels, gx + gy), noise_level(levels, gy - gx))
+        let nx = 0.22 * a * (0.0078125 * rough[0][from] + 0.9921875 * rough[2][from])
+        let ny = 0.22 * c * (0.0078125 * rough[1][from] + 0.9921875 * rough[2][from])
+        grids[0].shares[at] += tint.0 * (nx + ny) + nx - ny
+        grids[1].shares[at] += nx + ny
+        grids[2].shares[at] += tint.1 * (nx + ny)
+    } }
+}
+
+priv fn noise_level(levels: [f32; 8], v: f32) -> f32 {
+    let at = std.num.max(v * 3.0, 0.0f32)
+    let i = std.num.min(at.to_u64(), 7u64)
+    let part = at - i.to_f32()
+    (levels[std.num.min(i + 1, 7u64)] - levels[i]) * part + levels[i]
+}

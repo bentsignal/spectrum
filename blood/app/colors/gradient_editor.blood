@@ -1,0 +1,248 @@
+/// The gradient editor, for shape fills and gradient overlays: a bar whose stops drag along it, the
+/// chosen stop's color, stops added and removed, and the kind and shape. Every change is one command.
+namespace sp.app
+
+/// What a gradient editor edits.
+@derive(Copy, std.Eq)
+pub enum GradientTarget { Fill, Overlay }
+
+/// Which stop of a gradient is chosen, and which is being dragged.
+@derive(Copy)
+pub struct StopPick { pub chosen: u64 = 0, pub dragged: Option<u64> = .None }
+
+@derive(Copy)
+pub enum GradientMsg {
+    /// A stop was pressed.
+    Take(u64)
+    /// The pointer moved over the bar.
+    Pull
+    LetGo
+    /// The chosen stop takes `ev.color`.
+    Color
+    Add
+    Remove
+    Reverse
+    Kind(sp.imaging.GradientKind)
+    /// The slider for one measure of its shape moved: `ev.value`.
+    Shape(GradientShape)
+}
+
+@derive(Copy, std.Eq)
+pub enum GradientShape { Angle, CenterX, CenterY, Size, Scale }
+
+priv const GRADIENT_SHAPES: [GradientShape; 5] = [.Angle, .CenterX, .CenterY, .Size, .Scale]
+
+priv fn GradientTarget.at(t: GradientTarget) -> u64 { if t == .Fill { 0 } else { 1 } }
+
+/// The well of the chosen stop.
+priv fn GradientTarget.well(t: GradientTarget) -> str { if t == .Fill { "fill-stop-color" } else { "overlay-stop-color" } }
+
+priv fn gradient_message(t: GradientTarget, m: GradientMsg) -> Msg { .Canvas(.Side(.Gradient { of: t, does: m })) }
+
+/// The selected layer's gradient, if it has one.
+pub fn App.gradient(a: App, t: GradientTarget) -> Option<sp.imaging.Gradient> {
+    let .Some(i) = a.canvas.selected_index() else { return .None }
+    let l = a.canvas.doc.layers[i]
+    match t {
+        .Fill => if l.shape_fill is .Some(f) && f is .Gradient(g) { .Some(g.clone()) } else { .None }
+        .Overlay => if l.style.gradient_overlay is .Some(o) { .Some(o.gradient.clone()) } else { .None }
+    }
+}
+
+/// Gives the selected layer a gradient, or takes it away.
+pub fn set_gradient(mut a: App, t: GradientTarget, move g: Option<sp.imaging.Gradient>) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let id = a.canvas.doc.layers[i].id
+    match t {
+        .Fill => {
+            let fill: Option<sp.canvas.ShapeFill> = .None
+            if move g is .Some(x) { fill = .Some(.Gradient(sorted_stops(move x))) }
+            canvas_commands(mut a, [.SetShapeFill { id, fill }])
+        }
+        .Overlay => {
+            let style = a.canvas.doc.layers[i].style.clone()
+            let blend_mode = if style.gradient_overlay is .Some(o) { o.blend_mode } else { sp.canvas.BlendMode.Normal }
+            style.gradient_overlay = .None
+            if move g is .Some(x) { style.gradient_overlay = .Some(sp.canvas.GradientOverlay { gradient: sorted_stops(move x), blend_mode }) }
+            canvas_commands(mut a, [.SetLayerStyle { id, style }])
+        }
+    }
+}
+
+/// The engine keeps stops in order.
+pub fn sorted_stops(move g: sp.imaging.Gradient) -> sp.imaging.Gradient {
+    g.stops.sort_by({ x, y => if x.position < y.position { .Less } else if x.position > y.position { .Greater } else { .Equal } })
+    g
+}
+
+pub fn gradient_between(from: sp.imaging.Rgba, to: sp.imaging.Rgba) -> sp.imaging.Gradient {
+    sp.imaging.Gradient { stops: [sp.imaging.GradientStop { position: 0.0, color: from }, sp.imaging.GradientStop { position: 1.0, color: to }] }
+}
+
+/// Turns the selected shape's fill into a gradient from its color to the background color.
+pub fn start_fill_gradient(mut a: App) needs { Outside } {
+    if a.gradient(.Fill).is_some() { return }
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let color = shape_color(a.canvas.doc.layers[i].kind)
+    let g = gradient_between(color, a.canvas_ui.back)
+    a.canvas_ui.side.set_pick(.Fill, StopPick {})
+    set_gradient(mut a, .Fill, .Some(g))
+}
+
+pub fn gradient_update(mut a: App, t: GradientTarget, m: GradientMsg, mut ev: Ev) needs { Outside } {
+    if m is .LetGo {
+        a.canvas_ui.side.set_pick(t, StopPick { dragged: .None, ..a.canvas_ui.side.pick(t) })
+        return
+    }
+    let .Some(g) = a.gradient(t) else { return }
+    let chosen = std.num.min(a.canvas_ui.side.pick(t).chosen, g.stops.len() - 1)
+    match m {
+        .Take(i) => {
+            ev.stop = true
+            a.canvas_ui.side.set_pick(t, StopPick { chosen: i, dragged: .Some(i) })
+            sync_gradients(mut a)
+            return
+        }
+        .Pull => { pull_stop(mut a, t, move g, ev); return }
+        .Color => g.stops[chosen].color = ev.color
+        .Add => {
+            let (more, i) = with_stop(move g, chosen)
+            g = move more
+            a.canvas_ui.side.set_pick(t, StopPick { chosen: i })
+        }
+        .Remove => {
+            if g.stops.len() <= 2 { return }
+            let _ = try g.stops.remove(chosen)
+            a.canvas_ui.side.set_pick(t, StopPick { chosen: if chosen > 0 { chosen - 1 } else { 0 } })
+        }
+        .Reverse => { for s in mut g.stops { s.position = 1.0 - s.position } }
+        .Kind(k) => g.kind = k
+        .Shape(s) => set_shape(mut g, s, ev.value)
+        .LetGo => {}
+    }
+    set_gradient(mut a, t, .Some(g))
+}
+
+/// Adds a stop halfway from the chosen one to the next, in the color the gradient already has there,
+/// and says which it is.
+pub fn with_stop(move g: sp.imaging.Gradient, chosen: u64) -> (sp.imaging.Gradient, u64) {
+    let here = g.stops[chosen].position
+    let next = if chosen + 1 < g.stops.len() { g.stops[chosen + 1].position } else { 1.0 }
+    let position = if next - here > 0.02 { (here + next) / 2.0 } else { std.f32.max(here / 2.0, 0.0) }
+    let c = g.sampler().sample_position(position)
+    let color = sp.imaging.Rgba { r: c[0], g: c[1], b: c[2], a: c[3] }
+    g.stops.push(sp.imaging.GradientStop { position, color })
+    g = sorted_stops(move g)
+    let at = 0u64
+    for i in 0..g.stops.len() { if g.stops[i].position == position { at = i; break } }
+    (g, at)
+}
+
+/// Moves the dragged stop to the pointer. It stays the chosen one as it passes others.
+priv fn pull_stop(mut a: App, t: GradientTarget, move g: sp.imaging.Gradient, ev: Ev) needs { Outside } {
+    if ev.held != .Some(.Left) { return }
+    let .Some(i) = a.canvas_ui.side.pick(t).dragged else { return }
+    if i >= g.stops.len() { return }
+    let bar = a.ui.at_of("gradient-bar", t.at())
+    let position = std.f32.max(std.f32.min((ev.x - bar.x) / std.f32.max(bar.w, 1.0), 1.0), 0.0)
+    let color = g.stops[i].color
+    g.stops[i].position = position
+    g = sorted_stops(move g)
+    let now = i
+    for k in 0..g.stops.len() { if g.stops[k].position == position && g.stops[k].color == color { now = k; break } }
+    a.canvas_ui.side.set_pick(t, StopPick { chosen: now, dragged: .Some(now) })
+    set_gradient(mut a, t, .Some(g))
+}
+
+/// Shows the selected layer's gradients in their editors.
+pub fn sync_gradients(mut a: App) {
+    for t in [GradientTarget.Fill, GradientTarget.Overlay] {
+        for s in GRADIENT_SHAPES { a.ui.settle_slider(s.name(), t.at()) }
+        let pick = a.canvas_ui.side.pick(t)
+        let .Some(g) = a.gradient(t) else {
+            pick.chosen = 0
+            a.canvas_ui.side.set_pick(t, pick)
+            continue
+        }
+        pick.chosen = std.num.min(pick.chosen, g.stops.len() - 1)
+        a.canvas_ui.side.set_pick(t, pick)
+        show_color(mut a, t.well(), g.stops[pick.chosen].color)
+    }
+}
+
+priv fn GradientShape.name(s: GradientShape) -> str {
+    match s { .Angle => "gradient-angle", .CenterX => "gradient-center-x", .CenterY => "gradient-center-y", .Size => "gradient-size", .Scale => "gradient-scale" }
+}
+
+/// As its slider shows it: degrees, or percent.
+priv fn shape_of(g: sp.imaging.Gradient, s: GradientShape) -> f32 {
+    match s { .Angle => g.angle, .CenterX => g.center.x * 100.0, .CenterY => g.center.y * 100.0, .Size => g.radius * 100.0, .Scale => g.extent * 100.0 }
+}
+
+priv fn set_shape(mut g: sp.imaging.Gradient, s: GradientShape, v: f32) {
+    match s {
+        .Angle => g.angle = v
+        .CenterX => g.center.x = v / 100.0
+        .CenterY => g.center.y = v / 100.0
+        .Size => g.radius = std.f32.max(v / 100.0, 0.01)
+        .Scale => g.extent = std.f32.max(v / 100.0, 0.01)
+    }
+}
+
+priv fn shape_row(a: App, t: GradientTarget, g: sp.imaging.Gradient, s: GradientShape) -> El {
+    let (label, min, max) = match s {
+        .Angle => ("Angle", 0.0f32, 360.0f32)
+        .CenterX => ("Center X", 0.0f32, 100.0f32)
+        .CenterY => ("Center Y", 0.0f32, 100.0f32)
+        .Size => ("Size", 5.0f32, 300.0f32)
+        .Scale => ("Scale", 10.0f32, 400.0f32)
+    }
+    let value = shape_of(g, s)
+    slider_row(a, label, "${fixed(value, 0)}${if s == .Angle { "°" } else { "%" }}", Slide { id: s.name(), which: t.at(), value, min, max, on: gradient_message(t, .Shape(s)) })
+}
+
+/// The editor of the selected layer's gradient, or nothing when it has none.
+pub fn gradient_editor(a: App, t: GradientTarget) -> El {
+    let .Some(g) = a.gradient(t) else { return div() }
+    let chosen = std.num.min(a.canvas_ui.side.pick(t).chosen, g.stops.len() - 1)
+    let kinds = div().flex().gap(u(1.5))
+    for k in [("Linear", sp.imaging.GradientKind.Linear), ("Radial", sp.imaging.GradientKind.Radial), ("Angle", sp.imaging.GradientKind.Angle)] {
+        kinds = kinds.child(chip(k.0, k.0, g.kind == k.1).on_click(gradient_message(t, .Kind(k.1))))
+    }
+    let e = div().flex().flex_col().gap(u(3.0)).child(gradient_bar(g, t, chosen)).child(stop_tools(a, g, t, chosen)).child(kinds)
+    if g.kind != .Radial { e = e.child(shape_row(a, t, g, .Angle)) }
+    if g.kind == .Linear { return e.child(shape_row(a, t, g, .Scale)) }
+    e = e.child(shape_row(a, t, g, .CenterX)).child(shape_row(a, t, g, .CenterY))
+    if g.kind == .Radial { e = e.child(shape_row(a, t, g, .Size)) }
+    e
+}
+
+priv fn gradient_bar(g: sp.imaging.Gradient, t: GradientTarget, chosen: u64) -> El {
+    let last = g.stops[g.stops.len() - 1]
+    let strip = div().absolute().top(0.0).left(0.0).right(0.0).h(22.0).rounded_sm().overflow_hidden().border_1().border_color(rgb(BORDER))
+        .child(div().absolute().top(0.0).bottom(0.0).left(0.0).w_part(g.stops[0].position).bg(seen(g.stops[0].color)))
+        .child(div().absolute().top(0.0).bottom(0.0).right(0.0).w_part(1.0 - last.position).bg(seen(last.color)))
+    for i in 1..g.stops.len() {
+        let (from, to) = (g.stops[i - 1], g.stops[i])
+        strip = strip.child(div().absolute().top(0.0).bottom(0.0).left_part(from.position).w_part(std.f32.max(to.position - from.position, 0.0))
+            .fill(.Gradient { angle: 90.0, from: seen(from.color), from_at: 0.0, to: seen(to.color), to_at: 1.0 }))
+    }
+    let e = div().id_of("gradient-bar", t.at()).relative().h(44.0)
+        .child(strip.child(div().absolute().size_full().mark_of("gradient-bar", t.at())))
+    for i in 0..g.stops.len() {
+        let edge = if i == chosen { 0xf4f4f4u32 } else { 0x5a5a5au32 }
+        e = e.child(div().id_of("gradient-stop", i).absolute().top(26.0).left_part(g.stops[i].position).ml(-7.0).size(14.0).rounded_sm()
+            .border_2().border_color(rgb(edge)).bg(seen(g.stops[i].color)).cursor(.ResizeEw).on(.Down(.Left), gradient_message(t, .Take(i))))
+    }
+    e.on(.Move, gradient_message(t, .Pull)).on_release(.Left, gradient_message(t, .LetGo))
+}
+
+priv fn stop_tools(a: App, g: sp.imaging.Gradient, t: GradientTarget, chosen: u64) -> El {
+    let changes = div().flex().gap(u(1.5)).child(chip("add-stop", "Add", false).px(u(2.5)).on_click(gradient_message(t, .Add)))
+    if g.stops.len() > 2 { changes = changes.child(chip("remove-stop", "Remove", false).px(u(2.5)).on_click(gradient_message(t, .Remove))) }
+    div().flex().items_center().justify_between()
+        .child(div().flex().items_center().gap(u(2.0))
+            .child(div().text_sm().text_color(rgb(MUTED)).say("Stop"))
+            .child(color_well(a, t.well(), g.stops[chosen].color, gradient_message(t, .Color))))
+        .child(changes.child(chip("reverse-stops", "Reverse", false).px(u(2.5)).on_click(gradient_message(t, .Reverse))))
+}

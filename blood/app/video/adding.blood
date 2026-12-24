@@ -25,7 +25,7 @@ pub fn close_adding(mut a: App) -> bool needs { Outside } {
     true
 }
 
-priv fn App.adding_now(a: App) -> Option<Adding> { if a.video is .Some(v) { v.timeline.adding } else { .None } }
+pub fn App.adding_now(a: App) -> Option<Adding> { if a.video is .Some(v) { v.timeline.adding } else { .None } }
 
 priv fn App.adding_matches(a: App) -> Vec<sp.library.Asset> { a.media_named(a.ui.value(timeline_box(.Adding))) }
 

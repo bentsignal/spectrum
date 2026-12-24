@@ -1,0 +1,16 @@
+size 1900 1050
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image ea61a468-343c-47ef-af0c-eda31822776c
+wait 1500
+shot color
+key ctrl-2
+wait 900
+shot crop
+key ctrl-3
+wait 900
+shot info
+key ctrl-1
+wait 500
+click 1629 27
+wait 600
+shot compare

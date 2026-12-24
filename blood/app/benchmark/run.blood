@@ -1,0 +1,85 @@
+/// Runs the scenarios in order, each starting where the last one ended.
+namespace sp.app
+
+/// Runs every scenario, or those `--only` names, and says what each measured.
+pub fn run_scenarios(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures, only: Option<Vec<str>>) -> Vec<Outcome> needs { Outside } {
+    a.perf.on = true
+    a.perf.ticks = true
+    // Let the library load.
+    pause(mut a, mut e, w, 1800)
+    let out: Vec<Outcome> = []
+    for name in SCENARIOS {
+        if only is .Some(names) && !names.contains(name) { continue }
+        // Each names itself as it starts, so a crash shows where it happened.
+        std.sys.Stdio.eprintln("benchmark: $name")
+        let _ = a.drain()
+        out.push(run_scenario(mut a, mut e, w, f, name))
+    }
+    out
+}
+
+priv const SCENARIOS: [str; 35] = [
+    "image_open", "image_scrub", "edited_open", "edited_scrub", "canvas_open", "canvas_drag", "canvas_zoom", "text_size", "brush_undo"
+    "heavy_open", "heavy_drag", "heavy_zoom", "blend_open", "blend_zoom", "poster_open", "poster_drag", "poster_zoom", "poster_brush"
+    "poster_zoom_drag", "canvas_tools", "image_sliders", "history", "crop_switch", "image_zoom", "footage_open", "footage_scrub", "footage_play"
+    "video_open", "video_scrub", "video_play", "video_speed", "video_trim", "video_tools", "video_preview", "audio_play"
+]
+
+priv fn run_scenario(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures, name: str) -> Outcome needs { Outside } {
+    match name {
+        "image_open" => photo_open(mut a, mut e, w, name, f.project, f.photo)
+        "edited_open" => photo_open(mut a, mut e, w, name, f.project, f.edited_photo)
+        "image_scrub" | "edited_scrub" => photo_scrub(mut a, mut e, w, name)
+        "canvas_open" => canvas_open(mut a, mut e, w, name, f.project, f.canvas)
+        "canvas_drag" => canvas_drag(mut a, mut e, w, name, f.photo_layer)
+        "canvas_zoom" | "heavy_zoom" | "blend_zoom" => canvas_zoom(mut a, mut e, w, name)
+        "text_size" => text_size(mut a, mut e, w, f.text_layer)
+        "brush_undo" => brush_undo(mut a, mut e, w, name)
+        "heavy_open" => {
+            // The Move tool, as after painting a person picks it to arrange.
+            strike(mut a, "escape")
+            strike(mut a, "v")
+            canvas_open(mut a, mut e, w, name, f.project, f.heavy_canvas)
+        }
+        "heavy_drag" => canvas_drag(mut a, mut e, w, name, f.heavy_layer)
+        "blend_open" => canvas_open(mut a, mut e, w, name, f.project, f.blend_canvas)
+        "poster_open" => canvas_open(mut a, mut e, w, name, f.project, f.poster_canvas)
+        "poster_drag" => canvas_drag(mut a, mut e, w, name, f.poster_layer)
+        "poster_zoom" => zoom_toggle(mut a, mut e, w, name)
+        "poster_brush" => {
+            let out = brush_undo(mut a, mut e, w, name)
+            strike(mut a, "escape")
+            strike(mut a, "v")
+            out
+        }
+        "poster_zoom_drag" => {
+            // At 100% the poster renders whole at a capped size; the photo is dragged over it from the
+            // middle of the view.
+            zoom_any(mut a, .Some(1.0))
+            let _ = until(mut a, mut e, w, 20000, { a => a.canvas_drawn() })
+            let out = canvas_drag(mut a, mut e, w, name, f.poster_layer)
+            zoom_any(mut a, .None)
+            let _ = until(mut a, mut e, w, 20000, { a => a.canvas_drawn() })
+            out
+        }
+        "canvas_tools" => canvas_tools(mut a, mut e, w, f)
+        "image_sliders" => photo_sliders(mut a, mut e, w, f)
+        "history" => long_history_run(mut a, mut e, w, f)
+        "crop_switch" => crop_switch(mut a, mut e, w, f)
+        "image_zoom" => photo_zoom(mut a, mut e, w, f)
+        "footage_open" => footage_open(mut a, mut e, w, f)
+        "footage_scrub" => footage_scrub(mut a, mut e, w)
+        "footage_play" => footage_play(mut a, mut e, w)
+        "video_open" => video_open(mut a, mut e, w, f)
+        "video_scrub" => video_scrub(mut a, mut e, w)
+        "video_play" => video_play(mut a, mut e, w)
+        "video_speed" => video_speed(mut a, mut e, w)
+        "video_trim" => video_trim(mut a, mut e, w)
+        "video_tools" => video_tools(mut a, mut e, w, f)
+        "video_preview" => video_preview(mut a, mut e, w)
+        _ => audio_play(mut a, mut e, w, f)
+    }
+}
+
+/// A benchmark to run: how, and on what.
+pub struct Bench { pub options: BenchOptions, pub fixtures: Fixtures }
