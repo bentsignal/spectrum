@@ -1,0 +1,172 @@
+/// The app's side of the library service: reads what the screen shows and saves what the person does.
+namespace sp.desktop
+
+/// Longest edge of the library's own thumbnails, before a card crops them.
+priv const THUMB_SOURCE: u32 = 512
+
+pub fn kind_of(k: sp.library.AssetKind) -> Kind {
+    match k { .Image => .Image, .Canvas => .Canvas, .Footage => .Footage, .Audio => .Audio, .Video => .Video, .Music => .Music }
+}
+
+priv fn id_of(text: str) -> sp.revisions.Id fails { sp.base.Fault } {
+    let .Some(id) = sp.revisions.Id.parse(text) else { fail sp.base.Fault.new("$text is not an id") }
+    id
+}
+
+/// How long ago `then` was, both in Unix seconds.
+pub fn ago(now: i64, then: i64) -> str {
+    let s = std.num.max(now - then, 0)
+    if s < 60 { return "Just now" }
+    if s < 3600 { return "${plural((s / 60).to_u64(), "minute")} ago" }
+    if s < 86400 { return "${plural((s / 3600).to_u64(), "hour")} ago" }
+    "${plural((s / 86400).to_u64(), "day")} ago"
+}
+
+/// Reads the shelf, project, or list of projects on screen again.
+pub fn load(mut s: App, desk: Desk) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let cards: Vec<Card> = []
+    if s.project is .None && s.shelf == .Trash {
+        let now = std.sys.Clock.wall().ns / 1000000000
+        for t in desk.service.trashed()? {
+            let days = std.num.max((t.purge_after - now + 86399) / 86400, 0).to_u64()
+            cards.push(card(t.asset, desk, "Deleted for good in ${plural(days, "day")}"))
+        }
+    } else {
+        let assets = if s.project is .Some(p) { desk.service.project_assets(id_of(p)?)? } else if s.shelf == .Unassigned { desk.service.unassigned()? } else { desk.service.assets()? }
+        for a in assets { cards.push(card(a, desk, "")) }
+    }
+    s.cards = move cards
+    let projects: Vec<Project> = []
+    for p in desk.service.projects()? {
+        let inside = if p.assets > 0 { desk.service.project_assets(p.id)? } else { [] }
+        let cover = if inside.is_empty() { "" } else { "${inside[0].id}" }
+        projects.push(Project { id: "${p.id}", name: p.name.clone(), count: p.assets, image: desk.pictures.get(cover) ?? ui.ImageId.none(), cover })
+    }
+    s.projects = move projects
+}
+
+priv fn card(a: sp.library.Asset, desk: Desk, detail: str) -> Card {
+    let id = "${a.id}"
+    let thumb = desk.pictures.get(id) ?? ui.ImageId.none()
+    Card { id, name: a.name.clone(), kind: kind_of(a.kind), thumb, detail: detail.clone() }
+}
+
+/// Draws one missing thumbnail, so a big library fills in while the window stays live. True when
+/// there was one to draw.
+pub fn draw_a_thumb(mut s: App, mut desk: Desk, mut sh: ui.Window) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost } {
+    if s.editor is .Some(_) { return false }
+    let next = ""
+    for c in s.cards { if next == "" && c.thumb.is_none() && !desk.tried.contains(c.id) { next = c.id.clone() } }
+    for p in s.projects { if next == "" && p.cover != "" && p.image.is_none() && !desk.tried.contains(p.cover) { next = p.cover.clone() } }
+    if next == "" { return false }
+    // A picture that cannot be drawn stays blank rather than being tried on every frame.
+    desk.tried.insert(next.clone(), true)
+    try {
+        let path = desk.service.thumbnail(id_of(next)?, THUMB_SOURCE)?
+        let pixels = covering(read_picture(path)?, THUMB_WIDTH, THUMB_HEIGHT)
+        let old = if desk.spare.is_empty() { ui.ImageId.none() } else { desk.spare[desk.spare.len() - 1] }
+        desk.spare.truncate(std.num.max(desk.spare.len(), 1) - 1)
+        let image = show(mut sh, old, pixels)
+        for i in 0..s.cards.len() { if s.cards[i].id == next { s.cards[i].thumb = image } }
+        for i in 0..s.projects.len() { if s.projects[i].cover == next { s.projects[i].image = image } }
+        desk.pictures.insert(next, image)
+    } catch { _ => {} }
+    true
+}
+
+pub fn read_picture(path: str) -> sp.imaging.Pixels needs { std.sys.Fs } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    sp.image.decode(bytes)?
+}
+
+/// Opens an image and its history.
+pub fn open_image(mut s: App, mut desk: Desk, id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let asset = id_of(id)?
+    let view = desk.service.open_image(asset)?
+    let source = read_picture(view.image.path)?
+    let e = Editor {
+        id: id.clone(), name: desk.service.asset(asset)?.name, a: view.image.adjustments.clone(), saved: view.image.adjustments.clone()
+        width: view.image.width, height: view.image.height, format: view.image.format.upper(), facts: camera_facts(view.image.metadata)
+        shown: Drawn { image: desk.shown }, original: Drawn { image: desk.original }, histogram: desk.histogram, can_undo: view.can_undo, can_redo: view.can_redo
+        steps: steps(desk, id)?
+    }
+    for p in desk.service.asset_projects(asset)? { e.projects.push(p.name.clone()) }
+    desk.staged = .Some(sp.imaging.StagedRender.new(sp.imaging.downscale(source, PREVIEW_SIZE), PREVIEW_SIZE))
+    s.editor = .Some(move e)
+    s.mode = .Color
+}
+
+priv fn camera_facts(m: sp.image.ImageMetadata) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if m.camera_model is .Some(t) { out.push(("Camera", t.clone())) }
+    if m.lens is .Some(t) { out.push(("Lens", t.clone())) }
+    if m.focal_length_mm is .Some(x) { out.push(("Focal length", "${readout(x, 1.0)} mm")) }
+    if m.aperture is .Some(x) { out.push(("Aperture", "f/${readout(x, 0.1)}")) }
+    if m.iso is .Some(n) { out.push(("ISO", "$n")) }
+    if m.captured_at is .Some(t) { out.push(("Taken", t.clone())) }
+    out
+}
+
+/// Every revision, newest first, and which one is on screen.
+pub fn steps(desk: Desk, id: str) -> Vec<Step> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let h = desk.service.history(id_of(id)?)?
+    let now = std.sys.Clock.wall().ns / 1000000000
+    let out: Vec<Step> = []
+    let i = h.revisions.len()
+    while i > 0 {
+        i -= 1
+        let name = h.name_of(h.revisions[i].id)
+        let label = if name is .Some(n) { n.clone() } else if h.revisions[i].label is .Some(l) { l.clone() } else if h.revisions[i].parent_id is .None { "Imported" } else { "Edited" }
+        out.push(Step {
+            id: "${h.revisions[i].id}", label, who: h.revisions[i].actor.display_name.clone()
+            when: ago(now, h.revisions[i].created_at_ms / 1000), here: h.revisions[i].id == h.current
+        })
+    }
+    out
+}
+
+/// Shows `view` in the editor: its edits, and where they are in the history.
+priv fn take_view(mut e: Editor, desk: Desk, view: sp.assets.ImageView) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    e.a = view.image.adjustments.clone()
+    e.saved = view.image.adjustments.clone()
+    e.can_undo = view.can_undo
+    e.can_redo = view.can_redo
+    e.steps = steps(desk, e.id)?
+}
+
+/// Saves the edits on screen as one revision, if they changed.
+pub fn save(mut e: Editor, desk: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if e.a == e.saved { return }
+    let done = desk.service.edit_image(id_of(e.id)?, [.SetAdjustments { adjustments: e.a.clone() }])?
+    take_view(mut e, desk, done.view)?
+}
+
+/// Steps the image back or forward one edit.
+pub fn step(mut e: Editor, desk: Desk, back: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if !(if back { e.can_undo } else { e.can_redo }) { return }
+    let id = id_of(e.id)?
+    let view = if back { desk.service.undo_image(id)? } else { desk.service.redo_image(id)? }
+    take_view(mut e, desk, view)?
+}
+
+pub fn jump(mut e: Editor, desk: Desk, revision: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let id = id_of(e.id)?
+    desk.service.move_to(id, id_of(revision)?)?
+    take_view(mut e, desk, desk.service.open_image(id)?)?
+}
+
+pub fn import(s: App, desk: Desk, paths: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let project: Option<sp.revisions.Id> = if s.project is .Some(p) { .Some(id_of(p)?) } else { .None }
+    let _ = desk.service.import_files(paths, project)?
+}
+
+pub fn create_project(mut s: App, desk: Desk) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let _ = desk.service.create_project(s.new_name.trim())?
+    s.new_name = ""
+}
+
+/// Moves the picked assets to the trash, or out of it.
+pub fn trash(mut s: App, desk: Desk, away: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    for id in s.picked { if away { let _ = desk.service.delete(id_of(id)?)? } else { let _ = desk.service.restore(id_of(id)?)? } }
+    s.picked = []
+}

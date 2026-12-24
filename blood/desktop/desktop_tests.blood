@@ -1,0 +1,158 @@
+namespace sp.desktop
+
+priv const W: f32 = 1440.0
+priv const H: f32 = 900.0
+
+priv fn image_app() -> App {
+    let none = Drawn { image: ui.ImageId.none(), width: 1500, height: 1000 }
+    App {
+        mode: .Color
+        editor: .Some(Editor {
+            id: "a", name: "Lake", a: sp.imaging.Adjustments {}, saved: sp.imaging.Adjustments {}, width: 6000, height: 4000
+            shown: none, original: none, histogram: ui.ImageId.none()
+        })
+    }
+}
+
+priv fn home_app() -> App {
+    let blank = ui.ImageId.none()
+    App {
+        cards: [
+            Card { id: "a", name: "Lake", kind: .Image, thumb: blank }
+            Card { id: "b", name: "Poster", kind: .Canvas, thumb: blank }
+            Card { id: "c", name: "Lake at dusk", kind: .Image, thumb: blank }
+        ]
+        projects: [Project { id: "p", name: "Trip", count: 2, cover: "a", image: blank }]
+    }
+}
+
+/// The app in a scene with no window, ready to be clicked.
+priv struct Bench { app: App, scene: ui.Scene<Msg>, shell: ui.FakeShell }
+
+priv fn bench(move app: App) -> Bench {
+    let b = Bench { app: move app, scene: ui.Scene.open<Msg>(64, W, H), shell: ui.FakeShell {} }
+    b.settle()
+    b
+}
+
+priv fn Bench.settle(mut b: Bench) {
+    for _ in 0..2u32 { let _ = b.scene.step_with(b.app, mut b.shell, ui.OutlineText {}, draw) }
+}
+
+priv fn Bench.send(mut b: Bench, ev: ui.Input) {
+    b.scene.input_with(mut b.app, ev, draw, on)
+    b.settle()
+}
+
+/// The middle of the control at `path`, or a corner that hits nothing.
+priv fn Bench.at(b: Bench, id: ui.Id) -> ui.Rect { b.scene.rect_of(id) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0) }
+
+priv fn Bench.click(mut b: Bench, id: ui.Id) {
+    let r = b.at(id)
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    b.send(.Move { x, y })
+    b.send(.Down { x, y })
+    b.send(.Up { x, y })
+}
+
+priv fn window_id() -> ui.Id { ui.key("root").child("window") }
+priv fn strip_id() -> ui.Id { window_id().child("sidebar").child("strip") }
+priv fn panel_id(name: str) -> ui.Id { window_id().child("sidebar").child("content").child(name) }
+
+priv fn saves(jobs: Vec<Job>) -> u64 {
+    let n: u64 = 0
+    for j in jobs { if j is .Save { n += 1 } }
+    n
+}
+
+test "a slider follows the pointer while it is dragged and saves once when it is let go" {
+    let b = bench(image_app())
+    let track = b.at(panel_id("color").child("controls").child("slider").index(0).child("track"))
+    assert track.w == 256.0
+    let y = track.y + 10.0
+    b.send(.Move { x: track.x + 128.0, y })
+    b.send(.Down { x: track.x + 128.0, y })
+    b.send(.Move { x: track.x + 200.0, y })
+    assert b.app.editor is .Some(e) && e.a.exposure > 1.0
+    assert saves(b.app.jobs) == 0
+    b.send(.Up { x: track.x + 200.0, y })
+    assert saves(b.app.jobs) == 1
+}
+
+test "the mode menu opens Crop, which shows the whole frame" {
+    let b = bench(image_app())
+    b.click(strip_id().child("mode"))
+    assert b.app.menu
+    b.click(ui.key("root").child("shade").child("list").index(1).child("mode"))
+    assert !b.app.menu && b.app.mode == .Crop
+    assert b.app.jobs.len() == 1 && b.app.jobs[0] is .Draw
+}
+
+test "a click picks an asset and a second click soon after opens it" {
+    let b = bench(home_app())
+    let first = window_id().child("main").child("grid").index(0).index(0)
+    b.click(first)
+    assert b.app.is_picked("a")
+    b.click(first)
+    assert b.app.jobs.len() == 1 && b.app.jobs[0] is .Open(id) && id == "a"
+}
+
+test "search leaves the assets whose names hold the words" {
+    let app = home_app()
+    app.search = "LAKE"
+    assert app.visible() == [0, 2]
+}
+
+test "kinds without an editor say so instead of opening" {
+    let app = home_app()
+    let _ = on(mut app, .Open(1), ui.Cmds.new())
+    assert app.jobs.is_empty() && app.notice != ""
+}
+
+test "Ctrl+Z asks for an undo" {
+    let b = bench(image_app())
+    b.send(.Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert b.app.jobs.len() == 1 && b.app.jobs[0] is .Undo
+}
+
+test "a crop stays inside the frame and keeps a size" {
+    let whole = sp.imaging.CropRect { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }
+    let far = moved(whole, .Whole, 2.0, -2.0)
+    assert far.x == 0.5 && far.y == 0.0 && far.width == 0.5 && far.height == 0.5
+    let shut = moved(whole, .TopLeft, 1.0, 1.0)
+    assert shut.width > 0.049 && shut.height > 0.049 && shut.x + shut.width < 0.7501
+}
+
+test "a curve point is added, moved, and removed" {
+    let app = image_app()
+    let _ = on(mut app, .Point { kind: .Start, x: 0.5, y: 0.6 }, ui.Cmds.new())
+    let _ = on(mut app, .Point { kind: .Move, x: 0.4, y: 0.7 }, ui.Cmds.new())
+    let _ = on(mut app, .Point { kind: .End, x: 0.4, y: 0.7 }, ui.Cmds.new())
+    assert app.editor is .Some(e) && e.a.curves.master.points.len() == 3 && e.a.curves.master.points[1].x == 0.4
+    assert saves(app.jobs) == 1
+    let _ = on(mut app, .RemovePoint { x: 0.41, y: 0.69 }, ui.Cmds.new())
+    assert app.editor is .Some(f) && f.a.curves.master.points.len() == 2
+}
+
+test "files picked together come back as whole paths" {
+    let several = std.utf16.utf8_to_utf16("C:\\Photos\0a.jpg\0b é.png")
+    assert split_picked(several) == ["C:\\Photos\\a.jpg", "C:\\Photos\\b é.png"]
+    assert split_picked(std.utf16.utf8_to_utf16("C:\\a.jpg")) == ["C:\\a.jpg"]
+    assert split_picked([]).is_empty()
+}
+
+test "a thumbnail fills its card, cutting the sides evenly" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let wide = sp.imaging.Pixels.filled(400, 100, [10, 20, 30, 255])
+        let t = covering(wide, 40, 30)
+        assert t.width == 40 && t.height == 30 && t.data.len() == 4800
+        assert t.pixel(20, 15) == [10, 20, 30, 255]
+    }
+}
+
+test "times read as how long ago they were" {
+    assert ago(1000, 990) == "Just now"
+    assert ago(1000, 940) == "1 minute ago"
+    assert ago(100000, 0) == "1 day ago"
+}

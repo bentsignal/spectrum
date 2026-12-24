@@ -1,0 +1,152 @@
+namespace sp.desktop
+
+/// The sidebar's modes. Only those that apply where you are are offered.
+@derive(Copy, std.Eq)
+pub enum Mode { Projects, Assets, Settings, Color, Crop, Info, History }
+
+pub fn Mode.label(m: Mode) -> str {
+    match m {
+        .Projects => "Projects"
+        .Assets => "Assets"
+        .Settings => "Settings"
+        .Color => "Color"
+        .Crop => "Crop"
+        .Info => "Info"
+        .History => "History"
+    }
+}
+
+pub fn Mode.icon(m: Mode) -> Icon {
+    match m {
+        .Projects => .Folder
+        .Assets => .Assets
+        .Settings => .Settings
+        .Color => .Sun
+        .Crop => .Crop
+        .Info => .Info
+        .History => .History
+    }
+}
+
+/// Which of the library's assets Home shows.
+@derive(Copy, std.Eq)
+pub enum Shelf { All, Unassigned, Trash }
+
+@derive(Copy, std.Eq)
+pub enum Kind { Image, Canvas, Footage, Audio, Video, Music }
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Image => "Image"
+        .Canvas => "Canvas"
+        .Footage => "Footage"
+        .Audio => "Audio"
+        .Video => "Video"
+        .Music => "Music"
+    }
+}
+
+/// An asset as a grid shows it.
+pub struct Card { pub id: str, pub name: str, pub kind: Kind, pub thumb: ui.ImageId, pub detail: str = "" }
+
+/// A project as Home shows it.
+/// `cover` is the asset its picture comes from, or "".
+pub struct Project { pub id: str, pub name: str, pub count: u64, pub cover: str, pub image: ui.ImageId }
+
+/// One saved step of an image's history, newest first.
+pub struct Step { pub id: str, pub label: str, pub who: str, pub when: str, pub here: bool }
+
+@derive(Copy)
+pub struct Drawn { pub image: ui.ImageId, pub width: u32 = 0, pub height: u32 = 0 }
+
+/// The open image and its controls.
+pub struct Editor {
+    pub id: str
+    pub name: str
+    pub a: sp.imaging.Adjustments
+    /// What the document last saved, to know whether there is anything to save.
+    pub saved: sp.imaging.Adjustments
+    pub width: u32
+    pub height: u32
+    pub format: str = ""
+    pub facts: Vec<(str, str)> = []
+    pub projects: Vec<str> = []
+    pub shown: Drawn
+    pub original: Drawn
+    pub histogram: ui.ImageId
+    pub section: Section = .Light
+    pub aim: Aim = Aim {}
+    pub channel: u64 = 0
+    pub grabbed: Option<u64> = .None
+    pub compare: bool = false
+    pub crop_from: sp.imaging.CropRect = sp.imaging.CropRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }
+    pub steps: Vec<Step> = []
+    pub can_undo: bool = false
+    pub can_redo: bool = false
+}
+
+/// Work for the loop to do after an update: everything that touches files or the screen's images.
+pub enum Job {
+    Load
+    Open(str)
+    Draw
+    Save
+    Undo
+    Redo
+    Jump(str)
+    Import
+    Export
+    NewProject
+    Trash
+    Restore
+}
+
+pub struct App {
+    pub mode: Mode = .Assets
+    pub project: Option<str> = .None
+    pub project_name: str = ""
+    pub shelf: Shelf = .All
+    pub cards: Vec<Card> = []
+    pub projects: Vec<Project> = []
+    pub picked: Vec<str> = []
+    pub search: str = ""
+    pub new_name: str = ""
+    pub editor: Option<Editor> = .None
+    pub sidebar_right: bool = false
+    pub menu: bool = false
+    pub library: str = ""
+    /// A problem or result to show until dismissed.
+    pub notice: str = ""
+    pub icons: Vec<ui.ImageId> = []
+    pub jobs: Vec<Job> = []
+}
+
+/// The modes that apply where the person is.
+pub fn App.modes(s: App) -> Vec<Mode> {
+    if s.editor is .Some(_) { return [.Color, .Crop, .Info, .History] }
+    if s.project is .Some(_) { return [] }
+    [.Projects, .Assets, .Settings]
+}
+
+pub fn App.icon(s: App, i: Icon, bright: bool) -> ui.ImageId {
+    for n in 0..ICONS.len() {
+        if ICONS[n] == i {
+            let at = n * 2 + if bright { 1 } else { 0 }
+            if at < s.icons.len() { return s.icons[at] }
+        }
+    }
+    ui.ImageId.none()
+}
+
+/// The cards the search leaves, in order.
+pub fn App.visible(s: App) -> Vec<u64> {
+    let query = s.search.lower()
+    let out: Vec<u64> = []
+    for i in 0..s.cards.len() { if s.cards[i].name.lower().contains(query) { out.push(i) } }
+    out
+}
+
+pub fn App.is_picked(s: App, id: str) -> bool {
+    for p in s.picked { if p == id { return true } }
+    false
+}

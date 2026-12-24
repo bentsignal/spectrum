@@ -1,0 +1,48 @@
+namespace sp.desktop
+
+pub const THUMB_WIDTH: u32 = 392
+pub const THUMB_HEIGHT: u32 = 294
+/// The longest side of the picture the editor works on while sliders move.
+pub const PREVIEW_SIZE: u32 = 1600
+
+/// `image` filling `width` by `height`, with whatever does not fit cut evenly from both sides.
+pub fn covering(image: sp.imaging.Pixels, width: u32, height: u32) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
+    if image.width == 0 || image.height == 0 { return sp.imaging.Pixels.filled(width, height, [0x1c, 0x1c, 0x1c, 255]) }
+    let k = std.f32.max(width.to_f32() / image.width.to_f32(), height.to_f32() / image.height.to_f32())
+    let w = std.num.max(std.f32.round(image.width.to_f32() * k).to_u32(), width)
+    let h = std.num.max(std.f32.round(image.height.to_f32() * k).to_u32(), height)
+    let full = sp.imaging.resample(image, w, h)
+    let left = (w - width) / 2
+    let top = (h - height) / 2
+    let data: Vec<u8> = []
+    for y in 0..height {
+        let from = full.at(left, top + y)
+        data.push_bytes(full.data[from..from + width.to_u64() * 4])
+    }
+    sp.imaging.Pixels { width, height, data: move data }
+}
+
+/// How often each level appears in each channel, drawn as overlapping lights.
+pub fn histogram(image: sp.imaging.Pixels, width: u32, height: u32) -> sp.imaging.Pixels {
+    let counts: Vec<u32> = std.Vec.filled(768, 0)
+    let i: u64 = 0
+    while i + 3 < image.data.len() {
+        counts[image.data[i].to_u64()] += 1
+        counts[256 + image.data[i + 1].to_u64()] += 1
+        counts[512 + image.data[i + 2].to_u64()] += 1
+        i += 4
+    }
+    // Pure black and white often tower over the rest, so they do not set the scale.
+    let top: u32 = 1
+    for c in 0..3u64 { for n in 1..255u64 { top = std.num.max(top, counts[c * 256 + n]) } }
+    let out = sp.imaging.Pixels.filled(width, height, [0x1c, 0x1c, 0x1c, 255])
+    for x in 0..width {
+        let level = (x * 256 / width).to_u64()
+        for c in 0..3u64 {
+            let share = std.f32.min(std.f32.sqrt(counts[c * 256 + level].to_f32() / top.to_f32()), 1.0)
+            let tall = (share * (height - 4).to_f32()).to_u32()
+            for y in height - tall..height { out.data[out.at(x, y) + c] = 0xb0 }
+        }
+    }
+    out
+}

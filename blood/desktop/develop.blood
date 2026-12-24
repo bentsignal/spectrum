@@ -1,0 +1,230 @@
+namespace sp.desktop
+
+priv const CURVE_PAD: f32 = 10.0
+priv const CURVE_PLOT: f32 = 236.0
+
+pub fn color_panel(e: Editor, mut v: ui.View<Msg>) {
+    v.col("color", ui.Box { gap: 20.0 }) { mut v =>
+        v.image_styled("histogram", ui.Size { w: CONTENT, h: 72.0 }, e.histogram, v.style(ui.Style { radius: 7.0 }))
+        v.col("sections", ui.Box { gap: 6.0 }) { mut v =>
+            for r in 0..2u64 {
+                v.row_ix(r, ui.Box { gap: 6.0 }) { mut v =>
+                    for i in r * 3..r * 3 + 3 { chip(mut v, i, SECTIONS[i].label(), SECTIONS[i] == e.section, .Section(SECTIONS[i])) }
+                }
+            }
+        }
+        v.col("controls", ui.Box { gap: 16.0 }) { mut v =>
+            heading(mut v, "heading", e.section.label(), "Reset", .ResetSection)
+            match e.section {
+                .Curves => curve_editor(e, mut v)
+                .Mixer => band_picker(e, mut v)
+                .Grading => segments(mut v, "range", RANGES, e.aim.range) { i => .Range(i) }
+                _ => {}
+            }
+            let all = fields()
+            for i in 0..all.len() { if all[i].section == e.section { slider(mut v, i, all[i], read(e.a, all[i].key, e.aim)) } }
+        }
+    }
+}
+
+priv fn band_picker(e: Editor, mut v: ui.View<Msg>) {
+    v.row("bands", ui.Box { justify: .SpaceBetween }) { mut v =>
+        for i in 0..8u64 {
+            let ring = ui.Style { radius: 13.0, border_w: 2.0, border: .Some(color(if i == e.aim.band { TEXT } else { SIDEBAR })) }
+            v.row_ix(i, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: v.style(ring) }) { mut v =>
+                v.on_click(.Band(i))
+                v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(filled(BAND_COLORS[i], 8.0)) })
+            }
+        }
+    }
+    v.text("band", BANDS[e.aim.band], v.style(body(MUTED)))
+}
+
+@inline
+priv fn plotted(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(CURVE_PAD + x * CURVE_PLOT, CURVE_PAD + (1.0 - y) * CURVE_PLOT) }
+
+/// Click to add a point, drag to move it, double-click to remove it.
+priv fn curve_editor(e: Editor, mut v: ui.View<Msg>) {
+    segments(mut v, "channel", CHANNELS, e.channel) { i => .Channel(i) }
+    let points = curve(e.a, e.channel).points
+    let ink = color(CHANNEL_COLORS[e.channel])
+    v.stack("curve", ui.Box { w: .Fixed { pt: CONTENT }, h: .Fixed { pt: CONTENT }, style: v.style(filled(SURFACE, 7.0)) }) { mut v =>
+        v.canvas("plot", ui.Size { w: CONTENT, h: CONTENT }) { mut c, _ =>
+            let faint = ui.canvas.StrokeStyle { width: 1.0, ink: faded(0xffffff, 0.07) }
+            for i in 1..4u64 {
+                let t = i.to_f32() / 4.0
+                c.line(plotted(t, 0.0), plotted(t, 1.0), faint)
+                c.line(plotted(0.0, t), plotted(1.0, t), faint)
+            }
+            c.line(plotted(0.0, 0.0), plotted(1.0, 1.0), ui.canvas.StrokeStyle { width: 1.0, ink: faded(0xffffff, 0.12) })
+            for i in 1..points.len() {
+                c.line(plotted(points[i - 1].x, points[i - 1].y), plotted(points[i].x, points[i].y), ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND })
+            }
+            for i in 0..points.len() {
+                let p = plotted(points[i].x, points[i].y)
+                let held = e.grabbed is .Some(g) && g == i
+                c.line(p, ui.canvas.Pt.new(p.x + 0.01, p.y), ui.canvas.StrokeStyle { width: if held { 10.0 } else { 8.0 }, ink, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+    v.on_input { move ev =>
+        let x = std.f32.clamp((ev.x - CURVE_PAD) / CURVE_PLOT, 0.0, 1.0)
+        let y = std.f32.clamp(1.0 - (ev.y - CURVE_PAD) / CURVE_PLOT, 0.0, 1.0)
+        match ev.kind {
+            .Down { button: .Left, clicks } => if clicks >= 2 { .Send(.RemovePoint { x, y }) } else { .Send(.Point { kind: .Start, x, y }) }
+            .Move => if e.grabbed.is_some() { .Send(.Point { kind: .Move, x, y }) } else { .Pass }
+            .Up { .. } => .Send(.Point { kind: .End, x, y })
+            _ => .Pass
+        }
+    }
+    v.text("hint", "Click to add a point, drag to move it.", v.style(small(FAINT)))
+    v.text("hint2", "Double-click a point to remove it.", v.style(small(FAINT)))
+}
+
+/// The room the open picture has, inside its margins.
+priv fn room(v: ui.View<Msg>) -> ui.Size {
+    let at = v.vp()
+    ui.Size { w: std.f32.max(at.w - SIDEBAR_WIDTH - 64.0, 1.0), h: std.f32.max(at.h - HEADER_HEIGHT - 56.0, 1.0) }
+}
+
+/// `w` by `h` made as large as fits.
+priv fn fit(w: u32, h: u32, room: ui.Size) -> ui.Size {
+    if w == 0 || h == 0 { return ui.Size { w: 1.0, h: 1.0 } }
+    let k = std.f32.min(room.w / w.to_f32(), room.h / h.to_f32())
+    ui.Size { w: w.to_f32() * k, h: h.to_f32() * k }
+}
+
+priv fn picture(mut v: ui.View<Msg>, key: str, d: Drawn, room: ui.Size, label: str) {
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        v.image("picture", fit(d.width, d.height, room), d.image)
+        if label != "" { v.text("label", label, v.style(small(FAINT))) }
+    }
+}
+
+pub fn image_view(e: Editor, mut v: ui.View<Msg>) {
+    let space = room(v)
+    v.row("image", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets { left: 32.0, top: 24.0, right: 32.0, bottom: 32.0 } }) { mut v =>
+        if e.compare {
+            let half = ui.Size { w: (space.w - 24.0) / 2.0, h: space.h - 24.0 }
+            picture(mut v, "original", e.original, half, "Original")
+            picture(mut v, "edited", e.shown, half, "Edited")
+        } else {
+            picture(mut v, "edited", e.shown, space, "")
+        }
+    }
+}
+
+/// The whole frame, with everything outside the crop dimmed and a handle on each corner.
+pub fn crop_view(e: Editor, mut v: ui.View<Msg>) {
+    let size = fit(e.shown.width, e.shown.height, room(v))
+    let c = e.crop()
+    v.col("crop", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.stack("frame", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+            v.image("picture", size, e.shown.image)
+            let shade = v.style(ui.Style { bg: .Some(faded(0, 0.55)) })
+            let x = c.x * size.w
+            let y = c.y * size.h
+            let w = c.width * size.w
+            let h = c.height * size.h
+            overlay(mut v, "above", 0.0, 0.0, size.w, y, shade)
+            overlay(mut v, "below", 0.0, y + h, size.w, size.h - y - h, shade)
+            overlay(mut v, "before", 0.0, y, x, h, shade)
+            overlay(mut v, "after", x + w, y, size.w - x - w, h, shade)
+            let line = v.style(ui.Style { border_w: 1.0, border: .Some(faded(0xffffff, 0.9)) })
+            let thin = v.style(ui.Style { bg: .Some(faded(0xffffff, 0.25)) })
+            for i in 1..3u64 {
+                let t = i.to_f32() / 3.0
+                overlay(mut v, "column$i", x + w * t, y, 1.0, h, thin)
+                overlay(mut v, "line$i", x, y + h * t, w, 1.0, thin)
+            }
+            grip(mut v, "whole", .Whole, x, y, w, h, line, size)
+            let knob = v.style(ui.Style { bg: .Some(color(0xffffff)), radius: 3.0 })
+            let far_x = std.f32.min(x + w - 6.0, size.w - 12.0)
+            let far_y = std.f32.min(y + h - 6.0, size.h - 12.0)
+            grip(mut v, "nw", .TopLeft, x - 6.0, y - 6.0, 12.0, 12.0, knob, size)
+            grip(mut v, "ne", .TopRight, far_x, y - 6.0, 12.0, 12.0, knob, size)
+            grip(mut v, "sw", .BottomLeft, x - 6.0, far_y, 12.0, 12.0, knob, size)
+            grip(mut v, "se", .BottomRight, far_x, far_y, 12.0, 12.0, knob, size)
+        }
+    }
+}
+
+priv fn offset(x: f32, y: f32) -> ui.Box {
+    ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(x, 0.0), top: std.f32.max(y, 0.0), right: 0.0, bottom: 0.0 } }
+}
+
+/// A box at an exact spot over its parent.
+priv fn overlay(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId) {
+    if w <= 0.0 || h <= 0.0 { return }
+    v.col(key, offset(x, y)) { mut v =>
+        v.rect("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style })
+    }
+}
+
+/// A part of the crop box that drags.
+priv fn grip(mut v: ui.View<Msg>, key: str, corner: Corner, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId, frame: ui.Size) {
+    v.col(key, offset(x, y)) { mut v =>
+        v.rect("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style })
+        v.on_drag { d => .Some(.Crop { corner, kind: d.kind, dx: d.dx / frame.w, dy: d.dy / frame.h }) }
+    }
+}
+
+priv const ASPECTS: [f32; 6] = [0.0, 1.0, 1.5, 1.3333334, 1.7777778, 0.8]
+priv const ASPECT_NAMES: [str; 6] = ["Free", "1:1", "3:2", "4:3", "16:9", "4:5"]
+
+pub fn crop_panel(e: Editor, mut v: ui.View<Msg>) {
+    v.col("crop", ui.Box { gap: 28.0 }) { mut v =>
+        v.col("aspect", ui.Box { gap: 6.0 }) { mut v =>
+            heading(mut v, "heading", "Aspect", "", .Dismiss)
+            for r in 0..2u64 {
+                v.row_ix(r, ui.Box { gap: 6.0 }) { mut v =>
+                    for i in r * 3..r * 3 + 3 { chip(mut v, i, ASPECT_NAMES[i], i == 0 && e.a.crop.is_none(), .Aspect(ASPECTS[i])) }
+                }
+            }
+        }
+        v.col("transform", ui.Box { gap: 12.0 }) { mut v =>
+            heading(mut v, "heading", "Transform", "Reset", .ResetCrop)
+            v.row("turns", ui.Box { gap: 8.0 }) { mut v =>
+                framed(mut v, "left", "Rotate left", false, .Turn(270))
+                framed(mut v, "right", "Rotate right", false, .Turn(90))
+            }
+            v.row("flips", ui.Box { gap: 8.0 }) { mut v =>
+                framed(mut v, "x", "Flip across", false, .FlipX)
+                framed(mut v, "y", "Flip down", false, .FlipY)
+            }
+            slider(mut v, 0, straighten(), e.a.straighten)
+        }
+        v.text("hint", "Drag the box, or a corner to resize it.", v.style(small(FAINT)))
+    }
+}
+
+pub fn info_panel(e: Editor, mut v: ui.View<Msg>) {
+    v.col("info", ui.Box { gap: 28.0 }) { mut v =>
+        v.col("image", ui.Box { gap: 8.0 }) { mut v =>
+            heading(mut v, "heading", "Image", "", .Dismiss)
+            fact(mut v, 0, "Size", "${e.width} × ${e.height}")
+            fact(mut v, 1, "Format", e.format)
+            for i in 0..e.facts.len() { fact(mut v, i + 2, e.facts[i].0, e.facts[i].1) }
+        }
+        v.col("projects", ui.Box { gap: 8.0 }) { mut v =>
+            heading(mut v, "heading", "Projects", "", .Dismiss)
+            if e.projects.is_empty() { v.text("none", "In no project", v.style(body(FAINT))) }
+            for i in 0..e.projects.len() { v.item_styled(i, e.projects[i], v.style(body(TEXT))) }
+        }
+    }
+}
+
+pub fn history_panel(e: Editor, mut v: ui.View<Msg>) {
+    v.col("history", ui.Box { gap: 6.0 }) { mut v =>
+        heading(mut v, "heading", "History", "Reset all", .ResetAll)
+        for i in 0..e.steps.len() {
+            let here = e.steps[i].here
+            let look = ui.Style { radius: 7.0, bg: if here { .Some(color(SELECTED)) } else { .None }, hover_bg: .Some(color(if here { SELECTED } else { HOVER })) }
+            v.col_ix(i, ui.Box { gap: 2.0, pad: ui.Insets.xy(10.0, 8.0), style: v.style(look) }) { mut v =>
+                v.on_click(.Jump(e.steps[i].id.clone()))
+                v.text("label", e.steps[i].label, v.style(body(if here { TEXT } else { MUTED })))
+                v.text("who", "${e.steps[i].who} · ${e.steps[i].when}", v.style(small(FAINT)))
+            }
+        }
+    }
+}

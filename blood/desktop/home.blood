@@ -1,0 +1,120 @@
+namespace sp.desktop
+
+priv const CARD: f32 = 196.0
+priv const COVER: f32 = 240.0
+priv const GAP: f32 = 16.0
+
+/// How many `item`-wide cards fit across the main area.
+priv fn columns(v: ui.View<Msg>, item: f32) -> u64 {
+    let room = v.vp().w - SIDEBAR_WIDTH - 48.0
+    std.f32.max((room + GAP) / (item + GAP), 1.0).to_u64()
+}
+
+/// A picture in a card, outlined while picked.
+priv fn frame(mut v: ui.View<Msg>, image: ui.ImageId, w: f32, picked: bool) {
+    let ring = ui.Style {
+        radius: 11.0, border_w: 2.0, inherit_hover: true
+        border: .Some(if picked { color(0xd6d6d6) } else { color(BACKGROUND) })
+        hover_border: .Some(color(if picked { 0xd6d6d6 } else { 0x2e2e2e }))
+    }
+    v.row("ring", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.all(4.0), style: v.style(ring) }) { mut v =>
+        if image == ui.ImageId.none() {
+            v.rect("blank", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * 0.75 }, style: v.style(filled(SURFACE, 7.0)) })
+        } else {
+            v.image_styled("picture", ui.Size { w, h: w * 0.75 }, image, v.style(ui.Style { radius: 7.0 }))
+        }
+    }
+}
+
+priv fn caption(mut v: ui.View<Msg>, name: str, detail: str, w: f32) {
+    v.col("caption", ui.Box { w: .Fixed { pt: w }, gap: 2.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        v.text("name", name, v.style(body(TEXT)))
+        v.text("detail", detail, v.style(small(FAINT)))
+    }
+}
+
+pub fn grid(s: App, mut v: ui.View<Msg>) {
+    let shown = s.visible()
+    if s.cards.is_empty() {
+        let detail = if s.project is .Some(_) { "Import images into this project." } else {
+            match s.shelf { .All => "Import images to begin.", .Unassigned => "Every asset belongs to a project.", .Trash => "Deleted assets stay here for 30 days." }
+        }
+        empty(mut v, "No assets", detail)
+        return
+    }
+    if shown.is_empty() { empty(mut v, "No matches", "Try another search."); return }
+    let across = columns(v, CARD + 8.0)
+    v.scroll("grid", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets { left: 24.0, top: 8.0, right: 24.0, bottom: 32.0 } }) { mut v =>
+        for r in 0..(shown.len() + across - 1) / across {
+            v.row_ix(r, ui.Box { gap: GAP }) { mut v =>
+                for k in r * across..std.num.min((r + 1) * across, shown.len()) {
+                    let i = shown[k]
+                    let detail = if s.cards[i].detail != "" { s.cards[i].detail.clone() } else { s.cards[i].kind.label() }
+                    v.col_ix(k, ui.Box { w: .Fixed { pt: CARD + 8.0 }, gap: 6.0 }) { mut v =>
+                        frame(mut v, s.cards[i].thumb, CARD, s.is_picked(s.cards[i].id))
+                        caption(mut v, s.cards[i].name, detail, CARD + 8.0)
+                    }
+                    // One click picks; two open.
+                    v.on_input { move e =>
+                        match e.kind {
+                            .Down { button: .Left, clicks } => if clicks >= 2 { .Send(.Open(i)) } else { .Send(.Pick(i)) }
+                            _ => .Pass
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn projects(s: App, mut v: ui.View<Msg>) {
+    let query = s.search.lower()
+    let shown: Vec<u64> = []
+    for i in 0..s.projects.len() { if s.projects[i].name.lower().contains(query) { shown.push(i) } }
+    if s.projects.is_empty() { empty(mut v, "No projects yet", "Projects group assets from your library for a piece of work."); return }
+    if shown.is_empty() { empty(mut v, "No matches", "Try another search."); return }
+    let across = columns(v, COVER + 8.0)
+    v.scroll("projects", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets { left: 24.0, top: 8.0, right: 24.0, bottom: 32.0 } }) { mut v =>
+        for r in 0..(shown.len() + across - 1) / across {
+            v.row_ix(r, ui.Box { gap: GAP }) { mut v =>
+                for k in r * across..std.num.min((r + 1) * across, shown.len()) {
+                    let i = shown[k]
+                    v.col_ix(k, ui.Box { w: .Fixed { pt: COVER + 8.0 }, gap: 6.0 }) { mut v =>
+                        v.on_click(.EnterProject(i))
+                        frame(mut v, s.projects[i].image, COVER, false)
+                        caption(mut v, s.projects[i].name, plural(s.projects[i].count, "asset"), COVER + 8.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn library_panel(s: App, mut v: ui.View<Msg>) {
+    v.col("library", ui.Box { gap: 20.0 }) { mut v =>
+        framed(mut v, "import", "Import", true, .Import)
+        field(mut v, "search", "Search", s.search) { move t => .Search(move t) }
+        v.col("shelves", ui.Box { gap: 2.0 }) { mut v =>
+            choice(mut v, "all", "All assets", s.icon(.Assets, false), s.shelf == .All, .Browse(.All))
+            choice(mut v, "unassigned", "Unassigned", s.icon(.Inbox, false), s.shelf == .Unassigned, .Browse(.Unassigned))
+            choice(mut v, "trash", "Trash", s.icon(.Trash, false), s.shelf == .Trash, .Browse(.Trash))
+        }
+    }
+}
+
+pub fn projects_panel(s: App, mut v: ui.View<Msg>) {
+    v.col("projects", ui.Box { gap: 20.0 }) { mut v =>
+        v.col("new", ui.Box { gap: 8.0 }) { mut v =>
+            field(mut v, "name", "Name a new project", s.new_name) { move t => .Name(move t) }
+            framed(mut v, "create", "New project", true, .Create)
+        }
+        field(mut v, "search", "Search", s.search) { move t => .Search(move t) }
+    }
+}
+
+pub fn project_panel(s: App, mut v: ui.View<Msg>) {
+    v.col("project", ui.Box { gap: 20.0 }) { mut v =>
+        framed(mut v, "import", "Import", true, .Import)
+        field(mut v, "search", "Search", s.search) { move t => .Search(move t) }
+    }
+}

@@ -1,4 +1,4 @@
 Workspace {
-    members: ["base", "time", "imaging", "fonts", "image", "canvas", "media", "video", "revisions", "document", "library", "assets", "parity"]
+    members: ["base", "time", "imaging", "fonts", "image", "canvas", "media", "video", "revisions", "document", "library", "assets", "cli", "desktop", "parity"]
     toolchain: "0.0.22"
 }
