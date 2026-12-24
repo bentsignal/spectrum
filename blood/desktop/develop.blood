@@ -22,7 +22,7 @@ pub fn color_panel(e: Editor, mut v: ui.View<Msg>) {
                 _ => {}
             }
             let all = fields()
-            for i in 0..all.len() { if all[i].section == e.section { slider(mut v, i, all[i], read(e.a, all[i].key, e.aim)) } }
+            for i in 0..all.len() { if all[i].section == e.section { slider(mut v, i, all[i], read(e.a, all[i].key, e.aim), e.held) } }
         }
     }
 }
@@ -149,7 +149,7 @@ pub fn crop_view(e: Editor, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn offset(x: f32, y: f32) -> ui.Box {
+pub fn offset(x: f32, y: f32) -> ui.Box {
     ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(x, 0.0), top: std.f32.max(y, 0.0), right: 0.0, bottom: 0.0 } }
 }
 
@@ -192,7 +192,7 @@ pub fn crop_panel(e: Editor, mut v: ui.View<Msg>) {
                 framed(mut v, "x", "Flip across", false, .FlipX)
                 framed(mut v, "y", "Flip down", false, .FlipY)
             }
-            slider(mut v, 0, straighten(), e.a.straighten)
+            slider(mut v, 0, straighten(), e.a.straighten, e.held)
         }
         v.text("hint", "Drag the box, or a corner to resize it.", v.style(small(FAINT)))
     }
@@ -206,24 +206,29 @@ pub fn info_panel(e: Editor, mut v: ui.View<Msg>) {
             fact(mut v, 1, "Format", e.format)
             for i in 0..e.facts.len() { fact(mut v, i + 2, e.facts[i].0, e.facts[i].1) }
         }
-        v.col("projects", ui.Box { gap: 8.0 }) { mut v =>
-            heading(mut v, "heading", "Projects", "", .Dismiss)
-            if e.projects.is_empty() { v.text("none", "In no project", v.style(body(FAINT))) }
-            for i in 0..e.projects.len() { v.item_styled(i, e.projects[i], v.style(body(TEXT))) }
-        }
+        project_names(e.projects, mut v)
     }
 }
 
-pub fn history_panel(e: Editor, mut v: ui.View<Msg>) {
+/// The projects an open asset is in.
+pub fn project_names(names: Vec<str>, mut v: ui.View<Msg>) {
+    v.col("projects", ui.Box { gap: 8.0 }) { mut v =>
+        heading(mut v, "heading", "Projects", "", .Dismiss)
+        if names.is_empty() { v.text("none", "In no project", v.style(body(FAINT))) }
+        for i in 0..names.len() { v.item_styled(i, names[i], v.style(body(TEXT))) }
+    }
+}
+
+pub fn history_panel(steps: Vec<Step>, action: str, mut v: ui.View<Msg>) {
     v.col("history", ui.Box { gap: 6.0 }) { mut v =>
-        heading(mut v, "heading", "History", "Reset all", .ResetAll)
-        for i in 0..e.steps.len() {
-            let here = e.steps[i].here
+        heading(mut v, "heading", "History", action, .ResetAll)
+        for i in 0..steps.len() {
+            let here = steps[i].here
             let look = ui.Style { radius: 7.0, bg: if here { .Some(color(SELECTED)) } else { .None }, hover_bg: .Some(color(if here { SELECTED } else { HOVER })) }
             v.col_ix(i, ui.Box { gap: 2.0, pad: ui.Insets.xy(10.0, 8.0), style: v.style(look) }) { mut v =>
-                v.on_click(.Jump(e.steps[i].id.clone()))
-                v.text("label", e.steps[i].label, v.style(body(if here { TEXT } else { MUTED })))
-                v.text("who", "${e.steps[i].who} · ${e.steps[i].when}", v.style(small(FAINT)))
+                v.on_click(.Jump(steps[i].id.clone()))
+                v.text("label", steps[i].label, v.style(body(if here { TEXT } else { MUTED })))
+                v.text("who", "${steps[i].who} · ${steps[i].when}", v.style(small(FAINT)))
             }
         }
     }

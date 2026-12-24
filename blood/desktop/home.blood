@@ -92,7 +92,10 @@ pub fn projects(s: App, mut v: ui.View<Msg>) {
 
 pub fn library_panel(s: App, mut v: ui.View<Msg>) {
     v.col("library", ui.Box { gap: 20.0 }) { mut v =>
-        framed(mut v, "import", "Import", true, .Import)
+        v.col("add", ui.Box { gap: 8.0 }) { mut v =>
+            framed(mut v, "import", "Import", true, .Import)
+            framed(mut v, "canvas", "New canvas", false, .NewCanvas)
+        }
         field(mut v, "search", "Search", s.search) { move t => .Search(move t) }
         v.col("shelves", ui.Box { gap: 2.0 }) { mut v =>
             choice(mut v, "all", "All assets", s.icon(.Assets, false), s.shelf == .All, .Browse(.All))
@@ -114,7 +117,10 @@ pub fn projects_panel(s: App, mut v: ui.View<Msg>) {
 
 pub fn project_panel(s: App, mut v: ui.View<Msg>) {
     v.col("project", ui.Box { gap: 20.0 }) { mut v =>
-        framed(mut v, "import", "Import", true, .Import)
+        v.col("add", ui.Box { gap: 8.0 }) { mut v =>
+            framed(mut v, "import", "Import", true, .Import)
+            framed(mut v, "canvas", "New canvas", false, .NewCanvas)
+        }
         field(mut v, "search", "Search", s.search) { move t => .Search(move t) }
     }
 }

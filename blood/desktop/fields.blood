@@ -23,6 +23,8 @@ pub enum Key {
     Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Vibrance, Saturation
     MixHue, MixSaturation, MixLuminance, GradeHue, GradeSaturation, GradeLuminance, Balance
     Texture, Clarity, Dehaze, Sharpening, NoiseReduction, Vignette, Straighten
+    Opacity, Rotation, Size, LineHeight, Tracking, Corner, Outline
+    Hue, Vividness, Brightness, BrushSize, BrushHardness
 }
 
 pub struct Field {
@@ -32,6 +34,10 @@ pub struct Field {
     pub min: f32 = -100.0
     pub max: f32 = 100.0
     pub step: f32 = 1.0
+    /// Where a double-click puts it.
+    pub rest: f32 = 0.0
+    /// Shown as a size, with no sign.
+    pub plain: bool = false
 }
 
 pub fn fields() -> Vec<Field> {
@@ -108,6 +114,7 @@ pub fn read(a: sp.imaging.Adjustments, key: Key, aim: Aim) -> f32 {
         .NoiseReduction => a.noise_reduction
         .Vignette => a.vignette
         .Straighten => a.straighten
+        _ => 0.0
     }
 }
 
@@ -139,6 +146,7 @@ pub fn write(mut a: sp.imaging.Adjustments, key: Key, aim: Aim, value: f32) {
         .NoiseReduction => { a.noise_reduction = value }
         .Vignette => { a.vignette = value }
         .Straighten => { a.straighten = value }
+        _ => {}
     }
 }
 
@@ -171,4 +179,11 @@ pub fn readout(value: f32, step: f32) -> str {
     let out = "$sign${whole / scale}."
     std.text.push_u64_pad_start(mut out, whole % scale, digits, std.text.Char('0'))
     out
+}
+
+/// A number as it is, to a tenth.
+pub fn plain(value: f32) -> str {
+    let tenths = std.f32.round(std.f32.abs(value) * 10.0).to_u64()
+    let sign = if value < 0.0 && tenths > 0 { "−" } else { "" }
+    if tenths % 10 == 0 { "$sign${tenths / 10}" } else { "$sign${tenths / 10}.${tenths % 10}" }
 }

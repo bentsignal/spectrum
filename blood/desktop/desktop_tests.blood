@@ -71,7 +71,8 @@ test "a slider follows the pointer while it is dragged and saves once when it is
     let track = b.at(panel_id("color").child("controls").child("slider").index(0).child("track"))
     assert track.w == 256.0
     let y = track.y + 10.0
-    b.send(.Move { x: track.x + 128.0, y })
+    b.send(.Move { x: track.x + 200.0, y })
+    assert b.app.editor is .Some(e) && e.a.exposure == 0.0
     b.send(.Down { x: track.x + 128.0, y })
     b.send(.Move { x: track.x + 200.0, y })
     assert b.app.editor is .Some(e) && e.a.exposure > 1.0
@@ -155,4 +156,125 @@ test "times read as how long ago they were" {
     assert ago(1000, 990) == "Just now"
     assert ago(1000, 940) == "1 minute ago"
     assert ago(100000, 0) == "1 day ago"
+}
+
+priv fn board_app() -> App {
+    let doc = sp.canvas.Document.new("Poster", 1000, 500)
+    let id = doc.add_layer(sp.canvas.Layer { name: "Box", transform: sp.canvas.Transform { x: 100.0, y: 100.0 } })
+    let zero = sp.imaging.Point.new(0.0, 0.0)
+    App {
+        mode: .Layers
+        area: ui.Size { w: W - SIDEBAR_WIDTH, h: H - HEADER_HEIGHT }
+        board: .Some(Board {
+            id: "c", name: "Poster", doc: doc.clone(), saved: doc.clone(), shown: Drawn { image: ui.ImageId.none() }
+            part: sp.canvas.Box { min: zero, max: zero }, area: ui.Size { w: W - SIDEBAR_WIDTH, h: H - HEADER_HEIGHT }
+            extents: [Extent { id, origin: zero, size: sp.imaging.Point.new(100.0, 100.0) }]
+        })
+    }
+}
+
+/// The window point of a canvas point.
+priv fn Bench.on_canvas(b: Bench, x: f32, y: f32) -> (f32, f32) {
+    let .Some(board) = b.app.board else { return (0.0, 0.0) }
+    let lens = board.lens()
+    (SIDEBAR_WIDTH + lens.x + x * lens.scale, HEADER_HEIGHT + lens.y + y * lens.scale)
+}
+
+priv fn Bench.drag(mut b: Bench, from_x: f32, from_y: f32, to_x: f32, to_y: f32) {
+    let (x, y) = b.on_canvas(from_x, from_y)
+    let (end_x, end_y) = b.on_canvas(to_x, to_y)
+    b.send(.Move { x, y })
+    b.send(.Down { x, y })
+    b.send(.Move { x: (x + end_x) / 2.0, y: (y + end_y) / 2.0 })
+    b.send(.Move { x: end_x, y: end_y })
+    b.send(.Up { x: end_x, y: end_y })
+}
+
+test "dragging a layer moves it and saves one move" {
+    let b = bench(board_app())
+    b.drag(150.0, 150.0, 270.0, 190.0)
+    assert b.app.board is .Some(board) && std.f32.abs(board.doc.layers[0].transform.x - 220.0) < 0.1 && std.f32.abs(board.doc.layers[0].transform.y - 140.0) < 0.1
+    let commits: u64 = 0
+    for j in b.app.jobs { if j is .Commit { commands, .. } { commits += 1; assert commands.len() == 1 && commands[0] is .SetTransform { .. } } }
+    assert commits == 1
+}
+
+test "a layer snaps to the middle of the canvas" {
+    let b = bench(board_app())
+    b.drag(150.0, 150.0, 503.0, 190.0)
+    assert b.app.board is .Some(board) && board.doc.layers[0].transform.x == 450.0 && board.snap_x.is_none()
+}
+
+test "dragging a corner resizes a box from the opposite corner" {
+    let b = bench(board_app())
+    b.drag(150.0, 150.0, 150.0, 150.0)
+    b.drag(200.0, 200.0, 300.0, 240.0)
+    assert b.app.board is .Some(board) && board.doc.layers[0].kind is .Rectangle { width, height, .. } && width == 200 && height == 140
+    assert b.app.board is .Some(same) && std.f32.abs(same.doc.layers[0].transform.x - 100.0) < 0.6
+}
+
+test "a turned layer resized by a corner keeps the opposite corner where it was" {
+    let t = sp.canvas.Transform { x: 40.0, y: 10.0, scale_x: 0.5, scale_y: 0.5, rotation: 30.0 }
+    let e = Extent { id: 1, origin: sp.imaging.Point.new(4.0, -3.0), size: sp.imaging.Point.new(300.0, 200.0) }
+    let before = sp.canvas.placed_geometry(t, e.origin, e.size).corners[0]
+    let (next, size) = resized(t, e, 2, 400.0, 420.0, false)
+    let after = sp.canvas.placed_geometry(next, e.origin, size).corners[0]
+    assert std.f32.abs(after.x - before.x) < 0.01 && std.f32.abs(after.y - before.y) < 0.01 && next.scale_x > 0.5 && next.scale_x == next.scale_y
+}
+
+test "the box tool draws where it is dragged, then hands back to Move" {
+    let b = bench(board_app())
+    b.send(.Key { key: .Char { ch: 'u' } })
+    b.drag(500.0, 100.0, 700.0, 300.0)
+    assert b.app.board is .Some(board) && board.tool == .Move
+    let made = false
+    for j in b.app.jobs { if j is .Commit { commands, .. } && commands[0] is .AddRectangle { width, height, .. } { made = width >= 199 && width <= 201 && height >= 199 && height <= 201 } }
+    assert made
+}
+
+test "typing in a text layer waits to save, and closing the canvas saves it" {
+    let app = board_app()
+    if app.board is .Some(b) { assert b.doc.layers.len() == 1 }
+    let doc = sp.canvas.Document.new("Poster", 1000, 500)
+    let text = sp.canvas.LayerKind.Text { text: "Hi", font_size: 40.0, color: sp.imaging.Rgba.new(255, 255, 255, 255), typography: sp.canvas.TextTypography {} }
+    let id = doc.add_layer(sp.canvas.Layer { kind: move text })
+    let held = std.mem.take(mut app.board)
+    if move held is .Some(b) { b.doc = doc.clone(); b.saved = doc.clone(); b.selected = .Some(id); app.board = .Some(move b) }
+    let _ = on(mut app, .Board(.Text("Hi there")), ui.Cmds.new())
+    for j in app.jobs { assert !(j is .Commit { .. }) }
+    let _ = on(mut app, .Back, ui.Cmds.new())
+    let saved = false
+    for j in app.jobs { if j is .Commit { commands, .. } && commands[0] is .UpdateText { text: t, .. } { saved = t == "Hi there" } }
+    assert saved && app.board.is_none()
+}
+
+test "zooming keeps what is under the pointer there" {
+    let app = board_app()
+    if app.board is .Some(b) {
+        let board = b.clone()
+        let before = board.lens()
+        let x = (300.0 - before.x) / before.scale
+        board.zoom_at(3.0, 300.0, 200.0)
+        let after = board.lens()
+        assert std.f32.abs((300.0 - after.x) / after.scale - x) < 0.01 && std.f32.abs(after.scale / before.scale - 3.0) < 0.001
+    }
+}
+
+test "colors keep their hue through the pickers" {
+    for c in [0xe5484du32, 0x46a758u32, 0x3e93d8u32, 0xffffffu32, 0x000000u32] {
+        let rgba = sp.imaging.Rgba.new((c >> 16 & 255).to_u8(), (c >> 8 & 255).to_u8(), (c & 255).to_u8(), 255)
+        assert Hsv.of(rgba).rgba() == rgba
+    }
+}
+
+test "a lifted layer lands between what is under and over it" {
+    let l = Lifted {
+        under: sp.imaging.Pixels.filled(4, 1, [0, 0, 0, 255]), layer: sp.imaging.Pixels.filled(2, 1, [255, 0, 0, 255])
+        over: sp.imaging.Pixels.filled(4, 1, [0, 0, 255, 0]), x: 0.0, y: 0.0, scale: 1.0, left: 0, top: 0
+    }
+    let p = laid_over(l, 3, 0)
+    assert p.pixel(2, 0) == [0, 0, 0, 255] && p.pixel(3, 0) == [255, 0, 0, 255]
+    let q = laid_over(l, -1, 0)
+    assert q.pixel(0, 0) == [255, 0, 0, 255] && q.pixel(1, 0) == [0, 0, 0, 255]
+    assert laid_over(l, 9, 9).pixel(0, 0) == [0, 0, 0, 255]
 }

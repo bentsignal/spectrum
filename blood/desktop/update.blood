@@ -38,6 +38,8 @@ pub enum Msg {
     Undo
     Redo
     Jump(str)
+    NewCanvas
+    Board(BoardMsg)
 }
 
 /// What a crop drag holds: a corner, or the whole box.
@@ -74,7 +76,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .PickAll => { s.picked = []; for i in s.visible() { s.picked.push(s.cards[i].id.clone()) } }
         .PickNone => { s.menu = false; s.picked = [] }
         .Open(i) => {
-            if s.cards[i].kind == .Image { s.jobs.push(.Open(s.cards[i].id.clone())) }
+            if s.cards[i].kind == .Image || s.cards[i].kind == .Canvas { s.jobs.push(.Open(s.cards[i].id.clone())) }
             else { s.notice = "${s.cards[i].kind.label()} documents cannot be opened in this version yet." }
         }
         .Import => { s.jobs.push(.Import) }
@@ -84,20 +86,41 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Undo => { s.jobs.push(.Undo) }
         .Redo => { s.jobs.push(.Redo) }
         .Jump(id) => { s.jobs.push(.Jump(move id)) }
-        other => {
-            let held = std.mem.take(mut s.editor)
-            if move held is .Some(e) {
-                edit(mut e, move other, mut s.jobs)
-                s.editor = .Some(move e)
+        .NewCanvas => { s.jobs.push(.NewCanvas) }
+        .Board(m) => {
+            let held = std.mem.take(mut s.board)
+            if move held is .Some(b) {
+                on_board(mut b, move m, mut s.jobs)
+                s.board = .Some(move b)
             }
         }
+        .Slide { key, value, done } => {
+            let held = std.mem.take(mut s.board)
+            if move held is .Some(b) {
+                slide_board(mut b, key, value, done, mut s.jobs)
+                s.board = .Some(move b)
+            }
+            edit_open(mut s, .Slide { key, value, done })
+        }
+        other => edit_open(mut s, move other)
     }
     move cmds
 }
 
+/// Edits the open image, if there is one.
+priv fn edit_open(mut s: App, move msg: Msg) {
+    let held = std.mem.take(mut s.editor)
+    if move held is .Some(e) {
+        edit(mut e, move msg, mut s.jobs)
+        s.editor = .Some(move e)
+    }
+}
+
 priv fn back(mut s: App) {
     s.menu = false
-    if s.editor is .Some(_) {
+    if s.is_editing() {
+        let held = std.mem.take(mut s.board)
+        if move held is .Some(b) { b.save_text(mut s.jobs) }
         s.editor = .None
     } else {
         s.project = .None
@@ -120,7 +143,7 @@ priv fn edit(mut e: Editor, move msg: Msg, mut jobs: Vec<Job>) {
         .Range(i) => { e.aim.range = i; return }
         .Channel(i) => { e.channel = i; e.grabbed = .None; return }
         .Compare => { e.compare = !e.compare; jobs.push(.Draw); return }
-        .Slide { key, value, done } => { write(mut e.a, key, e.aim, value); save = done }
+        .Slide { key, value, done } => { write(mut e.a, key, e.aim, value); e.held = if done { .None } else { .Some(key) }; save = done }
         .Point { kind, x, y } => { save = drag_point(mut e, kind, x, y) }
         .RemovePoint { x, y } => remove_point(mut e, x, y)
         .ResetSection => reset_section(mut e.a, e.section, e.aim)

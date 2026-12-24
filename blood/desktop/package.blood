@@ -4,9 +4,10 @@ Package {
     entry: "sp.desktop.main"
     deps: [
         Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.image" }
+        Dep { name: "sp.canvas", allow_ffi: true }, Dep { name: "sp.fonts", allow_ffi: true }
         Dep { name: "sp.revisions", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.library", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "sp.document", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "sp.assets", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sp.assets", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
         Dep { name: "svg", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }

@@ -8,7 +8,7 @@ pub fn kind_of(k: sp.library.AssetKind) -> Kind {
     match k { .Image => .Image, .Canvas => .Canvas, .Footage => .Footage, .Audio => .Audio, .Video => .Video, .Music => .Music }
 }
 
-priv fn id_of(text: str) -> sp.revisions.Id fails { sp.base.Fault } {
+pub fn id_of(text: str) -> sp.revisions.Id fails { sp.base.Fault } {
     let .Some(id) = sp.revisions.Id.parse(text) else { fail sp.base.Fault.new("$text is not an id") }
     id
 }
@@ -53,8 +53,8 @@ priv fn card(a: sp.library.Asset, desk: Desk, detail: str) -> Card {
 
 /// Draws one missing thumbnail, so a big library fills in while the window stays live. True when
 /// there was one to draw.
-pub fn draw_a_thumb(mut s: App, mut desk: Desk, mut sh: ui.Window) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost } {
-    if s.editor is .Some(_) { return false }
+pub fn draw_a_thumb(mut s: App, mut desk: Desk, mut sh: ui.Window) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native } {
+    if s.is_editing() { return false }
     let next = ""
     for c in s.cards { if next == "" && c.thumb.is_none() && !desk.tried.contains(c.id) { next = c.id.clone() } }
     for p in s.projects { if next == "" && p.cover != "" && p.image.is_none() && !desk.tried.contains(p.cover) { next = p.cover.clone() } }

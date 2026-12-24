@@ -95,17 +95,18 @@ priv fn dash(mut c: ui.canvas.Ctx, from: f32, to: f32, width: f32, rgb: u32) {
     c.line(ui.canvas.Pt.new(from, 10.0), ui.canvas.Pt.new(to, 10.0), ui.canvas.StrokeStyle { width, ink: color(rgb), caps: ui.CAP_ROUND })
 }
 
-/// A slider's name, its value, and its track, lit from rest to the thumb.
-pub fn slider(mut v: ui.View<Msg>, ix: u64, f: Field, value: f32) {
+/// A slider's name, its value, and its track, lit from rest to the thumb. `held` is the slider the
+/// pointer has hold of: moves also arrive while the pointer only passes over.
+pub fn slider(mut v: ui.View<Msg>, ix: u64, f: Field, value: f32, held: Option<Key>) {
     let span = f.max - f.min
     let at = std.f32.clamp((value - f.min) / span, 0.0, 1.0)
-    let rest = std.f32.clamp((0.0 - f.min) / span, 0.0, 1.0)
+    let rest = std.f32.clamp((f.rest - f.min) / span, 0.0, 1.0)
     let reach = CONTENT - THUMB
     v.col_at("slider", ix, ui.Box { gap: 2.0 }) { mut v =>
         v.row("words", ui.Box { align: .Center }) { mut v =>
             v.text("name", f.label, v.style(body(TEXT)))
             v.space()
-            v.text("value", readout(value, f.step), v.style(body(MUTED)))
+            v.text("value", if f.plain { plain(value) } else { readout(value, f.step) }, v.style(body(MUTED)))
         }
         v.canvas("track", ui.Size { w: CONTENT, h: 20.0 }) { mut c, _ =>
             let from = THUMB / 2.0 + rest * reach
@@ -120,10 +121,10 @@ pub fn slider(mut v: ui.View<Msg>, ix: u64, f: Field, value: f32) {
             match e.kind {
                 // A double-click puts the slider back to rest.
                 .Down { button: .Left, clicks } => {
-                    if clicks >= 2 { .Send(.Slide { key: f.key, value: 0.0, done: true }) } else { .Send(.Slide { key: f.key, value: picked, done: false }) }
+                    if clicks >= 2 { .Send(.Slide { key: f.key, value: f.rest, done: true }) } else { .Send(.Slide { key: f.key, value: picked, done: false }) }
                 }
-                .Up { .. } => .Send(.Slide { key: f.key, value, done: true })
-                .Move => .Send(.Slide { key: f.key, value: picked, done: false })
+                .Up { .. } | .Cancel => .Send(.Slide { key: f.key, value, done: true })
+                .Move => if held is .Some(k) && k == f.key { .Send(.Slide { key: f.key, value: picked, done: false }) } else { .Pass }
                 _ => .Pass
             }
         }

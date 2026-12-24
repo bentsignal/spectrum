@@ -4,6 +4,11 @@ namespace sp.desktop
 pub struct Desk {
     pub service: sp.assets.Service
     pub staged: Option<sp.imaging.StagedRender> = .None
+    pub lifted: Option<Lifted> = .None
+    /// When text was last typed, in nanoseconds; 0 once it is saved.
+    pub typed: u64 = 0
+    /// Pixels per point of the window.
+    pub sharp: f32 = 1.0
     /// Thumbnails on screen or ready to be, by asset.
     pub pictures: std.Map<str, ui.ImageId> = std.Map.new()
     /// Assets whose thumbnail was already asked for.
@@ -19,22 +24,41 @@ priv const IMAGES: str = "Images|*.jpg;*.jpeg;*.png;*.webp|"
 priv const EXPORTS: str = "JPEG|*.jpg|PNG|*.png|WebP|*.webp|TIFF|*.tif|"
 
 /// Does the work updates asked for. Draws in a row are one draw, since only the last is seen.
-pub fn run_jobs(mut s: App, mut desk: Desk, mut sh: ui.Window) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, Dialogs, std.Unsafe } {
+pub fn run_jobs(mut s: App, mut desk: Desk, mut sh: ui.Window) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, Dialogs, std.Unsafe } {
     let jobs = std.mem.take(mut s.jobs)
     let redraw = false
     for job in jobs {
         try { redraw = run(mut s, mut desk, mut sh, job)? || redraw } catch { e => { s.notice = e.message.clone() } }
     }
-    if redraw { draw_open(mut s, mut desk, mut sh) }
+    if !redraw { return }
+    draw_open(mut s, mut desk, mut sh)
+    let held = std.mem.take(mut s.board)
+    if move held is .Some(b) {
+        draw_board(mut b, mut desk, mut sh, desk.sharp) catch { e => { s.notice = e.message.clone() } }
+        s.board = .Some(move b)
+    }
 }
 
 /// One job. True when the open image must be drawn again.
-priv fn run(mut s: App, mut desk: Desk, mut sh: ui.Window, job: Job) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+priv fn run(mut s: App, mut desk: Desk, mut sh: ui.Window, job: Job) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     match job {
         .Load => { load(mut s, desk)?; false }
-        .Open(id) => { open_image(mut s, mut desk, id)?; true }
+        .Open(id) => {
+            let kind = desk.service.asset(id_of(id)?)?.kind
+            if kind == .Canvas { open_board(mut s, mut desk, id)? } else { open_image(mut s, mut desk, id)? }
+            true
+        }
         .Draw => true
-        .Save | .Undo | .Redo | .Jump(_) => in_editor(mut s, mut desk, job)?
+        .Save => in_editor(mut s, mut desk, job)?
+        .Undo | .Redo | .Jump(_) => if s.board.is_some() { in_board(mut s, mut desk, job)? } else { in_editor(mut s, mut desk, job)? }
+        .Lift | .Commit { .. } | .Stroke { .. } | .AddPicture => in_board(mut s, mut desk, job)?
+        .Typed => { desk.typed = std.sys.Clock.now(); false }
+        .NewCanvas => {
+            let project: Option<sp.revisions.Id> = if s.project is .Some(p) { .Some(id_of(p)?) } else { .None }
+            let made = desk.service.create_canvas("Untitled", 1920, 1080, project)?
+            open_board(mut s, mut desk, "${made.id}")?
+            true
+        }
         .Import => {
             let paths = pick_files("Import", IMAGES)
             if paths.is_empty() { return false }
@@ -43,9 +67,9 @@ priv fn run(mut s: App, mut desk: Desk, mut sh: ui.Window, job: Job) -> bool nee
             false
         }
         .Export => {
-            let (id, name) = if s.editor is .Some(e) { (e.id.clone(), e.name.clone()) } else { return false }
+            let (id, name) = if s.editor is .Some(e) { (e.id.clone(), e.name.clone()) } else if s.board is .Some(b) { (b.id.clone(), b.name.clone()) } else { return false }
             if pick_destination("Export", EXPORTS, name, "jpg") is .Some(path) {
-                desk.service.export(sp.revisions.Id.parse(id) ?? fail sp.base.Fault.new("$id is not an id"), path)?
+                desk.service.export(id_of(id)?, path)?
                 s.notice = "Exported to $path"
             }
             false
@@ -68,10 +92,7 @@ priv fn in_editor(mut s: App, mut desk: Desk, job: Job) -> bool needs { std.sys.
                 .Jump(to) => jump(mut e, desk, to)?
                 _ => save(mut e, desk)?
             }
-            // The library's picture of this image is out of date.
-            if desk.pictures.lookup(e.id) is .Some(old) { desk.spare.push(old) }
-            let _ = desk.pictures.remove(e.id)
-            let _ = desk.tried.remove(e.id)
+            forget_picture(mut desk, e.id)
         } catch { f => { s.notice = f.message.clone() } }
         s.editor = .Some(move e)
     }
@@ -91,6 +112,60 @@ pub fn load_icons(mut sh: ui.Window) -> Vec<ui.ImageId> needs { ui.WindowHost } 
         out.push(show(mut sh, ui.ImageId.none(), i.pixels(48, TEXT)?))
     }
     out
+}
+
+/// Runs a job on the open canvas, which stays open if the job fails.
+priv fn in_board(mut s: App, mut desk: Desk, job: Job) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+    let held = std.mem.take(mut s.board)
+    let redraw = !(job is .Lift)
+    if move held is .Some(b) {
+        try {
+            match job {
+                .Lift => lift(b, mut desk)?
+                .Commit { id, commands } => if id == b.id { commit(mut b, desk, commands)? }
+                .Stroke { id, points, erase } => if id == b.id { stroke(mut b, desk, points, erase)? }
+                .AddPicture => {
+                    for path in pick_files("Add image", IMAGES) {
+                        commit(mut b, desk, [.AddRaster { path: path.clone(), name: .None, x: 0.0, y: 0.0 }])?
+                    }
+                }
+                .Undo => step_board(mut b, desk, true)?
+                .Redo => step_board(mut b, desk, false)?
+                .Jump(to) => jump_board(mut b, desk, to)?
+                _ => {}
+            }
+        } catch {
+            f => {
+                s.notice = f.message.clone()
+                // The screen goes back to what the library has.
+                b.doc = b.saved.clone()
+            }
+        }
+        if redraw { forget_picture(mut desk, b.id) }
+        s.board = .Some(move b)
+    } else if job is .Commit { id, commands } {
+        // Text saved as its canvas closed.
+        let _ = desk.service.edit_canvas(id_of(id)?, commands)?
+    }
+    redraw
+}
+
+/// The library's picture of an asset is out of date.
+priv fn forget_picture(mut desk: Desk, id: str) {
+    if desk.pictures.lookup(id) is .Some(old) { desk.spare.push(old) }
+    let _ = desk.pictures.remove(id)
+    let _ = desk.tried.remove(id)
+}
+
+/// Saves text once nobody has typed for a moment.
+pub fn save_typing(mut s: App, mut desk: Desk) needs { std.sys.Clock } {
+    if desk.typed == 0 || std.sys.Clock.now() - desk.typed < 600000000 { return }
+    desk.typed = 0
+    let held = std.mem.take(mut s.board)
+    if move held is .Some(b) {
+        b.save_text(mut s.jobs)
+        s.board = .Some(move b)
+    }
 }
 
 /// Draws the open image with its current edits.

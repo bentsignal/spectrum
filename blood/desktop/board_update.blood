@@ -1,0 +1,306 @@
+/// What the person does to the open canvas. Drags change the canvas on screen at once and become
+/// commands when they end.
+namespace sp.desktop
+
+pub enum BoardMsg {
+    Tool(Tool)
+    /// A press, drag, and release on the canvas, in points of the main area.
+    Press { x: f32, y: f32 }
+    Drag { x: f32, y: f32 }
+    Release
+    Zoom { times: f32, x: f32, y: f32 }
+    Pan { dx: f32, dy: f32 }
+    Fit
+    Select(u64)
+    Deselect
+    ToggleVisible(u64)
+    ToggleLocked(u64)
+    Raise
+    Lower
+    Duplicate
+    Remove
+    Align(sp.canvas.Alignment)
+    Blending
+    Blend(sp.canvas.BlendMode)
+    Outline
+    Swatch(u32)
+    Text(str)
+    AddPicture
+    Background
+    CanvasSize(u32, u32)
+    Nudge { dx: f32, dy: f32 }
+}
+
+/// How near a press must be to take a corner, in points.
+priv const CORNER_REACH: f32 = 9.0
+/// How near a line a move snaps to it, in points.
+priv const SNAP_REACH: f32 = 6.0
+
+pub fn on_board(mut b: Board, move msg: BoardMsg, mut jobs: Vec<Job>) {
+    match move msg {
+        .Tool(t) => { b.tool = t; b.hold = .None }
+        .Press { x, y } => press(mut b, x, y, mut jobs)
+        .Drag { x, y } => drag(mut b, x, y, mut jobs)
+        .Release => release(mut b, mut jobs)
+        .Zoom { times, x, y } => { b.zoom_at(times, x, y); jobs.push(.Draw) }
+        .Pan { dx, dy } => { b.pan_x -= dx; b.pan_y -= dy; jobs.push(.Draw) }
+        .Fit => { b.zoom = 1.0; b.pan_x = 0.0; b.pan_y = 0.0; jobs.push(.Draw) }
+        .Select(id) => select(mut b, .Some(id))
+        .Deselect => select(mut b, .None)
+        .ToggleVisible(id) => { if b.index(id) is .Some(i) { b.commit(mut jobs, [.SetVisibility { id, visible: !b.doc.layers[i].visible }]) } }
+        .ToggleLocked(id) => { if b.index(id) is .Some(i) { b.commit(mut jobs, [.SetLocked { id, locked: !b.doc.layers[i].locked }]) } }
+        .Raise => { if b.chosen() is .Some(i) && i + 1 < b.doc.layers.len() { b.commit(mut jobs, [.MoveLayer { id: b.doc.layers[i].id, index: i + 1 }]) } }
+        .Lower => { if b.chosen() is .Some(i) && i > 0 { b.commit(mut jobs, [.MoveLayer { id: b.doc.layers[i].id, index: i - 1 }]) } }
+        .Duplicate => { if b.selected is .Some(id) { b.commit(mut jobs, [.DuplicateLayer { id }]) } }
+        .Remove => { if b.chosen() is .Some(i) && !b.doc.layers[i].locked { b.commit(mut jobs, [.RemoveLayer { id: b.doc.layers[i].id }]) } }
+        .Align(alignment) => { if b.selected is .Some(id) { b.commit(mut jobs, [.AlignLayer { id, alignment, reference: .Canvas }]) } }
+        .Blending => { b.blending = !b.blending }
+        .Blend(blend_mode) => { if b.selected is .Some(id) { b.commit(mut jobs, [.SetBlendMode { id, blend_mode }]) } }
+        .Outline => {
+            if b.chosen() is .Some(i) {
+                let stroke = b.doc.layers[i].stroke
+                stroke.enabled = !stroke.enabled
+                stroke.color = b.ink.rgba()
+                b.commit(mut jobs, [.SetShapeStroke { id: b.doc.layers[i].id, stroke }])
+            }
+        }
+        .Swatch(rgb) => {
+            b.ink = Hsv.of(sp.imaging.Rgba.new((rgb >> 16 & 255).to_u8(), (rgb >> 8 & 255).to_u8(), (rgb & 255).to_u8(), 255))
+            paint_chosen(mut b)
+            jobs.push(.Draw)
+            save_layer(mut b, mut jobs)
+        }
+        .Text(typed) => {
+            if b.chosen() is .Some(i) && b.doc.layers[i].kind is .Text { font_size, color: c, typography, .. } {
+                b.doc.layers[i].kind = .Text { text: move typed, font_size, color: c, typography: typography.clone() }
+                b.typed = true
+                jobs.push(.Typed)
+                jobs.push(.Draw)
+            }
+        }
+        .AddPicture => { jobs.push(.AddPicture) }
+        .Background => { b.commit(mut jobs, [.SetCanvas { width: b.doc.width, height: b.doc.height, background: b.ink.rgba() }]) }
+        .CanvasSize(width, height) => { b.commit(mut jobs, [.SetCanvas { width, height, background: b.doc.background }]) }
+        .Nudge { dx, dy } => {
+            if b.chosen() is .Some(i) && !b.doc.layers[i].locked {
+                let transform = b.doc.layers[i].transform
+                transform.x += dx
+                transform.y += dy
+                b.commit(mut jobs, [.SetTransform { id: b.doc.layers[i].id, transform }])
+            }
+        }
+    }
+}
+
+/// Asks for commands to be saved, after any text still being typed.
+priv fn Board.commit(mut b: Board, mut jobs: Vec<Job>, move commands: Vec<sp.canvas.Command>) {
+    b.save_text(mut jobs)
+    jobs.push(.Commit { id: b.id.clone(), commands })
+}
+
+pub fn Board.save_text(mut b: Board, mut jobs: Vec<Job>) {
+    if !b.typed { return }
+    b.typed = false
+    save_layer(mut b, mut jobs)
+}
+
+/// Picks a layer, and takes its color for the pickers.
+priv fn select(mut b: Board, id: Option<u64>) {
+    b.selected = id
+    b.blending = false
+    if b.chosen() is .Some(i) && layer_color(b.doc.layers[i]) is .Some(c) { b.ink = Hsv.of(c) }
+}
+
+priv fn sample(x: f32, y: f32) -> sp.canvas.BrushSample { sp.canvas.BrushSample { x, y, pressure: 1.0 } }
+
+priv fn press(mut b: Board, px: f32, py: f32, mut jobs: Vec<Job>) {
+    let lens = b.lens()
+    let x = (px - lens.x) / lens.scale
+    let y = (py - lens.y) / lens.scale
+    b.save_text(mut jobs)
+    match b.tool {
+        .Move => {
+            let corner = b.corner(x, y, CORNER_REACH / lens.scale)
+            if corner is .Some(c) && b.chosen() is .Some(i) && !b.doc.layers[i].locked {
+                b.hold = .Some(.Resize { id: b.doc.layers[i].id, corner: c })
+                return
+            }
+            let hit = b.hit(x, y)
+            select(mut b, hit)
+            if b.chosen() is .Some(i) {
+                b.hold = .Some(.Move { id: b.doc.layers[i].id, from: b.doc.layers[i].transform, x, y })
+                jobs.push(.Lift)
+            }
+        }
+        .Text => {
+            b.tool = .Move
+            let font_size = std.f32.round(std.f32.max(b.doc.height.to_f32() / 12.0, 12.0))
+            b.commit(mut jobs, [.AddText { text: "Text", name: .None, font_size, color: b.ink.rgba(), x, y: y - font_size * 0.6, shaping: .None }])
+        }
+        .Box | .Circle => { b.hold = .Some(.Draw { x, y, to_x: x, to_y: y }) }
+        .Brush | .Eraser => { b.hold = .Some(.Stroke([sample(x, y)])) }
+    }
+}
+
+priv fn drag(mut b: Board, px: f32, py: f32, mut jobs: Vec<Job>) {
+    let lens = b.lens()
+    let x = (px - lens.x) / lens.scale
+    let y = (py - lens.y) / lens.scale
+    let held = std.mem.take(mut b.hold)
+    let .Some(hold) = move held else { return }
+    match move hold {
+        .Move { id, from, x: start_x, y: start_y } => {
+            if b.index(id) is .Some(i) && b.extent(id) is .Some(e) {
+                let others: Vec<sp.canvas.Box> = []
+                for l in b.doc.layers { if l.id != id && l.visible && b.geometry(l.id) is .Some(g) { others.push(g.bounds) } }
+                let bounds = sp.canvas.placed_geometry(from, e.origin, e.size).bounds
+                let reach = if b.doc.snapping_enabled { SNAP_REACH / lens.scale } else { 0.0 }
+                let to = sp.canvas.snap_move(bounds, x - start_x, y - start_y, sp.canvas.snap_targets(b.doc, others), reach)
+                b.snap_x = to.vertical
+                b.snap_y = to.horizontal
+                b.doc.layers[i].transform.x = from.x + to.dx
+                b.doc.layers[i].transform.y = from.y + to.dy
+                jobs.push(.Draw)
+            }
+            b.hold = .Some(.Move { id, from, x: start_x, y: start_y })
+        }
+        .Resize { id, corner } => {
+            if b.index(id) is .Some(i) && b.extent(id) is .Some(e) {
+                let l = b.doc.layers[i]
+                let free = l.kind is .Rectangle { .. } || l.kind is .Ellipse { .. }
+                let (transform, size) = resized(l.transform, e, corner, x, y, free)
+                b.doc.layers[i].transform = transform
+                if free { set_shape_size(mut b, i, size) }
+                jobs.push(.Draw)
+            }
+            b.hold = .Some(.Resize { id, corner })
+        }
+        .Draw { x: from_x, y: from_y, .. } => { b.hold = .Some(.Draw { x: from_x, y: from_y, to_x: x, to_y: y }) }
+        .Stroke(points) => {
+            if points.len() < sp.canvas.MAX_BRUSH_SAMPLES_PER_STROKE { points.push(sample(x, y)) }
+            b.hold = .Some(.Stroke(move points))
+        }
+    }
+}
+
+/// Gives a rectangle or ellipse a size, on screen and in what its corners are found from.
+priv fn set_shape_size(mut b: Board, i: u64, size: sp.imaging.Point) {
+    let id = b.doc.layers[i].id
+    let width = size.x.to_u32()
+    let height = size.y.to_u32()
+    match b.doc.layers[i].kind {
+        .Rectangle { color: c, corner_radius, .. } => { b.doc.layers[i].kind = .Rectangle { width, height, color: c, corner_radius } }
+        .Ellipse { color: c, .. } => { b.doc.layers[i].kind = .Ellipse { width, height, color: c } }
+        _ => return
+    }
+    for k in 0..b.extents.len() { if b.extents[k].id == id { b.extents[k].size = size } }
+}
+
+priv fn release(mut b: Board, mut jobs: Vec<Job>) {
+    b.snap_x = .None
+    b.snap_y = .None
+    let held = std.mem.take(mut b.hold)
+    if move held is .Some(hold) {
+        match move hold {
+            .Move { id, from, .. } => {
+                if b.index(id) is .Some(i) && b.doc.layers[i].transform != from { b.commit(mut jobs, [.SetTransform { id, transform: b.doc.layers[i].transform }]) }
+            }
+            .Resize { .. } => save_layer(mut b, mut jobs)
+            .Draw { x, y, to_x, to_y } => {
+                // A click makes a box of a useful size.
+                let small = std.f32.max(std.f32.abs(to_x - x), std.f32.abs(to_y - y)) * b.lens().scale < 4.0
+                let side = std.f32.round(std.num.min(b.doc.width, b.doc.height).to_f32() / 4.0)
+                let left = std.f32.round(if small { x - side / 2.0 } else { std.f32.min(x, to_x) })
+                let top = std.f32.round(if small { y - side / 2.0 } else { std.f32.min(y, to_y) })
+                let width = std.f32.max(std.f32.round(if small { side } else { std.f32.abs(to_x - x) }), 1.0).to_u32()
+                let height = std.f32.max(std.f32.round(if small { side } else { std.f32.abs(to_y - y) }), 1.0).to_u32()
+                let ink = b.ink.rgba()
+                let circle = b.tool == .Circle
+                b.tool = .Move
+                b.commit(mut jobs, [if circle { sp.canvas.Command.AddEllipse { name: .None, width, height, color: ink, x: left, y: top } }
+                    else { sp.canvas.Command.AddRectangle { name: .None, width, height, color: ink, corner_radius: 0.0, x: left, y: top } }])
+            }
+            .Stroke(points) => {
+                let erase = b.tool == .Eraser
+                jobs.push(.Stroke { id: b.id.clone(), points: move points, erase })
+            }
+        }
+    }
+}
+
+/// Sliders of the canvas sidebar.
+pub fn slide_board(mut b: Board, key: Key, value: f32, done: bool, mut jobs: Vec<Job>) {
+    b.held = if done { .None } else { .Some(key) }
+    match key {
+        .BrushSize => { b.brush = value; return }
+        .BrushHardness => { b.hardness = value / 100.0; return }
+        .Hue => { b.ink.h = value; paint_chosen(mut b) }
+        .Vividness => { b.ink.s = value / 100.0; paint_chosen(mut b) }
+        .Brightness => { b.ink.v = value / 100.0; paint_chosen(mut b) }
+        _ => set_layer_value(mut b, key, value)
+    }
+    jobs.push(.Draw)
+    if done { save_layer(mut b, mut jobs) }
+}
+
+/// Gives the selected layer the pickers' color, if it is drawn in one.
+priv fn paint_chosen(mut b: Board) {
+    let .Some(i) = b.chosen() else { return }
+    let ink = b.ink.rgba()
+    match b.doc.layers[i].kind {
+        .Text { text, font_size, typography, .. } => { b.doc.layers[i].kind = .Text { text: text.clone(), font_size, color: ink, typography: typography.clone() } }
+        .Rectangle { width, height, corner_radius, .. } => { b.doc.layers[i].kind = .Rectangle { width, height, color: ink, corner_radius } }
+        .Ellipse { width, height, .. } => { b.doc.layers[i].kind = .Ellipse { width, height, color: ink } }
+        _ => {}
+    }
+}
+
+priv fn set_layer_value(mut b: Board, key: Key, value: f32) {
+    let .Some(i) = b.chosen() else { return }
+    match key {
+        .Opacity => { b.doc.layers[i].opacity = value / 100.0 }
+        .Rotation => { b.doc.layers[i].transform.rotation = value }
+        .Outline => { b.doc.layers[i].stroke.width = value }
+        _ => {
+            match b.doc.layers[i].kind {
+                .Text { text, font_size, color: c, typography } => {
+                    let type_now = typography.clone()
+                    let size = font_size
+                    match key { .Size => { size = value }, .LineHeight => { type_now.line_height = value }, .Tracking => { type_now.tracking = value }, _ => {} }
+                    b.doc.layers[i].kind = .Text { text: text.clone(), font_size: size, color: c, typography: move type_now }
+                }
+                .Rectangle { width, height, color: c, .. } => {
+                    if key == .Corner { b.doc.layers[i].kind = .Rectangle { width, height, color: c, corner_radius: value } }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Saves what changed about the selected layer since the canvas was last saved, in one step.
+priv fn save_layer(mut b: Board, mut jobs: Vec<Job>) {
+    let .Some(i) = b.chosen() else { return }
+    let l = b.doc.layers[i]
+    let id = l.id
+    for old in b.saved.layers {
+        if old.id != id { continue }
+        let commands: Vec<sp.canvas.Command> = []
+        if l.kind != old.kind {
+            match l.kind {
+                .Text { text, font_size, color: c, typography } => {
+                    commands.push(.UpdateText { id, text: text.clone(), font_size, color: c })
+                    commands.push(.SetTextTypography { id, typography: typography.clone() })
+                }
+                .Rectangle { width, height, color: c, corner_radius } => commands.push(.UpdateRectangle { id, width, height, color: c, corner_radius })
+                .Ellipse { width, height, color: c } => commands.push(.UpdateEllipse { id, width, height, color: c })
+                _ => {}
+            }
+        }
+        if l.transform != old.transform { commands.push(.SetTransform { id, transform: l.transform }) }
+        if l.opacity != old.opacity { commands.push(.SetOpacity { id, opacity: l.opacity }) }
+        if l.stroke != old.stroke { commands.push(.SetShapeStroke { id, stroke: l.stroke }) }
+        if commands.len() > 0 { jobs.push(.Commit { id: b.id.clone(), commands: move commands }) }
+        return
+    }
+}

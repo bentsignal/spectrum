@@ -20,7 +20,8 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     let modes = s.modes()
     for i in 0..modes.len() { v.key(ui.KeyIn.Char { ch: 49 + i.to_u32() }, ctrl, .Show(modes[i])) }
-    if s.editor is .Some(_) {
+    if s.board is .Some(b) { board_keys(b, mut v) }
+    if s.is_editing() {
         v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
         v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
         v.key(ui.KeyIn.Char { ch: 'e' }, ctrl, .Export)
@@ -31,7 +32,24 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn plural(n: u64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }
+/// Letters pick tools as in Photoshop; arrows move the selected layer.
+priv fn board_keys(b: Board, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    for t in TOOLS { v.key(ui.KeyIn.Char { ch: t.letter() }, none, .Board(.Tool(t))) }
+    v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods { cmd: true }, .Board(.Fit))
+    if b.selected.is_none() { return }
+    v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .Board(.Duplicate))
+    v.key(ui.KeyIn.Delete, none, .Board(.Remove))
+    v.key(ui.KeyIn.Backspace, none, .Board(.Remove))
+    for (far, mods) in [(1.0f32, none), (10.0f32, ui.Mods { shift: true })] {
+        v.key(ui.KeyIn.Left, mods, .Board(.Nudge { dx: -far, dy: 0.0 }))
+        v.key(ui.KeyIn.Right, mods, .Board(.Nudge { dx: far, dy: 0.0 }))
+        v.key(ui.KeyIn.Up, mods, .Board(.Nudge { dx: 0.0, dy: -far }))
+        v.key(ui.KeyIn.Down, mods, .Board(.Nudge { dx: 0.0, dy: far }))
+    }
+}
+
+pub fn plural(n: u64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }
 
 priv fn header(s: App, mut v: ui.View<Msg>) {
     let title = s.mode.label()
@@ -39,6 +57,9 @@ priv fn header(s: App, mut v: ui.View<Msg>) {
     if s.editor is .Some(e) {
         title = e.name.clone()
         detail = "Image · ${e.width} × ${e.height}"
+    } else if s.board is .Some(b) {
+        title = b.name.clone()
+        detail = "Canvas · ${b.doc.width} × ${b.doc.height}"
     } else if s.project is .Some(_) {
         title = s.project_name.clone()
         detail = plural(s.cards.len(), "asset")
@@ -52,10 +73,10 @@ priv fn header(s: App, mut v: ui.View<Msg>) {
         v.text("title", title, v.style(strong(14.0, TEXT)))
         v.text("detail", detail, v.style(body(FAINT)))
         v.space()
-        if s.editor is .Some(e) {
+        if s.is_editing() {
             icon_button(mut v, "undo", "Undo", s.icon(.Undo, false), .Undo)
             icon_button(mut v, "redo", "Redo", s.icon(.Redo, false), .Redo)
-            quiet(mut v, "compare", "Compare", e.compare, .Compare)
+            if s.editor is .Some(e) { quiet(mut v, "compare", "Compare", e.compare, .Compare) }
             quiet(mut v, "export", "Export…", false, .Export)
         } else if s.picked.len() > 0 {
             v.text("picked", "${s.picked.len()} selected", v.style(body(MUTED)))
@@ -69,6 +90,7 @@ priv fn main_area(s: App, mut v: ui.View<Msg>) {
         if s.mode == .Crop { crop_view(e, mut v) } else { image_view(e, mut v) }
         return
     }
+    if s.board is .Some(b) { board_view(s, b, mut v); return }
     if s.project.is_none() && s.mode == .Projects { projects(s, mut v); return }
     if s.project.is_none() && s.mode == .Settings { settings(s, mut v); return }
     grid(s, mut v)
@@ -86,8 +108,15 @@ priv fn sidebar(s: App, mut v: ui.View<Msg>) {
                 match s.mode {
                     .Crop => crop_panel(e, mut v)
                     .Info => info_panel(e, mut v)
-                    .History => history_panel(e, mut v)
+                    .History => history_panel(e.steps, "Reset all", mut v)
                     _ => color_panel(e, mut v)
+                }
+            } else if s.board is .Some(b) {
+                match s.mode {
+                    .Style => style_panel(s, b, mut v)
+                    .Info => board_info(b, mut v)
+                    .History => history_panel(b.steps, "", mut v)
+                    _ => layers_panel(s, b, mut v)
                 }
             } else if s.project is .Some(_) {
                 project_panel(s, mut v)
@@ -103,7 +132,7 @@ priv fn sidebar(s: App, mut v: ui.View<Msg>) {
 /// The fixed part of the sidebar: a way back, then the mode.
 priv fn strip(s: App, mut v: ui.View<Msg>) {
     v.col("strip", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 } }) { mut v =>
-        if s.editor is .Some(_) {
+        if s.is_editing() {
             choice(mut v, "back", if s.project.is_some() { s.project_name.clone() } else { "Library" }, s.icon(.Back, false), false, .Back)
         } else if s.project is .Some(_) {
             choice(mut v, "back", "Home", s.icon(.Back, false), false, .Back)
@@ -122,14 +151,14 @@ priv fn strip(s: App, mut v: ui.View<Msg>) {
     v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(filled(BORDER, 0.0)) })
 }
 
-priv fn raised(radius: f32) -> ui.Style {
+pub fn raised(radius: f32) -> ui.Style {
     ui.Style { bg: .Some(color(SURFACE)), border_w: 1.0, border: .Some(color(0x333333)), radius, overlay: true, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4 }
 }
 
 /// The list of modes, beside the sidebar.
 priv fn mode_menu(s: App, mut v: ui.View<Msg>) {
     let modes = s.modes()
-    let top = HEADER_HEIGHT + if s.editor.is_some() { 42.0 } else { 0.0 }
+    let top = HEADER_HEIGHT + if s.is_editing() || s.project.is_some() { 42.0 } else { 0.0 }
     let left = if s.sidebar_right { v.vp().w - SIDEBAR_WIDTH - 272.0 } else { SIDEBAR_WIDTH + 8.0 }
     v.col("shade", ui.Box { h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
         v.on_click(.Menu)

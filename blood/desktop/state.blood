@@ -2,7 +2,7 @@ namespace sp.desktop
 
 /// The sidebar's modes. Only those that apply where you are are offered.
 @derive(Copy, std.Eq)
-pub enum Mode { Projects, Assets, Settings, Color, Crop, Info, History }
+pub enum Mode { Projects, Assets, Settings, Color, Crop, Layers, Style, Info, History }
 
 pub fn Mode.label(m: Mode) -> str {
     match m {
@@ -11,6 +11,8 @@ pub fn Mode.label(m: Mode) -> str {
         .Settings => "Settings"
         .Color => "Color"
         .Crop => "Crop"
+        .Layers => "Layers"
+        .Style => "Style"
         .Info => "Info"
         .History => "History"
     }
@@ -23,6 +25,8 @@ pub fn Mode.icon(m: Mode) -> Icon {
         .Settings => .Settings
         .Color => .Sun
         .Crop => .Crop
+        .Layers => .Layers
+        .Style => .Palette
         .Info => .Info
         .History => .History
     }
@@ -78,6 +82,8 @@ pub struct Editor {
     pub aim: Aim = Aim {}
     pub channel: u64 = 0
     pub grabbed: Option<u64> = .None
+    /// The slider being dragged.
+    pub held: Option<Key> = .None
     pub compare: bool = false
     pub crop_from: sp.imaging.CropRect = sp.imaging.CropRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }
     pub steps: Vec<Step> = []
@@ -96,6 +102,13 @@ pub enum Job {
     Jump(str)
     Import
     Export
+    NewCanvas
+    Commit { id: str, commands: Vec<sp.canvas.Command> }
+    Stroke { id: str, points: Vec<sp.canvas.BrushSample>, erase: bool }
+    /// Text changed on screen; it is saved once typing stops.
+    Typed
+    Lift
+    AddPicture
     NewProject
     Trash
     Restore
@@ -112,6 +125,9 @@ pub struct App {
     pub search: str = ""
     pub new_name: str = ""
     pub editor: Option<Editor> = .None
+    pub board: Option<Board> = .None
+    /// Points of the main area, under the header.
+    pub area: ui.Size = ui.Size { w: 1152.0, h: 848.0 }
     pub sidebar_right: bool = false
     pub menu: bool = false
     pub library: str = ""
@@ -121,9 +137,13 @@ pub struct App {
     pub jobs: Vec<Job> = []
 }
 
+/// Whether an asset is open.
+pub fn App.is_editing(s: App) -> bool { s.editor.is_some() || s.board.is_some() }
+
 /// The modes that apply where the person is.
 pub fn App.modes(s: App) -> Vec<Mode> {
     if s.editor is .Some(_) { return [.Color, .Crop, .Info, .History] }
+    if s.board is .Some(_) { return [.Layers, .Style, .Info, .History] }
     if s.project is .Some(_) { return [] }
     [.Projects, .Assets, .Settings]
 }
