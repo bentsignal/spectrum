@@ -1,0 +1,60 @@
+namespace sp.app
+
+test "a size typed with its shape kept sets the other side" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+        let folder = std.r#test.TempDir.with_prefix("sp_app_forms")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let a = editor_app(folder.path())?
+        assert a.ui.value(.Video(.Format(.Width))) == "640"
+        a.ui.set_value(.Video(.Format(.Width)), "1281")
+        format_field(mut a, .Width, .Blur)
+        assert (doc_of(a).width, doc_of(a).height) == (1280, 720)
+        a.with_video() { mut v => v.forms.video_locked = false }
+        a.ui.set_value(.Video(.Format(.Height)), "500")
+        format_field(mut a, .Height, .Blur)
+        assert (doc_of(a).width, doc_of(a).height) == (1280, 500)
+        // What is no size goes back to the video's.
+        a.ui.set_value(.Video(.Format(.Height)), "wide")
+        format_field(mut a, .Height, .Blur)
+        assert a.ui.value(.Video(.Format(.Height))) == "500"
+        a.ui.set_value(.Video(.Format(.Fps)), "30000/1001")
+        format_field(mut a, .Fps, .Enter { secondary: false })
+        assert doc_of(a).rate == sp.time.FrameRate.new(30000, 1001)
+    }
+}
+
+test "an export takes what is typed over the lists, and the marked range" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+        let folder = std.r#test.TempDir.with_prefix("sp_app_forms")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let a = editor_app(folder.path())?
+        video_commands(mut a, [a_clip(0.0, 4.0)])
+        let plain = job_of(a)
+        assert plain.settings == sp.media.ExportSettings { codec: .H264, width: 640, height: 360, rate: sp.time.FrameRate.new(30, 1) }
+        assert plain.range.is_none()
+        a.ui.set_choice("export-codec", "ProRes 422 HQ · MOV (for more editing)")
+        a.ui.set_choice("export-size", "1080 × 1080 · Square")
+        format_update(mut a, .ExportSizePicked)
+        a.ui.set_choice("export-rate", "24 fps")
+        a.ui.set_value(.Video(.Format(.Bitrate)), "12.5")
+        a.playback.seek(sp.time.Time.from_seconds(1.0))
+        set_in_point(mut a)
+        format_update(mut a, .InToOut(true))
+        format_update(mut a, .Sound)
+        let job = job_of(a)
+        assert job.settings == sp.media.ExportSettings { codec: .ProRes, width: 1080, height: 1080, rate: sp.time.FrameRate.new(24, 1), bitrate: .Some(12500000), sound: false }
+        assert job.range == .Some((sp.time.Time.from_seconds(1.0), sp.time.Time.from_seconds(4.0)))
+        a.ui.set_value(.Video(.Format(.ExportFps)), "50")
+        assert job_of(a).settings.rate == sp.time.FrameRate.new(50, 1)
+    }
+}
+
+priv fn job_of(a: App) -> sp.program.ExportJob {
+    if a.video is .Some(v) { chosen_export(a, v, "out.mp4") } else { sp.program.ExportJob { video: doc_of(a), destination: "", settings: sp.media.ExportSettings { codec: .Hevc, width: 2, height: 2, rate: sp.time.FrameRate.new(1, 1) } } }
+}
+
+test "shapes are said as people say them" {
+    assert shape_of(1920, 1080) == "16:9"
+    assert shape_of(1080, 1350) == "4:5"
+    assert shape_of(4096, 2160) == "1.90:1"
+}
