@@ -1,0 +1,120 @@
+namespace sp.app
+
+/// `spectrum-desktop [--library DIR]`. For checks against the Rust app, on a window nobody sees:
+/// `--script FILE`; see `script.blood`.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process } {
+    let args = std.os.args()
+    if args.contains("--version") {
+        say_line("${sp.library.app_name()} ${current_version() ?? VERSION}")
+        return 0
+    }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native } {
+        try { start(args)?; 0 } catch {
+            e => {
+                std.sys.Stdio.eprintln(e.message)
+                1
+            }
+        }
+    }
+}
+
+pub const VERSION: str = "0.1.0"
+
+priv fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) } }
+    .None
+}
+
+priv fn start(args: Vec<str>) needs { Outside, std.sys.Process } fails { sp.base.Fault } {
+    let root = if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
+    let script: Option<Script> = if option(args, "--script") is .Some(path) { .Some(Script.read(path)?) } else { .None }
+    let (w, h) = if script is .Some(s) { s.size() } else { (1280.0f32, 820.0f32) }
+    let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: script.is_some() })?
+    let ui = Ui { win: move win, text: Lettering { text: sp.window.Text.open() }, tree: sp.flex.Tree.new(), scene: .Some(sp.window.Scene.new()), now: std.sys.Clock.now().to_i64(), wall: std.sys.Clock.wall().ns / 1000000000 }
+    let a = App { ui: move ui, root: root.clone() }
+    add_fields(mut a)
+    a.updates.track = a.saved_track()
+    open_library(mut a, false)
+    start_following(mut a)
+    watch_for_updates(mut a)
+    run(mut a, script)
+    a.ui.win.close()
+    // Work still under way, such as an export, ends here, as it does when any app is closed.
+    std.sys.Process.exit(0)
+}
+
+/// How many threads each lane has. Those that wait for work cost nothing.
+priv const WORKERS: [(Lane, u64); 5] = [(.Now, 4), (.Behind, 4), (.Thumbs, 1), (.Copies, 1), (.Export, 1)]
+
+priv fn Lane.at(l: Lane) -> u64 { match l { .Now => 0, .Behind => 1, .Thumbs => 2, .Copies => 3, .Export => 4 } }
+
+/// `App.flags` as every thread can read them.
+priv struct Flags {
+    a: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    b: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    c: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    d: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    e: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+}
+
+priv fn Flags.of(f: Flags, i: u64) -> view std.sync.Atomic<u64> { match i { 0 => f.a, 1 => f.b, 2 => f.c, 3 => f.d, _ => f.e } }
+
+/// What work on another thread is told, and what it says.
+priv layer Office(done: std.sync.Channel<Done>, flags: Flags): Desk needs { sp.window.Native } {
+    fn flag(f: Flag) -> u64 { flags.of(f.at()).load(.Acquire) }
+    fn tell(move d: Done) {
+        let _ = done.send(d)
+        sp.window.wake()
+    }
+}
+
+priv fn worker(root: str, jobs: std.sync.Channel<Work>, done: std.sync.Channel<Done>, flags: Flags) needs { Outside } {
+    provide { Office(done, flags) } {
+        while (try jobs.recv()).ok() is .Some(w) { Desk.tell(run_work(root, w)) }
+    }
+}
+
+priv fn run(mut a: App, move script: Option<Script>) needs { Outside, std.sys.Process } {
+    let done: std.sync.Channel<Done> = std.sync.Channel.unbounded<Done>()
+    let lanes: Vec<std.sync.Channel<Work>> = Vec.new_linear<std.sync.Channel<Work>>()
+    for _ in WORKERS { lanes.push_linear(std.sync.Channel.unbounded<Work>()) }
+    let flags = Flags {}
+    let root = a.root.clone()
+    scope {
+        for i in 0..WORKERS.len() {
+            for _ in 0..WORKERS[i].1 { let _ = fork { worker(root, lanes[i], done, flags) } }
+        }
+        let wait = 0u32
+        while !a.ui.closing {
+            let events = a.ui.win.poll(if a.ui.stale || a.ui.moving { 0 } else { wait })
+            a.ui.now = std.sys.Clock.now().to_i64()
+            a.ui.wall = std.sys.Clock.wall().ns / 1000000000
+            for e in move events { handle(mut a, move e) }
+            let now = std.mem.take(mut script)
+            if move now is .Some(s) {
+                if !s.step(mut a) { a.ui.closing = true }
+                script = .Some(s)
+            }
+            while done.try_recv() is .Ok(d) { on_done(mut a, move d) }
+            let next = run_timers(mut a)
+            wait = if script.is_some() { std.num.min(next, 5) } else { next }
+            hand_out(mut a, lanes, flags)
+            if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() { draw(mut a) }
+            hand_out(mut a, lanes, flags)
+        }
+        for i in 0..lanes.len_linear() { lanes[i].close() }
+        std.sys.Process.exit(0)
+    }
+    Vec.drain_with(move lanes) { move c => c.release() }
+    done.release()
+}
+
+priv fn hand_out(mut a: App, lanes: Vec<std.sync.Channel<Work>>, flags: Flags) {
+    for i in 0..FLAGS { flags.of(i).store(a.flags[i], .Release) }
+    for s in move std.mem.take(mut a.outbox) {
+        let Sending { lane, work } = move s
+        let _ = lanes[lane.at()].send(move work)
+    }
+}
+
+pub fn say_line(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }

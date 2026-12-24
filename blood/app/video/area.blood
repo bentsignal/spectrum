@@ -1,0 +1,74 @@
+/// The video editor and the player for footage and audio. What the rest of the app asks of them.
+namespace sp.app
+
+pub struct Player { pub id: sp.revisions.Id }
+pub struct VideoEditor { pub id: sp.revisions.Id }
+
+pub enum VideoMsg { Nothing }
+pub enum VideoWork { Nothing }
+pub enum VideoDone { Nothing }
+
+@derive(Copy)
+pub enum VideoPaint { Nothing }
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum VideoField { Time }
+
+/// Media being dragged onto the timeline.
+pub struct DraggedMedia { pub id: sp.revisions.Id }
+
+/// What follows the pointer while it is dragged.
+pub fn media_ghost(a: App, m: DraggedMedia) -> El { div() }
+
+pub enum VideoDialog { Nothing }
+
+pub fn video_update(mut a: App, move m: VideoMsg, mut ev: Ev) needs { Outside } {}
+pub fn video_work(root: str, move w: VideoWork) -> VideoDone needs { Away } { .Nothing }
+pub fn video_done(mut a: App, move d: VideoDone) needs { Outside } {}
+pub fn video_frame(mut a: App) needs { Outside } {}
+pub fn paint_video(a: App, p: VideoPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
+pub fn video_dialog_body(a: App, d: VideoDialog) -> El { div() }
+
+pub fn load_video(mut a: App, id: sp.revisions.Id) needs { Outside } {}
+pub fn close_video(mut a: App) needs { Outside } {}
+pub fn load_player(mut a: App, id: sp.revisions.Id) needs { Outside } {}
+pub fn close_player(mut a: App) needs { Outside } {}
+/// Footage that is open: in the player, then in the open video.
+pub fn App.open_footage(a: App) -> Vec<sp.revisions.Id> { [] }
+/// A playback copy of `id` is ready.
+pub fn copy_ready(mut a: App, id: sp.revisions.Id) {}
+pub fn App.is_playing(a: App) -> bool { false }
+pub fn step_video_history(mut a: App, forward: bool) needs { Outside } {}
+
+pub fn video_main(a: App) -> El { div().size_full() }
+pub fn player_main(a: App) -> El { div().size_full() }
+pub fn media_info_sidebar(a: App) -> El { div() }
+pub fn video_edit_sidebar(a: App) -> El { div() }
+pub fn video_speed_sidebar(a: App) -> El { div() }
+pub fn video_media_sidebar(a: App) -> El { div() }
+pub fn video_format_sidebar(a: App) -> El { div() }
+pub fn video_export_sidebar(a: App) -> El { div() }
+pub fn video_tool_button(a: App) -> El { div() }
+/// The header's line about the open footage or video.
+pub fn media_detail(a: App) -> str { "" }
+pub fn video_detail(a: App) -> str { "" }
+
+/// The palette's list of tools and commands with `typed` in them.
+pub fn video_choices(typed: str) -> Vec<Choice> { [] }
+/// Keys the open player or video takes. Says whether it did.
+pub fn player_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
+/// Keys its lists take before the shortcuts, such as the arrows in the media search.
+pub fn video_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
+/// Moves the playhead by frames. Says whether something is open to step.
+pub fn step_frames(mut a: App, by: i32) -> bool needs { Outside } { false }
+pub fn jump_to_cut(mut a: App, forward: bool) needs { Outside } {}
+pub fn delete_video_clips(mut a: App, close_gap: bool) needs { Outside } {}
+pub fn sync_video_settings(mut a: App) needs { Outside } {}
+pub fn zoom_timeline(mut a: App, steps: i32) needs { Outside } {}
+/// Closes the search for media to add, and the field a speed key is typed into. Each says whether
+/// it was open.
+pub fn close_adding(mut a: App) -> bool needs { Outside } { false }
+pub fn close_key_field(mut a: App) -> bool needs { Outside } { false }
+
+pub fn add_video_fields(mut a: App) {}
+pub fn video_field(mut a: App, f: VideoField, what: FieldEvent) needs { Outside } {}

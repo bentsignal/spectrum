@@ -1,0 +1,31 @@
+/// The history of what is open: its tree of revisions. What the rest of the app asks of it.
+namespace sp.app
+
+pub struct HistoryView {
+    /// The agent's session being watched.
+    pub watching: Option<sp.revisions.Id> = .None
+}
+
+pub enum HistoryMsg { Nothing }
+pub enum HistoryWork { Nothing }
+pub enum HistoryDone { Nothing }
+
+@derive(Copy)
+pub enum HistoryPaint { Nothing }
+
+pub fn history_update(mut a: App, move m: HistoryMsg, mut ev: Ev) needs { Outside } {}
+pub fn history_work(root: str, move w: HistoryWork) -> HistoryDone needs { Away } { .Nothing }
+pub fn history_done(mut a: App, move d: HistoryDone) needs { Outside } {}
+pub fn history_frame(mut a: App) needs { Outside } {}
+pub fn paint_history(a: App, p: HistoryPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
+
+pub fn load_history(mut a: App) needs { Outside } {}
+pub fn check_watching(mut a: App) needs { Outside } {}
+pub fn App.history_shown(a: App) -> bool { false }
+/// The palette's list of branches.
+pub fn branch_choices(a: App, typed: str) -> Vec<Choice> { [] }
+pub fn rename_revision(mut a: App, id: sp.revisions.Id, name: str) needs { Outside } {}
+
+pub fn history_main(a: App) -> El { div().size_full() }
+pub fn history_sidebar(a: App) -> El { div() }
+pub fn history_field(mut a: App, what: FieldEvent) needs { Outside } {}

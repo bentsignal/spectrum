@@ -1,0 +1,217 @@
+/// Moving between Home, projects, and what is open, and the window's outermost parts.
+namespace sp.app
+
+pub enum ShellMsg {
+    SetMode(Mode)
+    /// The pointer came over a mode in the list, which shows it at once.
+    PointAtMode(Mode)
+    PickMode(Mode)
+    ToggleModeMenu
+    CloseModeMenu
+    /// Ctrl has been held long enough for the mode list to open, if it still is.
+    Held(u64)
+    Back
+    FlipSidebar
+    PressStrip(DragStrip)
+    LeaveStrip(DragStrip)
+    FreeStrips
+    PullStrip(DragStrip)
+    Minimize
+    Zoom
+    Close
+    /// Files let go over the main area.
+    DropFiles
+    /// A layer row let go anywhere in the window.
+    DropLayer
+    /// Looks for an agent's newer work now and then.
+    Follow
+}
+
+pub fn shell_update(mut a: App, move m: ShellMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .SetMode(mode) => set_mode(mut a, mode)
+        .PointAtMode(mode) => { if ev.over && a.mode != mode { set_mode(mut a, mode) } }
+        .PickMode(mode) => {
+            a.mode_menu = false
+            a.mode_menu_held = false
+            set_mode(mut a, mode)
+        }
+        .ToggleModeMenu => {
+            a.mode_menu = !a.mode_menu
+            a.mode_menu_held = false
+        }
+        .CloseModeMenu => {
+            a.mode_menu = false
+            a.mode_menu_held = false
+        }
+        .Held(token) => {
+            if a.hold == token && a.ui.mods.ctrl && !a.mode_menu {
+                a.mode_menu = true
+                a.mode_menu_held = true
+            }
+        }
+        .Back => back(mut a)
+        .FlipSidebar => a.sidebar_right = !a.sidebar_right
+        .PressStrip(which) => { if ev.clicks >= 2 { a.ui.win.toggle_maximized() } else { a.dragging = .Some(which) } }
+        .LeaveStrip(which) => { if a.dragging == .Some(which) { a.dragging = .None } }
+        .FreeStrips => a.dragging = .None
+        .PullStrip(which) => {
+            if a.dragging != .Some(which) { return }
+            a.dragging = .None
+            if ev.held == .Some(.Left) { a.ui.win.start_move() }
+        }
+        .Minimize => a.ui.win.minimize()
+        .Zoom => a.ui.win.toggle_maximized()
+        .Close => a.ui.closing = true
+        .DropFiles => import_paths(mut a, ev.paths)
+        .DropLayer => { if a.ui.dropped is .Some(d) && d is .Layer(row) { drop_layer(mut a, row) } }
+        .Follow => follow_tick(mut a)
+    }
+}
+
+/// Sidebar modes that apply to what is on screen, in shortcut order.
+pub fn App.modes(a: App) -> Vec<Mode> {
+    if a.place == .Home { return [.Projects, .Assets, .Settings] }
+    match a.open {
+        .Overview => []
+        .Image(_) => [.Color, .Crop, .Info, .History]
+        .Media(_) => [.Info]
+        .Video(_) => [.Edit, .Speed, .Media, .Format, .Export, .History]
+        .Canvas(_) => [.Overview, .Layers, .Style, .Color, .Canvas, .History]
+    }
+}
+
+pub fn set_mode(mut a: App, mode: Mode) needs { Outside } {
+    if !a.modes().contains(mode) { return }
+    a.mode = mode
+    // Crop shows the whole frame; other modes show the crop.
+    switch_image_view(mut a)
+    if mode == .Color && a.open is .Canvas(_) { load_layer_color(mut a) }
+    if mode == .History { load_history(mut a) }
+    if mode == .Format || mode == .Export { sync_video_settings(mut a) }
+    if mode == .Settings { ensure_listed(mut a) }
+    if mode == .Assets && a.place == .Home { let view = a.home_view(); show(mut a, view) }
+    a.ui.stale = true
+}
+
+/// Home shows no single project.
+priv fn App.home_view(a: App) -> LibraryView { if a.view is .Project(_) { .All } else { a.view } }
+
+pub fn nth_mode(mut a: App, n: u64) needs { Outside } {
+    let modes = a.modes()
+    if n < modes.len() { set_mode(mut a, modes[n]) }
+}
+
+/// Alt+1 to 6: the nth section of a mode split into sections.
+pub fn nth_section(mut a: App, n: u64) {
+    if a.mode == .Color && n < COLOR_SECTIONS { a.image.section = n }
+    if a.mode == .Style && n < STYLE_SECTIONS { a.canvas_ui.style_section = n }
+    a.ui.stale = true
+}
+
+pub fn go_home(mut a: App, mode: Mode) needs { Outside } {
+    save_now(mut a)
+    a.place = .Home
+    a.open = .Overview
+    a.mode = mode
+    let view = a.home_view()
+    show(mut a, view)
+}
+
+pub fn enter_project(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    save_now(mut a)
+    a.place = .Project(id)
+    a.open = .Overview
+    a.mode = .Assets
+    show(mut a, .Project(id))
+}
+
+/// Shows an item in the main area and picks the mode that fits it.
+pub fn open_item(mut a: App, open: Open) needs { Outside } {
+    save_now(mut a)
+    a.open = open
+    // Closing the player or the editor stops its sound.
+    close_player(mut a)
+    close_video(mut a)
+    match open {
+        .Overview => a.mode = .Assets
+        .Image(id) => { a.mode = .Color; load_color(mut a, id) }
+        .Canvas(id) => { a.mode = .Overview; load_canvas(mut a, id) }
+        .Media(id) => { a.mode = .Info; load_player(mut a, id) }
+        .Video(id) => { a.mode = .Edit; load_video(mut a, id) }
+    }
+    a.ui.stale = true
+}
+
+/// Goes up one level: from an open item to the project, then to Home.
+pub fn back(mut a: App) needs { Outside } {
+    if a.place == .Home { return }
+    if a.open == .Overview { go_home(mut a, .Projects) } else { open_item(mut a, .Overview) }
+}
+
+/// Delete or Backspace: removes the selected canvas layer, or asks to delete the selected assets.
+pub fn delete_selection(mut a: App) needs { Outside } {
+    if a.palette.open || a.picker.open { return }
+    match a.open {
+        .Video(_) => delete_video_clips(mut a, false)
+        .Canvas(_) => { if a.has_canvas_selection() { delete_in_selection(mut a) } else { remove_selected_layer(mut a) } }
+        .Overview => {
+            if !a.selection.is_empty() && a.view != .Trash {
+                let ids = a.selection.clone()
+                confirm_delete(mut a, ids)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What each frame needs before it is drawn: pictures to ask for, and things on their way.
+pub fn before_frame(mut a: App) needs { Outside } {
+    // Thumbnails are drawn only where they show, so editing never competes with redrawing grids
+    // nobody can see.
+    if a.thumbnails_shown() { request_thumbnails(mut a) }
+    image_frame(mut a)
+    canvas_frame(mut a)
+    video_frame(mut a)
+    history_frame(mut a)
+    prepare_copies(mut a)
+}
+
+/// The room for the main area under the header.
+pub fn App.main_area(a: App) -> (f32, f32) { (a.ui.width - SIDEBAR_WIDTH, a.ui.height - HEADER_HEIGHT) }
+
+/// The whole window.
+pub fn screen(a: App) -> El needs { std.sys.Fs, std.sys.Clock } {
+    let main = div().flex_1().min_w(0.0).h_full().flex().flex_col()
+        .child(header(a))
+        .child(div().flex_1().min_h(0.0).child(content(a)))
+        .drag_over(.Files, lit(0x141414))
+        .on_drop(.Files, .Shell(.DropFiles))
+    let side = sidebar(a)
+    let e = div().relative().size_full().flex().bg(rgb(BACKGROUND)).text_color(rgb(TEXT)).track_focus(.Workspace)
+        .on_drop(.Layer, .Shell(.DropLayer))
+    e = if a.sidebar_right { e.child(main).child(side) } else { e.child(side).child(main) }
+    e = e.child(window_controls(a.ui))
+    if a.palette.open { e = e.child(palette(a)) }
+    if a.picker.open { e = e.child(picker(a)) }
+    e.maybe(dialog_layer(a)).maybe(notice_layer(a)).maybe(menu_layer(a))
+}
+
+priv fn content(a: App) -> El {
+    let (width, _) = a.main_area()
+    if a.place == .Home {
+        return match a.mode {
+            .Projects => projects_grid(a, width)
+            .Settings => settings_main(a)
+            _ => asset_grid(a, width)
+        }
+    }
+    let history = a.mode == .History
+    match a.open {
+        .Overview => asset_grid(a, width)
+        .Image(_) => if history { history_main(a) } else if a.mode == .Crop { crop_view(a) } else { image_view(a) }
+        .Canvas(_) => if history { history_main(a) } else { canvas_main(a) }
+        .Video(_) => if history { history_main(a) } else { video_main(a) }
+        .Media(_) => player_main(a)
+    }
+}

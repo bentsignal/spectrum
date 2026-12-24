@@ -1,0 +1,73 @@
+/// The sidebar: a back button inside projects, the mode switcher, and the current mode's content,
+/// with the tool first on every canvas mode.
+namespace sp.app
+
+/// The fixed strip: a back button inside projects, then the mode switcher.
+priv fn strip(a: App) -> El {
+    let back: Option<str> = .None
+    if a.place is .Project(id) {
+        if a.open == .Overview { back = .Some("Home") } else if a.store is .Some(s) { back = s.project_name(id) }
+    }
+    let modes = a.modes()
+    let e = div().px(u(3.0)).pb(u(3.0)).flex().flex_col().gap(u(2.0))
+    if back.is_some() || !modes.is_empty() { e = e.border_b(1.0).border_color(rgb(BORDER)) }
+    if back is .Some(label) {
+        // As tall as the mode switcher, so the line below stays put.
+        e = e.child(div().id("back").h(36.0).px(u(1.0)).flex().items_center().gap(u(1.5)).rounded_md().text_sm()
+            .text_color(rgb(MUTED)).hover(lit(HOVER)).on_click(.Shell(.Back))
+            .child(icon_small(.ChevronLeft)).child(div().truncate().say(label.clone())))
+    }
+    if !modes.is_empty() { e = e.child(mode_switcher(a)) }
+    e
+}
+
+priv fn sidebar_content(a: App) -> El {
+    if a.place == .Home {
+        return match a.mode {
+            .Projects => projects_sidebar(a)
+            .Settings => settings_sidebar(a)
+            _ => library_sidebar(a)
+        }
+    }
+    if a.open == .Overview { return project_sidebar(a) }
+    match a.mode {
+        .Color => color_sidebar(a)
+        .Crop => crop_sidebar(a)
+        .Style => style_sidebar(a)
+        .Overview => tool_sidebar(a)
+        .Canvas => canvas_settings(a)
+        .Info => if a.open is .Media(_) { media_info_sidebar(a) } else { info_sidebar(a) }
+        .History => history_sidebar(a)
+        .Edit => video_edit_sidebar(a)
+        .Speed => video_speed_sidebar(a)
+        .Format => video_format_sidebar(a)
+        .Media => video_media_sidebar(a)
+        .Export => video_export_sidebar(a)
+        _ => layers_sidebar(a)
+    }
+}
+
+pub fn sidebar(a: App) -> El {
+    let content = sidebar_content(a)
+    // Every canvas and video mode starts with the tool, so it can change from any of them; the
+    // canvas's Overview shows it with its settings.
+    if a.place != .Home {
+        if a.open is .Canvas(_) && a.mode != .Overview {
+            content = div().flex().flex_col().gap(u(5.0)).child(tool_button(a)).child(content)
+        } else if a.open is .Video(_) {
+            content = div().flex().flex_col().gap(u(5.0)).child(video_tool_button(a)).child(content)
+        }
+    }
+    let e = div().w(SIDEBAR_WIDTH).h_full().flex_shrink_0().flex().flex_col().bg(rgb(SIDEBAR))
+    e = if a.sidebar_right { e.border_l(1.0) } else { e.border_r(1.0) }
+    let flip = button("sidebar-side").ghost().small()
+        .icon(if a.sidebar_right { Icon.PanelLeft } else { Icon.PanelRight })
+        .tooltip(if a.sidebar_right { "Move sidebar left" } else { "Move sidebar right" })
+        .on_click(.Shell(.FlipSidebar)).el()
+    e.border_color(rgb(BORDER))
+        .child(drag_area(.Sidebar).pl(if a.sidebar_right { 16.0 } else { 0.0 })
+            .pr(12.0 + if a.sidebar_right { CONTROLS_WIDTH } else { 0.0 }).justify_end().child(flip))
+        .child(strip(a))
+        .child(div().id("sidebar-${a.mode.label()}").flex_1().min_h(0.0).overflow_y_scroll().track_scroll("sidebar")
+            .px(u(4.0)).pt(u(4.0)).pb(u(6.0)).child(content))
+}

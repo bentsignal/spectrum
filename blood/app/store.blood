@@ -1,0 +1,103 @@
+/// The library as the app shows it, read through the same service as the command line.
+namespace sp.app
+
+pub struct Entry {
+    pub asset: sp.library.Asset
+    /// Unix seconds when it was imported, or added to the project shown; 0 for work made here.
+    pub added: i64 = 0
+    /// When a trashed asset is deleted for good.
+    pub purge_after: Option<i64> = .None
+}
+
+/// An asset's small picture. `since` is when it was ready, so only fresh ones fade in.
+@derive(Copy)
+pub enum Thumb { Loading, Ready { image: sp.window.ImageId, w: f32, h: f32, since: i64 }, Failed }
+
+pub struct Store {
+    pub service: sp.assets.Service
+    pub projects: Vec<sp.library.Project> = []
+    pub entries: Vec<Entry> = []
+    pub thumbs: Map<sp.revisions.Id, Thumb> = Map.new()
+    /// Thumbnails waiting to be drawn, one at a time, and whether one is.
+    pub waiting: Vec<sp.revisions.Id> = []
+    pub drawing: bool = false
+    /// Each project's most recently added asset, used as its cover.
+    pub covers: Map<sp.revisions.Id, sp.revisions.Id> = Map.new()
+    pub copies: Copies = Copies {}
+}
+
+pub fn Store.open(root: str, newer_anyway: bool) -> Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root, sp.assets.OpenOptions { newer_anyway })?
+    let _ = service.purge_expired()?
+    Store { service }
+}
+
+/// Changes the library as shown, if it is open.
+pub fn App.with_store(mut a: App, does: (mut Store) -> ()) {
+    let held = std.mem.take(mut a.store)
+    if move held is .Some(s) {
+        does(mut s)
+        a.store = .Some(s)
+    }
+}
+
+pub fn Store.is_image(s: Store, id: sp.revisions.Id) -> bool { s.entries.any({ e => e.asset.id == id && e.asset.kind == .Image }) }
+
+pub fn Store.project_name(s: Store, id: sp.revisions.Id) -> Option<str> {
+    for p in s.projects { if p.id == id { return .Some(p.name.clone()) } }
+    .None
+}
+
+pub fn Store.entry(s: Store, id: sp.revisions.Id) -> Option<sp.library.Asset> {
+    for e in s.entries { if e.asset.id == id { return .Some(e.asset.clone()) } }
+    .None
+}
+
+/// Reads projects and the assets in `view` again. Gives back the view shown, which is all assets
+/// when a project is gone.
+pub fn Store.load(mut s: Store, view: LibraryView) -> LibraryView needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    s.projects = s.service.projects()?
+    s.covers.clear()
+    for p in s.projects {
+        let inside = s.service.project_assets(p.id) catch { _ => [] }
+        if inside.len() > 0 { s.covers.insert(p.id, inside[0].id) }
+    }
+    let added: Map<sp.revisions.Id, i64> = Map.new()
+    for batch in s.service.imports()? { for id in batch.assets { added.insert(id, batch.created) } }
+    let shown = view
+    if view is .Project(id) && !s.projects.any({ p => p.id == id }) { shown = .All }
+    let entries: Vec<Entry> = []
+    match shown {
+        .All => { for a in s.service.assets()? { entries.push(Entry { added: added.get_cloned(a.id) ?? 0, asset: a.clone() }) } }
+        .Unassigned => { for a in s.service.unassigned()? { entries.push(Entry { added: added.get_cloned(a.id) ?? 0, asset: a.clone() }) } }
+        .Trash => {
+            for t in s.service.trashed()? {
+                entries.push(Entry { added: added.get_cloned(t.asset.id) ?? 0, asset: t.asset.clone(), purge_after: .Some(t.purge_after) })
+            }
+        }
+        .Project(id) => {
+            // In a project, "recently added" means added to the project.
+            for j in s.service.project_added(id)? { added.insert(j.0, j.1) }
+            for a in s.service.project_assets(id)? { entries.push(Entry { added: added.get_cloned(a.id) ?? 0, asset: a.clone() }) }
+        }
+    }
+    entries.retain({ e => e.asset.kind != .Music })
+    s.entries = entries
+    shown
+}
+
+/// Files and folders as the files inside them that Spectrum can import.
+pub fn importable(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for p in paths { find_importable(p, mut out) }
+    out
+}
+
+priv fn find_importable(path: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    if (try std.sys.Fs.list(path)).ok() is .Some(inside) {
+        let names: Vec<str> = []
+        for e in inside { names.push(e.name.clone()) }
+        names.sort()
+        for n in names { find_importable(sp.revisions.join(path, n), mut out) }
+    } else if sp.image.is_supported_image(path) || sp.media.is_media_file(path) { out.push(path.clone()) }
+}

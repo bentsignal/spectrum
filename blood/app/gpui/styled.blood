@@ -86,7 +86,7 @@ pub fn El.max_h(move e: El, n: f32) -> El { e.n[0].style.max_height = px(n); e }
 pub fn El.min_w_full(move e: El) -> El { e.n[0].style.min_width = .Part(1.0); e }
 pub fn El.max_w_part(move e: El, n: f32) -> El { e.n[0].style.max_width = .Part(n); e }
 pub fn El.max_h_part(move e: El, n: f32) -> El { e.n[0].style.max_height = .Part(n); e }
-pub fn El.aspect(move e: El, ratio: f32) -> El { e.n[0].style.aspect_ratio = .Some(ratio); e }
+pub fn El.aspect(move e: El, ratio: f32) -> El { e.n[0].style.aspect = .Some(ratio); e }
 
 pub fn El.p(move e: El, n: f32) -> El { e.px(n).py(n) }
 pub fn El.px(move e: El, n: f32) -> El { e.pl(n).pr(n) }

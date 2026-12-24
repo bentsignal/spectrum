@@ -1,0 +1,67 @@
+/// The sidebar's mode switcher: a dropdown naming the current mode. Its list opens beside the
+/// sidebar, so the mode's content stays in view, and shows each mode's shortcut. Holding Ctrl for a
+/// moment opens it.
+namespace sp.app
+
+/// How long Ctrl is held before the list opens, in milliseconds.
+priv const HOLD: u32 = 500
+
+pub fn mode_switcher(a: App) -> El {
+    let e = div().child(div().id("mode-switcher").mark("mode-switcher").h(36.0).px(u(2.5)).flex().items_center().gap(u(2.5))
+        .rounded_lg().bg(rgb(SURFACE)).text_sm().hover(lit(HOVER)).relative().on_click(.Shell(.ToggleModeMenu))
+        .child(icon_small(a.mode.icon()))
+        .child(div().flex_1().say(a.mode.label()))
+        // The list opens to the side.
+        .child(icon_small(if a.sidebar_right { .ChevronLeft } else { .ChevronRight }).text_color(rgb(MUTED))))
+    if a.mode_menu { e.child(mode_list(a)) } else { e }
+}
+
+priv fn mode_list(a: App) -> El {
+    // Beside the sidebar, level with the switcher.
+    let at = a.ui.at("mode-switcher")
+    let list = div().id("mode-list").occlude().w(SIDEBAR_WIDTH - 24.0).p(u(1.0)).flex().flex_col().gap(u(0.5)).rounded_lg()
+        .border_1().border_color(rgb(0x333333)).bg(rgb(SURFACE)).shadow_lg()
+        .on(.DownOut, .Shell(.CloseModeMenu))
+    let modes = a.modes()
+    for i in 0..modes.len() { list = list.child(mode_row(modes[i], i, modes[i] == a.mode)) }
+    let box = anchored().snap_to_window(0.0).child(list)
+    box = if a.sidebar_right { box.position(at.x - 20.0, at.y).anchor(.TopRight) } else { box.position(at.x + at.w + 20.0, at.y) }
+    deferred(box).priority(1)
+}
+
+priv fn mode_row(mode: Mode, i: u64, on: bool) -> El {
+    let e = div().id_of("mode-item", i).h(34.0).px(u(2.5)).flex().items_center().gap(u(2.5)).rounded_md().text_sm()
+        .text_color(rgb(if on { TEXT } else { MUTED }))
+    e = if on { e.bg(rgb(SELECTED)) } else { e.hover(lit(HOVER)) }
+    // Pointing at it shows the mode at once; a click keeps it.
+    e.on_hover(.Shell(.PointAtMode(mode))).on_click(.Shell(.PickMode(mode)))
+        .child(icon_small(mode.icon())).child(div().flex_1().say(mode.label()))
+        .child(div().text_xs().text_color(rgb(FAINT)).say("Ctrl+${i + 1}"))
+}
+
+/// Ctrl+Up and Ctrl+Down, or the arrows with the list open: the mode before or after, shown at
+/// once, with the list open while Ctrl is held.
+pub fn step_mode(mut a: App, by: i32) needs { Outside } {
+    let modes = a.modes()
+    let .Some(at) = modes.find_index({ m => m == a.mode }) else { return }
+    let next = if by > 0 { std.num.min(at + 1, modes.len() - 1) } else if at == 0 { 0 } else { at - 1 }
+    if !a.mode_menu && a.ui.mods.ctrl {
+        a.mode_menu = true
+        a.mode_menu_held = true
+    }
+    set_mode(mut a, modes[next])
+}
+
+/// Ctrl pressed alone starts the hold; letting go closes a list the hold opened.
+pub fn mods_changed(mut a: App, mods: sp.window.Mods) {
+    a.ui.mods = mods
+    a.hold += 1
+    if !mods.ctrl && a.mode_menu_held {
+        a.mode_menu = false
+        a.mode_menu_held = false
+        a.ui.stale = true
+    }
+    if !mods.ctrl || mods.shift || mods.alt || a.modes().is_empty() { return }
+    let token = a.hold
+    let _ = a.ui.after(HOLD, .Shell(.Held(token)))
+}

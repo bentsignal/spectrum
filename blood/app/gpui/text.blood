@@ -1,0 +1,86 @@
+/// Text in elements: shaping it, handing it to the layout, and drawing the lines that come back.
+namespace sp.app
+
+@derive(std.Default)
+pub struct Lettering { pub text: sp.window.Text = sp.window.Text.open() }
+
+/// The lines of `s`, shaped one at a time: breaks in the text start new ones.
+pub fn Lettering.lines(mut l: Lettering, s: str, t: Type) -> Vec<sp.window.TextLine> needs { sp.window.Native } {
+    if !s.contains("\n") { return [l.text.shape(s, t.font(), t.size)] }
+    let out: Vec<sp.window.TextLine> = []
+    for part in s.split("\n") { out.push(l.text.shape(part, t.font(), t.size)) }
+    out
+}
+
+/// What the layout needs to know of a text to wrap or shorten it.
+pub fn Lettering.leaf(mut l: Lettering, s: str, t: Type, lines: Vec<sp.window.TextLine>, scale: f32) -> sp.flex.TextLeaf needs { sp.window.Native } {
+    let leaf = sp.flex.TextLeaf { text: s.clone(), line_height: std.f32.round(t.line_height() * scale) / scale, wrap: t.wrap, clamp: t.clamp, align: t.align, scale }
+    let from = 0u32
+    for line in lines {
+        let first = leaf.glyphs.len().to_u32()
+        for g in l.text.glyphs_of(line) { leaf.glyphs.push(sp.flex.Glyph { at: from + g.at, x: g.x }) }
+        leaf.lines.push(sp.flex.HardLine { start: from, end: from + line.end, first, last: leaf.glyphs.len().to_u32(), width: line.width })
+        from += line.end + 1
+    }
+    if t.ellipsis {
+        let font = t.font()
+        leaf.ellipsis = .Some(l.text.char_width(0x2026, font, t.size))
+        for c in s.chars() { leaf.advances.push(l.text.char_width(c, font, t.size)) }
+    }
+    leaf
+}
+
+/// Draws a text where the layout put its lines. A line that was cut short is shaped again with its
+/// "…", as GPUI does.
+pub fn paint_lines(ui: Ui, s: Spot, mut pen: Pen) needs { sp.window.Native } {
+    let .Text(whole) = s.node.what else { return }
+    let tall = s.tall
+    for row in s.rows {
+        let line = if row.ellipsis {
+            pen.text.text.shape("${whole[row.start.to_u64()..row.end.to_u64()]}…", s.words.font(), s.words.size)
+        } else {
+            let from = 0u32
+            let hard = 0u64
+            // The shaped line this row is part of.
+            while hard + 1 < s.lines.len() && row.start > from + s.lines[hard].end { from += s.lines[hard].end + 1; hard += 1 }
+            let shaped = s.lines[hard]
+            if row.start == from && row.end == from + shaped.end { shaped } else { pen.text.text.part(shaped, row.start - from, row.end - from) }
+        }
+        let (x, y) = (s.at.x + row.x, s.at.y + row.y)
+        pen.letters(line, x, y, tall, s.words.color)
+        if s.words.underline {
+            let color = pen.shade(s.words.color)
+            pen.scene.underline(x, y + (tall - line.ascent - line.descent) / 2.0 + line.ascent + line.descent * 0.618, line.width, 1.0, pen.clip, color)
+        }
+    }
+}
+
+/// Where the character at `byte` of a shaped line begins.
+pub fn Lettering.x_at(l: Lettering, line: sp.window.TextLine, byte: u32) -> f32 { l.text.x_at(line, byte) }
+
+/// The place between characters of a shaped line nearest to `x`, as a byte.
+pub fn Lettering.byte_at(l: Lettering, line: sp.window.TextLine, x: f32) -> u32 { l.text.byte_at(line, x) }
+
+/// An icon asked for by the frame being drawn, whose shape the window does not have yet.
+@derive(Copy)
+pub struct WantedMask { pub key: u32, pub icon: Icon, pub w: u32, pub h: u32 }
+
+pub fn Pen.icon(mut p: Pen, at: sp.window.Rect, i: Icon, c: sp.window.Color) {
+    let (w, h) = p.scene.mask_size(at)
+    if w == 0 || h == 0 { return }
+    let key = i.number() * 1024 + w
+    p.masks.push(WantedMask { key, icon: i, w, h })
+    let color = p.shade(c)
+    p.scene.icon(at, p.clip, key, color)
+}
+
+/// Draws the shapes of icons the window has not seen at that size.
+pub fn Ui.make_masks(mut ui: Ui, wanted: Vec<WantedMask>) needs { sp.window.Native } {
+    for m in wanted {
+        if ui.win.has_mask(m.key) { continue }
+        let alpha: Vec<u8> = Vec.with_capacity(m.w.to_u64() * m.h.to_u64())
+        let drawn = svg.render(m.icon.svg().replace("currentColor", "black"), m.w.to_u64(), m.h.to_u64()) catch { _ => continue }
+        for n in 0..m.w.to_u64() * m.h.to_u64() { alpha.push(drawn.pixels[n * 4 + 3]) }
+        ui.win.mask(m.key, m.w, m.h, alpha.view_of())
+    }
+}

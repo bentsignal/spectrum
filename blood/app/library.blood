@@ -1,0 +1,326 @@
+/// The library's sidebar, importing, and the dialogs for naming things.
+namespace sp.app
+
+pub const SORTS: [str; 3] = ["Recently added", "Name", "Kind"]
+
+pub enum LibraryMsg {
+    Show(LibraryView)
+    ChooseImport
+    /// The files chosen in the system's dialog.
+    Chosen
+    Rename(Renaming)
+    CreateProject
+    ImportMenu
+    NewMenu
+    NewCanvas
+    NewVideo
+    FromLibrary
+    Delete(Vec<sp.revisions.Id>)
+    GoToProject(sp.revisions.Id)
+}
+
+/// What the name typed in the rename dialog is for.
+@derive(Copy)
+pub enum Renaming {
+    Asset(sp.revisions.Id)
+    Project(sp.revisions.Id)
+    Layer(u64)
+    Revision(sp.revisions.Id)
+}
+
+pub fn library_update(mut a: App, move m: LibraryMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Show(view) => show(mut a, view)
+        .ChooseImport => a.ui.ask_files(true, true, "Import", .Library(.Chosen))
+        .Chosen => import_paths(mut a, ev.paths)
+        .Rename(what) => rename(mut a, what)
+        .CreateProject => { if !create_project(mut a) { ev.stop = true } }
+        .ImportMenu => {
+            let m = menu().min_w(256.0).item("From your computer…", .Library(.ChooseImport)).item("From your library…", .Library(.FromLibrary))
+            open_menu(mut a, m, .Under(named("import")))
+        }
+        .NewMenu => {
+            let m = menu().min_w(200.0).item("Canvas", .Library(.NewCanvas)).item("Video", .Library(.NewVideo))
+            open_menu(mut a, m, .Under(named("new")))
+        }
+        .NewCanvas => new_canvas(mut a)
+        .NewVideo => new_video(mut a)
+        .FromLibrary => open_picker(mut a)
+        .Delete(ids) => {
+            // Hidden now; deleting draws each image once to size its placeholder, which can take a
+            // few seconds.
+            hide_assets(mut a, ids)
+            a.send(.Behind, .Delete(ids))
+        }
+        .GoToProject(id) => {
+            close_dialog(mut a)
+            enter_project(mut a, id)
+        }
+    }
+}
+
+/// Files being imported, shown as placeholder cards until the batch lands.
+pub struct PendingImport {
+    pub token: u64
+    pub project: Option<sp.revisions.Id>
+    pub names: Vec<str>
+    /// Each file's size; footage and audio count toward progress, the rest are 0.
+    pub sizes: Vec<u64>
+    /// Bytes of footage and audio copied so far, across the batch.
+    pub copied: u64 = 0
+}
+
+/// How much of file `i` is in, from 0 to 1, when it is footage or audio, which copy in order.
+pub fn PendingImport.share(p: PendingImport, i: u64) -> Option<f32> {
+    if p.sizes[i] == 0 { return .None }
+    let before: u64 = 0
+    for k in 0..i { before += p.sizes[k] }
+    let in = if p.copied > before { p.copied - before } else { 0 }
+    .Some(std.f32.min(in.to_f32() / p.sizes[i].to_f32(), 1.0))
+}
+
+pub fn App.view_name(a: App) -> str {
+    match a.view {
+        .All => "All assets"
+        .Unassigned => "Unassigned"
+        .Trash => "Trash"
+        .Project(id) => if a.store is .Some(s) { s.project_name(id) ?? "Project" } else { "Project" }
+    }
+}
+
+pub fn App.asset_name(a: App, id: sp.revisions.Id) -> str {
+    if a.store is .Some(s) { if s.entry(id) is .Some(e) { return e.name.clone() } }
+    ""
+}
+
+/// Says what went wrong in a notice.
+pub fn App.say_error(mut a: App, wrong: str) { a.ui.notify(notice(.Error, wrong.clone())) }
+
+/// Runs a change to the library, then reads the view again or says what went wrong.
+pub fn change<T>(mut a: App, does: (mut Store) -> std.Result<T, sp.base.Fault>) needs { Outside } {
+    let wrong = ""
+    a.with_store() { mut s => if does(mut s) is .Err(e) { wrong = e.message.clone() } }
+    if wrong != "" { a.say_error(wrong) } else { reload(mut a) }
+}
+
+/// Reads the current view again from the library.
+pub fn reload(mut a: App) needs { Outside } {
+    let wrong = ""
+    let view = a.view
+    a.with_store() { mut s =>
+        match try s.load(view) {
+            .Ok(shown) => view = shown
+            .Err(e) => wrong = e.message.clone()
+        }
+    }
+    a.view = view
+    a.drop_missing()
+    if wrong != "" { a.say_error(wrong) }
+    a.ui.stale = true
+}
+
+priv fn App.drop_missing(mut a: App) {
+    let live: Set<sp.revisions.Id> = Set.new()
+    if a.store is .Some(s) { for e in s.entries { live.insert(e.asset.id) } }
+    a.selection.retain({ id => live.contains(id) })
+}
+
+pub fn show(mut a: App, view: LibraryView) needs { Outside } {
+    if a.view != view {
+        a.selection.clear()
+        a.anchor = .None
+    }
+    a.view = view
+    reload(mut a)
+}
+
+/// Opens the library when the app starts, or says why it stays closed.
+pub fn open_library(mut a: App, newer_anyway: bool) needs { Outside } {
+    match try Store.open(a.root, newer_anyway) {
+        .Ok(s) => {
+            a.store = .Some(s)
+            a.newer = .None
+            reload(mut a)
+        }
+        .Err(e) => {
+            a.closed = e.message.clone()
+            if !newer_anyway { a.newer = sp.library.newer_format(a.root) }
+        }
+    }
+}
+
+/// Opens a library saved by a newer Spectrum anyway, as the person chose.
+pub fn open_newer_library(mut a: App) needs { Outside } { open_library(mut a, true) }
+
+/// Home's Assets mode: the whole library.
+pub fn library_sidebar(a: App) -> El {
+    div().flex().flex_col().gap(u(5.0))
+        .child(import_look(a, button("import").icon(.Plus), "Import assets").on_click(.Library(.ChooseImport)).el().w_full())
+        .child(field(a.ui, .Search, FieldLook { prefix: .Some(search_mark()), cleanable: true }))
+        .child(div().flex().flex_col().gap(u(0.5))
+            .child(shelf(a, "all", .LayoutDashboard, "All assets", .All))
+            .child(shelf(a, "unassigned", .Inbox, "Unassigned", .Unassigned))
+            .child(shelf(a, "trash", .Delete, "Trash", .Trash)))
+        .child(kind_list(a))
+}
+
+/// An import button, which counts what is on its way.
+priv fn import_look(a: App, move b: Button, usual: str) -> Button {
+    b.primary().label(if a.importing > 0 { "Importing ${a.importing}…" } else { usual.clone() }).loading(a.importing > 0)
+}
+
+priv fn shelf(a: App, name: str, i: Icon, label: str, view: LibraryView) -> El {
+    let e = div().id(name).h(34.0).px(u(2.5)).flex().items_center().gap(u(2.5)).rounded_md().text_sm()
+    e = if a.view == view { e.bg(rgb(SELECTED)) } else { e.hover(lit(HOVER)) }
+    e.child(icon_small(i).text_color(rgb(MUTED))).say(label.clone()).on_click(.Library(.Show(view)))
+}
+
+/// Sort order, at the right of the title row above a grid.
+pub fn grid_controls(a: App) -> El {
+    dropdown(a.ui, "sort", .TopLeft, button("sort-button").ghost().small().label(SORTS[a.sort].clone()).dropdown_caret(true).selected(a.ui.menu_open("sort")).el(), .Grid(.SortMenu))
+}
+
+/// The project overview's sidebar: import into the project, search, filters.
+pub fn project_sidebar(a: App) -> El {
+    let import = dropdown(a.ui, "import", .TopLeft, import_look(a, button("import-button").dropdown_caret(true), "Import").selected(a.ui.menu_open("import")).el().w_full(), .Library(.ImportMenu))
+    // Something new for the project: a canvas or a video.
+    let new = dropdown(a.ui, "new", .TopLeft, button("new-button").icon(.Plus).label("New").dropdown_caret(true).selected(a.ui.menu_open("new")).el().w_full(), .Library(.NewMenu))
+    div().flex().flex_col().gap(u(5.0))
+        .child(div().w_full().flex().gap(u(2.0)).child(div().flex_1().min_w(0.0).child(import)).child(div().flex_1().min_w(0.0).child(new)))
+        .child(field(a.ui, .Search, FieldLook { prefix: .Some(search_mark()), cleanable: true }))
+        .child(kind_list(a))
+}
+
+/// Imports files and folders as one batch, into the open project if any.
+pub fn import_paths(mut a: App, paths: Vec<str>) needs { Outside } {
+    if a.store.is_none() || paths.is_empty() { return }
+    let files = importable(paths)
+    if files.is_empty() { a.say_error("No supported images, footage, or audio to import."); return }
+    let project: Option<sp.revisions.Id> = if a.place is .Project(id) { .Some(id) } else { .None }
+    a.importing += files.len()
+    // The incoming files show at once; real cards replace them when the engine finishes, and their
+    // thumbnails fade in as they are drawn.
+    a.import_token += 1
+    let names: Vec<str> = []
+    let sizes: Vec<u64> = []
+    for f in files {
+        names.push(sp.revisions.name_of(f))
+        sizes.push(if sp.media.is_media_file(f) { file_size(f) } else { 0 })
+    }
+    a.pending_imports.push(PendingImport { token: a.import_token, project, names, sizes })
+    a.send(.Behind, .Import { token: a.import_token, paths: files, project })
+}
+
+pub fn file_size(path: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)).ok() is .Some(s) { s.len } else { 0 } }
+
+pub fn import_all(root: str, token: u64, paths: Vec<str>, project: Option<sp.revisions.Id>) needs { Away } fails { sp.base.Fault } {
+    let told: u64 = 0
+    let _ = sp.assets.Service.open(root)?.import_with_progress(paths.view_of(), project) { bytes =>
+        let now = std.sys.Clock.now()
+        if now - told > 250000000 { told = now; Desk.tell(.ImportStep { token, bytes }) }
+    }?
+}
+
+pub fn import_done(mut a: App, token: u64, count: u64, wrong: str) needs { Outside } {
+    a.importing -= count
+    a.pending_imports.retain({ p => p.token != token })
+    if wrong != "" { a.say_error(wrong); return }
+    if a.view == .Trash { a.view = .Unassigned }
+    reload(mut a)
+}
+
+pub fn delete_all(root: str, ids: Vec<sp.revisions.Id>) needs { Away } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root)?
+    for id in ids { let _ = service.delete(id)? }
+}
+
+pub fn open_new_project(mut a: App) needs { Outside } {
+    a.pending_add.clear()
+    a.ui.set_value(.NewProject, "")
+    open_dialog(mut a, Dialog { kind: .NewProject, title: "New project", width: 400.0, ok_text: "Create", on_ok: .Library(.CreateProject) })
+    set_focus(mut a, .Field(.NewProject))
+}
+
+/// Asks for a new name for `what`.
+pub fn open_rename(mut a: App, title: str, now: str, what: Renaming) needs { Outside } {
+    a.ui.set_value(.Rename, now)
+    open_dialog(mut a, Dialog { kind: .Rename, title: title.clone(), width: 400.0, ok_text: "Rename", on_ok: .Library(.Rename(what)) })
+    set_focus(mut a, .Field(.Rename))
+}
+
+priv fn rename(mut a: App, what: Renaming) needs { Outside } {
+    let name = a.ui.value(.Rename)
+    match what {
+        .Asset(id) => change(mut a) { mut s => try s.service.rename(id, name) }
+        .Project(id) => change(mut a) { mut s => try s.service.rename_project(id, name) }
+        .Layer(id) => rename_layer(mut a, id, name)
+        .Revision(id) => rename_revision(mut a, id, name)
+    }
+}
+
+/// Creates a project from the name field. Answers false to keep the dialog open.
+pub fn create_project(mut a: App) -> bool needs { Outside } {
+    let name = a.ui.value(.NewProject)
+    let adding = std.mem.take(mut a.pending_add)
+    let made: Option<sp.library.Project> = .None
+    let wrong = ""
+    if a.store is .Some(s) {
+        try {
+            let p = s.service.create_project(name)?
+            s.service.add_to_project(p.id, adding.view_of())?
+            made = .Some(p)
+        } catch { e => wrong = e.message.clone() }
+    }
+    if wrong != "" { a.say_error(wrong) }
+    let .Some(p) = made else { return false }
+    if adding.is_empty() { enter_project(mut a, p.id); return true }
+    added_notice(mut a, adding.len(), p.id, p.name)
+    reload(mut a)
+    true
+}
+
+/// Creates a canvas in the open project and opens it.
+priv fn new_canvas(mut a: App) needs { Outside } {
+    let .Project(project) = a.place else { return }
+    let made: Option<sp.library.Asset> = .None
+    change(mut a) { mut s =>
+        let r = try s.service.create_canvas("Untitled canvas", 1920, 1080, .Some(project))
+        if r is .Ok(x) { made = .Some(x.clone()) }
+        r
+    }
+    if made is .Some(x) { open_item(mut a, .Canvas(x.id)) }
+}
+
+/// Creates a video in the open project, shaped like its newest footage, or 1080p at 30 frames a
+/// second, and opens it.
+priv fn new_video(mut a: App) needs { Outside } {
+    let .Project(project) = a.place else { return }
+    let made: Option<sp.library.Asset> = .None
+    change(mut a) { mut s =>
+        let r = try make_video(s, project)
+        if r is .Ok(x) { made = .Some(x.clone()) }
+        r
+    }
+    if made is .Some(x) { open_item(mut a, .Video(x.id)) }
+}
+
+priv fn make_video(s: Store, project: sp.revisions.Id) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let (w, h, rate) = (1920u32, 1080u32, sp.time.FrameRate.new(30, 1))
+    for asset in s.service.project_assets(project) catch { _ => [] } {
+        if asset.kind != .Footage { continue }
+        if (try s.service.open_media(asset.id)).ok() is .Some(m) && m.media.info.video is .Some(v) {
+            w = v.width / 2 * 2
+            h = v.height / 2 * 2
+            rate = v.rate
+            break
+        }
+    }
+    s.service.create_video("Untitled video", w, h, rate, .Some(project))?
+}
+
+/// A centered line of explanation where a grid would be.
+pub fn empty(title: str, detail: str) -> El {
+    div().size_full().pb(52.0).flex().flex_col().items_center().justify_center().gap(u(2.0))
+        .child(div().font_medium().say(title.clone()))
+        .child(div().pb(u(3.0)).text_sm().text_color(rgb(MUTED)).say(detail.clone()))
+}

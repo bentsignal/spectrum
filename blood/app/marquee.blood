@@ -1,0 +1,66 @@
+/// Drag-box selection in asset grids, scrolling when the pointer nears an edge.
+namespace sp.app
+
+/// Distance from the grid's top or bottom edge where dragging scrolls.
+priv const EDGE: f32 = 48.0
+
+/// A drag box. Its start is a place in the scrolled content, so it stays put while the grid scrolls;
+/// `x`, `y` is where the pointer is in the window.
+@derive(Copy)
+pub struct Marquee { pub from_x: f32, pub from_y: f32, pub x: f32, pub y: f32 }
+
+pub fn start_marquee(mut a: App, x: f32, y: f32, adds: bool) {
+    if !adds { a.selection.clear() }
+    let grid = a.ui.at("grid")
+    let moved = a.ui.scroll_at("grid")
+    a.marquee = .Some(Marquee { from_x: x - grid.x - moved.0, from_y: y - grid.y - moved.1, x, y })
+}
+
+/// The drag box in the window.
+pub fn App.marquee_area(a: App) -> Option<sp.window.Rect> {
+    let .Some(m) = a.marquee else { return .None }
+    let grid = a.ui.at("grid")
+    let moved = a.ui.scroll_at("grid")
+    let (sx, sy) = (m.from_x + grid.x + moved.0, m.from_y + grid.y + moved.1)
+    .Some(rect(std.f32.min(sx, m.x), std.f32.min(sy, m.y), std.f32.abs(m.x - sx), std.f32.abs(m.y - sy)))
+}
+
+pub fn move_marquee(mut a: App, x: f32, y: f32) {
+    let .Some(m) = a.marquee else { return }
+    a.marquee = .Some(Marquee { x, y, ..m })
+    select_in_marquee(mut a)
+    if !a.autoscrolling && a.scroll_speed() != 0.0 {
+        a.autoscrolling = true
+        let _ = a.ui.after(16, .Grid(.Scroll))
+    }
+}
+
+priv fn select_in_marquee(mut a: App) {
+    let .Some(box) = a.marquee_area() else { return }
+    let picked: Vec<sp.revisions.Id> = []
+    for id in a.visible_ids() {
+        let c = a.ui.at_of("card", id_mark(id))
+        if c.w > 0.0 && c.x < box.x + box.w && box.x < c.x + c.w && c.y < box.y + box.h && box.y < c.y + c.h { picked.push(id) }
+    }
+    a.selection = picked
+    a.ui.stale = true
+}
+
+/// Pixels to scroll each step: faster the further past the edge.
+priv fn App.scroll_speed(a: App) -> f32 {
+    let .Some(m) = a.marquee else { return 0.0 }
+    let grid = a.ui.at("grid")
+    let bottom = grid.y + grid.h
+    if m.y > bottom - EDGE { return std.f32.min(m.y - (bottom - EDGE), EDGE * 2.0) * 0.4 + 2.0 }
+    if m.y < grid.y + EDGE { return -(std.f32.min(grid.y + EDGE - m.y, EDGE * 2.0) * 0.4 + 2.0) }
+    0.0
+}
+
+pub fn autoscroll(mut a: App) {
+    let speed = a.scroll_speed()
+    if speed == 0.0 { a.autoscrolling = false; return }
+    let (x, y) = a.ui.scroll_at("grid")
+    a.ui.scroll_to("grid", x, std.f32.min(std.f32.max(y - speed, -a.ui.scroll_most("grid").1), 0.0))
+    select_in_marquee(mut a)
+    let _ = a.ui.after(16, .Grid(.Scroll))
+}

@@ -50,6 +50,12 @@ pub struct Ui {
     pub timers: Vec<Timer> = []
     pub next_timer: u64 = 1
     pub now: i64 = 0
+    /// Seconds since 1970.
+    pub wall: i64 = 0
+    /// The person is done: the loop ends.
+    pub closing: bool = false
+    /// Who hears what the person picks in the system's dialog.
+    pub asked: Option<Msg> = .None
 
     pub menu: Option<OpenMenu> = .None
     pub selects: Map<u64, Choices> = Map.new()
@@ -115,6 +121,9 @@ pub fn Ui.scroll_to(mut ui: Ui, name: str, x: f32, y: f32) {
     ui.scrolls.insert(named(name), s)
     ui.stale = true
 }
+
+/// How far it can go, as numbers at or above zero.
+pub fn Ui.scroll_most(ui: Ui, name: str) -> (f32, f32) { if ui.scrolls.get_view(named(name)) is .Some(s) { (s.max_x, s.max_y) } else { (0.0, 0.0) } }
 
 /// Brings the element's child `which` into view in the next frame.
 pub fn Ui.scroll_to_item(mut ui: Ui, name: str, which: u64) {

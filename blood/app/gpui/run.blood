@@ -1,0 +1,95 @@
+/// The loop that runs the app: what happened, what it changes, and the next frame.
+namespace sp.app
+
+/// Tells the app one thing that happened in the window.
+pub fn handle(mut a: App, move e: sp.window.Event) needs { Outside } {
+    match e {
+        .Down { button, x, y, mods, clicks } => mouse_down(mut a, button, Ev { x, y, mods, clicks, held: .Some(button) })
+        .Up { button, x, y, mods, clicks } => mouse_up(mut a, button, Ev { x, y, mods, clicks })
+        .Move { x, y, mods, pressed } => mouse_move(mut a, Ev { x, y, mods, held: pressed })
+        .Wheel { x, y, dx, dy, lines, mods, .. } => mouse_wheel(mut a, lines, Ev { x, y, dx, dy, mods })
+        .Key { key, mods, repeat, text } => { a.ui.mods = mods; key_down(mut a, KeyIn { key, mods, repeat, text }) }
+        .KeyUp { key, mods } => { a.ui.mods = mods; key_up(mut a, KeyIn { key, mods }) }
+        .Mods(mods) => mods_changed(mut a, mods)
+        .Composing { text, sel } => { if a.ui.focus is .Field(key) { field_compose(mut a, key, text, sel) } }
+        .Committed(text) => { if a.ui.focus is .Field(key) { field_commit(mut a, key, text) } }
+        .Active(on) => window_active(mut a, on)
+        // Files from another program are dragged as something of the app's own would be.
+        .FilesOver { x, y, .. } => {
+            if a.ui.carried.is_none() { a.ui.carried = .Some(Carried { what: .Files, dx: 0.0, dy: 0.0, cursor: .None }) }
+            mouse_move(mut a, Ev { x, y, held: .Some(.Left) })
+        }
+        .FilesGone => { a.ui.carried = .None; a.ui.stale = true }
+        .Dropped { paths, x, y } => {
+            if a.ui.carried.is_none() { a.ui.carried = .Some(Carried { what: .Files, dx: 0.0, dy: 0.0, cursor: .None }) }
+            mouse_up(mut a, .Left, Ev { x, y, paths })
+        }
+        .Picked(paths) => {
+            let ev = Ev { paths }
+            if !ev.paths.is_empty() && std.mem.take(mut a.ui.asked) is .Some(m) { update(mut a, move m, mut ev) }
+        }
+        .Close => a.ui.closing = true
+        .Lost => {
+            forget_pictures(mut a)
+            a.ui.stale = true
+        }
+        .Left | .Resized | .Scale | .Redraw => a.ui.stale = true
+        .Moved | .Wake => {}
+    }
+}
+
+/// Asks for files to open, or for a folder. `then` hears of them in `ev.paths`, unless the person
+/// changed their mind.
+pub fn Ui.ask_files(mut ui: Ui, folders: bool, multiple: bool, prompt: str, move then: Msg) needs { sp.window.Native } {
+    if ui.win.ask_files(!folders, folders, multiple, prompt) { ui.asked = .Some(then) }
+}
+
+/// Asks where to save, starting in `folder` with `name`.
+pub fn Ui.ask_save(mut ui: Ui, folder: str, name: str, move then: Msg) needs { sp.window.Native } {
+    if ui.win.ask_save(folder, name) { ui.asked = .Some(then) }
+}
+
+/// Lays the screen out again and shows it.
+pub fn draw(mut a: App) needs { Outside } {
+    a.ui.stale = false
+    a.ui.moving = false
+    let (w, h) = a.ui.win.size()
+    a.ui.width = w
+    a.ui.height = h
+    a.ui.scale = a.ui.win.scale()
+    before_frame(mut a)
+    settle_widgets(mut a)
+    let roots: Vec<El> = [div().relative().size_full().bg(rgb(KIT_BACKGROUND)).text_color(rgb(KIT_TEXT)).child(screen(a))]
+    focus_rings(a.ui, mut roots)
+    a.ui.lay_out(move roots, w, h)
+    a.ui.keep_focus()
+    settle_fields(mut a)
+    carry(mut a)
+    a.ui.look_under()
+    paint_frame(mut a)
+    tell_captions(mut a.ui)
+    a.ui.win.ime(a.ui.ime_at())
+    let scene = std.mem.take(mut a.ui.scene)
+    if move scene is .Some(s) {
+        a.ui.win.present(mut a.ui.text.text, s)
+        a.ui.scene = .Some(s)
+    }
+}
+
+/// What is dragged follows the pointer; a tooltip shows only when nothing is.
+priv fn carry(mut a: App) needs { sp.window.Native } {
+    let .Some(c) = a.ui.carried else { a.ui.add_tooltip(); return }
+    let ghost: Option<El> = match c.what {
+        .Layer(row) => .Some(layer_ghost(a, row))
+        .Media(m) => .Some(media_ghost(a, m))
+        _ => .None
+    }
+    let (x, y) = (a.ui.mouse.0 - c.dx, a.ui.mouse.1 - c.dy)
+    if move ghost is .Some(e) { let _ = a.ui.add_root(move e, x, y, .None, rect(0.0, 0.0, a.ui.width, a.ui.height)) }
+}
+
+/// The keyboard comes back to the workspace when what had it is gone.
+priv fn Ui.keep_focus(mut ui: Ui) {
+    if ui.focus == .Workspace || ui.frame.spots.any({ s => s.node.focus == ui.focus }) { return }
+    ui.focus = .Workspace
+}

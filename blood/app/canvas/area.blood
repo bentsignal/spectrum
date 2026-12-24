@@ -1,0 +1,91 @@
+/// The canvas editor. What the rest of the app asks of it.
+namespace sp.app
+
+pub const STYLE_SECTIONS: u64 = 4
+
+/// Its controls for the selected layer and fonts.
+pub struct CanvasControls {
+    /// The section of Style shown.
+    pub style_section: u64 = 0
+    pub guides_visible: bool = true
+}
+
+pub struct CanvasState { pub id: sp.revisions.Id }
+
+pub enum CanvasMsg { Nothing, ToggleSnapping, ToggleGuides }
+pub enum CanvasWork { Nothing }
+pub enum CanvasDone { Nothing }
+
+@derive(Copy)
+pub enum CanvasPaint { Nothing }
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum SizeField { Width, Height }
+
+/// A row of the layer list being dragged.
+pub struct LayerRow { pub id: u64 }
+
+pub enum CanvasDialog { Nothing }
+
+pub fn canvas_update(mut a: App, move m: CanvasMsg, mut ev: Ev) needs { Outside } {}
+pub fn canvas_work(root: str, move w: CanvasWork) -> CanvasDone needs { Away } { .Nothing }
+pub fn canvas_done(mut a: App, move d: CanvasDone) needs { Outside } {}
+pub fn canvas_frame(mut a: App) needs { Outside } {}
+pub fn paint_board(a: App, p: CanvasPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
+pub fn canvas_dialog_body(a: App, d: CanvasDialog) -> El { div() }
+
+pub fn load_canvas(mut a: App, id: sp.revisions.Id) needs { Outside } {}
+/// Reads the open canvas again: an agent saved it.
+pub fn show_saved_canvas(mut a: App) needs { Outside } {}
+/// The open canvas and the revision shown, unless something is waiting to save.
+pub fn App.canvas_settled(a: App) -> Option<(sp.revisions.Id, Option<sp.revisions.Id>)> { .None }
+pub fn step_canvas_history(mut a: App, forward: bool) needs { Outside } {}
+
+pub fn canvas_main(a: App) -> El { div().size_full() }
+pub fn style_sidebar(a: App) -> El { div() }
+pub fn tool_sidebar(a: App) -> El { div() }
+pub fn canvas_settings(a: App) -> El { div() }
+pub fn layers_sidebar(a: App) -> El { div() }
+pub fn tool_button(a: App) -> El { div() }
+/// The open canvas's name and what the header says beside it.
+pub fn canvas_title(a: App) -> (str, str) { ("", "") }
+
+/// The palette's list of tools whose name has `typed` in it.
+pub fn tool_choices(typed: str) -> Vec<Choice> { [] }
+/// Photoshop's one-key tools.
+pub fn tool_key(mut a: App, k: KeyIn) needs { Outside } {}
+/// Keys its lists take before the shortcuts, such as the arrows in the font browser.
+pub fn canvas_key(mut a: App, k: KeyIn) -> bool needs { Outside } { false }
+pub fn hold_space(mut a: App, held: bool) needs { Outside } {}
+
+pub fn load_layer_color(mut a: App) needs { Outside } {}
+pub fn App.has_canvas_selection(a: App) -> bool { false }
+pub fn select_canvas(mut a: App) needs { Outside } {}
+pub fn deselect(mut a: App) needs { Outside } {}
+pub fn invert_selection(mut a: App) needs { Outside } {}
+pub fn delete_in_selection(mut a: App) needs { Outside } {}
+pub fn remove_selected_layer(mut a: App) needs { Outside } {}
+pub fn rename_layer(mut a: App, id: u64, name: str) needs { Outside } {}
+/// What follows the pointer while a row is dragged.
+pub fn layer_ghost(a: App, row: LayerRow) -> El { div() }
+/// Moves a dragged row to where the list marks.
+pub fn drop_layer(mut a: App, row: LayerRow) needs { Outside } {}
+pub fn copy_layer(mut a: App) needs { Outside } {}
+pub fn paste_layer(mut a: App) needs { Outside } {}
+pub fn nudge(mut a: App, x: f32, y: f32) needs { Outside } {}
+pub fn edit_text(mut a: App) needs { Outside } {}
+pub fn App.pen_started(a: App) -> bool { false }
+pub fn finish_pen(mut a: App) needs { Outside } {}
+/// Gives up a shape being drawn with the Pen. Says whether there was one.
+pub fn drop_pen(mut a: App) -> bool needs { Outside } { false }
+pub fn toggle_guides(mut a: App) needs { Outside } {}
+pub fn toggle_snapping(mut a: App) needs { Outside } {}
+pub fn App.is_snapping(a: App) -> bool { true }
+pub fn place_images(mut a: App, ids: Vec<sp.revisions.Id>) needs { Outside } {}
+/// Swaps the image behind a layer.
+pub fn link_image(mut a: App, layer: u64, asset: sp.revisions.Id) needs { Outside } {}
+
+pub fn add_canvas_fields(mut a: App) {}
+pub fn text_field(mut a: App, what: FieldEvent) needs { Outside } {}
+pub fn font_field(mut a: App, what: FieldEvent) needs { Outside } {}
+pub fn size_field(mut a: App, f: SizeField, what: FieldEvent) needs { Outside } {}

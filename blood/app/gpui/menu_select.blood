@@ -183,7 +183,7 @@ priv fn choice_row(id: u64, i: u64, name: str, lit: bool) -> El {
 }
 
 priv fn search_field(ui: Ui, id: u64) -> El {
-    field(ui, .Find(id), FieldLook { appearance: false, prefix: .Some(icon_of(.Search, .Medium).text_color(rgb(KIT_MUTED))), cleanable: true }).p(0.0)
+    field(ui, .Find(id), FieldLook { appearance: false, prefix: .Some(icon_of(.Search, .Medium).text_color(rgb(KIT_MUTED))), cleanable: true, pad: .Some(0.0) })
 }
 
 /// Takes in what was typed in the search since the last frame, scrolls the one lit into view,

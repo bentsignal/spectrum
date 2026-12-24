@@ -1,0 +1,38 @@
+/// What typing in each field does.
+namespace sp.app
+
+/// Every field the shell uses, with what it says while empty. The editors add theirs in their
+/// `add_…_fields`.
+pub fn add_fields(mut a: App) {
+    a.ui.add_field(.Search, "Search assets")
+    a.ui.add_field(.ProjectSearch, "Search projects")
+    a.ui.add_field(.Palette, "Go to a project, asset, or place")
+    a.ui.add_field(.NewProject, "Project name")
+    a.ui.add_field(.Picker, "Search your library")
+    a.ui.add_field(.Rename, "Name")
+    a.ui.add_field(.Text, "Text")
+    a.ui.add_field(.Fonts, "Search fonts")
+    a.ui.add_field(.HistoryName, "Name this revision")
+    a.ui.add_field(.Slider, "")
+    add_export_fields(mut a)
+    add_canvas_fields(mut a)
+    add_color_fields(mut a)
+    add_video_fields(mut a)
+}
+
+pub fn on_field(mut a: App, key: FieldKey, what: FieldEvent) needs { Outside } {
+    a.ui.stale = true
+    match key {
+        .Search | .ProjectSearch | .Picker | .Rename | .NewProject | .Find(_) => {}
+        .Palette => { if what == .Change { palette_typed(mut a) } }
+        .Slider => { if what is .Enter { .. } { finish_typing(mut a, true); set_focus(mut a, .Workspace) } else if what == .Blur { finish_typing(mut a, true) } }
+        .Text => text_field(mut a, what)
+        .Fonts => font_field(mut a, what)
+        .HistoryName => history_field(mut a, what)
+        .Export(f) => export_field(mut a, f, what)
+        .CanvasSize(f) => size_field(mut a, f, what)
+        .Color(f) => color_field(mut a, f, what)
+        .Gradient(f) => gradient_field(mut a, f, what)
+        .Video(f) => video_field(mut a, f, what)
+    }
+}

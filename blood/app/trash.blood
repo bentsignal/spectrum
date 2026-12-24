@@ -1,0 +1,64 @@
+/// Asking before assets go to the trash.
+namespace sp.app
+
+/// What deleting would touch, for the dialog that asks.
+pub struct Deleting {
+    pub projects: Vec<(sp.revisions.Id, str)>
+    /// Names of the canvases and videos that use what is deleted.
+    pub used_by: Vec<str>
+}
+
+/// Asks before moving assets to the trash, listing every project they are in.
+pub fn confirm_delete(mut a: App, ids: Vec<sp.revisions.Id>) needs { Outside } {
+    let d = Deleting { projects: [], used_by: [] }
+    let name = ""
+    let wrong = ""
+    if a.store is .Some(s) {
+        try {
+            for id in ids {
+                name = s.service.asset(id)?.name.clone()
+                let usage = s.service.usage(id)?
+                for p in usage.projects { if !d.projects.any({ q => q.0 == p.id }) { d.projects.push((p.id, p.name.clone())) } }
+                for x in usage.dependents { if !d.used_by.contains(x.name) { d.used_by.push(x.name.clone()) } }
+            }
+        } catch { e => wrong = e.message.clone() }
+    }
+    if wrong != "" { a.say_error(wrong); return }
+    let title = if ids.len() == 1 { "Delete \"$name\"?" } else { "Delete ${ids.len()} assets?" }
+    open_dialog(mut a, Dialog { kind: .Delete(d), title, width: 420.0, ok_text: "Delete", danger: true, on_ok: .Library(.Delete(ids.clone())) })
+}
+
+pub fn deleting_body(d: Deleting) -> El {
+    let e = div().flex().flex_col().gap(u(4.0)).text_sm()
+        .child(div().text_color(rgb(MUTED)).say("They move to the trash. Spectrum deletes them permanently after 30 days."))
+    let count = d.projects.len()
+    if count > 0 {
+        let rows: Vec<El> = []
+        for p in d.projects {
+            rows.push(div().id_for("delete-project", "${p.0}").h(34.0).px(u(3.0)).flex().items_center().gap(u(2.5)).rounded_md().text_sm()
+                .hover(lit(HOVER)).on_click(.Library(.GoToProject(p.0)))
+                .child(icon_small(.FolderClosed).text_color(rgb(MUTED)))
+                .child(div().flex_1().truncate().say(p.1.clone()))
+                .child(icon_xsmall(.ChevronRight).text_color(rgb(FAINT))))
+        }
+        e = e.child(div().flex().flex_col().gap(u(1.0))
+            .child(div().text_xs().text_color(rgb(MUTED)).say("Removed from ${counted(count, "project")}"))
+            .child(div().id("delete-projects").max_h(168.0).overflow_y_scroll().p(u(1.0)).rounded_lg().bg(rgb(SURFACE)).children(rows)))
+    }
+    if d.used_by.len() == 1 { e = e.child(div().text_color(rgb(MUTED)).say("${d.used_by[0]} uses it and will show a placeholder until you restore it.")) }
+    if d.used_by.len() > 1 { e = e.child(div().text_color(rgb(MUTED)).say("${d.used_by.len()} canvases use these and will show placeholders until you restore them.")) }
+    e
+}
+
+/// What each dialog holds.
+pub fn dialog_body(a: App, k: DialogKind) -> El {
+    match k {
+        .Rename => field(a.ui, .Rename, FieldLook {})
+        .NewProject => field(a.ui, .NewProject, FieldLook {})
+        .Say(s) => div().text_sm().text_color(rgb(MUTED)).say(s.clone())
+        .Delete(d) => deleting_body(d)
+        .Export(d) => export_body(a, d)
+        .Canvas(d) => canvas_dialog_body(a, d)
+        .Video(d) => video_dialog_body(a, d)
+    }
+}

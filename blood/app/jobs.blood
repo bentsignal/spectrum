@@ -1,0 +1,145 @@
+/// Work that takes a while, done on other threads so the screen never waits for it. `App.send`
+/// queues it, `run_work` does it away from the app, and `on_done` brings the answer back.
+namespace sp.app
+
+/// Work in one lane never holds up another's.
+@derive(Copy, std.Eq)
+pub enum Lane {
+    /// Someone is waiting: previews, edits, opening things.
+    Now
+    /// Several at once: imports, deletions.
+    Behind
+    /// One at a time, and gently: thumbnails.
+    Thumbs
+    /// Copies of footage that play smoothly.
+    Copies
+    Export
+}
+
+pub struct Sending { pub lane: Lane, pub work: Work }
+
+pub enum Work {
+    Thumb(sp.revisions.Id)
+    Import { token: u64, paths: Vec<str>, project: Option<sp.revisions.Id> }
+    Delete(Vec<sp.revisions.Id>)
+    Paste { to: Vec<sp.revisions.Id>, edits: sp.imaging.Adjustments }
+    Copy(sp.revisions.Id)
+    Follow { id: sp.revisions.Id, shown: Option<sp.revisions.Id>, canvas: bool }
+    Settings(SettingsWork)
+    Image(ImageWork)
+    Canvas(CanvasWork)
+    Video(VideoWork)
+    History(HistoryWork)
+    Export(ExportWork)
+}
+
+pub enum Done {
+    /// `None` when it could not be drawn.
+    Thumb { id: sp.revisions.Id, picture: Option<sp.imaging.Pixels> }
+    ImportStep { token: u64, bytes: u64 }
+    Imported { token: u64, count: u64, wrong: str }
+    /// The library changed: read it again, or say what went wrong.
+    Changed { wrong: str }
+    Pasted { to: Vec<sp.revisions.Id>, wrong: str }
+    CopyStep { id: sp.revisions.Id, share: f32 }
+    Copied { id: sp.revisions.Id, made: bool, wrong: str }
+    Followed { id: sp.revisions.Id, shown: Option<sp.revisions.Id>, canvas: bool, now: Option<sp.revisions.Id> }
+    Settings(SettingsDone)
+    Image(ImageDone)
+    Canvas(CanvasDone)
+    Video(VideoDone)
+    History(HistoryDone)
+    Export(ExportDone)
+}
+
+/// Numbers both sides can see at any time, for stopping work that is under way.
+@derive(Copy, std.Eq)
+pub enum Flag {
+    /// 1 while something plays, so copies wait.
+    HoldCopies
+    /// The export to stop, by its number.
+    StopExport
+    /// The newest preview asked for; older ones give up.
+    NewestImage
+    NewestCanvas
+    NewestVideo
+}
+
+pub const FLAGS: u64 = 5
+
+pub fn Flag.at(f: Flag) -> u64 {
+    match f { .HoldCopies => 0, .StopExport => 1, .NewestImage => 2, .NewestCanvas => 3, .NewestVideo => 4 }
+}
+
+/// What work can use besides files: the flags, and a way to report before it is done.
+pub shareable service Desk {
+    fn flag(f: Flag) -> u64
+    fn tell(move d: Done)
+}
+
+/// What work needs from outside. It never touches the window.
+pub bundle Away = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks,
+    sp.fonts.Native, sp.media.Native, Desk
+}
+
+pub fn App.send(mut a: App, lane: Lane, move work: Work) { a.outbox.push(Sending { lane, work }) }
+
+pub fn App.raise(mut a: App, f: Flag, to: u64) { a.flags[f.at()] = to }
+
+/// "" when it went well.
+pub fn problem(r: std.Result<(), sp.base.Fault>) -> str { if r is .Err(e) { e.message.clone() } else { "" } }
+
+pub fn run_work(root: str, move work: Work) -> Done needs { Away } {
+    match work {
+        .Thumb(id) => .Thumb { id, picture: (try card_picture(root, id)).ok() }
+        .Import { token, paths, project } => {
+            let r = try import_all(root, token, paths, project)
+            .Imported { token, count: paths.len(), wrong: problem(r) }
+        }
+        .Delete(ids) => .Changed { wrong: problem(try delete_all(root, ids)) }
+        .Paste { to, edits } => {
+            let r = try paste_all(root, to, edits)
+            .Pasted { to, wrong: problem(r) }
+        }
+        .Copy(id) => {
+            match try make_copy(root, id) {
+                .Ok(made) => .Copied { id, made, wrong: "" }
+                .Err(e) => .Copied { id, made: false, wrong: e.message.clone() }
+            }
+        }
+        .Follow { id, shown, canvas } => .Followed { id, shown, canvas, now: (try follow_now(root, id)).ok() }
+        .Settings(w) => .Settings(settings_work(root, w))
+        .Image(w) => .Image(image_work(root, w))
+        .Canvas(w) => .Canvas(canvas_work(root, w))
+        .Video(w) => .Video(video_work(root, w))
+        .History(w) => .History(history_work(root, w))
+        .Export(w) => .Export(export_work(root, w))
+    }
+}
+
+pub fn on_done(mut a: App, move d: Done) needs { Outside } {
+    a.ui.stale = true
+    match d {
+        .Thumb { id, picture } => thumb_done(mut a, id, picture)
+        .ImportStep { token, bytes } => { for i in 0..a.pending_imports.len() { if a.pending_imports[i].token == token { a.pending_imports[i].copied = bytes } } }
+        .Imported { token, count, wrong } => import_done(mut a, token, count, wrong)
+        .Changed { wrong } => reload_or_say(mut a, wrong)
+        .Pasted { to, wrong } => pasted(mut a, to, wrong)
+        .CopyStep { id, share } => copy_step(mut a, id, share)
+        .Copied { id, made, wrong } => copied(mut a, id, made, wrong)
+        .Followed { id, shown, canvas, now } => follow_done(mut a, id, shown, canvas, now)
+        .Settings(d) => settings_done(mut a, d)
+        .Image(d) => image_done(mut a, d)
+        .Canvas(d) => canvas_done(mut a, d)
+        .Video(d) => video_done(mut a, d)
+        .History(d) => history_done(mut a, d)
+        .Export(d) => export_done(mut a, d)
+    }
+}
+
+/// Reads the view again after work changed the library, or says why it could not.
+priv fn reload_or_say(mut a: App, wrong: str) needs { Outside } {
+    if wrong != "" { a.say_error(wrong); return }
+    reload(mut a)
+}

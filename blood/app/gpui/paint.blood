@@ -10,6 +10,7 @@ pub struct Pen {
     pub scale: f32 = 1.0
     /// The cursor the last hovered element asked for.
     pub cursor: Option<sp.window.Cursor> = .None
+    pub masks: Vec<WantedMask> = []
 }
 
 pub const NO_CORNERS: sp.window.Corners = sp.window.Corners { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 }
@@ -47,12 +48,12 @@ pub fn Pen.outline(mut p: Pen, at: sp.window.Rect, n: f32, c: sp.window.Color) {
 
 pub fn Pen.path(mut p: Pen, move path: sp.window.Path, c: sp.window.Color) {
     let fill = sp.window.Fill.Solid(p.shade(c))
-    p.scene.path(move path, p.clip, fill)
+    p.scene.path(path, p.clip, fill)
 }
 
 pub fn Pen.path_fill(mut p: Pen, move path: sp.window.Path, f: sp.window.Fill) {
     let fill = p.shade_fill(f)
-    p.scene.path(move path, p.clip, fill)
+    p.scene.path(path, p.clip, fill)
 }
 
 pub fn Pen.image(mut p: Pen, at: sp.window.Rect, corners: sp.window.Corners, id: sp.window.ImageId) {
@@ -79,9 +80,10 @@ pub fn paint_frame(mut a: App) needs { sp.window.Native } {
         if root.rank < 0 { paint_spot(a, root.spot, mut pen) } else { paint_kids(a, root.spot, mut pen) }
     }
     let cursor = pen.cursor
-    let Pen { scene: drawn, text: letters, .. } = move pen
+    let Pen { scene: drawn, text: letters, masks, .. } = move pen
     a.ui.scene = .Some(drawn)
     a.ui.text = letters
+    a.ui.make_masks(masks)
     if a.ui.carried is .Some(c) && c.cursor.is_some() { cursor = c.cursor }
     a.ui.win.set_cursor(cursor ?? .Arrow)
 }

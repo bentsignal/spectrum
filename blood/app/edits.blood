@@ -1,0 +1,45 @@
+/// Copying one image's edits and pasting them onto others, crop included.
+namespace sp.app
+
+/// Images the edit shortcuts act on: the open image, or the selected images.
+priv fn App.edit_targets(a: App) -> Vec<sp.revisions.Id> {
+    if a.open is .Image(id) { return [id] }
+    if a.open != .Overview { return [] }
+    let out: Vec<sp.revisions.Id> = []
+    if a.store is .Some(s) { for id in a.selection { if s.is_image(id) { out.push(id) } } }
+    out
+}
+
+/// Copies edits from `id`, or from the only target image.
+pub fn copy_edits(mut a: App, from: Option<sp.revisions.Id>) needs { Outside } {
+    let id = from
+    if id.is_none() {
+        let targets = a.edit_targets()
+        if targets.len() == 1 { id = .Some(targets[0]) }
+    }
+    let .Some(id) = id else { return }
+    let wrong = ""
+    let got: Option<sp.imaging.Adjustments> = .None
+    if a.store is .Some(s) { try { got = .Some(s.service.image(id)?.adjustments.clone()) } catch { e => wrong = e.message.clone() } }
+    if wrong != "" { a.say_error(wrong) } else if got.is_some() { a.copied_edits = got }
+    a.ui.stale = true
+}
+
+/// Pastes copied edits onto `ids`, or onto the target images.
+pub fn paste_edits(mut a: App, ids: Option<Vec<sp.revisions.Id>>) needs { Outside } {
+    let to = if ids is .Some(l) { l.clone() } else { a.edit_targets() }
+    let .Some(edits) = a.copied_edits.clone() else { return }
+    if to.is_empty() || a.store.is_none() { return }
+    a.send(.Now, .Paste { to, edits })
+}
+
+pub fn paste_all(root: str, to: Vec<sp.revisions.Id>, edits: sp.imaging.Adjustments) needs { Away } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root)?
+    for id in to { service.set_adjustments(id, edits)? }
+}
+
+pub fn pasted(mut a: App, to: Vec<sp.revisions.Id>, wrong: str) needs { Outside } {
+    if wrong != "" { a.say_error(wrong) }
+    for id in to { forget_thumbnail(mut a, id) }
+    if a.open is .Image(open) && to.contains(open) { refresh_open_image(mut a, open) }
+}

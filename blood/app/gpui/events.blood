@@ -169,8 +169,8 @@ pub fn mouse_move(mut a: App, move ev: Ev) needs { Outside } {
                 }
             }
             if s.node.drag is .Some(what) && a.ui.carried.is_none() && a.ui.pulled(s.path, ev) {
-                a.ui.active.clear()
-                a.ui.pressed.clear()
+                a.ui.active.retain({ p => p != s.path })
+                a.ui.pressed.retain({ p => p.path != s.path })
                 a.ui.carried = .Some(Carried { what: what.clone(), dx: ev.x - s.at.x, dy: ev.y - s.at.y, cursor: s.node.skin.cursor })
                 a.ui.stale = true
                 break

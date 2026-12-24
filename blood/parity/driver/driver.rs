@@ -32,18 +32,66 @@ fn modifiers(words: &[&str]) -> Modifiers {
     }
 }
 
-fn button(words: &[&str]) -> MouseButton {
+/// The button as `MK_*` has it, and the message for pressing it.
+fn button(words: &[&str]) -> (usize, u32) {
     if words.contains(&"right") {
-        MouseButton::Right
+        (2, 0x204)
     } else if words.contains(&"middle") {
-        MouseButton::Middle
+        (16, 0x207)
     } else {
-        MouseButton::Left
+        (1, 0x201)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Post {
+    message: u32,
+    wparam: usize,
+    at: (f32, f32),
+    screen: bool,
+}
+
+impl Post {
+    fn send(self, hwnd: isize, scale: f32) {
+        let mut at = [(self.at.0 * scale) as i32, (self.at.1 * scale) as i32];
+        unsafe {
+            if self.screen {
+                ClientToScreen(hwnd, at.as_mut_ptr());
+            }
+            let place = ((at[1] as u32 & 0xffff) << 16) | (at[0] as u32 & 0xffff);
+            PostMessageW(hwnd, self.message, self.wparam, place as i32 as isize);
+        }
+    }
+}
+
+/// Tells this thread, and nothing else, which modifier keys are down.
+fn hold_keys(mods: &Modifiers) {
+    let mut keys = [0u8; 256];
+    for (on, codes) in [
+        (mods.shift, [0x10, 0xa0]),
+        (mods.control, [0x11, 0xa2]),
+        (mods.alt, [0x12, 0xa4]),
+    ] {
+        if on {
+            let _ = codes.map(|code| keys[code] = 0x80);
+        }
+    }
+    unsafe {
+        SetKeyboardState(keys.as_ptr());
+    }
+}
+
+fn handle(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
     }
 }
 
 pub fn run(ws: &mut Workspace, text: String, window: &mut Window, cx: &mut Context<Workspace>) {
     let _ = ws;
+    hide(size_of(&text), window);
     cx.spawn_in(window, async move |this, cx| {
         let wait = async |cx: &mut AsyncWindowContext, ms: u64| {
             cx.background_executor().timer(Duration::from_millis(ms)).await;
@@ -62,40 +110,28 @@ pub fn run(ws: &mut Workspace, text: String, window: &mut Window, cx: &mut Conte
                     .and_then(|w| w.parse().ok())
                     .unwrap_or_else(|| panic!("line {}: {line}", number + 1))
             };
-            let send = |cx: &mut AsyncWindowContext, event: PlatformInput| {
-                cx.update(|window, cx| {
-                    window.dispatch_event(event, cx);
-                    window.refresh();
+            let mods = modifiers(&words);
+            let press = button(&words);
+            // Messages to our own window, as Windows would post them.
+            let send = |cx: &mut AsyncWindowContext, posts: Vec<Post>| {
+                cx.update(|window, _| {
+                    hold_keys(&mods);
+                    let Some(hwnd) = handle(window) else { return };
+                    let scale = window.scale_factor();
+                    for post in posts {
+                        post.send(hwnd, scale);
+                    }
                 })
                 .ok();
             };
-            let mods = modifiers(&words);
-            let press = button(&words);
-            let at = |x: f32, y: f32| point(px(x), px(y));
-            let moved = |x: f32, y: f32, held: bool| {
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position: at(x, y),
-                    pressed_button: held.then_some(press),
-                    modifiers: mods,
-                })
+            let moved = |x: f32, y: f32, held: bool| Post {
+                message: 0x200,
+                wparam: if held { press.0 } else { 0 },
+                at: (x, y),
+                screen: false,
             };
-            let down = |x: f32, y: f32, count: usize| {
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: press,
-                    position: at(x, y),
-                    modifiers: mods,
-                    click_count: count,
-                    first_mouse: false,
-                })
-            };
-            let up = |x: f32, y: f32, count: usize| {
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: press,
-                    position: at(x, y),
-                    modifiers: mods,
-                    click_count: count,
-                })
-            };
+            let down = |x: f32, y: f32| Post { message: press.1, wparam: press.0, at: (x, y), screen: false };
+            let up = |x: f32, y: f32| Post { message: press.1 + 1, wparam: 0, at: (x, y), screen: false };
             match name {
                 "project" => {
                     let id = words[1].parse().expect("a project id");
@@ -113,37 +149,40 @@ pub fn run(ws: &mut Workspace, text: String, window: &mut Window, cx: &mut Conte
                     this.update_in(cx, |ws, window, cx| ws.open_item(open, window, cx)).ok();
                     wait(cx, 1500).await;
                 }
-                "move" => send(cx, moved(n(1), n(2), false)),
-                "drag" => send(cx, moved(n(1), n(2), true)),
-                "down" => send(cx, down(n(1), n(2), 1)),
-                "up" => send(cx, up(n(1), n(2), 1)),
+                "move" => send(cx, vec![moved(n(1), n(2), false)]),
+                "drag" => send(cx, vec![moved(n(1), n(2), true)]),
+                "down" => send(cx, vec![down(n(1), n(2))]),
+                "up" => send(cx, vec![up(n(1), n(2))]),
                 "click" | "double" => {
-                    send(cx, moved(n(1), n(2), false));
+                    send(cx, vec![moved(n(1), n(2), false)]);
                     wait(cx, 30).await;
-                    send(cx, down(n(1), n(2), 1));
-                    send(cx, up(n(1), n(2), 1));
-                    if name == "double" {
-                        send(cx, down(n(1), n(2), 2));
-                        send(cx, up(n(1), n(2), 2));
-                    }
-                    wait(cx, 120).await;
+                    let once = [down(n(1), n(2)), up(n(1), n(2))];
+                    let times = if name == "double" { 2 } else { 1 };
+                    send(cx, once.repeat(times));
+                    // Longer than a double click, so the next one counts as new.
+                    wait(cx, 600).await;
                 }
-                "wheel" => send(
-                    cx,
-                    PlatformInput::ScrollWheel(ScrollWheelEvent {
-                        position: at(n(1), n(2)),
-                        delta: ScrollDelta::Pixels(at(n(3), n(4))),
-                        modifiers: mods,
-                        touch_phase: TouchPhase::Moved,
-                    }),
-                ),
-                "hold" => send(
-                    cx,
-                    PlatformInput::ModifiersChanged(ModifiersChangedEvent {
-                        modifiers: mods,
-                        capslock: Capslock::default(),
-                    }),
-                ),
+                // Notches across and down; positive is away from the person.
+                "wheel" => {
+                    let turn = |message, notches: f32| Post {
+                        message,
+                        wparam: (((notches * 120.) as i32 as u32) << 16) as usize,
+                        at: (n(1), n(2)),
+                        screen: true,
+                    };
+                    let mut posts = vec![moved(n(1), n(2), false)];
+                    if n(3) != 0. {
+                        posts.push(turn(0x20e, n(3)));
+                    }
+                    if n(4) != 0. {
+                        posts.push(turn(0x20a, n(4)));
+                    }
+                    send(cx, posts);
+                }
+                "hold" => {
+                    let message = if mods.modified() { 0x100 } else { 0x101 };
+                    send(cx, vec![Post { message, wparam: 0x11, at: (0., 0.), screen: false }]);
+                }
                 "key" => {
                     let stroke = Keystroke::parse(words[1]).expect("a key");
                     cx.update(|window, cx| {
@@ -185,12 +224,27 @@ pub fn run(ws: &mut Workspace, text: String, window: &mut Window, cx: &mut Conte
     .detach();
 }
 
+/// Moves the window off the screen before it is first shown, never in front.
+/// GPUI itself brings a window opened off the screen back onto it.
+fn hide((w, h): (f32, f32), window: &Window) {
+    let Some(hwnd) = handle(window) else { return };
+    let scale = window.scale_factor();
+    unsafe {
+        let (mut outer, mut inner) = ([0i32; 4], [0i32; 4]);
+        GetWindowRect(hwnd, outer.as_mut_ptr());
+        GetClientRect(hwnd, inner.as_mut_ptr());
+        let wide = (w * scale) as i32 + outer[2] - outer[0] - inner[2];
+        let tall = (h * scale) as i32 + outer[3] - outer[1] - inner[3];
+        // No activation, no change of order; then shown without activation.
+        SetWindowPos(hwnd, 0, -6000, 100, wide, tall, 0x0014);
+        ShowWindow(hwnd, 4);
+        SetWindowPos(hwnd, 0, -6000, 100, wide, tall, 0x0014);
+    }
+}
+
 /// Writes the inside of the window to a PNG.
 fn shot(window: &Window, path: &str) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
-    let hwnd = handle.hwnd.get();
+    let Some(hwnd) = handle(window) else { return };
     unsafe {
         let mut rect = [0i32; 4];
         GetClientRect(hwnd, rect.as_mut_ptr());
@@ -222,6 +276,12 @@ fn shot(window: &Window, path: &str) {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn ClientToScreen(hwnd: isize, at: *mut i32) -> i32;
+    fn GetWindowRect(hwnd: isize, rect: *mut i32) -> i32;
+    fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+    fn ShowWindow(hwnd: isize, how: i32) -> i32;
+    fn SetKeyboardState(keys: *const u8) -> i32;
     fn GetClientRect(hwnd: isize, rect: *mut i32) -> i32;
     fn GetDC(hwnd: isize) -> isize;
     fn ReleaseDC(hwnd: isize, dc: isize) -> i32;

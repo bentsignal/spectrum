@@ -1,0 +1,63 @@
+/// Playback copies, made in the background for footage that needs one, one at a time, and held
+/// while the player plays, so they never compete with what a person is doing. The player switches
+/// to a copy as soon as it is ready.
+namespace sp.app
+
+pub struct Copies {
+    /// Footage looked at this session, so each is checked once.
+    pub checked: Set<sp.revisions.Id> = Set.new()
+    pub queue: Vec<sp.revisions.Id> = []
+    /// The footage whose copy is being made, and how much of it is done.
+    pub making: Option<sp.revisions.Id> = .None
+    pub share: f32 = 0.0
+}
+
+/// How far along footage's copy is, while it is being made.
+pub fn App.copy_progress(a: App, id: sp.revisions.Id) -> Option<f32> {
+    if a.store is .Some(s) && s.copies.making == .Some(id) { .Some(s.copies.share) } else { .None }
+}
+
+/// Queues footage not checked yet and starts the next copy. Cheap when there is nothing new.
+pub fn prepare_copies(mut a: App) {
+    // What is open plays first: the footage in the player, then the open video's.
+    let wanted = a.open_footage()
+    let next: Option<sp.revisions.Id> = .None
+    a.with_store() { mut s =>
+        for e in s.entries {
+            if e.asset.kind == .Footage && e.purge_after.is_none() && s.copies.checked.insert(e.asset.id) { s.copies.queue.push(e.asset.id) }
+        }
+        if s.copies.making.is_none() && !s.copies.queue.is_empty() {
+            let at = 0u64
+            for w in wanted { if s.copies.queue.find_index({ q => q == w }) is .Some(i) { at = i; break } }
+            next = (try s.copies.queue.remove(at)).ok()
+            s.copies.making = next
+            s.copies.share = 0.0
+        }
+    }
+    if next is .Some(id) { a.send(.Copies, .Copy(id)) }
+}
+
+/// Makes the copy if footage needs one. Says whether it did.
+pub fn make_copy(root: str, id: sp.revisions.Id) -> bool needs { Away } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root)?
+    if !service.needs_playback_copy(id)? { return false }
+    let told = std.sys.Clock.now()
+    let _ = service.make_playback_copy(id) { share =>
+        let now = std.sys.Clock.now()
+        if now - told > 500000000 { told = now; Desk.tell(.CopyStep { id, share }) }
+        while Desk.flag(.HoldCopies) != 0 { std.sys.Clock.sleep(std.time.millis(50)) }
+        true
+    }?
+    true
+}
+
+pub fn copy_step(mut a: App, id: sp.revisions.Id, share: f32) {
+    a.with_store() { mut s => if s.copies.making == .Some(id) { s.copies.share = share } }
+}
+
+pub fn copied(mut a: App, id: sp.revisions.Id, made: bool, wrong: str) needs { std.sys.Stdio } {
+    a.with_store() { mut s => s.copies.making = .None }
+    if made { copy_ready(mut a, id) }
+    if wrong != "" { std.sys.Stdio.eprintln("spectrum: playback copy: $wrong") }
+    prepare_copies(mut a)
+}

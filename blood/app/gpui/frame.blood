@@ -49,6 +49,9 @@ pub struct Spot {
     pub words: Type
     /// Its text, shaped a line at a time.
     pub lines: Vec<sp.window.TextLine> = []
+    /// The rows they are drawn as, from the layout, and how high each is.
+    pub rows: Vec<sp.flex.Line> = []
+    pub tall: f32 = 0.0
     pub at: sp.window.Rect = NOWHERE
     /// What it can be drawn in, itself.
     pub clip: sp.window.Rect = NOWHERE
@@ -149,6 +152,7 @@ priv fn Ui.settle(mut ui: Ui, from: u32) {
     for i in from.to_u64()..ui.frame.spots.len() {
         let b = ui.tree.at(ui.frame.spots[i].leaf)
         ui.frame.spots[i].at = sp.window.Rect { x: b.x / k, y: b.y / k, w: b.w / k, h: b.h / k }
+        if ui.frame.spots[i].node.what is .Text(_) { ui.frame.spots[i].rows = ui.tree.lines(ui.frame.spots[i].leaf).to_vec() }
     }
 }
 
@@ -166,7 +170,6 @@ priv fn Ui.add(mut ui: Ui, move e: El, parent: u64, move words: Type) -> u32 nee
     let at = ui.frame.spots.len()
     let style = scaled(node.style, ui.scale)
     let lines = if node.what is .Text(s) { ui.text.lines(s, words) } else { [] }
-    let is_text = node.what is .Text(_)
     let is_deferred = node.what is .Deferred(_)
     if node.what is .Image { w, h, .. } { fit_picture(mut style, w, h, ui.scale) }
     if node.what is .Anchored { .. } {
@@ -174,10 +177,12 @@ priv fn Ui.add(mut ui: Ui, move e: El, parent: u64, move words: Type) -> u32 nee
         style.display = .Flex
     }
     if node.what is .Field(key) { style = scaled(ui.field_style(key, node.style, words), ui.scale) }
-    if is_text { ui.frame.spots.push(Spot { node, path, words: words.clone(), lines }) } else { ui.frame.spots.push(Spot { node, path, words: words.clone() }) }
+    let said: Option<sp.flex.TextLeaf> = if node.what is .Text(s) { .Some(ui.text.leaf(s, words, lines, ui.scale)) } else { .None }
+    let tall = if said is .Some(t) { t.line_height } else { 0.0 }
+    ui.frame.spots.push(Spot { node, path, words: words.clone(), lines, tall })
     let leaf = 0u32
-    if is_text {
-        leaf = ui.tree.text(sp.flex.Style {}, text_leaf(ui.frame.spots[at], ui.scale))
+    if move said is .Some(t) {
+        leaf = ui.tree.text(sp.flex.Style {}, move t)
     } else if is_deferred {
         for k in move kids { leaf = ui.add(move k, below, words.clone()) }
     } else {
@@ -193,7 +198,7 @@ priv fn Ui.add(mut ui: Ui, move e: El, parent: u64, move words: Type) -> u32 nee
 /// GPUI's sizes for an image: what the style leaves open comes from the picture's own shape.
 priv fn fit_picture(mut s: sp.flex.Style, w: f32, h: f32, k: f32) {
     if w <= 0.0 || h <= 0.0 { return }
-    s.aspect_ratio = .Some(w / h)
+    s.aspect = .Some(w / h)
     if s.width is .Auto {
         s.width = if s.height is .Px(n) { sp.flex.Len.Px(w * n / h) } else { sp.flex.Len.Px(w * k) }
     }

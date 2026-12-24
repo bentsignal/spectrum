@@ -1,0 +1,47 @@
+/// Moving the window from our own title areas, and the caption buttons.
+namespace sp.app
+
+priv const BUTTON_WIDTH: f32 = 46.0
+priv const BUTTON_HEIGHT: f32 = 32.0
+/// Room the caption buttons take at the window's top right corner; title rows there end this much
+/// earlier.
+pub const CONTROLS_WIDTH: f32 = 3.0 * BUTTON_WIDTH
+
+/// The rows at the top that move the window.
+@derive(Copy, std.Eq)
+pub enum DragStrip { Main, Sidebar }
+
+/// A strip that moves the window when dragged, like a native title bar.
+pub fn drag_area(which: DragStrip) -> El {
+    div().id(if which == .Main { "main-header" } else { "sidebar-header" })
+        .h(HEADER_HEIGHT).flex_shrink_0().flex().items_center()
+        .on_mouse_down(.Left, .Shell(.PressStrip(which)))
+        .on_mouse_up(.Left, .Shell(.FreeStrips))
+        // A release or press elsewhere must not leave a stale drag that a later drag across this
+        // strip would pick up.
+        .on(.UpOut(.Left), .Shell(.LeaveStrip(which)))
+        .on(.DownOut, .Shell(.LeaveStrip(which)))
+        .on_mouse_move(.Shell(.PullStrip(which)))
+}
+
+/// Minimize, maximize, and close, floating at the window's top right corner.
+pub fn window_controls(ui: Ui) -> El {
+    let zoom = if ui.win.maximized() { Icon.WindowRestore } else { Icon.WindowMaximize }
+    div().absolute().top(0.0).right(0.0).flex()
+        .child(caption("minimize", .WindowMinimize, HOVER, .Minimize))
+        .child(caption("maximize", zoom, HOVER, .Zoom))
+        .child(caption("close", .WindowClose, 0xc42b1c, .Close))
+}
+
+priv fn caption(name: str, i: Icon, over: u32, move m: ShellMsg) -> El {
+    div().id(name).mark(name).w(BUTTON_WIDTH).h(BUTTON_HEIGHT).flex().items_center().justify_center()
+        .text_color(rgb(MUTED)).hover(lit(over))
+        .on_mouse_down(.Left, .Ui(.Hold)).on_click(.Shell(m))
+        .child(icon_small(i))
+}
+
+/// Tells Windows where the buttons are, so resting on maximize offers its layouts.
+pub fn tell_captions(mut ui: Ui) needs { sp.window.Native } {
+    let (low, high, shut) = (ui.at("minimize"), ui.at("maximize"), ui.at("close"))
+    ui.win.set_caption(low, high, shut)
+}

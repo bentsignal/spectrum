@@ -1,0 +1,52 @@
+/// The title row above the main area: what is open, and actions on it.
+namespace sp.app
+
+/// The title, what is beside it, and whether a grid is below.
+priv fn titled(a: App) -> (str, str, bool) {
+    let (entries, projects) = if a.store is .Some(s) { (s.entries.len(), s.projects.len()) } else { (0u64, 0u64) }
+    if a.place == .Home {
+        return match a.mode {
+            .Projects => ("Projects", counted(projects, "project"), false)
+            .Settings => ("Settings", "", false)
+            _ => (a.view_name(), counted(entries, "asset"), true)
+        }
+    }
+    match a.open {
+        .Overview => (a.view_name(), counted(entries, "asset"), true)
+        .Image(id) => (a.asset_name(id), "Image", false)
+        .Media(id) => (a.asset_name(id), media_detail(a), false)
+        .Video(id) => (a.asset_name(id), video_detail(a), false)
+        .Canvas(_) => {
+            let (name, detail) = canvas_title(a)
+            (name, detail, false)
+        }
+    }
+}
+
+pub fn header(a: App) -> El {
+    let (title, detail, grid) = titled(a)
+    let in_history = a.mode == .History
+    // Only the title area moves the window, so controls here drag normally.
+    let row = div().h(HEADER_HEIGHT).flex_shrink_0().flex().items_center().gap(u(1.5))
+        .pr(24.0 + if a.sidebar_right { 0.0 } else { CONTROLS_WIDTH })
+        .child(drag_area(.Main).flex_1().min_w(0.0).pl(24.0).gap(u(3.0))
+            .child(div().text_sm().font_medium().say(title))
+            .child(div().text_sm().text_color(rgb(FAINT)).say(detail)))
+    if grid { row = row.child(grid_controls(a)) }
+    if a.image_zooms() { row = row.child(zoom_control(a)) }
+    if a.open is .Image(_) && !in_history {
+        row = row.child(button("compare").ghost().small().label("Compare").selected(a.image.compare).on_click(.Image(.ToggleCompare)).el())
+    }
+    if a.open is .Canvas(_) && a.canvas.is_some() && !in_history {
+        row = row.child(zoom_control(a))
+            .child(button("snapping").ghost().small().label("Snap").selected(a.is_snapping())
+                .tooltip("Snapping (⌘⇧;)").on_click(.Canvas(.ToggleSnapping)).el())
+            .child(button("guides").ghost().small().label("Guides").selected(a.canvas_ui.guides_visible)
+                .tooltip("Show guides (⌘;)").on_click(.Canvas(.ToggleGuides)).el())
+    }
+    if a.place != .Home {
+        let exported: Option<sp.revisions.Id> = match a.open { .Image(id) => .Some(id), .Canvas(id) => .Some(id), _ => .None }
+        if exported is .Some(id) { row = row.child(button("export").ghost().small().label("Export…").on_click(.Export(.Ask(id))).el()) }
+    }
+    row
+}

@@ -1,0 +1,67 @@
+/// The photo editor: color, crop, and the open image. What the rest of the app asks of it.
+namespace sp.app
+
+pub const COLOR_SECTIONS: u64 = 5
+
+pub struct ImageEditor {
+    /// Shows the photo without its edits.
+    pub compare: bool = false
+    /// The section of Color shown.
+    pub section: u64 = 0
+}
+
+pub enum ImageMsg { Nothing, ToggleCompare }
+pub enum ImageWork { Nothing }
+pub enum ImageDone { Nothing }
+
+@derive(Copy)
+pub enum ImagePaint { Nothing }
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum ColorField { Hex }
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum GradientField { Hex }
+
+/// The color pickers, wherever they are.
+pub struct Colors { pub n: u8 = 0 }
+
+pub fn image_update(mut a: App, move m: ImageMsg, mut ev: Ev) needs { Outside } {}
+pub fn image_work(root: str, move w: ImageWork) -> ImageDone needs { Away } { .Nothing }
+pub fn image_done(mut a: App, move d: ImageDone) needs { Outside } {}
+pub fn image_frame(mut a: App) needs { Outside } {}
+pub fn paint_image(a: App, p: ImagePaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
+
+/// Opens a photo for editing.
+pub fn load_color(mut a: App, id: sp.revisions.Id) needs { Outside } {}
+/// Shows a photo again after its edits changed elsewhere.
+pub fn refresh_open_image(mut a: App, id: sp.revisions.Id) needs { Outside } {}
+/// Saves waiting edits at once.
+pub fn save_now(mut a: App) needs { Outside } {}
+/// The open image and the revision shown, unless something is waiting to save.
+pub fn App.image_settled(a: App) -> Option<(sp.revisions.Id, Option<sp.revisions.Id>)> { .None }
+/// Crop shows the whole frame; other modes show the crop.
+pub fn switch_image_view(mut a: App) needs { Outside } {}
+pub fn step_image_history(mut a: App, forward: bool) needs { Outside } {}
+
+pub fn image_view(a: App) -> El { div().size_full() }
+pub fn crop_view(a: App) -> El { div().size_full() }
+pub fn color_sidebar(a: App) -> El { div() }
+pub fn crop_sidebar(a: App) -> El { div() }
+pub fn info_sidebar(a: App) -> El { div() }
+
+/// Whether the main area shows something the header's zoom is for.
+pub fn App.image_zooms(a: App) -> bool { false }
+/// The header's zoom for the open canvas or image.
+pub fn zoom_control(a: App) -> El { div() }
+pub fn zoom_by(mut a: App, steps: i32) needs { Outside } {}
+/// Zooms what is open to `scale`, or to fit.
+pub fn zoom_any(mut a: App, scale: Option<f32>) needs { Outside } {}
+
+pub fn add_color_fields(mut a: App) {}
+pub fn color_field(mut a: App, f: ColorField, what: FieldEvent) needs { Outside } {}
+pub fn gradient_field(mut a: App, f: GradientField, what: FieldEvent) needs { Outside } {}
+/// Takes a color from the screen for the picker that asked.
+pub fn start_sampling(mut a: App) needs { Outside } {}
+/// Says whether a color was being taken.
+pub fn stop_sampling(mut a: App) -> bool needs { Outside } { false }

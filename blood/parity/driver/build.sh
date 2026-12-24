@@ -22,12 +22,9 @@ swap("mod edits;", "mod driver;\nmod edits;")
 swap("let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);",
      """let script = driver::script();
             let (w, h) = script.as_deref().map_or((1280., 820.), driver::size_of);
-            let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
-            if script.is_some() {
-                bounds.origin = gpui::point(px(-6000.), px(100.));
-            }""")
+            let bounds = Bounds::centered(None, size(px(w), px(h)), cx);""")
 swap("                    ..Default::default()\n                },\n                |window, cx| {",
-     "                    focus: script.is_none(),\n                    ..Default::default()\n                },\n                |window, cx| {")
+     "                    focus: script.is_none(),\n                    show: script.is_none(),\n                    ..Default::default()\n                },\n                |window, cx| {")
 swap("workspace.read(cx).focus_handle.focus(window);",
      """if let Some(text) = script.clone() {
                         workspace.update(cx, |ws, cx| driver::run(ws, text, window, cx));

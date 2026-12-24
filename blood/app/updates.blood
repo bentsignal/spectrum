@@ -1,0 +1,43 @@
+/// Updates from GitHub's releases. Spectrum follows the stable or the nightly track; Spectrum Dev
+/// lists one build for each open pull request.
+namespace sp.app
+
+@derive(Copy, std.Eq)
+pub enum Track { Stable, Nightly, Dev }
+
+pub fn Track.name(t: Track) -> str { match t { .Stable => "stable", .Nightly => "nightly", .Dev => "dev" } }
+
+pub fn Track.label(t: Track) -> str { match t { .Stable => "Stable", .Nightly => "Nightly", .Dev => "Dev builds" } }
+
+/// The tracks this app can follow.
+pub fn tracks() -> Vec<Track> { if sp.library.is_dev() { [.Dev] } else { [.Stable, .Nightly] } }
+
+/// The track chosen in preferences, or the app's first.
+pub fn App.saved_track(a: App) -> Track needs { std.sys.Fs } {
+    let all = tracks()
+    if a.pref("update_track") is .Some(v) && v.as_str() is .Some(name) { for t in all { if t.name() == name { return t } } }
+    all[0]
+}
+
+/// One release that can be installed.
+pub struct Release {
+    pub tag: str
+    pub title: str
+    pub version: str
+    /// When it was published, as `YYYY-MM-DD`.
+    pub date: str
+    /// The folder its files download from.
+    pub base: str
+}
+
+/// The version installed, or none when this copy was not installed from a release.
+pub fn current_version() -> Option<str> { .None }
+
+pub fn is_newer(r: Release, current: Option<str>) -> bool { false }
+
+pub fn all_releases() -> Vec<(Track, Vec<Release>)> needs { Away } fails { sp.base.Fault } { fail sp.base.Fault.new("not here yet") }
+
+pub fn download_release(r: Release, track: Track, progress: i32 -> ()) needs { Away } fails { sp.base.Fault } { fail sp.base.Fault.new("not here yet") }
+
+/// Replaces the app with the release downloaded and starts it.
+pub fn apply_release(r: Release) needs { Outside } fails { sp.base.Fault } { fail sp.base.Fault.new("not here yet") }

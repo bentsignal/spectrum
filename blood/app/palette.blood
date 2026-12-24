@@ -1,0 +1,287 @@
+/// The Ctrl+K palette for projects, places, and assets, centered over the main area so it never
+/// covers the sidebar.
+namespace sp.app
+
+pub struct Palette {
+    pub open: bool = false
+    pub at: u64 = 0
+    /// It lists tools instead of places, or the open asset's branches.
+    pub tools: bool = false
+    pub branches: bool = false
+    /// Assets being added to a project; empty when it goes places.
+    pub adding: Vec<sp.revisions.Id> = []
+}
+
+pub enum PaletteMsg {
+    /// The nth row, in the order shown.
+    Pick(u64)
+    Close
+    AddTo { project: sp.revisions.Id, name: str }
+    Home
+    Place(LibraryView)
+    Enter(sp.revisions.Id)
+    Open(Open)
+    /// An asset found from Home: open it in a project that has it.
+    Reveal(sp.revisions.Id)
+    NewProject
+    Create(str)
+    Settings
+}
+
+/// One row. `msg` is what choosing it does, once the palette has closed.
+pub struct Choice {
+    pub glyph: El
+    pub label: str
+    pub detail: str = ""
+    /// The key that does it, shown as a key cap.
+    pub key: str = ""
+    /// What sort of thing it is, such as Tool or Edit, as a small tag.
+    pub tag: str = ""
+    pub msg: Msg
+}
+
+pub fn palette_update(mut a: App, move m: PaletteMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Pick(i) => pick_choice(mut a, i)
+        .Close => close_palette(mut a)
+        .AddTo { project, name } => {
+            let ids = std.mem.take(mut a.palette.adding)
+            change(mut a) { mut s => try s.service.add_to_project(project, ids.view_of()) }
+            added_notice(mut a, ids.len(), project, name)
+        }
+        .Home => go_home(mut a, .Projects)
+        .Place(view) => {
+            go_home(mut a, .Assets)
+            show(mut a, view)
+        }
+        .Enter(id) => enter_project(mut a, id)
+        .Open(open) => open_item(mut a, open)
+        .Reveal(id) => reveal(mut a, id)
+        .NewProject => {
+            let ids = std.mem.take(mut a.palette.adding)
+            open_new_project(mut a)
+            a.pending_add = ids
+        }
+        .Create(name) => {
+            a.pending_add = std.mem.take(mut a.palette.adding)
+            a.ui.set_value(.NewProject, name)
+            let _ = create_project(mut a)
+        }
+        .Settings => open_settings(mut a)
+    }
+}
+
+pub fn open_palette(mut a: App) needs { Outside } {
+    a.palette.adding.clear()
+    a.palette.tools = false
+    a.palette.branches = false
+    show_palette(mut a)
+}
+
+/// Ctrl+P or the tool button: the palette lists tools, or in History, the branches.
+pub fn open_tools(mut a: App) needs { Outside } {
+    if a.mode == .History && a.history_shown() { open_branches(mut a); return }
+    if a.canvas.is_none() && a.video.is_none() { return }
+    a.palette.adding.clear()
+    a.palette.tools = true
+    a.palette.branches = false
+    show_palette(mut a)
+}
+
+/// Lists the open asset's branches, to go to one.
+pub fn open_branches(mut a: App) needs { Outside } {
+    a.palette.adding.clear()
+    a.palette.tools = false
+    a.palette.branches = true
+    show_palette(mut a)
+}
+
+/// Opens the palette to choose, or create, a project for `ids`.
+pub fn open_add_to_project(mut a: App, ids: Vec<sp.revisions.Id>) needs { Outside } {
+    a.palette.adding = ids.clone()
+    show_palette(mut a)
+}
+
+/// Confirms assets went to another project, with a way to open it. Adding to the project on screen
+/// needs no confirmation.
+pub fn added_notice(mut a: App, count: u64, id: sp.revisions.Id, project: str) {
+    if a.place == .Project(id) { return }
+    a.ui.notify(notice(.Success, "Added ${counted(count, "asset")} to $project.").on_click(.Palette(.Enter(id))).action("Open", .Palette(.Enter(id))))
+}
+
+/// Opens an asset inside the first project that has it, or selects it in Home's Assets when it
+/// belongs to none.
+priv fn reveal(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let project: Option<sp.revisions.Id> = .None
+    let canvas = false
+    if a.store is .Some(s) {
+        if (try s.service.asset(id)).ok() is .Some(asset) { canvas = asset.kind == .Canvas }
+        for p in s.service.asset_projects(id) catch { _ => [] } { project = .Some(p.id); break }
+    } else { return }
+    if project is .Some(p) {
+        enter_project(mut a, p)
+        open_item(mut a, if canvas { .Canvas(id) } else { .Image(id) })
+        return
+    }
+    go_home(mut a, .Assets)
+    show(mut a, .All)
+    a.selection = [id]
+    a.anchor = .Some(id)
+}
+
+priv fn show_palette(mut a: App) needs { Outside } {
+    a.palette.open = true
+    a.palette.at = 0
+    a.ui.scroll_to("palette-list", 0.0, 0.0)
+    a.ui.set_placeholder(.Palette, if a.palette.branches {
+        "Find a branch by name or who made it"
+    } else if a.palette.tools && a.video.is_some() {
+        "Choose a tool or a command"
+    } else if a.palette.tools { "Choose a tool" } else { "Go to a project, asset, or place" })
+    a.ui.set_value(.Palette, "")
+    set_focus(mut a, .Field(.Palette))
+}
+
+/// Closes the palette and gives the keyboard back to the workspace, so its shortcuts keep working.
+pub fn close_palette(mut a: App) needs { Outside } {
+    a.palette.open = false
+    set_focus(mut a, .Workspace)
+}
+
+/// Typing starts again at the top.
+pub fn palette_typed(mut a: App) {
+    a.palette.at = 0
+    a.ui.scroll_to_item("palette-list", 0)
+}
+
+/// Keys the palette uses, once its field has had them. Escape is among the app's own shortcuts.
+pub fn palette_key(mut a: App, key: str) -> bool needs { Outside } {
+    let count = a.choices().len()
+    let last = if count > 0 { count - 1 } else { 0 }
+    let at = std.num.min(a.palette.at, last)
+    match key {
+        "down" => a.palette.at = std.num.min(at + 1, last)
+        "up" => a.palette.at = if at > 0 { at - 1 } else { 0 }
+        "enter" => { pick_choice(mut a, at); return true }
+        _ => { return false }
+    }
+    let now = a.palette.at
+    a.ui.scroll_to_item("palette-list", now)
+    true
+}
+
+priv fn pick_choice(mut a: App, i: u64) needs { Outside } {
+    let all = a.choices()
+    if i >= all.len() { return }
+    let does = all[i].msg.clone()
+    close_palette(mut a)
+    let ev = Ev {}
+    update(mut a, does, mut ev)
+}
+
+/// Whether a label has what was typed in it, whatever the case.
+pub fn finds(typed: str, label: str) -> bool { label.lower().contains(typed) }
+
+priv fn plain_glyph(i: Icon) -> El { icon_small(i).text_color(rgb(MUTED)) }
+
+/// The open project's items, then Home's places, then projects.
+priv fn App.choices(a: App) -> Vec<Choice> needs { std.sys.Fs, std.sys.Clock } {
+    let query = a.ui.value(.Palette).trim().clone()
+    let lower = query.lower()
+    let .Some(s) = a.store else { return [] }
+    if a.palette.branches { return branch_choices(a, query) }
+    if a.palette.tools { return if a.video.is_some() { video_choices(lower) } else { tool_choices(lower) } }
+    let out: Vec<Choice> = []
+    if a.palette.adding.len() > 0 {
+        for p in s.projects {
+            if a.place == .Project(p.id) || !finds(lower, p.name) { continue }
+            out.push(Choice { glyph: plain_glyph(.FolderClosed), label: p.name.clone(), detail: counted(p.assets, "asset"), msg: .Palette(.AddTo { project: p.id, name: p.name.clone() }) })
+        }
+    } else if a.place is .Project(_) {
+        if finds(lower, "Overview") { out.push(Choice { glyph: plain_glyph(.LayoutDashboard), label: "Overview", detail: a.view_name(), msg: .Palette(.Open(.Overview)) }) }
+        for e in s.entries {
+            if !finds(lower, e.asset.name) { continue }
+            let open: Open = if e.asset.kind == .Canvas { .Canvas(e.asset.id) } else { .Image(e.asset.id) }
+            out.push(asset_choice(e.asset, .Palette(.Open(open))))
+        }
+    } else if query != "" {
+        // From Home, search the whole library so typing a name finds the asset instead of offering
+        // only to create a project.
+        for x in s.service.assets() catch { _ => [] } {
+            if x.kind != .Image && x.kind != .Canvas || !finds(lower, x.name) { continue }
+            if out.len() == 40 { break }
+            out.push(asset_choice(x, .Palette(.Reveal(x.id))))
+        }
+    }
+    if a.palette.adding.is_empty() {
+        let places: [(Icon, str, PaletteMsg); 6] = [
+            (.FolderClosed, "Projects", .Home), (.LayoutDashboard, "All assets", .Place(.All)), (.Inbox, "Unassigned", .Place(.Unassigned))
+            (.Delete, "Trash", .Place(.Trash)), (.Settings, "Settings", .Settings), (.ArrowDown, "Updates", .Settings)
+        ]
+        for p in places { if finds(lower, p.1) { out.push(Choice { glyph: plain_glyph(p.0), label: p.1.clone(), detail: "Home", msg: .Palette(p.2.clone()) }) } }
+        for p in s.projects {
+            if finds(lower, p.name) { out.push(Choice { glyph: plain_glyph(.FolderClosed), label: p.name.clone(), detail: counted(p.assets, "asset"), msg: .Palette(.Enter(p.id)) }) }
+        }
+    }
+    let exact = s.projects.any({ p => p.name.lower() == lower })
+    out.push(if query == "" || exact {
+        Choice { glyph: plain_glyph(.Plus), label: "New project…", msg: .Palette(.NewProject) }
+    } else {
+        Choice { glyph: plain_glyph(.Plus), label: "Create project \"$query\"", msg: .Palette(.Create(query.clone())) }
+    })
+    out
+}
+
+priv fn asset_choice(x: sp.library.Asset, move msg: Msg) -> Choice {
+    let canvas = x.kind == .Canvas
+    Choice { glyph: plain_glyph(if canvas { .LayoutDashboard } else { .Frame }), label: x.name.clone(), detail: if canvas { "Canvas" } else { "Image" }, msg }
+}
+
+priv fn palette_row(i: u64, move c: Choice, selected: bool, keys: bool) -> El {
+    let e = div().id_of("palette-item", i).h(36.0).px(u(3.0)).flex().items_center().gap(u(3.0)).rounded_md().text_sm()
+    e = if selected { e.bg(rgb(SELECTED)) } else { e.hover(lit(HOVER)) }
+    e = e.child(c.glyph).child(div().flex_none().max_w(220.0).truncate().say(c.label))
+    if c.tag != "" { e = e.child(div().flex_none().px(u(1.5)).rounded_sm().bg(rgb(HOVER)).text_xs().text_color(rgb(MUTED)).say(c.tag)) }
+    // The description fills the middle and stops before the key column, which every row keeps, key
+    // or not.
+    let detail = div().flex_1().min_w(0.0).truncate().text_xs().text_color(rgb(FAINT))
+    e = e.child(if c.detail != "" { detail.say(c.detail) } else { detail })
+    if keys {
+        let column = div().flex_none().w(52.0).flex().justify_end()
+        if c.key != "" {
+            column = column.child(div().min_w(22.0).h(22.0).px(u(1.0)).flex().items_center().justify_center().rounded_sm().border_1().border_color(rgb(BORDER))
+                .text_xs().text_color(rgb(MUTED)).say(c.key))
+        }
+        e = e.child(column)
+    }
+    e.on_click(.Palette(.Pick(i)))
+}
+
+/// A panel over the main area, with the rest of the window dimmed. Pressing beside it sends `away`.
+pub fn over_main(a: App, name: str, top: f32, wide: f32, move panel: El, move away: Msg) -> El {
+    let (left, right) = if a.sidebar_right { (0.0f32, SIDEBAR_WIDTH) } else { (SIDEBAR_WIDTH, 0.0f32) }
+    div().id("$name-backdrop").absolute().inset_0().occlude().bg(black(0.45)).on(.Down(.Left), away)
+        .child(div().absolute().top(0.0).bottom(0.0).left(left).right(right).flex().justify_center().items_start().pt(top).px(u(6.0))
+            .child(panel.id(name).w_full().max_w(wide).flex().flex_col().rounded_xl().border_1().border_color(rgb(0x2e2e2e)).bg(rgb(0x191919)).shadow_lg().overflow_hidden()
+                .on(.Down(.Left), .Stop)))
+}
+
+pub fn palette(a: App) -> El needs { std.sys.Fs, std.sys.Clock } {
+    let all = a.choices()
+    let count = all.len()
+    let selected = std.num.min(a.palette.at, if count > 0 { count - 1 } else { 0 })
+    let rows: Vec<El> = []
+    let i = 0u64
+    for c in move all {
+        // Lists of tools and commands keep a column for keys.
+        rows.push(palette_row(i, move c, i == selected, a.palette.tools))
+        i += 1
+    }
+    let panel = div()
+    if a.palette.adding.len() > 0 { panel = panel.child(div().px(u(4.0)).pt(u(3.0)).text_xs().text_color(rgb(MUTED)).say("Add ${counted(a.palette.adding.len(), "asset")} to a project")) }
+    panel = panel
+        .child(div().px(u(2.0)).py(u(1.5)).border_b(1.0).border_color(rgb(BORDER)).child(field(a.ui, .Palette, FieldLook { appearance: false, prefix: .Some(search_mark()) })))
+        .child(div().id("palette-list").max_h(380.0).overflow_y_scroll().track_scroll("palette-list").p(u(1.5)).flex().flex_col().gap(u(0.5)).children(rows))
+        .child(div().px(u(4.0)).py(u(2.0)).border_t(1.0).border_color(rgb(BORDER)).text_xs().text_color(rgb(FAINT)).say("↑↓ to move · Enter to open · Esc to close"))
+    over_main(a, "palette", 96.0, 560.0, panel, .Palette(.Close))
+}

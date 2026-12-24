@@ -2,7 +2,7 @@ namespace sp.app
 
 /// A screen of 1000 by 800 with nothing on it.
 priv fn widgets_screen() -> App {
-    App { ui: Ui { win: sp.window.Window {}, text: Lettering {}, tree: sp.flex.Tree.new(), scene: .None, width: 1000.0, height: 800.0, now: 1000 * MS } }
+    App { root: "", ui: Ui { win: sp.window.Window.none(), text: Lettering {}, tree: sp.flex.Tree.new(), scene: .None, width: 1000.0, height: 800.0, now: 1000 * MS } }
 }
 
 /// Draws `e` and whatever is open, the way a frame does.
@@ -60,7 +60,7 @@ priv fn a_slider(a: App) -> El {
 }
 
 test "pressing the bar moves the thumb there and dragging takes it along" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.show(a_slider(a))
         a.press(.Left, 166.0, 110.0)
@@ -78,7 +78,7 @@ test "pressing the bar moves the thumb there and dragging takes it along" {
 }
 
 test "pressing the thumb does not move it" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.show(a_slider(a))
         a.press(.Left, 143.0, 110.0)
@@ -96,7 +96,7 @@ test "a button's colors follow its kind and state" {
 }
 
 test "a disabled button hears nothing and stops the press" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.ui.focus = .Field(.Search)
         let ok = Msg.Ui(.NoticeGone(1))
@@ -122,7 +122,7 @@ priv fn three_buttons() -> El {
 }
 
 test "tab goes round the buttons that work, and enter clicks" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.ui.notices.push(Notice { message: "", id: 7, opened: 0 })
         a.show(three_buttons())
@@ -157,9 +157,9 @@ test "the arrows go round a menu past what cannot be picked" {
 }
 
 test "a menu at the pointer picks with the keyboard and gives it back" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
-        a.ui.dialogs.push(Dialog { kind: .Nothing, title: "", width: 400.0, on_ok: .Nothing })
+        a.ui.dialogs.push(Dialog { kind: .Rename, title: "", width: 400.0, on_ok: .Nothing })
         a.show(div())
         a.ui.mouse = (300.0, 200.0)
         open_menu(mut a, menu().item("Close it", .Ui(.DialogCancel)), .Pointer)
@@ -182,7 +182,7 @@ test "a menu at the pointer picks with the keyboard and gives it back" {
 priv fn covered() -> El { button("under").label("Under").on_click(.Ui(.NoticeGone(3))).el().w(100.0) }
 
 test "a press outside a menu at the pointer only closes it" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.ui.notices.push(Notice { message: "", id: 3, opened: 0 })
         a.ui.mouse = (300.0, 200.0)
@@ -199,7 +199,7 @@ priv fn with_dropdown(a: App) -> El {
 }
 
 test "a dropdown closes when its button is pressed again" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.show(with_dropdown(a))
         open_menu(mut a, menu().item("One", .Nothing), .Under(named("add")))
@@ -220,11 +220,11 @@ test "a dropdown closes when its button is pressed again" {
 }
 
 test "enter does what a dialog is for and escape closes the top one" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.ui.focus = .Field(.Search)
-        open_dialog(mut a, Dialog { kind: .Nothing, title: "One", width: 400.0, on_ok: .Nothing })
-        open_dialog(mut a, Dialog { kind: .Nothing, title: "Two", width: 400.0, on_ok: .Stop })
+        open_dialog(mut a, Dialog { kind: .Rename, title: "One", width: 400.0, on_ok: .Nothing })
+        open_dialog(mut a, Dialog { kind: .Rename, title: "Two", width: 400.0, on_ok: .Stop })
         a.show(div())
         // Its answer says to stay.
         assert a.key("enter")
@@ -240,10 +240,10 @@ test "enter does what a dialog is for and escape closes the top one" {
 }
 
 test "a dialog slides down as it comes and covers what is behind" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.ui.notices.push(Notice { message: "", id: 3, opened: 0 })
-        open_dialog(mut a, Dialog { kind: .Nothing, title: "One", width: 400.0, on_ok: .Nothing })
+        open_dialog(mut a, Dialog { kind: .Rename, title: "One", width: 400.0, on_ok: .Nothing })
         a.show(covered())
         assert a.ui.moving
         assert near(a.at_spot(dialog_id(0)).x, 300.0)
@@ -260,7 +260,7 @@ test "a dialog slides down as it comes and covers what is behind" {
 }
 
 test "a notice leaves after five seconds" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.ui.notify(notice(.Success, "Exported."))
         a.show(div())
@@ -295,7 +295,7 @@ test "searching a select lights the first match, and the arrows go round" {
 priv fn with_select(a: App) -> El { div().w(200.0).child(select(a.ui, "size")) }
 
 test "a select chooses with the keyboard and escape takes it back" {
-    provide { sp.window.Native.Live } {
+    provide { sp.window.Native, std.sys.Stdio } {
         let a = widgets_screen()
         a.ui.new_select("size", ["Small", "Middle", "Large"], .Some(0), .Nothing)
         let id = named("size")

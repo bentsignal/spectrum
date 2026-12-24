@@ -1,0 +1,62 @@
+/// Which kinds of asset a grid shows: a quiet list with counts. A click shows only that kind (a
+/// click again, or All, shows everything); Ctrl-click adds or removes one; a right click offers the
+/// same. Only kinds the view holds are listed.
+namespace sp.app
+
+priv const KINDS: [sp.library.AssetKind; 5] = [.Image, .Canvas, .Footage, .Audio, .Video]
+
+priv fn kinds_label(k: sp.library.AssetKind) -> str {
+    match k { .Image => "Images", .Canvas => "Canvases", .Footage => "Footage", .Audio => "Audio", _ => "Videos" }
+}
+
+priv fn kind_icon(k: sp.library.AssetKind) -> Icon {
+    match k { .Image => .Frame, .Canvas => .LayoutDashboard, .Footage => .Film, .Audio => .Volume, _ => .Play }
+}
+
+/// Shows only `kind`, or everything when it already is the only one.
+pub fn only_kind(mut a: App, kind: sp.library.AssetKind) {
+    let alone = true
+    for k in KINDS { if (k == kind) == a.hidden_kinds.contains(k) { alone = false } }
+    a.hidden_kinds.clear()
+    if !alone { for k in KINDS { if k != kind { a.hidden_kinds.push(k) } } }
+}
+
+/// Shows or hides one kind, keeping the others as they are.
+pub fn toggle_kind(mut a: App, kind: sp.library.AssetKind) {
+    if a.hidden_kinds.contains(kind) { a.hidden_kinds.retain({ k => k != kind }) } else { a.hidden_kinds.push(kind) }
+}
+
+pub fn kind_menu(mut a: App, kind: sp.library.AssetKind) needs { Outside } {
+    let label = kinds_label(kind)
+    let shown = !a.hidden_kinds.contains(kind)
+    let m = menu().item("Show only $label", .Grid(.OnlyKind(kind)))
+        .item(if shown { "Hide $label" } else { "Also show $label" }, .Grid(.ToggleKind(kind)))
+    open_menu(mut a, m, .Pointer)
+}
+
+priv fn kind_row(i: Icon, label: str, count: u64, on: bool) -> El {
+    let e = div().id_for("kind", label).h(30.0).px(u(2.5)).flex().items_center().gap(u(2.5)).rounded_md().text_sm()
+        .text_color(rgb(if on { TEXT } else { FAINT }))
+    e = if on { e.bg(rgb(SELECTED)) } else { e.hover(lit(HOVER)) }
+    e.child(icon_small(i).text_color(rgb(if on { MUTED } else { FAINT })))
+        .child(div().flex_1().say(label.clone()))
+        .child(div().text_xs().text_color(rgb(FAINT)).say("$count"))
+}
+
+pub fn kind_list(a: App) -> El {
+    let everything = a.hidden_kinds.is_empty()
+    let rows: Vec<El> = []
+    let total: u64 = 0
+    for k in KINDS {
+        let count: u64 = 0
+        if a.store is .Some(s) { for e in s.entries { if e.asset.kind == k { count += 1 } } }
+        if count == 0 { continue }
+        total += count
+        let row = kind_row(kind_icon(k), kinds_label(k), count, !a.hidden_kinds.contains(k) && !everything)
+        if everything { row = row.text_color(rgb(TEXT)) }
+        rows.push(row.on_click(.Grid(.Kind(k))).on_mouse_down(.Right, .Grid(.KindMenu(k))))
+    }
+    div().flex().flex_col().gap(u(0.5))
+        .child(kind_row(.LayoutDashboard, "All kinds", total, everything).on_click(.Grid(.AllKinds)))
+        .children(rows)
+}

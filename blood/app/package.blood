@@ -1,5 +1,20 @@
-/// The app: the Rust app's screens, drawn the way GPUI draws them.
+/// The app: the Rust app's screens over the same service the command line uses, drawn the way GPUI
+/// draws them.
 Package {
     name: "sp.app"
-    deps: [Dep { name: "sp.flex" }, Dep { name: "sp.window" }]
+    entry: "sp.app.main"
+    deps: [
+        Dep { name: "sp.base" }, Dep { name: "sp.flex" }, Dep { name: "sp.window", allow_ffi: true }
+        Dep { name: "sp.imaging" }, Dep { name: "sp.image" }
+        Dep { name: "sp.time" }, Dep { name: "sp.media", caps: [.Clock, .Fs], allow_ffi: true }, Dep { name: "sp.video" }, Dep { name: "sp.program", caps: [.Clock, .Fs], allow_ffi: true }
+        Dep { name: "sp.canvas", allow_ffi: true }, Dep { name: "sp.fonts", allow_ffi: true }
+        Dep { name: "sp.revisions", caps: [.Clock, .Fs, .Stdio] }, Dep { name: "sp.library", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sp.document", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sp.assets", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
+        Dep { name: "svg", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["waveOut*"]
+        windows: Link { libs: ["winmm"] }
+    }
 }

@@ -1,0 +1,26 @@
+/// Preferences kept between launches, beside the library: the color format every color picker
+/// shows, favorite and hidden fonts, and the update track. The Rust app reads the same file.
+namespace sp.app
+
+priv fn prefs_path(root: str) -> str { sp.revisions.join(sp.revisions.folder_of(root), "settings.json") }
+
+priv fn read_prefs(root: str) -> std.json.Value needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(prefs_path(root)) catch { _ => return .Null }
+    std.json.Value.parse(text) catch { _ => .Null }
+}
+
+/// A saved preference by name.
+pub fn App.pref(a: App, key: str) -> Option<std.json.Value> needs { std.sys.Fs } { (try read_prefs(a.root).get(key)).ok() }
+
+/// Saves one preference. A failed write only loses it.
+pub fn App.set_pref(a: App, key: str, value: std.json.Value) needs { std.sys.Fs } {
+    let all: Vec<(str, std.json.Value)> = [(key.clone(), value.clone())]
+    if read_prefs(a.root) is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != key { all.push((keys[i].clone(), values[i].clone())) } }
+    }
+    all.sort_by() { x, y => x.0.cmp(y.0) }
+    let out = std.json.object()
+    for m in all { out.push(m.0, m.1) }
+    let text = std.json.encode_pretty(out.finish())
+    let _ = try std.sys.Fs.write_atomic(prefs_path(a.root), text)
+}

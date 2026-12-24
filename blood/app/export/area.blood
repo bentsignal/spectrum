@@ -1,0 +1,20 @@
+/// Exporting images and canvases. What the rest of the app asks of it.
+namespace sp.app
+
+pub struct ExportSettings { pub n: u8 = 0 }
+
+pub enum ExportMsg { Ask(sp.revisions.Id) }
+pub enum ExportWork { Nothing }
+pub enum ExportDone { Nothing }
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum ExportField { Custom }
+
+pub enum ExportDialog { Nothing }
+
+pub fn export_update(mut a: App, move m: ExportMsg, mut ev: Ev) needs { Outside } {}
+pub fn export_work(root: str, move w: ExportWork) -> ExportDone needs { Away } { .Nothing }
+pub fn export_done(mut a: App, move d: ExportDone) needs { Outside } {}
+pub fn export_body(a: App, d: ExportDialog) -> El { div() }
+pub fn add_export_fields(mut a: App) {}
+pub fn export_field(mut a: App, f: ExportField, what: FieldEvent) needs { Outside } {}

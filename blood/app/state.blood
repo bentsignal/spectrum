@@ -1,47 +1,268 @@
 namespace sp.app
 
-/// What a listener does. Each area of the app has its own.
+/// Where the person is: Home, or inside one project.
+@derive(Copy, std.Eq)
+pub enum Place { Home, Project(sp.revisions.Id) }
+
+/// What fills the main area inside a project.
+@derive(Copy, std.Eq)
+pub enum Open {
+    Overview
+    Image(sp.revisions.Id)
+    Canvas(sp.revisions.Id)
+    /// Footage or audio, in the player.
+    Media(sp.revisions.Id)
+    /// A video, in the editor.
+    Video(sp.revisions.Id)
+}
+
+/// Sidebar modes are capabilities; only those that apply are offered.
+@derive(Copy, std.Eq)
+pub enum Mode {
+    Projects
+    Assets
+    Color
+    Crop
+    Layers
+    Overview
+    Style
+    Info
+    Canvas
+    History
+    /// A video's selected clips.
+    Edit
+    Speed
+    /// A video's own size, frame rate, and background.
+    Format
+    Media
+    Export
+    /// Home's Settings page.
+    Settings
+}
+
+pub fn Mode.label(m: Mode) -> str {
+    match m {
+        .Projects => "Projects"
+        .Assets => "Assets"
+        .Color => "Color"
+        .Crop => "Crop"
+        .Style => "Style"
+        .Info => "Info"
+        .Layers => "Layers"
+        .Overview => "Overview"
+        .Canvas => "Canvas"
+        .History => "History"
+        .Edit => "Clip"
+        .Speed => "Speed"
+        .Format => "Video"
+        .Media => "Media"
+        .Export => "Export"
+        .Settings => "Settings"
+    }
+}
+
+pub fn Mode.icon(m: Mode) -> Icon {
+    match m {
+        .History => .History
+        .Edit => .Film
+        .Speed => .Gauge
+        .Format => .Settings
+        .Media => .Inbox
+        .Export => .ExternalLink
+        .Projects => .FolderClosed
+        .Assets => .LayoutDashboard
+        .Color => .Sun
+        .Crop => .Maximize
+        .Style => .Palette
+        .Info => .Info
+        .Layers => .GalleryVerticalEnd
+        .Overview => .Inspector
+        .Canvas => .Frame
+        .Settings => .Settings
+    }
+}
+
+/// Which library assets a grid shows.
+@derive(Copy, std.Eq)
+pub enum LibraryView { All, Unassigned, Trash, Project(sp.revisions.Id) }
+
+/// Everything the app remembers. The screen is drawn from it and changes only through `update`.
+pub struct App {
+    pub ui: Ui
+    /// The library's folder.
+    pub root: str
+    pub place: Place = .Home
+    pub mode: Mode = .Projects
+    pub open: Open = .Overview
+    pub sidebar_right: bool = false
+    /// The library, unless it could not open: `closed` says why.
+    pub store: Option<Store> = .None
+    pub closed: str = ""
+    /// The library was saved by a newer Spectrum, so it stays closed until the person opens it
+    /// anyway: the format it has.
+    pub newer: Option<i64> = .None
+
+    pub view: LibraryView = .All
+    pub selection: Vec<sp.revisions.Id> = []
+    pub anchor: Option<sp.revisions.Id> = .None
+    pub project_selection: Vec<sp.revisions.Id> = []
+    pub project_anchor: Option<sp.revisions.Id> = .None
+    pub marquee: Option<Marquee> = .None
+    pub autoscrolling: bool = false
+    /// Kinds of asset the grids leave out.
+    pub hidden_kinds: Vec<sp.library.AssetKind> = []
+    pub sort: u64 = 0
+    pub importing: u64 = 0
+    pub import_token: u64 = 0
+    pub pending_imports: Vec<PendingImport> = []
+    /// Assets to add to the next project created.
+    pub pending_add: Vec<sp.revisions.Id> = []
+    /// Edits copied from an image, ready to paste onto others.
+    pub copied_edits: Option<sp.imaging.Adjustments> = .None
+
+    pub palette: Palette = Palette {}
+    pub picker: Picker = Picker {}
+    /// The sidebar's mode list is open, and whether holding Ctrl opened it.
+    pub mode_menu: bool = false
+    pub mode_menu_held: bool = false
+    /// Counts Ctrl presses and other keys, so a pending hold knows if it is still the same one.
+    pub hold: u64 = 0
+    /// The title strip a window drag started in.
+    pub dragging: Option<DragStrip> = .None
+
+    pub image: ImageEditor = ImageEditor {}
+    pub canvas_ui: CanvasControls = CanvasControls {}
+    pub canvas: Option<CanvasState> = .None
+    pub player: Option<Player> = .None
+    pub video: Option<VideoEditor> = .None
+    pub history: HistoryView = HistoryView {}
+    pub colors: Colors = Colors {}
+    pub export: ExportSettings = ExportSettings {}
+    pub updates: Updates = Updates {}
+    pub following: Following = Following {}
+    /// The slider whose value is being typed.
+    pub typing: Option<Typing> = .None
+
+    /// Work for other threads, sent once the message being handled is done.
+    pub outbox: Vec<Sending> = []
+    /// What work under way can see: see `Flag`.
+    pub flags: [u64; 5] = [0, 0, 0, 0, 0]
+}
+
+/// What a listener does. Each area of the app has its own, in the file of the same name.
 pub enum Msg {
     Nothing
     /// Keeps a press or a wheel turn from reaching what is behind.
     Stop
     Ui(UiMsg)
+    Shell(ShellMsg)
+    Home(HomeMsg)
+    Grid(GridMsg)
+    Library(LibraryMsg)
+    Palette(PaletteMsg)
+    Picker(PickerMsg)
+    Settings(SettingsMsg)
+    Image(ImageMsg)
+    Canvas(CanvasMsg)
+    Video(VideoMsg)
+    History(HistoryMsg)
+    Export(ExportMsg)
+    /// The sliders' typed readouts.
+    Control(ControlMsg)
     /// What text fields send themselves.
     Field(FieldMsg)
 }
 
-pub enum Drag {
-    Nothing
-    /// The thumb of a slider.
-    Slide(u64)
+/// What the app needs from outside: files, the clock, the window, fonts, and FFmpeg.
+pub bundle Outside = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks,
+    sp.window.Native, sp.fonts.Native, sp.media.Native
 }
-
-@derive(Copy, Eq)
-pub enum DragKind { Nothing, Files, Slide(u64) }
-
-pub fn Drag.kind(d: Drag) -> DragKind { if d is .Slide(id) { .Slide(id) } else { .Nothing } }
-
-@derive(Copy, Eq, Hash)
-pub enum FieldKey {
-    Search
-    /// The search over the choices of a `select`.
-    Find(u64)
-}
-
-@derive(Copy)
-pub enum Paint { Nothing }
-
-pub struct App { pub ui: Ui }
-
-pub bundle Outside = { sp.window.Native.Live }
 
 pub fn update(mut a: App, move msg: Msg, mut ev: Ev) needs { Outside } {
+    a.ui.stale = true
     match msg {
         .Nothing => {}
         .Stop => ev.stop = true
-        .Ui(m) => ui_update(mut a, move m, mut ev)
+        .Ui(m) => ui_update(mut a, m, mut ev)
+        .Shell(m) => shell_update(mut a, m, mut ev)
+        .Home(m) => home_update(mut a, m, mut ev)
+        .Grid(m) => grid_update(mut a, m, mut ev)
+        .Library(m) => library_update(mut a, m, mut ev)
+        .Palette(m) => palette_update(mut a, m, mut ev)
+        .Picker(m) => picker_update(mut a, m, mut ev)
+        .Settings(m) => settings_update(mut a, m, mut ev)
+        .Image(m) => image_update(mut a, m, mut ev)
+        .Canvas(m) => canvas_update(mut a, m, mut ev)
+        .Video(m) => video_update(mut a, m, mut ev)
+        .History(m) => history_update(mut a, m, mut ev)
+        .Export(m) => export_update(mut a, m, mut ev)
+        .Control(m) => control_update(mut a, m, mut ev)
         .Field(m) => field_msg(mut a, m, mut ev)
     }
 }
 
-pub fn paint_canvas(a: App, p: Paint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {}
+/// Something being dragged inside the window, or files from another program.
+pub enum Drag { Files, Slide(u64), Layer(LayerRow), Media(DraggedMedia) }
+
+@derive(Copy, std.Eq)
+pub enum DragKind { Files, Slide(u64), Layer, Media }
+
+pub fn Drag.kind(d: Drag) -> DragKind {
+    match d { .Files => .Files, .Slide(id) => .Slide(id), .Layer(_) => .Layer, .Media(_) => .Media }
+}
+
+/// Every text field. `fields.blood` says what typing in each does.
+@derive(Copy, std.Eq, std.Hash)
+pub enum FieldKey {
+    Search
+    ProjectSearch
+    Palette
+    NewProject
+    Picker
+    Rename
+    Text
+    Fonts
+    HistoryName
+    /// The readout of the slider being typed into.
+    Slider
+    /// A `select`'s search, for the one with this mark.
+    Find(u64)
+    Export(ExportField)
+    CanvasSize(SizeField)
+    Color(ColorField)
+    Gradient(GradientField)
+    Video(VideoField)
+}
+
+/// What `paint_canvas` draws, once its place is known.
+@derive(Copy)
+pub enum Paint {
+    Nothing
+    Image(ImagePaint)
+    Canvas(CanvasPaint)
+    Video(VideoPaint)
+    History(HistoryPaint)
+}
+
+pub fn paint_canvas(a: App, p: Paint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {
+    match p {
+        .Nothing => {}
+        .Image(p) => paint_image(a, p, at, mut pen)
+        .Canvas(p) => paint_board(a, p, at, mut pen)
+        .Video(p) => paint_video(a, p, at, mut pen)
+        .History(p) => paint_history(a, p, at, mut pen)
+    }
+}
+
+/// What a dialog holds. `dialog_body` draws it.
+pub enum DialogKind {
+    Rename
+    NewProject
+    /// Nothing but a line of explanation.
+    Say(str)
+    Delete(Deleting)
+    Export(ExportDialog)
+    Canvas(CanvasDialog)
+    Video(VideoDialog)
+}

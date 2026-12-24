@@ -1,0 +1,32 @@
+namespace sp.app
+
+/// The main area. The darkest surface, so the work reads first.
+pub const BACKGROUND: u32 = 0x0f0f0f
+pub const SIDEBAR: u32 = 0x161616
+/// Fields, cards, and other raised surfaces.
+pub const SURFACE: u32 = 0x1f1f1f
+pub const HOVER: u32 = 0x242424
+pub const SELECTED: u32 = 0x2b2b2b
+pub const BORDER: u32 = 0x262626
+pub const TEXT: u32 = 0xececec
+pub const MUTED: u32 = 0x8c8c8c
+pub const FAINT: u32 = 0x5e5e5e
+pub const DANGER: u32 = 0xf2555a
+
+pub const SIDEBAR_WIDTH: f32 = 288.0
+pub const HEADER_HEIGHT: f32 = 52.0
+/// The width of a text field in the sidebar.
+pub const FIELD_WIDTH: f32 = SIDEBAR_WIDTH - 32.0
+
+/// White or black, see-through.
+pub fn white(alpha: f32) -> sp.window.Color { rgba(0xffffff, alpha) }
+pub fn black(alpha: f32) -> sp.window.Color { rgba(0x000000, alpha) }
+
+/// How an element looks under the pointer when only its background changes.
+pub fn lit(hex: u32) -> Change { Change { fill: .Some(.Solid(rgb(hex))) } }
+
+pub fn icon_small(i: Icon) -> El { icon_of(i, .Small) }
+pub fn icon_xsmall(i: Icon) -> El { icon_of(i, .XSmall) }
+
+/// "1 asset", "2 assets".
+pub fn counted(n: u64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }
