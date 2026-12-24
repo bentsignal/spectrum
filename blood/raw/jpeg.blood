@@ -1,0 +1,19 @@
+namespace sp.raw
+
+/// Decodes a JPEG file.
+pub fn jpeg_picture(src: [u8]) -> Picture fails { sp.base.Fault } {
+    let i = image.decode(src, image.Caps { max_pixels: image.MAX_RASTER_PIXELS }) catch { _ => fail sp.base.Fault.new("the photo's small picture is damaged") }
+    Picture { width: i.w.to_u64(), height: i.h.to_u64(), rgba: move i.pixels }
+}
+
+/// The colors of a JPEG file as samples.
+pub fn jpeg_samples(src: [u8]) -> Vec<u16> fails { sp.base.Fault } {
+    let p = jpeg_picture(src)?
+    let out: Vec<u16> = Vec.with_capacity(p.width * p.height * 3)
+    for i in 0..p.width * p.height { for c in 0..3u64 { out.push(p.rgba[i * 4 + c].to_u16()) } }
+    move out
+}
+
+pub fn jxl_samples(src: [u8], bits: u32, width: u64, rows: u64) -> Vec<u16> fails { sp.base.Fault } {
+    fail unknown_packing()
+}

@@ -8,7 +8,7 @@ pub struct Lens {
 }
 
 /// What to look a lens up by. A key or a maker's own id decides alone; the rest narrow it down.
-priv struct LensQuery {
+pub struct LensQuery {
     key: str = ""
     nikon: str = ""
     olympus: str = ""

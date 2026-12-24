@@ -1,0 +1,93 @@
+namespace sp.raw
+
+// The way in: which maker's reader a file needs, and what the rest of Spectrum asks of it.
+
+/// The pictures a file may hold besides the sensor's data, smallest first.
+@derive(std.Copy, std.Eq)
+pub enum Size { Thumbnail, Preview, Full }
+
+@derive(std.Copy, std.Eq)
+priv enum Form { Dng, Arw }
+
+/// A file as its maker's reader needs it.
+priv struct File { form: Form, root: Ifd }
+
+priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
+    let root = read_tiff(d, [])?
+    if root.root_get(0xc612) is .Some(_) { return File { form: .Dng, root: move root } }
+    let make = if root.root_get(0x010f) is .Some(e) { (e.text() ?? "").trim_end() } else { "" }
+    let form: Form = match make {
+        "SONY" => .Arw
+        _ => { fail sp.base.Fault.new("Spectrum does not know RAW files of this kind (make \"$make\")") }
+    }
+    File { form, root: move root }
+}
+
+/// The sensor's data. With `dummy`, everything but the samples.
+pub fn decode(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let f = open(d)?
+    match f.form {
+        .Dng => dng_image(d, f.root, dummy)?
+        .Arw => arw_image(d, f.root, dummy)?
+    }
+}
+
+priv fn notes_of(d: [u8]) -> Notes needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let f = open(d)?
+    match f.form {
+        .Dng => dng_notes(f.root)?
+        .Arw => arw_notes(d, f.root)?
+    }
+}
+
+/// One of the pictures the camera made itself.
+priv fn made_picture(d: [u8], f: File, size: Size) -> Option<Picture> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    match f.form {
+        .Dng => dng_picture(d, f.root, size)?
+        .Arw => arw_picture(d, f.root, size)?
+    }
+}
+
+/// The camera's own small picture for lists, or the next larger it has.
+pub fn thumbnail(d: [u8]) -> Picture needs { std.tasks.Tasks } fails { sp.base.Fault } { smallest_from(d, .Thumbnail)? }
+
+/// The camera's own picture for looking at one photo.
+pub fn preview(d: [u8]) -> Picture needs { std.tasks.Tasks } fails { sp.base.Fault } { smallest_from(d, .Preview)? }
+
+priv fn smallest_from(d: [u8], from: Size) -> Picture needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let f = open(d)?
+    if from == .Thumbnail {
+        let p = made_picture(d, f, .Thumbnail)?
+        if move p is .Some(p) { return move p }
+    }
+    let p = made_picture(d, f, .Preview)?
+    if move p is .Some(p) { return move p }
+    let p = made_picture(d, f, .Full)?
+    if move p is .Some(p) { return move p }
+    fail sp.base.Fault.new("the photo holds no small picture to show")
+}
+
+/// Size, camera, and how the photo was taken.
+pub fn info(d: [u8]) -> Info needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let raw = decode(d, true)?
+    let notes = notes_of(d)?
+    let (w, h) = (raw.width, raw.height)
+    if raw.crop is .Some(r) { w = r.w; h = r.h } else if raw.active is .Some(r) { w = r.w; h = r.h }
+    let (swap, _, _) = orientation_flips(raw.orientation)
+    let x = notes.exif
+    Info {
+        width: if swap { h } else { w }, height: if swap { w } else { h }
+        make: notes.camera.clean_make.clone(), model: notes.camera.clean_model.clone()
+        lens: if notes.lens is .Some(l) { .Some(l.model.clone()) } else { .None }
+        iso: if x.iso_speed is .Some(v) { .Some(v) } else if x.iso_index is .Some(v) { .Some(v) } else { x.iso_ratings }
+        focal: fraction_of(x.focal)
+        aperture: if x.fnumber is .Some(_) { fraction_of(x.fnumber) } else { fraction_of(x.aperture) }
+        shutter: fraction_of(x.exposure)
+        captured: if x.taken is .Some(t) { .Some(t.clone()) } else if x.created is .Some(t) { .Some(t.clone()) } else { .None }
+    }
+}
+
+priv fn fraction_of(r: Option<Rational>) -> Option<f32> {
+    let .Some(v) = r else { return .None }
+    if v.d == 0 { .None } else { .Some(v.to_f32()) }
+}

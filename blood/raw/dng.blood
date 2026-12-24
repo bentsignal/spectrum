@@ -1,0 +1,150 @@
+namespace sp.raw
+
+// Adobe's DNG, which describes its sensor itself, so that cameras no table knows can be read.
+
+const NEW_SUB_FILE: u32 = 0x00fe
+
+/// The directory of the sensor's data: the first with a packing DNG allows that is not a preview.
+priv fn dng_sensor(root: view Ifd) -> view Ifd fails { sp.base.Fault } {
+    let n: u64 = 0
+    while root.nth_with(COMPRESSION, n) is .Some(ifd) {
+        let packing = ifd.need(COMPRESSION)?.u32(0)
+        let small = if ifd.get(NEW_SUB_FILE) is .Some(e) { e.u32(0) & 1 != 0 } else { false }
+        if !small && (packing == 7 || packing == 8 || packing == 1 || packing == 34892 || packing == 52546) { return ifd }
+        n += 1
+    }
+    fail unknown_packing()
+}
+
+/// The camera a TIFF root names, in `mode`.
+pub fn named_camera(root: Ifd, mode: str) -> Camera fails { sp.base.Fault } {
+    let make = root.need(0x010f)?.text() ?? { fail missing(0x010f) }
+    let model = root.need(0x0110)?.text() ?? { fail missing(0x0110) }
+    find_camera(make.trim_end(), model.trim_end(), mode)?
+}
+
+pub fn dng_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let raw = dng_sensor(root)?
+    let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
+    let cpp = raw.need(0x0115)?.uint(0)
+    let bits = raw.need(0x0102)?.u32(0)
+    let meaning = raw.need(0x0106)?.u32(0)
+    let kind: Kind = match meaning { 1 => .Gray, 32803 => .Mosaic, 34892 => .Linear, _ => { fail unknown_packing() } }
+    let active: Option<Rect> = if raw.get(0xc68d) is .Some(a) { .Some(Rect.between(a.uint(0), a.uint(1), a.uint(2), a.uint(3))?) } else { .None }
+    let cfa = Cfa.new("")?
+    if kind != .Linear {
+        cfa = Cfa.from_entry(raw.need(0x828e)?)?
+        if active is .Some(a) && cfa.width > 0 { cfa = cfa.shift(a.x % cfa.width, a.y % cfa.height) }
+    }
+    let camera = dng_camera(root, true)
+    let (matrix, illuminant) = dng_matrix(root)
+    camera.matrix = move matrix
+    camera.illuminant = illuminant
+    let black = dng_black(raw, cpp)?
+    let white: Vec<u32> = []
+    if raw.get(0xc61d) is .Some(e) { for i in 0..e.count { white.push(e.u32(i)) } }
+    else { white = Vec.filled(cpp, if bits >= 32 { 0xffff_ffff } else { (1u32 << bits) - 1 }) }
+    if white.len() == 1 && cpp > 1 { white = Vec.filled(cpp, white[0]) }
+    let wb = dng_balance(root, camera)
+    let sheet = sheet_of(d, raw, dummy)?
+    let floats: Vec<f32> = std.mem.replace(mut sheet.floats, [])
+    let samples = Samples { width: sheet.width, height: sheet.height, data: move sheet.data }
+    let out = RawImage.new(camera, move samples, cpp, wb, kind, move cfa, move black, .Some(move white), dummy)?
+    out.floats = move floats
+    out.orientation = root.orientation()
+    out.active = active
+    // The crop counts from the active area.
+    if Rect.default_crop(raw) is .Some(c) {
+        out.crop = .Some(if active is .Some(a) { Rect { x: c.x + a.x, y: c.y + a.y, w: c.w, h: c.h } } else { c })
+    }
+    if out.width != width || out.height != height { fail misfit() }
+    move out
+}
+
+/// The camera as the file names it, with nicer names when the table knows it.
+priv fn dng_camera(root: Ifd, image: bool) -> Camera {
+    let make = if root.get(0x010f) is .Some(e) { e.text() ?? "" } else { "" }
+    let model = if root.get(0x0110) is .Some(e) { e.text() ?? "" } else { "" }
+    let c = Camera { make: make.clone(), model: model.clone(), mode: "dng", clean_make: make, clean_model: model }
+    let known = try named_camera(root, if image { "dng" } else { "" })
+    if known is .Err(_) && image { known = try named_camera(root, "") }
+    if known is .Ok(k) {
+        c.clean_make = k.clean_make.clone()
+        c.clean_model = k.clean_model.clone()
+        c.hints = k.hints.clone()
+        c.params = k.params.clone()
+    }
+    c
+}
+
+/// The matrix for daylight, or else the first the file gives.
+priv fn dng_matrix(root: Ifd) -> (Vec<f32>, u32) {
+    let best: Vec<f32> = []
+    let light: u32 = 21
+    for pair in [(0xc65au32, 0xc621u32), (0xc65bu32, 0xc622u32)] {
+        if root.root_get(pair.1) is .Some(e) {
+            let of = if root.root_get(pair.0) is .Some(l) { l.u16(0) } else { 21 }
+            if of > 24 || (of > 4 && of < 9) || of == 16 { of = 21 }
+            if e.count > 0 && e.count <= 12 && (best.is_empty() || of == 21) {
+                best = []
+                for i in 0..e.count { best.push(e.f32(i)) }
+                light = of
+            }
+        }
+    }
+    (best, light)
+}
+
+priv fn dng_balance(root: Ifd, camera: Camera) -> [f32; 4] {
+    if root.root_get(0xc628) is .Some(e) { return [1.0 / e.f32(0), 1.0 / e.f32(1), 1.0 / e.f32(2), NO_WB] }
+    let none = [NO_WB; 4]
+    if root.root_get(0xc629) is .Some(e) && camera.illuminant == 21 && camera.matrix.len() == 9 {
+        let (x, y) = (e.f32(0), e.f32(1))
+        let wb: [f32; 4] = [0.0, 0.0, 0.0, NO_WB]
+        if y > 0.0 {
+            let white: [f32; 3] = [x * 1.0 / y, 1.0, (1.0 - x - y) * 1.0 / y]
+            let m: [f32] = camera.matrix
+            for i in 0..3u64 {
+                let c = m[i * 3] * white[0] + m[i * 3 + 1] * white[1] + m[i * 3 + 2] * white[2]
+                if c > 0.0 { wb[i] = 1.0 / c }
+            }
+        }
+        return wb
+    }
+    none
+}
+
+priv fn dng_black(raw: Ifd, cpp: u64) -> Option<Black> fails { sp.base.Fault } {
+    let .Some(e) = raw.get(0xc61a) else { return .None }
+    if e.kind != SHORT && e.kind != LONG && e.kind != RATIONAL { fail sp.base.Fault.new("the photo's black level is not in a form this can read") }
+    let levels: Vec<f32> = []
+    for i in 0..e.count { levels.push(e.f32(i)) }
+    let (down, across): (u64, u64) = (1, 1)
+    if raw.get(0xc619) is .Some(r) && r.kind == SHORT && r.count == 2 { down = r.uint(0); across = r.uint(1) }
+    .Some(Black.new(move levels, across, down, cpp)?)
+}
+
+pub fn dng_notes(root: Ifd) -> Notes fails { sp.base.Fault } {
+    let _ = dng_sensor(root)?
+    Notes { camera: dng_camera(root, false), exif: Exif.read(root) }
+}
+
+/// The small pictures: the root's own, when it is a preview, and the first preview below it.
+pub fn dng_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    match size {
+        .Thumbnail => {
+            if root.get(NEW_SUB_FILE) is .Some(e) && e.u16(0) == 1 { return .Some(picture_of(d, root)?) }
+        }
+        .Preview => {}
+        .Full => {
+            for s in root.subs {
+                if s.tag == SUB_IFDS {
+                    for ifd in s.ifds {
+                        if ifd.get(NEW_SUB_FILE) is .Some(e) && e.u32(0) == 1 { return .Some(picture_of(d, ifd)?) }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}

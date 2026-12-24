@@ -74,3 +74,8 @@ priv fn plane_codes(names: str) -> Vec<u8> {
     for c in bytes { out.push(color_code(c) ?? 255) }
     out
 }
+
+/// Whether it is the usual tile of 2 by 2 with green on a diagonal.
+pub fn Cfa.is_bayer(c: Cfa) -> bool {
+    c.width == 2 && c.height == 2 && c.colors[0] != c.colors[1] && ((c.colors[0] == 1 && c.colors[3] == 1) || (c.colors[1] == 1 && c.colors[2] == 1))
+}

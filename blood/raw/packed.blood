@@ -1,0 +1,264 @@
+namespace sp.raw
+
+// Samples stored without compression, in the many ways makers squeeze 10 to 16 bits into bytes.
+
+/// How samples sit in bytes. The numbers are bits a sample; `Be` starts with the high bits.
+@derive(std.Copy, std.Eq)
+pub enum Pack {
+    Byte
+    Be16
+    Le16
+    Be12
+    Le12
+    /// 12 bits big-endian in 16-bit little-endian words.
+    Be12InWords16
+    /// 12 bits big-endian in 32-bit little-endian words.
+    Be12InWords32
+    Be14InWords32
+    /// Ten samples in 15 bytes, then one byte of no use.
+    Le12Control
+    Be12Control
+    Le14
+    Be10
+    /// 10 bits big-endian in 16-bit little-endian words.
+    Be10InWords16
+    /// 16-bit words of which the low bits count: 12 or 14 of them.
+    Le12Low
+    Be12Low
+    Le14Low
+    Be14Low
+    /// 16-bit words of which the top 12 bits count.
+    Le12High
+    Be12High
+}
+
+/// Reads `height` rows of `width` samples, each row starting `stride` bytes after the last.
+pub fn unpack(src: [u8], pack: Pack, width: u64, height: u64, stride: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy || width == 0 || height == 0 { return move s }
+    if (height - 1) * stride > src.len() { fail cut_short() }
+    std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
+        unpack_row(src[row * stride..], pack, mut line)
+    }
+    move s
+}
+
+/// 16-bit samples, whole rows after one another.
+pub fn unpack16(src: [u8], big: bool, width: u64, height: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    unpack(src, if big { .Be16 } else { .Le16 }, width, height, width * 2, dummy)?
+}
+
+/// 12-bit samples, whole rows after one another.
+pub fn unpack12(src: [u8], big: bool, width: u64, height: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    unpack(src, if big { .Be12 } else { .Le12 }, width, height, width * 12 / 8, dummy)?
+}
+
+/// Rows with a control byte after each ten samples.
+pub fn unpack12_control(src: [u8], big: bool, width: u64, height: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    unpack(src, if big { .Be12Control } else { .Le12Control }, width, height, width * 12 / 8 + (width + 2) / 10, dummy)?
+}
+
+/// Samples in groups that run on over the ends of rows, so all rows are one.
+pub fn unpack_run(src: [u8], pack: Pack, width: u64, height: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    // Samples and bytes of a group; runs of whole groups can be read side by side.
+    let (many, size): (u64, u64) = match pack {
+        .Be12InWords16 => (4, 6)
+        .Be12InWords32 => (8, 12)
+        .Be14InWords32 => (16, 28)
+        _ => { fail misfit() }
+    }
+    std.tasks.par_for_chunks_mut(mut s.data, many * 4096) { index, mut run =>
+        let from = index * 4096 * size
+        if from < src.len() { unpack_row(src[from..], pack, mut run) }
+    }
+    move s
+}
+
+/// 12-bit samples of two fields: the even rows, then from `second` on the odd ones.
+pub fn unpack12_fields(src: [u8], second: u64, width: u64, height: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy || width == 0 || height == 0 { return move s }
+    let stride = width * 12 / 8
+    if (height - 1) / 2 * stride + (if height > 1 { second } else { 0 }) > src.len() { fail cut_short() }
+    std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
+        unpack_row(src[row / 2 * stride + (if row % 2 == 1 { second } else { 0 })..], .Be12, mut line)
+    }
+    move s
+}
+
+/// Samples of any width up to 16 bits, one after another with no gaps, from the high bits down.
+pub fn unpack_any(src: [u8], width: u64, height: u64, bits: u32, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    if bits == 0 || bits > 16 || src.len() * 8 < width * height * bits.to_u64() { fail cut_short() }
+    let p = Bits {}
+    for i in 0..s.data.len() { s.data[i] = p.take(src, bits).to_u16() }
+    move s
+}
+
+/// Bytes through a table, with the noise rawler adds so that steps do not show.
+pub fn unpack_bytes(src: [u8], table: Dither, width: u64, height: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy || width == 0 || height == 0 { return move s }
+    if (height - 1) * width + 4 > src.len() || table.steps.len() < 256 { fail cut_short() }
+    std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
+        let from: [u8] = src[row * width..]
+        let random = std.bytes.load_u32_le(from, 0)
+        for i in 0..std.num.min(line.len(), from.len()) { line[i] = table.at(from[i].to_u64(), mut random) }
+    }
+    move s
+}
+
+/// Fills one row; groups the row or the data does not hold whole are left as they are.
+@overflow(wrap)
+pub fn unpack_row(src: [u8], pack: Pack, mut out: [u16]) {
+    let n = out.len()
+    match pack {
+        .Byte => { for i in 0..std.num.min(n, src.len()) { out[i] = src[i].to_u16() } }
+        .Le16 => words(src, mut out, false, 0, 0xffff)
+        .Be16 => words(src, mut out, true, 0, 0xffff)
+        .Le12Low => words(src, mut out, false, 0, 0x0fff)
+        .Be12Low => words(src, mut out, true, 0, 0x0fff)
+        .Le14Low => words(src, mut out, false, 0, 0x3fff)
+        .Be14Low => words(src, mut out, true, 0, 0x3fff)
+        .Le12High => words(src, mut out, false, 4, 0x0fff)
+        .Be12High => words(src, mut out, true, 4, 0x0fff)
+        .Be12 => {
+            for i in 0..std.num.min(n / 2, src.len() / 3) {
+                let (a, b, c) = (at16(src, i * 3), at16(src, i * 3 + 1), at16(src, i * 3 + 2))
+                out[i * 2] = (a << 4) | (b >> 4)
+                out[i * 2 + 1] = ((b & 15) << 8) | c
+            }
+        }
+        .Le12 => {
+            for i in 0..std.num.min(n / 2, src.len() / 3) {
+                let (a, b, c) = (at16(src, i * 3), at16(src, i * 3 + 1), at16(src, i * 3 + 2))
+                out[i * 2] = ((b & 15) << 8) | a
+                out[i * 2 + 1] = (c << 4) | (b >> 4)
+            }
+        }
+        .Be12Control | .Le12Control => {
+            for g in 0..std.num.min(n / 10, src.len() / 16) {
+                for i in 0..5u64 {
+                    let at = g * 16 + i * 3
+                    let (a, b, c) = (at16(src, at), at16(src, at + 1), at16(src, at + 2))
+                    let to = g * 10 + i * 2
+                    if pack == .Be12Control {
+                        out[to] = (a << 4) | (b >> 4)
+                        out[to + 1] = ((b & 15) << 8) | c
+                    } else {
+                        out[to] = ((b & 15) << 8) | a
+                        out[to + 1] = (c << 4) | (b >> 4)
+                    }
+                }
+            }
+        }
+        .Le14 => {
+            for g in 0..std.num.min(n / 4, src.len() / 7) {
+                let at = g * 7
+                let v = le32(src, at).to_u64() | (le16(src, at + 4).to_u64() << 32) | (src[at + 6].to_u64() << 48)
+                for i in 0..4u64 { out[g * 4 + i] = ((v >> (i * 14)) & 0x3fff).to_u16() }
+            }
+        }
+        .Be10 => {
+            for g in 0..std.num.min(n / 4, src.len() / 5) {
+                let at = g * 5
+                let v = (be32(src, at).to_u64() << 8) | src[at + 4].to_u64()
+                for i in 0..4u64 { out[g * 4 + i] = ((v >> (30 - i * 10)) & 0x3ff).to_u16() }
+            }
+        }
+        .Be10InWords16 => {
+            for g in 0..std.num.min(n / 8, src.len() / 10) {
+                let words: [u32; 5] = [0; 5]
+                for i in 0..5u64 { words[i] = le16(src, g * 10 + i * 2) }
+                put_bits(words, 16, 10, mut out[g * 8..g * 8 + 8])
+            }
+        }
+        .Be12InWords16 => {
+            for g in 0..std.num.min(n / 4, src.len() / 6) {
+                let words: [u32; 3] = [0; 3]
+                for i in 0..3u64 { words[i] = le16(src, g * 6 + i * 2) }
+                put_bits(words, 16, 12, mut out[g * 4..g * 4 + 4])
+            }
+        }
+        .Be12InWords32 => {
+            for g in 0..std.num.min(n / 8, src.len() / 12) {
+                let words: [u32; 3] = [0; 3]
+                for i in 0..3u64 { words[i] = le32(src, g * 12 + i * 4) }
+                put_bits(words, 32, 12, mut out[g * 8..g * 8 + 8])
+            }
+        }
+        .Be14InWords32 => {
+            for g in 0..std.num.min(n / 16, src.len() / 28) {
+                let words: [u32; 7] = [0; 7]
+                for i in 0..7u64 { words[i] = le32(src, g * 28 + i * 4) }
+                put_bits(words, 32, 14, mut out[g * 16..g * 16 + 16])
+            }
+        }
+    }
+}
+
+@inline(always)
+priv fn at16(src: [u8], at: u64) -> u16 { src[at].to_u16() }
+
+@inline(always)
+@overflow(wrap)
+priv fn words(src: [u8], mut out: [u16], big: bool, shift: u32, mask: u16) {
+    for i in 0..std.num.min(out.len(), src.len() / 2) {
+        let v = if big { std.bytes.load_u16_be(src, i * 2).to_u32() } else { std.bytes.load_u16_le(src, i * 2).to_u32() }
+        out[i] = (v >> shift).to_u16() & mask
+    }
+}
+
+/// Cuts words, read from their high bits down, into samples.
+@inline(always)
+@overflow(wrap)
+priv fn put_bits(words: [u32], size: u32, bits: u32, mut out: [u16]) {
+    let held: u64 = 0
+    let count: u32 = 0
+    let next: u64 = 0
+    for w in words {
+        held = (held << size) | w.to_u64()
+        count += size
+        while count >= bits {
+            count -= bits
+            out[next] = ((held >> count) & ((1u64 << bits) - 1)).to_u16()
+            next += 1
+        }
+    }
+}
+
+/// A curve samples go through. Each value lands at random between the steps beside it.
+pub struct Dither {
+    /// For each sample: the lowest result (low half) and how far above it results reach.
+    pub steps: Vec<u32>
+}
+
+/// `size` pads the curve with its last value.
+@overflow(wrap)
+pub fn Dither.new(curve: [u16], size: u64) -> Dither fails { sp.base.Fault } {
+    if curve.len() == 0 { fail cut_short() }
+    let steps: Vec<u32> = []
+    let n = std.num.max(curve.len(), size)
+    let last = curve.len() - 1
+    for i in 0..n {
+        let center = curve[std.num.min(i, last)]
+        let lower = if i > 0 { curve[std.num.min(i - 1, last)] } else { center }
+        let upper = if i + 1 < n { curve[std.num.min(i + 1, last)] } else { center }
+        let delta: u16 = upper - lower
+        let base: u16 = if center == 0 { 0 } else { center - (delta + 2) / 4 }
+        steps.push(base.to_u32() | (delta.to_u32() << 16))
+    }
+    Dither { steps: move steps }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Dither.at(t: Dither, v: u64, mut random: u32) -> u16 {
+    let s = t.steps[v]
+    let out = (s & 0xffff) + (((s >> 16) * (random & 2047) + 1024) >> 12)
+    random = 15700 * (random & 65535) + (random >> 16)
+    out.to_u16()
+}

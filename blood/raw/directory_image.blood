@@ -1,0 +1,330 @@
+namespace sp.raw
+
+// The picture a TIFF directory describes: DNG's sensor data, and the small pictures inside many
+// makers' files.
+
+const COMPRESSION: u32 = 0x0103
+const LINEARIZATION: u32 = 0xc618
+
+/// Samples of a directory: whole numbers in `data`, or fractions in `floats`. `width` counts samples.
+pub struct Sheet { pub width: u64, pub height: u64, pub data: Vec<u16>, pub floats: Vec<f32> }
+
+/// How the pieces of a picture are packed.
+@derive(std.Copy, std.Eq)
+priv enum Coder { Plain, Lossless, Lossy, JpegXl, Deflate }
+
+/// A picture cut into strips or tiles, `across` tiles side by side, each `width` samples by `rows`.
+priv struct Pieces {
+    coder: Coder
+    bits: u32
+    big: bool
+    factor: u64 = 1
+    width: u64
+    rows: u64
+    across: u64
+    places: Vec<(u64, u64)>
+}
+
+/// Decodes the picture `ifd` describes, or with `dummy` only sees that it could.
+pub fn sheet_of(d: [u8], ifd: Ifd, dummy: bool) -> Sheet needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let parts = ifd.need(0x0115)?.uint(0)
+    let width = ifd.need(0x0100)?.uint(0)
+    let height = ifd.need(0x0101)?.uint(0)
+    let bits = ifd.need(0x0102)?.u32(0)
+    if width == 0 || height == 0 || parts == 0 || parts > 16 || width > 200_000 { fail misfit() }
+    let line = width * parts
+    check_size(line, height)?
+    let float = false
+    if ifd.get(0x0153) is .Some(e) {
+        match e.u32(0) { 1 => {}, 3 => { float = true }, _ => { fail unknown_packing() } }
+    }
+    let packing = if ifd.get(COMPRESSION) is .Some(e) { e.u32(0) } else { 1 }
+    let meaning = if ifd.get(0x0106) is .Some(e) { e.u32(0) } else { 1 }
+    let coder: Coder = match packing {
+        1 => .Plain
+        7 => if (meaning == 6 || meaning == 1) && bits == 8 { .Lossy } else { .Lossless }
+        34892 => .Lossy
+        52546 => .JpegXl
+        8 => .Deflate
+        _ => { fail unknown_packing() }
+    }
+    if float != (coder == .Deflate) && !(float && coder == .Plain) { fail unknown_packing() }
+    let p = pieces_of(d, ifd, coder, bits, parts, width, height)?
+    if dummy { return Sheet { width: line, height, data: [], floats: [] } }
+    if float {
+        let out: Vec<f32> = Vec.filled(line * height, 0.0f32)
+        if coder == .Deflate && p.across == 0 { fail unknown_packing() }
+        let across = std.num.max(p.across, 1)
+        let done = std.tasks.par_map_dynamic(p.places, 1) { at => try float_piece(d, p, at) }
+        let whole: Vec<Vec<f32>> = []
+        for r in move done { whole.push(r?) }
+        std.tasks.par_for_chunks_mut(mut out, line) { row, mut to => lay_row(whole, p, across, row, mut to) }
+        return Sheet { width: line, height, data: [], floats: move out }
+    }
+    let out: Vec<u16> = Vec.filled(line * height, 0u16)
+    if coder == .Plain && p.across == 0 {
+        // Strips that are not packed are read right into place.
+        for i in 0..p.places.len() {
+            let rows = std.num.min(p.rows, height - std.num.min(height, i * p.rows))
+            check_plain(p, p.places[i].1, rows)?
+        }
+        std.tasks.par_for_chunks_mut(mut out, line) { row, mut to =>
+            let at = p.places[row / p.rows]
+            plain_row(d[at.0..at.0 + at.1], p, row % p.rows, mut to)
+        }
+    } else {
+        let across = std.num.max(p.across, 1)
+        let done = std.tasks.par_map_dynamic(p.places, 1) { at => try whole_piece(d, p, at) }
+        let whole: Vec<Vec<u16>> = []
+        for r in move done { whole.push(r?) }
+        std.tasks.par_for_chunks_mut(mut out, line) { row, mut to => lay_row(whole, p, across, row, mut to) }
+    }
+    if ifd.get(LINEARIZATION) is .Some(e) { linearize(e, bits, mut out, line)? }
+    let (down, side) = (factor_of(ifd, 0xc71f), factor_of(ifd, 0xcd43))
+    if (down, side) == (2, 2) { out = woven(out, line, height) } else if (down, side) != (1, 1) { fail unknown_packing() }
+    Sheet { width: line, height, data: move out, floats: [] }
+}
+
+priv fn factor_of(ifd: Ifd, tag: u32) -> u32 { if ifd.get(tag) is .Some(e) { e.u16(0) } else { 1 } }
+
+@cold
+priv fn unknown_packing() -> sp.base.Fault { sp.base.Fault.new("the photo's data is packed in a way Spectrum does not know") }
+
+/// Where each strip or tile lies. Strips that follow each other count as one, as in rawler.
+priv fn pieces_of(d: [u8], ifd: Ifd, coder: Coder, bits: u32, parts: u64, width: u64, height: u64) -> Pieces fails { sp.base.Fault } {
+    let p = Pieces { coder, bits, big: ifd.big, width: width * parts, rows: height, across: 0, places: [] }
+    if ifd.get(0x0111) is .Some(starts) {
+        let sizes = ifd.need(0x0117)?
+        if starts.kind != LONG || sizes.kind != LONG || starts.count != sizes.count || starts.count == 0 { fail unknown_packing() }
+        let base = ifd.base.to_u64()
+        let joined = true
+        let next = starts.raw32(0).to_u64()
+        for i in 0..starts.count {
+            let from = starts.raw32(i).to_u64()
+            let size = sizes.raw32(i).to_u64()
+            if from != next { joined = false }
+            next = from + size
+            let _ = part(d, base + from, size)?
+            p.places.push((base + from, size))
+        }
+        if joined {
+            let from = starts.raw32(0).to_u64()
+            p.places = [(base + from, next - from)]
+        } else {
+            if ifd.get(0x0116) is .Some(e) { p.rows = e.uint(0) }
+            if p.rows == 0 || (height - 1) / p.rows >= p.places.len() { fail misfit() }
+        }
+        return move p
+    }
+    let starts = ifd.need(0x0144)?
+    let sizes = ifd.need(0x0145)?
+    if starts.kind != LONG || sizes.kind != LONG { fail unknown_packing() }
+    let tile = ifd.need(0x0142)?.uint(0)
+    p.rows = ifd.need(0x0143)?.uint(0)
+    if tile == 0 || p.rows == 0 { fail misfit() }
+    p.width = tile * parts
+    check_size(p.width, p.rows)?
+    p.across = (width - 1) / tile + 1
+    let down = (height - 1) / p.rows + 1
+    if std.num.min(starts.count, sizes.count) != p.across * down { fail misfit() }
+    for i in 0..p.across * down {
+        let from = starts.raw32(i).to_u64()
+        let size = sizes.raw32(i).to_u64()
+        let _ = part(d, from, size)?
+        p.places.push((from, size))
+    }
+    if coder == .Deflate {
+        p.factor = parts * (match ifd.need(0x013d)?.u16(0) { 3 => 1, 34894 => 2, 34895 => 4, _ => { fail unknown_packing() } })
+    }
+    move p
+}
+
+/// Fails unless `size` bytes hold `rows` rows of samples that are not packed.
+priv fn check_plain(p: Pieces, size: u64, rows: u64) fails { sp.base.Fault } {
+    if p.bits == 0 || (p.bits > 16 && p.bits != 24 && p.bits != 32) { fail unknown_packing() }
+    if rows == 0 { return }
+    let whole = p.bits == 8 || p.bits == 10 || p.bits == 12 || p.bits >= 16
+    // Whole-byte packings may end early, and leave the last row's rest black.
+    let need = if whole { (rows - 1) * p.width * p.bits.to_u64() / 8 } else { (rows * p.width * p.bits.to_u64() + 7) / 8 }
+    if need > size { fail cut_short() }
+}
+
+/// One row of samples that are not packed; `row` counts within the strip or tile `src`.
+@overflow(wrap)
+priv fn plain_row(src: [u8], p: Pieces, row: u64, mut to: [u16]) {
+    let from = row * p.width * p.bits.to_u64()
+    match p.bits {
+        16 => unpack_row(src[from / 8..], if p.big { .Be16 } else { .Le16 }, mut to)
+        12 => unpack_row(src[from / 8..], .Be12, mut to)
+        10 => unpack_row(src[from / 8..], .Be10, mut to)
+        8 => unpack_row(src[from / 8..], .Byte, mut to)
+        _ => {
+            let b = Bits { at: from / 8 }
+            let _ = b.take(src, (from % 8).to_u32())
+            for i in 0..to.len() { to[i] = b.take(src, p.bits).to_u16() }
+        }
+    }
+}
+
+/// All samples of one strip or tile.
+priv fn whole_piece(d: [u8], p: Pieces, at: (u64, u64)) -> Vec<u16> fails { sp.base.Fault } {
+    let src: [u8] = d[at.0..at.0 + at.1]
+    match p.coder {
+        .Lossless => LJpeg.open(src, false, false)?.all(src)?
+        .Lossy => jpeg_samples(src)?
+        .JpegXl => jxl_samples(src, p.bits, p.width, p.rows)?
+        _ => {
+            check_plain(p, at.1, p.rows)?
+            let out: Vec<u16> = Vec.filled(p.width * p.rows, 0u16)
+            for row in 0..p.rows { plain_row(src, p, row, mut out[row * p.width..(row + 1) * p.width]) }
+            move out
+        }
+    }
+}
+
+/// Puts row `row` of the picture together from the pieces it crosses.
+priv fn lay_row<T: std.Copy>(whole: Vec<Vec<T>>, p: Pieces, across: u64, row: u64, mut to: [T]) {
+    let first = row / p.rows * across
+    let at: u64 = 0
+    for i in 0..across {
+        if at >= to.len() { return }
+        let from: [T] = whole[first + i]
+        let start = row % p.rows * p.width
+        let n = std.num.min(p.width, to.len() - at)
+        // A piece may hold fewer rows than it should; the rest stays black.
+        if start + p.width <= from.len() { let _ = std.slice.copy_from(mut to[at..at + n], from[start..start + n]) }
+        at += p.width
+    }
+}
+
+/// All fractions of one strip or tile.
+priv fn float_piece(d: [u8], p: Pieces, at: (u64, u64)) -> Vec<f32> fails { sp.base.Fault } {
+    let src: [u8] = d[at.0..at.0 + at.1]
+    if p.bits != 16 && p.bits != 24 && p.bits != 32 { fail unknown_packing() }
+    let size = p.bits.to_u64() / 8
+    let stride = p.width * size
+    let out: Vec<f32> = Vec.filled(p.width * p.rows, 0.0f32)
+    if p.coder == .Plain {
+        check_plain(p, at.1, p.rows)?
+        for i in 0..std.num.min(out.len(), src.len() / size) {
+            let v = match size {
+                2 => read16(src, i * 2, p.big)
+                3 => if p.big { be16(src, i * 3) << 8 | byte(src, i * 3 + 2) } else { le16(src, i * 3) | (byte(src, i * 3 + 2) << 16) }
+                _ => read32(src, i * 4, p.big)
+            }
+            out[i] = widened(v, p.bits)
+        }
+        return move out
+    }
+    let bytes = std.compress.deflate.inflate_zlib(src, std.compress.deflate.Options { max_out: stride * p.rows }) catch { _ => fail cut_short() }
+    if bytes.len() != stride * p.rows { fail cut_short() }
+    for row in 0..p.rows {
+        let line = row * stride
+        undo_steps(mut bytes[line..line + stride], p.factor)
+        for col in 0..p.width {
+            // The bytes of a number lie a row's width apart, highest first.
+            let v: u32 = 0
+            for c in 0..size { v = (v << 8) | bytes[line + c * p.width + col].to_u32() }
+            out[row * p.width + col] = widened(v, p.bits)
+        }
+    }
+    move out
+}
+
+@overflow(wrap)
+priv fn undo_steps(mut row: [u8], factor: u64) {
+    for i in factor..row.len() { row[i] = row[i] + row[i - factor] }
+}
+
+/// Widens a 16- or 24-bit fraction to 32 bits.
+@overflow(wrap)
+priv fn widened(v: u32, bits: u32) -> f32 {
+    if bits == 32 { return std.f32.from_bits(v) }
+    let (digits, bias): (u32, u32) = if bits == 16 { (10, 15) } else { (16, 63) }
+    let sign = (v >> (bits - 1)) << 31
+    let most = bias * 2 + 1
+    let power = (v >> digits) & most
+    let part = (v & ((1u32 << digits) - 1)) << (23 - digits)
+    if power == most { return std.f32.from_bits(sign | 0x7f80_0000 | part) }
+    if power == 0 {
+        if part == 0 { return std.f32.from_bits(sign) }
+        power = 1 - bias + 127
+        while (part & 0x80_0000) == 0 { power -= 1; part = part << 1 }
+        return std.f32.from_bits(sign | (power << 23) | (part & 0x7f_ffff))
+    }
+    std.f32.from_bits(sign | ((power - bias + 127) << 23) | part)
+}
+
+/// Sends samples through the file's curve.
+priv fn linearize(e: Entry, bits: u32, mut out: Vec<u16>, line: u64) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if e.kind != SHORT { fail unknown_packing() }
+    if e.count == 0 { return }
+    let curve: Vec<u16> = []
+    for i in 0..e.count { curve.push(e.raw16(i).to_u16()) }
+    let table = Dither.new(curve, 1u64 << std.num.min(bits, 16).to_u64())?
+    if line < 2 { fail misfit() }
+    let last = table.steps.len() - 1
+    std.tasks.par_for_chunks_mut(mut out, line) { _, mut row =>
+        let random = row[0].to_u32() | (row[1].to_u32() << 16)
+        for i in 0..row.len() { row[i] = table.at(std.num.min(row[i].to_u64(), last), mut random) }
+    }
+}
+
+/// Weaves four quarter pictures into one, every other row and column.
+priv fn woven(from: [u16], line: u64, height: u64) -> Vec<u16> needs { std.tasks.Tasks } {
+    let out: Vec<u16> = Vec.filled(from.len(), 0u16)
+    let half = line / 2
+    let lower = from.len() / 2
+    std.tasks.par_for_chunks_mut(mut out, line) { row, mut to =>
+        let at = row / 2 * line + (if row % 2 == 1 { lower } else { 0 })
+        for i in 0..half {
+            if at + half + i < from.len() {
+                to[i * 2] = from[at + i]
+                to[i * 2 + 1] = from[at + half + i]
+            }
+        }
+    }
+    out
+}
+
+/// A picture ready to show, 8 bits a color with opacity.
+pub struct Picture { pub width: u64, pub height: u64, pub rgba: Vec<u8> }
+
+/// The picture a directory describes, made ready to show.
+pub fn picture_of(d: [u8], ifd: Ifd) -> Picture needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let parts = ifd.need(0x0115)?.uint(0)
+    let bits = ifd.need(0x0102)?.u32(0)
+    if parts != 1 && parts != 3 { fail unknown_packing() }
+    let s = sheet_of(d, ifd, false)?
+    let bytes: Vec<u8> = Vec.with_capacity(s.width * s.height)
+    if !s.floats.is_empty() {
+        if parts != 3 { fail unknown_packing() }
+        for v in s.floats { bytes.push((v.max(0.0).min(1.0) * 255.0).round().to_u8()) }
+    } else if bits == 8 {
+        for v in s.data { bytes.push(v.to_u8()) }
+    } else {
+        if bits < 9 || bits > 16 { fail unknown_packing() }
+        let most = ((1u32 << bits) - 1).to_f32()
+        for v in s.data {
+            let wide = if bits == 16 { v.to_u32() } else { (v.to_f32() / most * 65535.0).to_u16().to_u32() }
+            bytes.push(((wide + 128) / 257).to_u8())
+        }
+    }
+    with_opacity(bytes, parts, s.width / parts, s.height)
+}
+
+/// Turns gray or color bytes into a picture.
+priv fn with_opacity(bytes: [u8], parts: u64, width: u64, height: u64) -> Picture {
+    let rgba: Vec<u8> = Vec.filled(width * height * 4, 255u8)
+    for i in 0..width * height {
+        for c in 0..3u64 { rgba[i * 4 + c] = bytes[i * parts + (if parts == 3 { c } else { 0 })] }
+    }
+    Picture { width, height, rgba: move rgba }
+}
+
+/// The JPEG picture `ifd` points to with its interchange tags.
+pub fn linked_jpeg(d: [u8], ifd: Ifd) -> Picture fails { sp.base.Fault } {
+    let at = ifd.need(0x0201)?.uint(0)
+    let len = ifd.need(0x0202)?.uint(0)
+    jpeg_picture(part(d, at, len)?)?
+}

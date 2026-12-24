@@ -1,0 +1,335 @@
+namespace sp.raw
+
+// Lossless JPEG, the form most makers pack their sensors' data in.
+
+/// The headers of a lossless JPEG.
+pub struct LJpeg {
+    /// Columns, each of `parts` samples.
+    pub columns: u64
+    pub height: u64
+    pub parts: u64
+    precision: u32
+    predictor: u32
+    shift: u32
+    /// Which table each part uses.
+    table_of: [u64; 4]
+    pub across: u32
+    pub down: u32
+    tables: Vec<Huff>
+    /// Where the packed samples start.
+    start: u64
+}
+
+/// Reads headers. `long_max` is for old DNG files, and `by_order` for files that name their parts wrong.
+pub fn LJpeg.open(src: [u8], long_max: bool, by_order: bool) -> LJpeg fails { sp.base.Fault } {
+    if src.len() < 4 || src[0] != 0xff || src[1] != 0xd8 { fail sp.base.Fault.new("the photo's data is not lossless JPEG") }
+    let j = LJpeg {
+        columns: 0, height: 0, parts: 0, precision: 0, predictor: 0, shift: 0
+        table_of: [0; 4], across: 0, down: 0, tables: [], start: 0
+    }
+    for _ in 0..4 { j.tables.push(Huff.none()) }
+    let names: [u32; 4] = [0; 4]
+    let at: u64 = 2
+    loop {
+        at = marker_after(src, at) ?? { fail cut_short() }
+        let mark = src[at - 1]
+        match mark {
+            0xc3 => {
+                let len = be16(src, at)
+                j.precision = byte(src, at + 2)
+                j.height = be16(src, at + 3).to_u64()
+                j.columns = be16(src, at + 5).to_u64()
+                j.parts = byte(src, at + 7).to_u64()
+                if j.precision > 16 || j.precision < 10 || j.parts < 1 || j.parts > 4 || len.to_u64() != 8 + j.parts * 3 {
+                    fail sp.base.Fault.new("the photo's lossless JPEG is of an unknown kind")
+                }
+                for i in 0..j.parts { names[i] = byte(src, at + 8 + i * 3) }
+                j.across = byte(src, at + 9) >> 4
+                j.down = byte(src, at + 9) & 15
+                at += len.to_u64()
+            }
+            0xc4 => { read_tables(src, at, mut j.tables, long_max)?; at += 2 }
+            0xda => {
+                if j.columns == 0 || byte(src, at + 2).to_u64() != j.parts { fail cut_short() }
+                for i in 0..j.parts {
+                    let name = byte(src, at + 3 + i * 2)
+                    let which = i
+                    if !by_order {
+                        which = 0
+                        while which < j.parts && names[which] != name { which += 1 }
+                    }
+                    let table = (byte(src, at + 4 + i * 2) >> 4).to_u64()
+                    if which >= j.parts || table > 3 { fail cut_short() }
+                    j.table_of[which] = table
+                }
+                let end = at + 3 + j.parts * 2
+                j.predictor = byte(src, end)
+                j.shift = byte(src, end + 2) & 15
+                j.start = end + 3
+                if j.start > src.len() || j.shift >= j.precision { fail cut_short() }
+                return move j
+            }
+            0xd9 | 0xdb => { fail sp.base.Fault.new("the photo's data is not lossless JPEG") }
+            _ => {}
+        }
+    }
+}
+
+/// Just past the next marker's second byte.
+priv fn marker_after(src: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while at + 1 < src.len() {
+        if src[at] == 0xff && src[at + 1] != 0 && src[at + 1] != 0xff { return .Some(at + 2) }
+        at += 1
+    }
+    .None
+}
+
+priv fn read_tables(src: [u8], from: u64, mut tables: Vec<Huff>, long_max: bool) fails { sp.base.Fault } {
+    let left = be16(src, from).to_u64()
+    if left < 2 { fail cut_short() }
+    left -= 2
+    let at = from + 2
+    while left > 0 {
+        let head = byte(src, at)
+        if head > 3 { fail cut_short() }
+        let counts: [u32; 17] = [0; 17]
+        let total: u64 = 0
+        for i in 1..17u64 { counts[i] = byte(src, at + i); total += counts[i].to_u64() }
+        if total > 256 || left < 17 + total { fail cut_short() }
+        let lengths: Vec<u32> = []
+        for i in 0..total { lengths.push(byte(src, at + 17 + i)) }
+        tables[head.to_u64()] = Huff.new(counts, lengths, [], long_max)?
+        at += 17 + total
+        left -= 17 + total
+    }
+}
+
+/// Samples in a row.
+pub fn LJpeg.width(j: LJpeg) -> u64 { j.columns * j.parts }
+
+pub fn LJpeg.table(j: LJpeg, part: u64) -> view Huff { j.tables[j.table_of[part]] }
+
+/// The value every color starts from.
+priv fn first_guess(j: LJpeg) -> i32 { (1u32 << (j.precision - j.shift - 1)).to_i32() }
+
+/// The whole picture, in rows of `width()` samples.
+pub fn LJpeg.all(j: LJpeg, src: [u8]) -> Vec<u16> fails { sp.base.Fault } {
+    check_size(j.width(), j.height)?
+    let out: Vec<u16> = Vec.filled(j.width() * j.height, 0u16)
+    j.decode(src, mut out, 0, j.width(), j.width(), j.height)?
+    move out
+}
+
+/// Decodes `width` samples of each of `height` rows into `out`, whose rows are `stride` long, from
+/// column `x` on.
+pub fn LJpeg.decode(j: LJpeg, src: [u8], mut out: [u16], x: u64, stride: u64, width: u64, height: u64) fails { sp.base.Fault } {
+    match (j.across, j.down) {
+        (2, 2) => decode_420(j, src, mut out, width, height, false)?
+        (2, 1) => decode_422(j, src, mut out, width, height)?
+        (1, 1) => {
+            if j.predictor == 8 { decode_pairs(j, src, mut out, width)? }
+            else if j.predictor >= 1 && j.predictor <= 7 { decode_plain(j, src, mut out, x, stride, width, height)? }
+            else { fail sp.base.Fault.new("the photo's lossless JPEG is of an unknown kind") }
+        }
+        _ => { fail sp.base.Fault.new("the photo's lossless JPEG is of an unknown kind") }
+    }
+}
+
+/// As `decode`, but the lower lights of a block start from the one above, as Sony has them.
+pub fn LJpeg.decode_sony(j: LJpeg, src: [u8], mut out: [u16], x: u64, stride: u64, width: u64, height: u64) fails { sp.base.Fault } {
+    if j.across == 2 && j.down == 2 { decode_420(j, src, mut out, width, height, true)? }
+    else { j.decode(src, mut out, x, stride, width, height)? }
+}
+
+priv fn decode_plain(j: LJpeg, src: [u8], mut out: [u16], x: u64, stride: u64, width: u64, height: u64) fails { sp.base.Fault } {
+    if j.width() < width || j.height < height || height == 0 || width == 0 { fail misfit() }
+    let last = x + (width + j.parts - 1) / j.parts * j.parts
+    if (height - 1) * stride + last > out.len() { fail misfit() }
+    for c in 0..j.parts { if j.table(c).width == 0 { fail cut_short() } }
+    match (j.parts, j.predictor) {
+        (1, 1) => rows_of(j, src, mut out, x, stride, width, height, 1, 1)
+        (2, 1) => rows_of(j, src, mut out, x, stride, width, height, 2, 1)
+        (3, 1) => rows_of(j, src, mut out, x, stride, width, height, 3, 1)
+        (4, 1) => rows_of(j, src, mut out, x, stride, width, height, 4, 1)
+        (2, 6) => rows_of(j, src, mut out, x, stride, width, height, 2, 6)
+        (n, p) => rows_of(j, src, mut out, x, stride, width, height, n, p)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn rows_of(j: LJpeg, src: [u8], mut out: [u16], x: u64, stride: u64, width: u64, height: u64, parts: u64, predictor: u32) {
+    let p = Bits { order: .Jpeg, at: j.start }
+    let start = first_guess(j)
+    let skipped = j.columns - width / parts
+    let left: [i32; 4] = [start; 4]
+    let corner: [i32; 4] = [0; 4]
+    let t0 = j.table(0)
+    let t1 = j.table(if parts > 1 { 1 } else { 0 })
+    let t2 = j.table(if parts > 2 { 2 } else { 0 })
+    let t3 = j.table(if parts > 3 { 3 } else { 0 })
+    for row in 0..height {
+        let base = row * stride + x
+        let col: u64 = 0
+        while col < width {
+            for c in 0..parts {
+                let guess = left[c]
+                if row > 0 && (predictor != 1 || col == 0) {
+                    let above = out[base - stride + col + c].to_i32()
+                    guess = if col == 0 { above } else {
+                        match predictor {
+                            2 => above
+                            3 => corner[c]
+                            4 => left[c] + above - corner[c]
+                            5 => left[c] + ((above - corner[c]) >> 1)
+                            6 => above + ((left[c] - corner[c]) >> 1)
+                            7 => (left[c] + above) >> 1
+                            _ => left[c]
+                        }
+                    }
+                    corner[c] = above
+                }
+                let diff = if c == 0 { t0.next(mut p, src) } else if c == 1 { t1.next(mut p, src) }
+                    else if c == 2 { t2.next(mut p, src) } else { t3.next(mut p, src) }
+                let v = (guess + diff).to_u16()
+                left[c] = v.to_i32()
+                out[base + col + c] = v
+            }
+            col += parts
+        }
+        for _ in 0..skipped { for c in 0..parts { let _ = j.table(c).next(mut p, src) } }
+    }
+}
+
+/// Four lights and one pair of colors for each block of 2 by 2 pixels, which all get the colors.
+@overflow(wrap)
+priv fn decode_420(j: LJpeg, src: [u8], mut out: [u16], width: u64, height: u64, sony: bool) fails { sp.base.Fault } {
+    if j.columns * 3 != width || j.height != height || width % 6 != 0 || height % 2 != 0 || out.len() < width * height || j.parts < 3 { fail misfit() }
+    let (light, blue, red) = (j.table(0), j.table(1), j.table(2))
+    let p = Bits { order: .Jpeg, at: j.start }
+    let start = first_guess(j)
+    let row: u64 = 0
+    while row < height {
+        let col: u64 = 0
+        while col < width {
+            let below = (row + 1) * width + col
+            let at = row * width + col
+            let (y, low, cb, cr) = if col > 0 {
+                let from = if sony { at - 3 } else { below - 3 }
+                (out[from].to_i32(), out[below - 3].to_i32(), out[from + 1].to_i32(), out[from + 2].to_i32())
+            } else if row > 0 {
+                let from = (row - 2) * width
+                (out[from].to_i32(), 0i32, out[from + 1].to_i32(), out[from + 2].to_i32())
+            } else { (start, 0i32, start, start) }
+            let y1 = y + light.next(mut p, src)
+            let y2 = y1 + light.next(mut p, src)
+            let y3 = (if !sony { y2 } else if col == 0 { y1 } else { low }) + light.next(mut p, src)
+            let y4 = y3 + light.next(mut p, src)
+            let u = (cb + blue.next(mut p, src)).to_u16()
+            let v = (cr + red.next(mut p, src)).to_u16()
+            put_color(mut out, at, y1, u, v)
+            put_color(mut out, at + 3, y2, u, v)
+            put_color(mut out, below, y3, u, v)
+            put_color(mut out, below + 3, y4, u, v)
+            col += 6
+        }
+        row += 2
+    }
+}
+
+@inline(always)
+priv fn put_color(mut out: [u16], at: u64, y: i32, u: u16, v: u16) {
+    out[at] = y.to_u16()
+    out[at + 1] = u
+    out[at + 2] = v
+}
+
+/// Two lights and one pair of colors for each two pixels of a row.
+@overflow(wrap)
+priv fn decode_422(j: LJpeg, src: [u8], mut out: [u16], width: u64, height: u64) fails { sp.base.Fault } {
+    if j.columns * 3 != width || j.height != height || width % 6 != 0 || out.len() < width * height || j.parts < 3 { fail misfit() }
+    let (light, blue, red) = (j.table(0), j.table(1), j.table(2))
+    let p = Bits { order: .Jpeg, at: j.start }
+    let start = first_guess(j)
+    for row in 0..height {
+        let col: u64 = 0
+        while col < width {
+            let at = row * width + col
+            let (y, cb, cr) = if row == 0 && col == 0 { (start, start, start) } else {
+                let from = if col == 0 { at - width } else { at - 3 }
+                (out[from].to_i32(), out[from + 1].to_i32(), out[from + 2].to_i32())
+            }
+            let y1 = y + light.next(mut p, src)
+            let y2 = y1 + light.next(mut p, src)
+            let u = (cb + blue.next(mut p, src)).to_u16()
+            let v = (cr + red.next(mut p, src)).to_u16()
+            put_color(mut out, at, y1, u, v)
+            put_color(mut out, at + 3, y2, u, v)
+            col += 6
+        }
+    }
+}
+
+/// Hasselblad's way: two codes, then their two differences, and rows that start anew.
+@overflow(wrap)
+priv fn decode_pairs(j: LJpeg, src: [u8], mut out: [u16], width: u64) fails { sp.base.Fault } {
+    let data = src[j.start..]
+    let t = j.table(0)
+    let p = Bits { order: .Little }
+    if width == 0 { fail misfit() }
+    for row in 0..out.len() / width {
+        let a: i32 = 0x8000
+        let b: i32 = 0x8000
+        let col: u64 = 0
+        while col + 1 < width {
+            let first = t.code(mut p, data)
+            let second = t.code(mut p, data)
+            a += t.rest_of(mut p, data, first)
+            b += t.rest_of(mut p, data, second)
+            out[row * width + col] = a.to_u16()
+            out[row * width + col + 1] = b.to_u16()
+            col += 2
+        }
+        if p.over { fail cut_short() }
+    }
+}
+
+/// Leaf's way: strips of 8 rows, each after a marker of its own, with two colors in turn.
+pub fn LJpeg.leaf(j: LJpeg, src: [u8], width: u64, height: u64) -> Vec<u16> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    check_size(width, height)?
+    if width < 2 || width % 2 != 0 || height == 0 || j.parts < 2 { fail misfit() }
+    let offsets: Vec<u64> = [j.start]
+    let at = j.start
+    while marker_after(src, at) is .Some(next) {
+        if src[next - 1] == 0xd9 { break }
+        offsets.push(next)
+        at = next
+    }
+    if offsets.len() != (height - 1) / 8 + 1 || j.table(0).width == 0 || j.table(1).width == 0 { fail misfit() }
+    let out: Vec<u16> = Vec.filled(width * height, 0u16)
+    let start = first_guess(j)
+    std.tasks.par_for_chunks_mut(mut out, width * 8) { index, mut strip =>
+        leaf_strip(j, src, offsets[index], mut strip, width, start)
+    }
+    move out
+}
+
+@overflow(wrap)
+priv fn leaf_strip(j: LJpeg, src: [u8], at: u64, mut out: [u16], width: u64, start: i32) {
+    let p = Bits { order: .Jpeg, at }
+    let (t0, t1) = (j.table(0), j.table(1))
+    let (a, b) = (start, start)
+    for row in 0..out.len() / width {
+        let base = row * width
+        if row > 0 { a = out[base - width].to_i32(); b = out[base - width + 1].to_i32() }
+        let col: u64 = 0
+        while col < width {
+            a = (a + t0.next(mut p, src)).to_u16().to_i32()
+            b = (b + t1.next(mut p, src)).to_u16().to_i32()
+            out[base + col] = a.to_u16()
+            out[base + col + 1] = b.to_u16()
+            col += 2
+        }
+    }
+}

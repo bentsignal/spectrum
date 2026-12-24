@@ -1,0 +1,312 @@
+namespace sp.raw
+
+// Filling in the two colors each pixel of a filtered sensor lacks, by patterned pixel grouping:
+// green first, along the direction that changes least, then red and blue by how green changes.
+// Worked in bands of rows that fit a core's cache, eight pixels at a time.
+
+const BAND: u64 = 48
+/// Spare columns on either side of a row in a band.
+const PAD: u64 = 8
+
+/// Rows `first` on of the active area, with room around each.
+priv struct Rows { first: u64, line: u64, data: Vec<f32> }
+
+@inline(always)
+pub fn Rows.at(r: Rows, row: u64, col: u64) -> f32 { r.data[(row - r.first) * r.line + PAD + col] }
+
+/// Where eight pixels from `col` of `row` on start.
+@inline(always)
+pub fn Rows.place(r: Rows, row: u64, col: u64) -> u64 { (row - r.first) * r.line + PAD + col }
+
+@inline(always)
+priv fn eight(r: Rows, at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(r.data, at) }
+
+@inline(always)
+priv fn all8(v: f32) -> simd<f32, 8> { std.simd.f32x8.splat(v) }
+
+@inline(always)
+priv fn abs8(v: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(v < all8(0.0), all8(0.0) - v, v) }
+
+@inline(always)
+priv fn pick8(m: simd<bool, 8>, a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, a, b) }
+
+priv fn develop_bayer(raw: RawImage, level: Level, cfa: Cfa, area: Rect, out: Rect, b: Balance) -> Picture needs { std.tasks.Tasks } {
+    let rgba: Vec<u8> = Vec.filled(out.w * out.h * 4, 255u8)
+    let steps = Steps.new()
+    std.tasks.par_for_chunks_mut(mut rgba, out.w * 4 * BAND) { index, mut to =>
+        let first = out.y + index * BAND
+        develop_band(raw, level, cfa, area, out, b, steps, first, mut to)
+    }
+    Picture { width: out.w, height: out.h, rgba: move rgba }
+}
+
+/// Develops the rows of `to`, the first of which is row `first` of the active area.
+priv fn develop_band(raw: RawImage, level: Level, cfa: Cfa, area: Rect, out: Rect, b: Balance, steps: Steps, first: u64, mut to: [u8]) {
+    let count = to.len() / (out.w * 4)
+    let line = area.w + PAD * 2
+    let low = first.saturating_sub(3)
+    let high = std.num.min(first + count + 3, area.h)
+    let light = Rows { first: low, line, data: Vec.filled((high - low) * line, 0.0f32) }
+    for row in low..high {
+        let at = light.place(row, 0)
+        level.row(raw, area.x, area.y + row, mut light.data[at..at + area.w])
+    }
+    let green_low = first.saturating_sub(1)
+    let green_high = std.num.min(first + count + 1, area.h)
+    let green = Rows { first: green_low, line, data: Vec.filled((green_high - green_low) * line, 0.0f32) }
+    for row in green_low..green_high { green_row(light, mut green, cfa, area, row) }
+    let own: Vec<f32> = Vec.filled(line, 0.0f32)
+    let other: Vec<f32> = Vec.filled(line, 0.0f32)
+    for i in 0..count {
+        let row = first + i
+        let (red_own, edge) = other_colors(light, green, cfa, area, row, mut own, mut other)
+        let base = i * out.w * 4
+        for x in 0..out.w {
+            let col = out.x + x
+            if edge || col < 3 || col >= area.w - 3 {
+                let c = edge_pixel(light, cfa, area, row, col)
+                put_pixel(b, steps, c[0], c[1], c[2], 0.0, false, mut to, base + x * 4)
+            } else {
+                let (p, q) = (own[PAD + col], other[PAD + col])
+                put_pixel(b, steps, if red_own { p } else { q }, green.at(row, col), if red_own { q } else { p }, 0.0, false, mut to, base + x * 4)
+            }
+        }
+    }
+}
+
+/// Within three pixels of the edge, the plain mean of the neighbors that have the color.
+priv fn edge_pixel(light: Rows, cfa: Cfa, area: Rect, row: u64, col: u64) -> [f32; 3] {
+    let sum: [f32; 3] = [0.0; 3]
+    let count: [f32; 3] = [0.0; 3]
+    for y in row.saturating_sub(1)..std.num.min(row + 2, area.h) {
+        for x in col.saturating_sub(1)..std.num.min(col + 2, area.w) {
+            let c = cfa.at(y, x).to_u64()
+            sum[c] += light.at(y, x)
+            count[c] += 1.0
+        }
+    }
+    let own = cfa.at(row, col).to_u64()
+    for c in 0..3u64 { sum[c] = if c == own { light.at(row, col) } else if count[c] > 0.0 { sum[c] / count[c] } else { 0.0 } }
+    sum
+}
+
+/// Fills in green along one row.
+priv fn green_row(light: Rows, mut green: Rows, cfa: Cfa, area: Rect, row: u64) {
+    let inside = row >= 3 && row + 3 < area.h
+    if inside {
+        let line = light.line
+        let missing = missing_mask(cfa, row)
+        let col: u64 = 3
+        while col < area.w - 3 {
+            let at = light.place(row, col)
+            let x = eight(light, at)
+            let (n1, n2) = (eight(light, at - line), eight(light, at - 2 * line))
+            let (s1, s2) = (eight(light, at + line), eight(light, at + 2 * line))
+            let (e1, e2) = (eight(light, at + 1), eight(light, at + 2))
+            let (w1, w2) = (eight(light, at - 1), eight(light, at - 2))
+            let (two, three, quarter) = (all8(2.0), all8(3.0), all8(4.0))
+            let (tall, wide) = (n1 - s1, w1 - e1)
+            let n = abs8(x - n2) * two + tall
+            let e = abs8(x - e2) * two + wide
+            let w = abs8(x - w2) * two + wide
+            let s = abs8(x - s2) * two + tall
+            let least = pick8(e < n, e, n)
+            least = pick8(w < least, w, least)
+            least = pick8(s < least, s, least)
+            let v = (s1 * three + n1 + x - s2) / quarter
+            v = pick8(least == w, (w1 * three + e1 + x - w2) / quarter, v)
+            v = pick8(least == e, (e1 * three + w1 + x - e2) / quarter, v)
+            v = pick8(least == n, (n1 * three + s1 + x - n2) / quarter, v)
+            let to = green.place(row, col)
+            std.simd.f32x8.store_slice(pick8(missing, v, x), mut green.data, to)
+            col += 8
+        }
+    }
+    for col in 0..area.w {
+        if !inside || col < 3 || col >= area.w - 3 {
+            let at = green.place(row, col)
+            green.data[at] = edge_pixel(light, cfa, area, row, col)[1]
+        }
+    }
+}
+
+/// Which of eight pixels from column 3 on lack green.
+@inline(always)
+priv fn missing_mask(cfa: Cfa, row: u64) -> simd<bool, 8> {
+    let odd: simd<f32, 8> = std.simd.f32x8.from_array([0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+    if cfa.at(row, 3) != 1 { odd < all8(0.5) } else { odd > all8(0.5) }
+}
+
+/// A color between two pixels that have it, bent the way green bends.
+@inline(always)
+priv fn between(l1: simd<f32, 8>, l2: simd<f32, 8>, l3: simd<f32, 8>, v1: simd<f32, 8>, v3: simd<f32, 8>) -> simd<f32, 8> {
+    let steady = v1 + (v3 - v1) * (l2 - l1) / (l3 - l1)
+    let turning = (v1 + v3) / all8(2.0) + (l2 * all8(2.0) - l1 - l3) / all8(4.0)
+    pick8(l1 < l2, pick8(l2 < l3, steady, turning), pick8(l1 > l2, pick8(l2 > l3, steady, turning), turning))
+}
+
+/// Fills in the two colors besides green along one row: the row's own and the other. Says whether
+/// the row's own is red, and whether the row is at the edge and was not worked out.
+priv fn other_colors(light: Rows, green: Rows, cfa: Cfa, area: Rect, row: u64, mut own: Vec<f32>, mut other: Vec<f32>) -> (bool, bool) {
+    let red = cfa.at(row, 0) == 0 || cfa.at(row, 1) == 0
+    if row < 3 || row + 3 >= area.h { return (red, true) }
+    let line = light.line
+    let missing = missing_mask(cfa, row)
+    let col: u64 = 3
+    while col < area.w - 3 {
+        let at = light.place(row, col)
+        let x = eight(light, at)
+        let up = green.place(row - 1, col)
+        let mid = up + line
+        let down = mid + line
+        let g = eight(green, mid)
+        // Where green is the sensor's own.
+        let across = between(eight(green, mid - 1), g, eight(green, mid + 1), eight(light, at - 1), eight(light, at + 1))
+        let along = between(eight(green, up), g, eight(green, down), eight(light, at - line), eight(light, at + line))
+        // Where it is not, the other color lies on the diagonals.
+        let (yne, ysw) = (eight(light, at - line + 1), eight(light, at + line - 1))
+        let (ynw, yse) = (eight(light, at - line - 1), eight(light, at + line + 1))
+        let (gne, gsw) = (eight(green, up + 1), eight(green, down - 1))
+        let (gnw, gse) = (eight(green, up - 1), eight(green, down + 1))
+        let rising = abs8(yne - ysw) + abs8(eight(light, at - 2 * line + 2) - x) + abs8(x - eight(light, at + 2 * line - 2)) + abs8(gne - g) + abs8(g - gsw)
+        // rawler adds these two greens where it means their difference; the results have to match.
+        let falling = abs8(ynw - yse) + abs8(eight(light, at - 2 * line - 2) - x) + abs8(x - eight(light, at + 2 * line + 2)) + abs8(gnw + g) + abs8(g - gse)
+        let slant = pick8(rising < falling, between(gne, g, gsw, yne, ysw), between(gnw, g, gse, ynw, yse))
+        std.simd.f32x8.store_slice(pick8(missing, x, across), mut own, PAD + col)
+        std.simd.f32x8.store_slice(pick8(missing, slant, along), mut other, PAD + col)
+        col += 8
+    }
+    (red, false)
+}
+
+/// Any other filter of red, green, and blue, such as Fujifilm's of 6 by 6. The same steps, but each
+/// takes what its neighbors hold by then, as rawler does.
+priv fn develop_any(raw: RawImage, level: Level, cfa: Cfa, area: Rect) -> Vec<f32> {
+    let (w, h) = (area.w, area.h)
+    let full: Vec<f32> = Vec.filled(w * h * 3, 0.0f32)
+    let line: Vec<f32> = Vec.filled(w, 0.0f32)
+    for row in 0..h {
+        level.row(raw, area.x, area.y + row, mut line)
+        for col in 0..w { full[(row * w + col) * 3 + cfa.at(row, col).to_u64()] = line[col] }
+    }
+    any_edges(mut full, cfa, w, h)
+    let g: u64 = 1
+    for row in 3..h - 3 {
+        for col in 3..w - 3 {
+            let c = cfa.at(row, col).to_u64()
+            if c != g {
+                let at = (row * w + col) * 3
+                let x = full[at + c]
+                let (n1, n2) = (full[at - w * 3 + g], full[at - w * 6 + c])
+                let (e1, e2) = (full[at + 3 + g], full[at + 6 + c])
+                let (s1, s2) = (full[at + w * 3 + g], full[at + w * 6 + c])
+                let (w1, w2) = (full[at - 3 + g], full[at - 6 + c])
+                let n = (x - n2).abs() * 2.0 + (n1 - s1)
+                let e = (x - e2).abs() * 2.0 + (w1 - e1)
+                let we = (x - w2).abs() * 2.0 + (w1 - e1)
+                let s = (x - s2).abs() * 2.0 + (n1 - s1)
+                let least = n
+                if e < least { least = e }
+                if we < least { least = we }
+                if s < least { least = s }
+                full[at + g] = if least == n { (n1 * 3.0 + s1 + x - n2) / 4.0 }
+                    else if least == e { (e1 * 3.0 + w1 + x - e2) / 4.0 }
+                    else if least == we { (w1 * 3.0 + e1 + x - w2) / 4.0 }
+                    else { (s1 * 3.0 + n1 + x - s2) / 4.0 }
+            }
+        }
+    }
+    for row in 3..h - 3 {
+        for col in 3..w - 3 {
+            if cfa.at(row, col) == 1 {
+                let at = (row * w + col) * 3
+                let (a, b) = (cfa.at(row, col + 1).to_u64(), cfa.at(row + 1, col).to_u64())
+                let x = full[at + g]
+                // Read before either is written: the two may be one color.
+                let (gw, ge, gn, gs) = (full[at - 3 + g], full[at + 3 + g], full[at - w * 3 + g], full[at + w * 3 + g])
+                full[at + a] = turn(gw, x, ge, full[at - 3 + a], full[at + 3 + a])
+                full[at + b] = turn(gn, x, gs, full[at - w * 3 + b], full[at + w * 3 + b])
+            }
+        }
+    }
+    for row in 3..h - 3 {
+        for col in 3..w - 3 {
+            let c = cfa.at(row, col).to_u64()
+            if c != g {
+                let y = 2 - c
+                let at = (row * w + col) * 3
+                let (ne, sw, nw, se) = (at - w * 3 + 3, at + w * 3 - 3, at - w * 3 - 3, at + w * 3 + 3)
+                let (x, gx) = (full[at + c], full[at + g])
+                let rising = (full[ne + y] - full[sw + y]).abs() + (full[at - w * 6 + 6 + c] - x).abs() + (x - full[at + w * 6 - 6 + c]).abs()
+                    + (full[ne + g] - gx).abs() + (gx - full[sw + g]).abs()
+                let falling = (full[nw + y] - full[se + y]).abs() + (full[at - w * 6 - 6 + c] - x).abs() + (x - full[at + w * 6 + 6 + c]).abs()
+                    + (full[nw + g] + gx).abs() + (gx - full[se + g]).abs()
+                full[at + y] = if rising < falling { turn(full[ne + g], gx, full[sw + g], full[ne + y], full[sw + y]) }
+                    else { turn(full[nw + g], gx, full[se + g], full[nw + y], full[se + y]) }
+            }
+        }
+    }
+    full
+}
+
+priv fn turn(l1: f32, l2: f32, l3: f32, v1: f32, v3: f32) -> f32 {
+    if (l1 < l2 && l2 < l3) || (l1 > l2 && l2 > l3) { v1 + (v3 - v1) * (l2 - l1) / (l3 - l1) }
+    else { (v1 + v3) / 2.0 + (l2 * 2.0 - l1 - l3) / 4.0 }
+}
+
+priv fn any_edges(mut full: Vec<f32>, cfa: Cfa, w: u64, h: u64) {
+    for row in 0..h {
+        let col: u64 = 0
+        while col < w {
+            if col == 3 && row >= 3 && row < h - 3 { col = w - 3 }
+            let sum: [f32; 3] = [0.0; 3]
+            let count: [f32; 3] = [0.0; 3]
+            for y in row.saturating_sub(1)..std.num.min(row + 2, h) {
+                for x in col.saturating_sub(1)..std.num.min(col + 2, w) {
+                    let c = cfa.at(y, x).to_u64()
+                    sum[c] += full[(y * w + x) * 3 + c]
+                    count[c] += 1.0
+                }
+            }
+            let own = cfa.at(row, col).to_u64()
+            for c in 0..3u64 { if c != own && count[c] > 0.0 { full[(row * w + col) * 3 + c] = sum[c] / count[c] } }
+            col += 1
+        }
+    }
+}
+
+/// Filters of four colors: the plain mean of the neighbors that have each.
+priv fn four_colors(raw: RawImage, level: Level, cfa: Cfa, area: Rect) -> Vec<f32> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if cfa.width != 2 || cfa.height != 2 { fail misfit() }
+    // Which of a pixel's four numbers each place of the filter's tile gives.
+    let plane: [u64; 4] = [0; 4]
+    for i in 0..4u64 {
+        let found = false
+        for p in 0..4u64 { if raw.planes[p] == cfa.colors[i] { plane[i] = p; found = true } }
+        if !found { fail misfit() }
+    }
+    let (w, h) = (area.w, area.h)
+    let light: Vec<f32> = Vec.filled(w * h, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut light, w) { row, mut to => level.row(raw, area.x, area.y + row, mut to) }
+    let full: Vec<f32> = Vec.filled(w * h * 4, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut full, w * 4) { row, mut to =>
+        // At the edge the nearest row or column inside stands in for the pair on both sides.
+        let up = if row > 0 { row - 1 } else { 1 }
+        let down = if row + 1 < h { row + 1 } else { h - 2 }
+        for col in 0..w {
+            let left = if col > 0 { col - 1 } else { 1 }
+            let right = if col + 1 < w { col + 1 } else { w - 2 }
+            let k = (row % 2) * 2
+            let c = col % 2
+            to[col * 4 + plane[k + c]] = light[row * w + col]
+            to[col * 4 + plane[k + 1 - c]] = if left == right { light[row * w + left] } else { (light[row * w + left] + light[row * w + right]) / 2.0 }
+            to[col * 4 + plane[2 - k + c]] = if up == down { light[up * w + col] } else { (light[up * w + col] + light[down * w + col]) / 2.0 }
+            to[col * 4 + plane[2 - k + 1 - c]] =
+                if left == right && up == down { light[up * w + left] }
+                else if up == down { (light[up * w + left] + light[up * w + right]) / 2.0 }
+                else if left == right { (light[up * w + left] + light[down * w + left]) / 2.0 }
+                else { (light[up * w + left] + light[up * w + right] + light[down * w + left] + light[down * w + right]) / 4.0 }
+        }
+    }
+    move full
+}

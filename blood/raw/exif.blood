@@ -1,0 +1,60 @@
+namespace sp.raw
+
+/// What a photo's file says of how it was taken.
+pub struct Exif {
+    pub exposure: Option<Rational> = .None
+    pub fnumber: Option<Rational> = .None
+    pub aperture: Option<Rational> = .None
+    pub iso_ratings: Option<u32> = .None
+    pub iso_speed: Option<u32> = .None
+    pub iso_index: Option<u32> = .None
+    pub focal: Option<Rational> = .None
+    pub taken: Option<str> = .None
+    pub created: Option<str> = .None
+}
+
+/// Reads the values from a directory, then from the EXIF directory it points to.
+pub fn Exif.read(ifd: Ifd) -> Exif {
+    let x = Exif {}
+    x.extend(ifd)
+    if ifd.sub(EXIF_IFD) is .Some(sub) { x.extend(sub) }
+    move x
+}
+
+/// Takes over what `ifd` holds. A value of an unexpected kind counts as missing.
+pub fn Exif.extend(mut x: Exif, ifd: Ifd) {
+    for e in ifd.entries {
+        match (e.tag, e.kind) {
+            (0x829a, 5) => { x.exposure = e.rational(0) }
+            (0x829d, 5) => { x.fnumber = e.rational(0) }
+            (0x9202, 5) => { x.aperture = e.rational(0) }
+            (0x920a, 5) => { x.focal = e.rational(0) }
+            (0x8827, 3) => { x.iso_ratings = first_of(e) }
+            (0x8833, 4) => { x.iso_speed = first_of(e) }
+            (0x8832, 4) => { x.iso_index = first_of(e) }
+            (0x9003, 2) => { x.taken = e.text() }
+            (0x9004, 2) => { x.created = e.text() }
+            _ => {}
+        }
+    }
+}
+
+priv fn first_of(e: Entry) -> Option<u32> { if e.count > 0 { .Some(e.u32(0)) } else { .None } }
+
+/// What the library shows of a photo.
+pub struct Info {
+    /// The picture's size as it is seen, upright.
+    pub width: u64
+    pub height: u64
+    pub make: str
+    pub model: str
+    pub lens: Option<str>
+    pub iso: Option<u32>
+    pub focal: Option<f32>
+    pub aperture: Option<f32>
+    pub shutter: Option<f32>
+    pub captured: Option<str>
+}
+
+/// A camera, how the photo was taken, and the lens if it is known.
+pub struct Notes { pub camera: Camera, pub exif: Exif, pub lens: Option<Lens> = .None }
