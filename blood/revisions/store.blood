@@ -3,7 +3,8 @@
 /// place in that tree. The Rust version reads and writes the same files.
 namespace sp.revisions
 
-/// An open store. A writer keeps every other program out until it is closed.
+/// An open store. Other programs, the Rust version too, may have the same one open and change it;
+/// only one transaction at a time writes.
 pub linear struct Store {
     priv db: bsqlite.Database
     /// Whether something failed because another program changed or replaced the file meanwhile.
@@ -12,6 +13,8 @@ pub linear struct Store {
 
 /// How long to wait for another program to finish with a file.
 pub const PATIENCE_NS: u64 = 5_000_000_000
+/// The same for the database, in milliseconds.
+pub const PATIENCE_MS: i64 = 5000
 
 priv fn corrupt(what: str) -> sp.base.Fault { sp.base.Fault.new("revision store is corrupt: $what") }
 priv fn invalid(what: str) -> sp.base.Fault { sp.base.Fault.new("invalid revision data: $what") }
@@ -71,15 +74,23 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
     db.close()
 }
 
-/// Opens a store to read, as it is on disk.
+/// Opens a document file to read. Documents are only ever replaced whole, so one needs no locks and
+/// must not get a log or index beside it. If it has them, a program did open it as a database, and
+/// what it says is only right together with them.
 priv fn open_reader(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
-    Store { db: open_to_read(path)? }
+    if exists("$path-wal") || exists("$path-shm") { return Store { db: bsqlite.Database.open_waiting(path, PATIENCE_MS)? } }
+    Store { db: bsqlite.Database.open_immutable(path)? }
 }
 
-/// Opens a store to change. The file is one Spectrum wrote, so its B-trees are not all walked first.
+/// Opens a store to change, waiting while another program has it to itself. The file is one Spectrum
+/// wrote, so its B-trees are not all walked first. The log is folded into the file when an edit is
+/// saved, and not in between.
 priv fn open_writer(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
-    let s = Store { db: bsqlite.Database.open_rw_trusted(path)? }
-    let ready = try s.db.exec("PRAGMA foreign_keys = ON")
+    let s = Store { db: bsqlite.Database.open_rw_waiting(path, PATIENCE_MS)? }
+    let ready = try {
+        s.db.exec("PRAGMA foreign_keys = ON")?
+        s.db.exec("PRAGMA wal_autocheckpoint = 0")?
+    }
     if ready is .Err(e) {
         s.close()
         fail e
@@ -171,6 +182,10 @@ priv fn bump_generation(mut s: Store) needs { std.sys.Fs, std.sys.Random } fails
 
 priv fn generation(mut s: Store) -> u64 needs { std.sys.Fs } fails { sp.base.Fault } {
     let .Some(value) = meta(mut s, "storage_generation")? else { return 0 }
+    generation_from(value)?
+}
+
+priv fn generation_from(value: [u8]) -> u64 fails { sp.base.Fault } {
     let .Some(text) = utf8(value) else { fail corrupt("storage generation is not UTF-8") }
     std.num.parse_u64(text) catch { _ => fail corrupt("storage generation is invalid") }
 }

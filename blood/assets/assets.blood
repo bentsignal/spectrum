@@ -84,6 +84,9 @@ priv fn open_as(root: str, actor: sp.revisions.Actor, options: OpenOptions) -> S
     Service { root: index.root.clone(), actor: actor.clone(), session, person, index }
 }
 
+/// Where the library was copied before opening it upgraded it from an older format, if it did.
+pub fn Service.upgrade_backup(s: Service) -> Option<str> { s.index.backup.clone() }
+
 priv fn make_folder(path: str) needs { std.sys.Fs } fails { sp.base.Fault } {
     std.sys.Fs.make_dir_all(path) catch { e => fail sp.base.io(e, "could not make $path") }
 }
@@ -116,6 +119,9 @@ pub fn Service.project(s: Service, project: sp.revisions.Id) -> sp.library.Proje
 /// A project's assets, most recently added first.
 pub fn Service.project_assets(s: Service, project: sp.revisions.Id) -> Vec<sp.library.Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.project_assets(project)? }
 
+/// When each asset joined a project, in Unix seconds.
+pub fn Service.project_added(s: Service, project: sp.revisions.Id) -> Vec<(sp.revisions.Id, i64)> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.project_added(project)? }
+
 /// The projects an asset is in.
 pub fn Service.asset_projects(s: Service, id: sp.revisions.Id) -> Vec<sp.library.Project> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.asset_projects(id)? }
 
@@ -136,6 +142,16 @@ pub fn Service.imports(s: Service) -> Vec<sp.library.ImportBatch> needs { std.sy
 
 /// Renames an asset.
 pub fn Service.rename(s: Service, id: sp.revisions.Id, name: str) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.rename(id, name)? }
+
+/// The last change of an asset's document file (in nanoseconds since 1970) and its length. They
+/// change whenever anyone saves the asset, so comparing them tells whether to look for new work.
+pub fn Service.document_stamp(s: Service, id: sp.revisions.Id) -> Option<(i64, u64)> needs { std.sys.Fs, std.sys.Clock } {
+    let found = try {
+        let path = s.index.path(s.index.get(id)?)?
+        std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    }
+    if found is .Ok(st) { .Some((st.modified.ns, st.len)) } else { .None }
+}
 
 /// The document of a live asset, which must be of kind `kind`.
 priv fn document_path(s: Service, id: sp.revisions.Id, kind: sp.library.AssetKind) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {

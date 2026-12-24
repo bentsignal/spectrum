@@ -1,10 +1,21 @@
 namespace sp.library
 
+/// Whether this is Spectrum Dev, a separate app with its own library, so testing never touches the
+/// person's real one. The release script sets it for builds made from a pull request.
+const DEV: bool = false
+
+/// Whether this is Spectrum Dev.
+pub fn is_dev() -> bool { DEV }
+
+/// The app's name: "Spectrum", or "Spectrum Dev".
+pub fn app_name() -> str { if DEV { "Spectrum Dev" } else { "Spectrum" } }
+
 /// Where this version of Spectrum keeps its library and caches. It is separate from the Rust
 /// version's "Spectrum" folder beside it, so trying this one never touches a real library.
 pub fn data_root() -> str needs { std.sys.Env } fails { sp.base.Fault } {
-    if std.sys.Env.var("APPDATA") is .Some(base) { return "$base/Spectrum Blood/data" }
-    if std.sys.Env.var("HOME") is .Some(home) { return "$home/Library/Application Support/Spectrum Blood" }
+    let folder = if DEV { "Spectrum Blood Dev" } else { "Spectrum Blood" }
+    if std.sys.Env.var("APPDATA") is .Some(base) { return "$base/$folder/data" }
+    if std.sys.Env.var("HOME") is .Some(home) { return "$home/Library/Application Support/$folder" }
     fail sp.base.Fault.new("there is no folder for Spectrum's data: APPDATA and HOME are not set")
 }
 

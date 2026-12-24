@@ -212,8 +212,7 @@ pub enum Canvas {
         @cli.Command(default: "000000a0")
         color: str
     },
-    /// Add, update, or clear a layer style: stroke, outer or inner glow, inner shadow, or color
-    /// overlay. Other styles on the layer stay.
+    /// Add, update, or clear a layer style: stroke, outer or inner glow, inner shadow, or color overlay. Other styles on the layer stay.
     Effect(EffectArguments),
     /// Add, update, or clear a bounded multi-stop shape gradient.
     Gradient(GradientArguments),
@@ -396,8 +395,7 @@ pub enum Canvas {
         /// Also list the revisions whose name, description, or author contains this.
         search: Option<str>
     },
-    /// Return to a revision from `history`, or go to where another session is, such as an agent's.
-    /// Editing there branches.
+    /// Return to a revision from `history`, or go to where another session is, such as an agent's. Editing there branches.
     HistoryJump {
         @cli.Command(positional: true)
         revision: Option<str>
@@ -500,8 +498,7 @@ pub enum PaintCommand {
         /// Ignore the current document selection for this stroke.
         no_selection: bool
     },
-    /// Erase one BrushStroke JSON value, drawn in canvas coordinates, from a layer of any kind; text
-    /// and shapes stay editable.
+    /// Erase one BrushStroke JSON value, drawn in canvas coordinates, from a layer of any kind; text and shapes stay editable.
     Erase {
         @cli.Command(positional: true)
         id: u64

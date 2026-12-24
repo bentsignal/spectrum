@@ -197,9 +197,10 @@ priv struct LivePin {
 priv enum Guard { Absent, Private, Watch, IdleLocked, Live(LivePin) }
 /// Who can reach the names. A private volume lives in this connection's own
 /// memory (MemoryBase): it has no name for another owner to rename, replace
-/// or create, so its leases never look one up.
+/// or create, so its leases never look one up. A fixed file is one nobody
+/// writes in place, only replaces: its open descriptor is all there is to it.
 @derive(Copy, Eq)
-priv enum LeaseScope { Named, PrivateVolume }
+priv enum LeaseScope { Named, PrivateVolume, Fixed }
 @derive(Copy)
 priv struct Lease { pub id: Epoch, pub access: Access, pub guard: Guard, pub scope: LeaseScope = .Named }
 @derive(Copy, Eq)
@@ -577,7 +578,7 @@ priv fn check_lease(p: Pager) needs { std.sys.Fs } fails { Error } {
 /// and every lease that pins no WAL descriptor.
 priv fn check_lease_names(p: Pager) needs { std.sys.Fs } fails { Error } {
     if p.phase is .Poisoned { fail Error.Io }
-    if p.lease.scope is .PrivateVolume { return }
+    if p.lease.scope is .PrivateVolume | .Fixed { return }
     if p.lease.guard is .Absent {
         if p.files.main is .Some || regular_stat(p.files.path)? is .Some ||
             regular_stat(p.files.shm_name)? is .Some { fail Error.Busy }
@@ -609,10 +610,10 @@ priv fn descriptor_pinned_wal(p: Pager) -> bool {
         (p.lease.guard is .Live || exclusive_wal(p))
 }
 
-/// Whether the current target supports atomic OFD byte-range upgrades and
-/// downgrades on one descriptor (Linux and Darwin), matching `posix_range_lock`.
+/// Whether the current target can upgrade and downgrade the main lock on one
+/// descriptor with nobody slipping in (see win_upgrade_main for Windows).
 priv fn rollback_dynamic_supported() -> bool {
-    std.os.target() is .Linux | .MacOs
+    std.os.target() is .Linux | .MacOs | .Windows
 }
 
 /// Whether this pager manages rollback-mode main locks per statement/transaction.
@@ -990,7 +991,8 @@ priv fn open_base(mut p: Pager) needs { std.sys.Fs } fails { Error } {
 }
 
 priv fn finish_open(mut p: Pager) needs { std.sys.Fs } fails { Error } {
-    check_lease_names(p)?
+    // On Windows an index may be there already, for attach_index to join.
+    if !on_windows() || !(p.lease.guard is .Watch) { check_lease_names(p)? }
     attach_index(mut p)?
     open_base(mut p)?
     check_lease_names(p)?

@@ -37,6 +37,13 @@ pub fn Database.open(path: str) -> Database needs { std.sys.Fs } fails { Error }
     Database.open_with_key(path, default_hash_key())?
 }
 
+/// Open a database that is only ever replaced whole, never written in place, as SQLite's
+/// `immutable=1` does: no locks, and no log or index beside it. The connection keeps reading the
+/// file it opened. Fails `Busy` when the file is replaced as it opens.
+pub fn Database.open_immutable(path: str) -> Database needs { std.sys.Fs } fails { Error } {
+    Database { session: read_session_with_key(acquire_fixed(path)?, default_hash_key())?, reads: [] }
+}
+
 /// Create missing parent directories of `path` so database publication and
 /// parent-directory spill files can open without a separate `make_dir_all`.
 /// Follows a final symlink only to confirm it resolves to a directory, and
@@ -158,6 +165,40 @@ pub fn Database.open_rw_trusted_with_key(path: str, key: std.crypto.SipKey) -> D
 /// `Database.open_rw_trusted_with_key` takes your own.
 pub fn Database.open_rw_trusted(path: str) -> Database needs { std.sys.Fs } fails { Error } {
     Database.open_rw_trusted_with_key(path, default_hash_key())?
+}
+
+/// `Database.open_rw_trusted` for a file other programs have open too: waits up to `wait_ms`
+/// while one of them has it to itself, as SQLite does under a busy timeout, which the
+/// connection then keeps.
+pub fn Database.open_rw_waiting(path: str, wait_ms: i64) -> Database needs { std.sys.Fs } fails { Error } {
+    open_waiting_in(path, wait_ms, true)?
+}
+
+/// `Database.open` with the wait of `Database.open_rw_waiting`.
+pub fn Database.open_waiting(path: str, wait_ms: i64) -> Database needs { std.sys.Fs } fails { Error } {
+    open_waiting_in(path, wait_ms, false)?
+}
+
+priv fn open_waiting_in(path: str, wait_ms: i64, write: bool) -> Database needs { std.sys.Fs } fails { Error } {
+    let ms = clamp_busy_timeout(wait_ms)
+    let deadline = std.perf.now_ns() + ms.to_u64() * 1_000_000
+    let wait = GUARD_WAIT_MIN_NS
+    loop {
+        match move (if write { try Database.open_rw_trusted(path) } else { try Database.open(path) }) {
+            .Ok(db) => {
+                db.session.pager.busy_timeout_ms = ms
+                // Opening leaves its read mark held for the first statement. While that waits for
+                // the write lock, a checkpoint holding that lock would wait for the mark in turn.
+                release_session_locks(mut db.session)
+                return db
+            }
+            .Err(e) => {
+                if !(e is .Busy) || std.perf.now_ns() >= deadline { fail e }
+                guard_backoff_sleep(wait)
+                wait = std.num.min(wait * 2, GUARD_WAIT_MAX_NS)
+            }
+        }
+    }
 }
 
 priv fn close_database_with(move db: Database, mode: WalClose) needs { std.sys.Fs } {

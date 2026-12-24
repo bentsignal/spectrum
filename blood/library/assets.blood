@@ -78,7 +78,11 @@ pub fn Library.unassigned(l: Library) -> Vec<Asset> needs { std.sys.Fs, std.sys.
 /// The full path of an asset's document, which must exist in the library.
 pub fn Library.path(l: Library, asset: Asset) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
     let path = sp.revisions.join(l.root, asset.document)
-    let full = sp.revisions.canonical(path) catch { e => fail sp.base.io(e, "could not open ${asset.name}'s document") }
+    if !sp.revisions.exists(path) { fail sp.base.Fault.new("could not open ${asset.name}'s document: $path is missing") }
+    // The folder is resolved, not the document: Windows can name a file oddly, or refuse to, at the
+    // moment another program replaces it.
+    let folder = sp.revisions.canonical(sp.revisions.folder_of(path)) catch { e => fail sp.base.io(e, "could not open ${asset.name}'s document") }
+    let full = sp.revisions.join(folder, sp.revisions.name_of(path))
     if inside(l.root, full).is_none() { fail sp.base.Fault.new("asset document escaped library") }
     full
 }

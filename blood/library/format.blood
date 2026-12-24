@@ -1,0 +1,58 @@
+/// The library's storage format, which covers the index and every document in it. A library is never
+/// wiped: an older format is upgraded in place, after a backup of what the upgrade may rewrite, and
+/// a newer one is refused unless the person opens it anyway.
+namespace sp.library
+
+/// The index format this version reads and writes, the same number as the Rust version's. Raise it
+/// with every change to how the index or documents are stored, and give `upgrade_step` the step
+/// from the format before.
+pub const FORMAT: i64 = 1
+
+/// Rewrites whatever changed between format `to - 1` and `to` in the library at `root`, inside the
+/// transaction that then records `to`. Returns whether there is such a step; so far there is none.
+priv fn upgrade_step(_root: str, mut _x: Index, _to: i64) -> bool needs { std.sys.Fs } fails { sp.base.Fault } { false }
+
+/// Brings the index from format `found` to `current` one step at a time, after copying the library
+/// beside itself. Returns where that backup is. A step another program finished first is left out.
+priv fn upgrade(l: Library, found: i64, current: i64, step: |str, mut Index, i64| -> Result<bool, sp.base.Fault> from {}) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    // Fold the log into the index, so that the backup is whole.
+    writing(l) { mut x => try exec(mut x, "PRAGMA wal_checkpoint(TRUNCATE)") }?
+    let backup = back_up(l.root, found)?
+    for to in found + 1..=current {
+        changing(l) { mut x => try {
+            if number(query(mut x, "PRAGMA user_version", [])?)? < to {
+                let known = match step(l.root, mut x, to) {
+                    .Ok(known) => known
+                    .Err(e) => fail e.because("could not upgrade the library to format $to")
+                }
+                if !known { fail sp.base.Fault.new("no upgrade takes the library from format ${to - 1} to $current; the backup is at $backup") }
+                exec(mut x, "PRAGMA user_version = $to")?
+            }
+        } }?
+    }
+    backup
+}
+
+/// Copies the library beside itself, except imported media, which never change, and caches, which
+/// are made again.
+priv fn back_up(root: str, format: i64) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let name = sp.revisions.name_of(root)
+    if name.is_empty() { fail sp.base.Fault.new("library path has no name") }
+    let backup = sp.revisions.join(sp.revisions.folder_of(root), "$name backup (format $format, ${now()})")
+    copy_tree(root, backup, true) catch { e => fail sp.base.io(e, "could not back up the library to $backup") }
+    backup
+}
+
+priv fn copy_tree(from: str, to: str, top: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        if entry.name == ".cache" || top && (entry.name == "media" || entry.name == "previews") { continue }
+        let source = sp.revisions.join(from, entry.name)
+        let copy = sp.revisions.join(to, entry.name)
+        match std.sys.Fs.stat(source)?.kind {
+            .Dir => copy_tree(source, copy, false)?
+            .File => { let _ = std.sys.Fs.copy_file(source, copy)? }
+            _ => ()
+        }
+    }
+}

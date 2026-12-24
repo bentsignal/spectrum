@@ -375,7 +375,7 @@ priv fn ensure_rollback_write_in(mut s: Session, maps: [ShmMap]) needs { std.sys
     }
     refresh_session_state(mut s, s.pager.lease.access, changed)?
     if s.pager.lease.access is .SharedWriter {
-        acquire_wal_write_lock(mut s.pager)?
+        take_write_lock(mut s)?
         let wal_changed = refresh_writer_locked_in(mut s.pager, maps)?
         refresh_session_state(mut s, .SharedWriter, wal_changed)?
     }

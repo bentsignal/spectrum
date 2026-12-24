@@ -537,8 +537,10 @@ priv fn reset_index_truncate(mut p: Pager) -> Published needs { std.sys.Fs } fai
     p.phase = .Poisoned
     p.wal_token = .None
     let wrote = try {
-        guard_write_index_header(raw, hdr.view_of())?
         // nBackfill, aReadMark[0..4] (offsets 96..120); leave lock bytes 120..128.
+        // They go before the header: dying between the two then leaves the old
+        // log with nothing installed, which the next checkpoint repeats. The other
+        // way round a new log would count frames as installed that never were.
         let ckpt = std.bytes.Bytes.with_capacity(24)
         ckpt.push_u32_le(0)
         ckpt.push_u32_le(0)
@@ -551,6 +553,7 @@ priv fn reset_index_truncate(mut p: Pager) -> Published needs { std.sys.Fs } fai
         tail.push_u32_le(0)
         tail.push_u32_le(0)
         guard_write(raw, GUARD_SHM_ATTEMPTED, tail.view_of())?
+        guard_write_index_header(raw, hdr.view_of())?
         true
     }
     if wrote is .Err(e) { fail e }
@@ -593,6 +596,7 @@ priv fn reset_index_for_generation(mut p: Pager) needs { std.sys.Fs } fails { Er
 }
 
 priv fn guard_restore_main_shared_raw(raw: i32) -> bool needs { std.sys.Fs } {
+    if on_windows() { return (try win_downgrade_main(raw)) is .Ok(true) }
     let ok = true
     if !(std.os.target() is .MacOs) {
         let whole_ok = try { guard_try_slot(raw, .SharedNonBlocking)? } catch { e => { let _ = e; false } }
@@ -663,7 +667,8 @@ priv fn lock_shared_writer_exclusive_until(mut p: Pager, deadline: u64) needs { 
     }
     let span = GUARD_SQLITE_SHM_DMS - GUARD_WAL_WRITE_LOCK
     let upgraded_shm = try {
-        guard_wait_for_slot(mut p, shm.raw, .RangeExclusive { start: GUARD_WAL_WRITE_LOCK, len: span + 1 }, deadline)?
+        if on_windows() { win_wait_for_index(shm.raw, deadline)? }
+        else { guard_wait_for_slot(mut p, shm.raw, .RangeExclusive { start: GUARD_WAL_WRITE_LOCK, len: span + 1 }, deadline)? }
     } catch {
         e => {
             let _ = guard_restore_or_poison(mut p, main)
@@ -749,7 +754,7 @@ priv fn claim_wal_index(mut p: Pager) -> i32 needs { std.sys.Fs } fails { Error 
     }
     let recovered = try {
         guard_verify_names(p.files, .Single)?
-        guard_recover(mut p, shm, size)?
+        guard_recover(mut p, shm, size, false)?
         true
     }
     if recovered is .Err(e) {
@@ -792,7 +797,7 @@ priv fn downgrade_wal_writer(mut p: Pager) needs { std.sys.Fs } fails { Error } 
     // a read mark, then downgrade main last. An idle WAL connection keeps only
     // the shared DMS and main range, never a recovery or read lock.
     guard_unlock(raw, GUARD_WAL_WRITE_LOCK, span)?
-    if !guard_try_slot(raw, .RangeShared { start: GUARD_SQLITE_SHM_DMS, len: 1 })? { fail Error.Busy }
+    if !guard_downgrade_slot(raw, GUARD_SQLITE_SHM_DMS)? { fail Error.Busy }
     let .Some(shm) = p.files.shm else { fail Error.Io }
     check_name(p.files.shm_name, shm, .Single)?
     let pin_holder = fd_io(raw, |fd: std.os.Fd| -> Result<LivePin, Error> {
@@ -802,15 +807,7 @@ priv fn downgrade_wal_writer(mut p: Pager) needs { std.sys.Fs } fails { Error } 
         .Ok(v) => v,
         .Err(e) => fail e
     }
-    let main_ok = if !(std.os.target() is .MacOs) {
-        guard_try_slot(main.raw, .SharedNonBlocking)?
-    } else { true }
-    if !main_ok {
-        guard_unlock_raw(raw, GUARD_WAL_READ_LOCK + read_lock_index(pin.slot), 1)
-        guard_unlock_raw(raw, GUARD_SQLITE_SHM_DMS, 1)
-        fail Error.Busy
-    }
-    if !guard_try_slot(main.raw, .RangeShared { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? {
+    if !guard_try_downgrade_main_shared(main.raw)? {
         guard_unlock_raw(raw, GUARD_WAL_READ_LOCK + read_lock_index(pin.slot), 1)
         guard_unlock_raw(raw, GUARD_SQLITE_SHM_DMS, 1)
         fail Error.Busy

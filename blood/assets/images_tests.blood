@@ -31,8 +31,12 @@ test "each image is its own document with its own history" {
         assert a.name == "first"
         assert a.document != b.document
         assert s.project_assets(trip.id)?.len() == 2
+        assert s.project_added(trip.id)?.len() == 2
         assert s.imports()?[0].assets.len() == 2
+        let before = s.document_stamp(b.id)
+        assert before.is_some() && s.document_stamp(b.id) == before
         let edited = s.edit_image(b.id, [exposure(1.0)])?
+        assert s.document_stamp(b.id) != before
         assert edited.outputs[0].action == "adjust"
         assert edited.view.can_undo && !edited.view.can_redo
         assert exposure_of(s, a.id)? == 0.0
@@ -48,6 +52,10 @@ test "each image is its own document with its own history" {
         assert s.history(copy.id)?.revisions.len() == 1
         assert s.rename(a.id, " Cover ")?.name == "Cover"
 
+        s.set_adjustments(copy.id, sp.imaging.Adjustments { exposure: 0.5 })?
+        assert exposure_of(s, copy.id)? == 0.5 && s.history(copy.id)?.revisions.len() == 2
+        assert Service.agent(library_in(tmp.path()))?.person_session() == s.person_session()
+
         // Purging removes the document and its caches.
         let document = sp.revisions.join(s.root, a.document)
         let deleted = s.delete(a.id)?
@@ -55,7 +63,7 @@ test "each image is its own document with its own history" {
         assert s.trashed()?.len() == 1
         assert s.purge_expired()?.is_empty()
         s.purge(a.id)?
-        assert !sp.revisions.exists(document)
+        assert !sp.revisions.exists(document) && s.document_stamp(a.id).is_none()
         assert s.assets()?.len() == 2
     }
 }

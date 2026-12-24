@@ -18,7 +18,7 @@ priv fn optional_id(text: Option<str>) -> Option<sp.revisions.Id> fails { sp.bas
 }
 
 /// Runs a command and returns its answer as JSON text.
-priv fn run(a: Arguments) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+priv fn run(a: Arguments) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
     // What needs no library is answered without opening, and so perhaps creating, one.
     match a.command {
         .Schema => return laid_out(general_schema(), false)?
@@ -37,6 +37,7 @@ priv fn run(a: Arguments) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Rand
     let session = optional_id(a.session)?
     let options = sp.assets.OpenOptions { newer_anyway: a.open_newer_library }
     let s = sp.assets.Service.agent(root, options)?.with_session(session)?
+    if s.upgrade_backup() is .Some(backup) { std.sys.Stdio.eprintln("Spectrum upgraded your library to a new format; a backup is at $backup") }
     match a.command {
         .Images { asset, command } => { if is_editor_command(command) { return laid_out(edit_image(s, target(asset)?, command)?, true)? } }
         .Canvas { asset, command } => { if is_canvas_editor(command) { return laid_out(on_canvas(s, target(asset)?, command)?, true)? } }

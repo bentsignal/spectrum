@@ -279,7 +279,7 @@ priv fn refresh_rollback_pager(mut p: Pager, want_exclusive: bool) -> bool needs
                     p.files.shm_rw = false
                 }
                 let step: Result<Guard, Error> = try {
-                    if cur_shm is .Some(s) {
+                    if cur_shm is .Some(s) && !on_windows() {
                         guard_shm_stat_distinct(p.files, s)?
                         p.lease.guard = guard_pin_shm(mut p.files, s, next_access)?
                     }
@@ -290,21 +290,21 @@ priv fn refresh_rollback_pager(mut p: Pager, want_exclusive: bool) -> bool needs
                         // index appeared and hold the exclusive main range inside the
                         // retry loop until reload_snapshot finishes.
                         if regular_stat(p.files.shm_name)? is .Some { fail Error.Busy }
-                        if !(std.os.target() is .Windows) && !(p.main_lock is .Exclusive) {
-                            if !guard_try_slot(main.raw, .RangeExclusive { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? {
+                        if !(p.main_lock is .Exclusive) {
+                            if !guard_main_range_exclusive(main.raw)? {
                                 fail Error.Busy
                             }
                             watch_excl = true
                             match (try regular_stat(p.files.shm_name)) {
                                 .Ok(.None) => (),
                                 .Ok(.Some(_)) => {
-                                    let down_ok = try { guard_try_slot(main.raw, .RangeShared { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? } catch { e => { let _ = e; false } }
+                                    let down_ok = try { guard_main_range_shared(main.raw)? } catch { e => { let _ = e; false } }
                                     if !down_ok { fail Error.Io }
                                     watch_excl = false
                                     fail Error.Busy
                                 }
                                 .Err(e) => {
-                                    let down_ok = try { guard_try_slot(main.raw, .RangeShared { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? } catch { e2 => { let _ = e2; false } }
+                                    let down_ok = try { guard_main_range_shared(main.raw)? } catch { e2 => { let _ = e2; false } }
                                     if down_ok { watch_excl = false }
                                     fail e
                                 }
@@ -374,7 +374,7 @@ priv fn refresh_rollback_pager(mut p: Pager, want_exclusive: bool) -> bool needs
             reload_snapshot(mut p, next_access)?
             check_lease_names(p)?
             if wal_watch_excl {
-                if !guard_try_slot(main.raw, .RangeShared { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? {
+                if !guard_main_range_shared(main.raw)? {
                     fail Error.Io
                 }
                 p.main_lock = .None
@@ -525,6 +525,19 @@ priv fn acquire_in(path: str, access: Access, scratch: str, shared_open: bool) -
         !(p.lease.guard is .Live) && p.main_lock is .Shared {
         upgrade_rollback_main_only(mut p, 0)?
     }
+    p
+}
+
+/// A reader of a file that is only ever replaced whole, as SQLite's `immutable=1`: it takes no
+/// locks and neither looks for a log or index beside the file nor makes one.
+priv fn acquire_fixed(path: str) -> Pager needs { std.sys.Fs } fails { Error } {
+    let p = opening_pager(path, .Reader, "")?
+    errdefer Pager.close(move p)
+    let .Some(pre) = regular_stat(path)? else { fail Error.Io }
+    p.files.main = .Some(guard_open_existing(path, .Read, pre, .AllowAliases)?)
+    p.lease.scope = .Fixed
+    p.lease.guard = .Private
+    finish_open(mut p)?
     p
 }
 

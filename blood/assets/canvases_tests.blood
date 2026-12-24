@@ -34,6 +34,20 @@ test "canvases show their images as they are edited, and copies are independent"
         assert middle(s, b.id)?[0] > 80
         assert middle(s, copy.id)?[0] == 64
         assert s.thumbnail(a.id, 8)? != small
+        // An image edited since is shown by a stand-in until its full picture is drawn.
+        let _ = s.edit_image(image, [exposure(1.5)])?
+        let view = s.canvas_view(a.id)?
+        let shown = view.canvas.clone()
+        assert s.resolve_for_display(mut shown, 1.0)?.is_empty()
+        assert shown != view.canvas
+        shown = view.canvas.clone()
+        assert s.resolve_for_display(mut shown, 2.0)? == [image]
+        let _ = s.preview(image)?
+        shown = view.canvas.clone()
+        assert s.resolve_for_display(mut shown, 2.0)?.is_empty()
+        assert shown == s.open_canvas(a.id)?.canvas
+        let (outputs, at) = s.edit_canvas_from(a.id, .Some(view.revision), [rename_to("Shown")])?
+        assert outputs.len() == 1 && s.canvas_view(a.id)?.revision == at && at != view.revision
         // Removed from one canvas, it is no longer in use there.
         let _ = s.edit_canvas(b.id, [.RemoveLayer { id: 1 }])?
         assert s.usage(image)?.dependents.len() == 1

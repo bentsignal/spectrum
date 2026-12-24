@@ -137,7 +137,9 @@ test "a newer library is refused and left alone" {
         let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let l = Library.open(tmp.path())?
+        assert newer_format(tmp.path()).is_none() && newer_format("${tmp.path()}/none").is_none()
         writing(l) { mut x => try exec(mut x, "PRAGMA user_version=3") }?
+        assert newer_format(tmp.path()) == .Some(3)
         let refused = try Library.open(tmp.path())
         let .Err(e) = refused else {
             assert false
@@ -173,5 +175,37 @@ test "media goes with the last asset that uses it" {
             assert l.delete_unused_media()?.is_empty() == (id == one)
         }
         assert !sp.revisions.exists(path)
+    }
+}
+
+/// `path`, written with slashes, inside `root`.
+priv fn at_path(root: str, path: str) -> str {
+    let at = root.clone()
+    for name in path.split("/") { at = sp.revisions.join(at, name) }
+    at
+}
+
+test "an older library is backed up, then upgraded step by step" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.join("Library")?)?
+        for dir in ["images", "media", "previews", "images/.cache"] { std.sys.Fs.make_dir_all(at_path(l.root, dir))? }
+        for file in ["images/a.spectrum", "media/clip.mov", "images/.cache/x"] { std.sys.Fs.write(at_path(l.root, file), [1, 2, 3])? }
+        writing(l) { mut x => try exec(mut x, "CREATE TABLE notes(text TEXT); INSERT INTO notes VALUES ('one')") }?
+        let backup = upgrade(l, 1, 3) { _root, mut x, to => try { exec(mut x, "UPDATE notes SET text = text || ' $to'")?; true } }?
+        let read_note = "SELECT text FROM notes"
+        assert reading(l) { mut x => try { text_at(query(mut x, read_note, [])?.rows[0], 0)? } }? == "one 2 3"
+        assert newer_format(l.root) == .Some(3)
+        assert sp.revisions.exists(at_path(backup, "images/a.spectrum"))
+        assert !sp.revisions.exists(at_path(backup, "images/.cache"))
+        assert !sp.revisions.exists(at_path(backup, "media"))
+        assert !sp.revisions.exists(at_path(backup, "previews"))
+        assert reading(Library { root: backup }) { mut x => try { text_at(query(mut x, read_note, [])?.rows[0], 0)? } }? == "one"
+        // Without a step, nothing is lost and the format stays.
+        let failed = try upgrade(l, 3, 4) { _root, mut _x, _to => .Ok(false) }
+        assert failed is .Err(_)
+        assert newer_format(l.root) == .Some(3)
+        assert sp.revisions.exists(at_path(l.root, "images/a.spectrum"))
     }
 }

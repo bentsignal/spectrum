@@ -278,24 +278,83 @@ test "ids read back from text and bytes" {
     assert Id.parse("nope") == .None
 }
 
-test "a database another program has open is read with the commits still in its log" {
+/// Opens the working copy of a document as the Rust version does for as long as it shows it.
+priv fn open_beside(f: Fixture) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw_waiting(join(working_folder(f.path, f.info.project_id), WORKING), PATIENCE_MS)?
+    db.exec("PRAGMA wal_autocheckpoint = 0") catch { e => { db.close(); fail e } }
+    db
+}
+
+test "documents are edited while another program has their working copy open" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let path = join(tmp.path(), "a.sqlite")
-        let writer = bsqlite.Database.open_rw_trusted(path)?
-        defer writer.close()
-        let _ = writer.exec("PRAGMA journal_mode=WAL")?
-        let _ = writer.exec("CREATE TABLE t(n INTEGER, s TEXT)")?
-        let _ = writer.exec("BEGIN")?
-        for i in 0..400u64 { let _ = writer.exec("INSERT INTO t VALUES($i, 'some text to fill pages with, again and again')")? }
-        let _ = writer.exec("COMMIT")?
-        let content = committed_content(path)?
-        assert content.len() > std.sys.Fs.stat(path)?.len
-        let copy = bsqlite.Database.open_memory(content, .Reader)?
-        defer copy.close()
-        let sum = copy.query("SELECT COUNT(*), SUM(n) FROM t")?
-        assert sum.rows[0].vals[0].as_i64() == .Some(400)
-        assert sum.rows[0].vals[1].as_i64() == .Some(79800)
+        let f = fixture(tmp.path())?
+        let other = open_beside(f)?
+        defer other.close()
+        let count = "SELECT COUNT(*) FROM revisions"
+        assert other.query(count)?.rows[0].vals[0].as_i64() == .Some(1)
+        let first = add(f, f.session, f.info.root_revision, "First")?
+        assert other.query(count)?.rows[0].vals[0].as_i64() == .Some(2)
+        // Something it reads keeps the log from being emptied; the document still gets the edit.
+        let _ = other.exec("BEGIN")?
+        assert other.query(count)?.rows[0].vals[0].as_i64() == .Some(2)
+        let second = add(f, f.session, first, "Second")?
+        assert other.query(count)?.rows[0].vals[0].as_i64() == .Some(2)
+        assert place(f, f.session)? == second
+        assert !exists("${f.path}-wal") && !exists("${f.path}-shm")
+        let _ = other.exec("COMMIT")?
+        assert other.query(count)?.rows[0].vals[0].as_i64() == .Some(3)
+        let third = add(f, f.session, second, "Third")?
+        assert place(f, f.session)? == third
+        assert other.query("PRAGMA integrity_check")?.rows[0].vals[0].as_str() == .Some("ok")
+    }
+}
+
+test "an edit that was saved but not written to its document is finished by the next read" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let first = add(f, f.session, f.info.root_revision, "First")?
+        let before = std.sys.Fs.read(f.path)?
+        let second = add(f, f.session, first, "Second")?
+        // As if the program had stopped just before the document was replaced.
+        std.sys.Clock.sleep(std.time.millis(20))
+        std.sys.Fs.write(f.path, before)?
+        {
+            let log = open_beside(f)?
+            defer log.close()
+            let _ = log.exec("INSERT INTO spectrum_meta VALUES('another program', 'x')")?
+            assert place(f, f.session)? == second
+        }
+        assert place(f, f.session)? == second
+    }
+}
+
+test "an edit whose working copy is thrown away runs again on the new one" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let f = fixture(tmp.path())?
+        let first = add(f, f.session, f.info.root_revision, "First")?
+        let marker = tmp.join("thrown-away")?
+        let folder = working_folder(f.path, f.info.project_id)
+        let ran = tmp.join("ran")?
+        let label = edit(f.path) { mut s => try {
+            s.name_revision(first, .Some("Named"))?
+            if !exists(marker) {
+                // What the Rust version does to a copy it cannot use, and then another edit.
+                std.sys.Fs.write(marker, []) catch { e => fail sp.base.io(e, "marker") }
+                std.sys.Fs.remove_tree(folder) catch { e => fail sp.base.io(e, "remove") }
+                let _ = add(f, f.session, first, "Second")?
+            } else { std.sys.Fs.write(ran, []) catch { e => fail sp.base.io(e, "ran") } }
+            "done"
+        } }?
+        assert label == "done" && exists(ran)
+        let (count, names) = read(f.path) { mut s => try {
+            (query(mut s, "SELECT COUNT(*) FROM revisions", [])?.rows[0].vals[0].as_i64(), s.revision_names()?)
+        } }?
+        assert count == .Some(3) && names.len() == 1
     }
 }

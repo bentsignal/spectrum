@@ -3,14 +3,16 @@
 /// The Rust version reads and writes the same index.
 namespace sp.library
 
-/// The index format this version reads and writes. It covers the index and every document in it.
-pub const FORMAT: i64 = 1
 /// How long to wait for another program to finish with the index.
 const PATIENCE_NS: i64 = 5_000_000_000
 
-/// A library's index. It holds no open file: each call opens the index, works, and closes it, since
-/// a writer keeps every other program out while it is open.
-pub struct Library { pub root: str }
+/// A library's index. It holds no open file: each call opens the index, works, and closes it. Other
+/// programs, the Rust version too, may have the same index open and change it.
+pub struct Library {
+    pub root: str
+    /// Where the library was copied before opening it upgraded it from an older format.
+    pub backup: Option<str> = .None
+}
 
 /// The index, open for one piece of work.
 priv linear struct Index {
@@ -39,7 +41,7 @@ priv fn schema() -> Vec<str> {
 const COUNT_TABLES: str = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('assets','refs','projects','project_assets','imports','import_assets','removed','media_uses','media_released')"
 
 /// Opens the library at `root`, creating it if there is none. One a newer Spectrum saved is refused
-/// unless `newer_anyway`; its format is then left as it is.
+/// unless `newer_anyway`; its format is then left as it is. An older one is backed up and upgraded.
 pub fn Library.open(root: str, newer_anyway: bool = false) -> Library needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
     std.sys.Fs.make_dir_all(root) catch { e => fail sp.base.io(e, "could not make the library folder $root") }
     let full = sp.revisions.canonical(root) catch { e => fail sp.base.io(e, "could not open the library $root") }
@@ -51,10 +53,20 @@ pub fn Library.open(root: str, newer_anyway: bool = false) -> Library needs { st
         if found > FORMAT && !newer_anyway {
             fail sp.base.Fault.new("this library was saved by a newer Spectrum (format $found); this version reads format $FORMAT. Update Spectrum, or open it anyway at your own risk")
         }
+        if found != 0 && found < FORMAT { l.backup = .Some(upgrade(l, found, FORMAT) { root, mut x, to => try upgrade_step(root, mut x, to) }?) }
         if found != 0 && tables == TABLES { return l }
     }
     writing(l) { mut x => try prepare(mut x) }?
     l
+}
+
+/// The format of the library at `root` when it is newer than this version reads, which is why
+/// opening it was refused.
+pub fn newer_format(root: str) -> Option<i64> needs { std.sys.Fs, std.sys.Clock } {
+    let l = Library { root: root.clone() }
+    if !sp.revisions.exists(l.index_path()) { return .None }
+    let found = try reading(l) { mut x => try { number(query(mut x, "PRAGMA user_version", [])?)? } }
+    if found is .Ok(format) && format > FORMAT { .Some(format) } else { .None }
 }
 
 priv fn prepare(mut x: Index) needs { std.sys.Fs } fails { sp.base.Fault } {
@@ -111,8 +123,8 @@ priv fn in_transaction<T>(mut x: Index, body: |mut Index| -> Result<T, sp.base.F
 }
 
 priv fn open_index(path: str, write: bool) -> Index needs { std.sys.Fs } fails { bsqlite.Error } {
-    if !write { return Index { db: sp.revisions.open_to_read(path)? } }
-    let x = Index { db: bsqlite.Database.open_rw_trusted(path)? }
+    if !write { return Index { db: bsqlite.Database.open_waiting(path, sp.revisions.PATIENCE_MS)? } }
+    let x = Index { db: bsqlite.Database.open_rw_waiting(path, sp.revisions.PATIENCE_MS)? }
     let ready = try x.db.exec("PRAGMA foreign_keys=ON")
     if ready is .Err(e) {
         close(move x)

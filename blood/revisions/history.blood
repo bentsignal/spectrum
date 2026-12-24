@@ -31,6 +31,8 @@ pub fn Store.resume_session(mut s: Store, id: Id, actor: Actor, track: Id, fallb
     let _ = s.revision(fallback)?
     let at_ms = now_ms()
     change(mut s) { mut s =>
+        // Another program may have added it just now.
+        if s.session(id, track)? is .Some(found) { return found }
         insert_session(mut s, id, actor, fallback, track, at_ms)?
         // Documents hold one track today; a session still gets a place on any others, as in Rust.
         let others = query(mut s, "SELECT id, root_revision_id FROM tracks WHERE id != ?1 ORDER BY created_at_ms, id", [blob(track)])?
@@ -39,8 +41,8 @@ pub fn Store.resume_session(mut s: Store, id: Id, actor: Actor, track: Id, fallb
             let last = query(mut s, "SELECT cursor_revision_id FROM session_cursors WHERE track_id = ?1 ORDER BY updated_at_ms DESC, session_id LIMIT 1", [blob(other)])?
             insert_cursor(mut s, id, other, if last.len() == 0 { id_at(row, 1)? } else { id_at(last.rows[0], 0)? }, at_ms)?
         }
+        Session { id, actor: actor.clone(), cursor: fallback, updated_at_ms: at_ms }
     }?
-    Session { id, actor: actor.clone(), cursor: fallback, updated_at_ms: at_ms }
 }
 
 /// One revision, which must exist.

@@ -17,10 +17,18 @@ priv fn begin_locked_session(mut s: Session, kind: Transaction, refresh: bool, u
     begin_session(mut s, kind)?
 }
 
+/// The write lock, for a session that reads afresh once it has it. A read mark kept while waiting
+/// would hold up a checkpoint that has the lock and waits for readers, until one of them gives up.
+priv fn take_write_lock(mut s: Session) needs { std.sys.Fs } fails { Error } {
+    if s.pager.read_lock_held && !s.pager.tx_write_lock && s.pager.lease.access is .SharedWriter &&
+        !in_transaction(s.pager) && !session_has_active(s) { release_read_lock(mut s.pager) }
+    acquire_wal_write_lock(mut s.pager)?
+}
+
 priv fn begin_auto_session(mut s: Session, use_schema: bool) needs { std.sys.Fs } fails { Error } {
     let shared = s.pager.lease.access is .SharedWriter
     let release = if shared {
-        acquire_wal_write_lock(mut s.pager)?
+        take_write_lock(mut s)?
         true
     } else if is_rollback_dynamic(s.pager) && s.pager.files.main is .Some {
         ensure_rollback_write(mut s)?
@@ -35,7 +43,7 @@ priv fn begin_explicit_session(mut s: Session, mode: BeginMode) needs { std.sys.
     s.pager.tx_eager = eager
     let access = s.pager.lease.access
     if access is .SharedWriter && eager {
-        acquire_wal_write_lock(mut s.pager)?
+        take_write_lock(mut s)?
         errdefer release_session_locks(mut s)
         begin_locked_session(mut s, .Explicit, true, true, false)?
         s.pager.tx_snap = .None
@@ -141,7 +149,7 @@ priv fn control(mut s: Session, move op: Control, header: bool, mut out: Output)
             if in_transaction(s.pager) { fail Error.Transaction }
             let shared = s.pager.lease.access is .SharedWriter
             let rb = !shared && is_rollback_dynamic(s.pager) && s.pager.files.main is .Some(_)
-            if shared { acquire_wal_write_lock(mut s.pager)? }
+            if shared { take_write_lock(mut s)? }
             else if rb { ensure_rollback_write(mut s)? }
             defer {
                 if (shared || rb || s.pager.lease.access is .SharedWriter) &&
@@ -203,7 +211,7 @@ priv fn reindex_targets(cat: Catalog, name: Option<str>) -> Vec<(u64, TreeId)> f
 priv fn acquire_auto_write_lock(mut s: Session) -> bool needs { std.sys.Fs } fails { Error } {
     if in_transaction(s.pager) { return false }
     if s.pager.lease.access is .SharedWriter {
-        acquire_wal_write_lock(mut s.pager)?
+        take_write_lock(mut s)?
         errdefer release_session_locks(mut s)
         ensure_fresh_session(mut s)?
         return true

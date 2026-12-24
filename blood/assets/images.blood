@@ -1,21 +1,30 @@
 namespace sp.assets
 
-/// Imports images, footage, and audio as one batch, one asset each, and optionally adds them to a project. Every file is
-/// read before any is imported, so one bad file imports none.
+/// Imports images, footage, and audio as one batch, one asset each, and optionally adds them to a
+/// project. Every file is read before any is imported, so one bad file imports none.
 pub fn Service.import_files(s: Service, paths: [str], project: Option<sp.revisions.Id> = .None) -> Imported needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+    s.import_with_progress(paths, project) { _ => () }?
+}
+
+/// Imports as `import_files` does. `progress` hears the bytes of footage and audio copied so far,
+/// across the batch.
+pub fn Service.import_with_progress(s: Service, paths: [str], project: Option<sp.revisions.Id>, progress: u64 -> ()) -> Imported needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
     if project is .Some(p) { let _ = s.index.project(p)? }
     if paths.len() == 0 { fail sp.base.Fault.new("choose at least one file to import") }
-    let images: Vec<Option<sp.image.Image>> = []
-    for path in paths {
-        if sp.image.is_supported_image(path) { images.push(.Some(sp.image.Image.import(path)?)) } else {
-            let _ = sp.media.probe(path)?
-            images.push(.None)
-        }
-    }
+    let incoming: Vec<Incoming> = []
+    for path in paths { incoming.push(if sp.image.is_supported_image(path) { .Image(sp.image.Image.import(path)?) } else { .Media(sp.media.probe(path)?) }) }
     let assets: Vec<sp.library.Asset> = []
     let ids: Vec<sp.revisions.Id> = []
+    let copied = 0u64
     for i in 0..paths.len() {
-        let asset = if images[i] is .Some(image) { s.create_image(stem(paths[i]), image)? } else { s.import_media(paths[i])? }
+        let asset = match incoming[i] {
+            .Image(image) => s.create_image(stem(paths[i]), image)?
+            .Media(info) => {
+                let (asset, bytes) = take_media(s, paths[i], info) { done => progress(copied + done) }?
+                copied += bytes
+                asset
+            }
+        }
         ids.push(asset.id)
         assets.push(asset)
     }
@@ -23,6 +32,9 @@ pub fn Service.import_files(s: Service, paths: [str], project: Option<sp.revisio
     if project is .Some(p) { s.index.add_to_project(p, ids)? }
     Imported { batch, assets }
 }
+
+/// A file read for import, before any is imported.
+priv enum Incoming { Image(sp.image.Image), Media(sp.media.MediaInfo) }
 
 /// A file's name without its extension.
 priv fn stem(path: str) -> str {
@@ -83,10 +95,15 @@ pub fn Service.undo_image(s: Service, id: sp.revisions.Id) -> ImageView needs { 
 /// Steps an image forward one edit.
 pub fn Service.redo_image(s: Service, id: sp.revisions.Id) -> ImageView needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } { s.edit_image(id, [.Redo])?.view }
 
+/// Replaces all of an image's adjustments, including the curves and color grading a patch leaves out.
+pub fn Service.set_adjustments(s: Service, id: sp.revisions.Id, adjustments: sp.imaging.Adjustments) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let _ = s.edit_image(id, [.SetAdjustments { adjustments: adjustments.clone() }])?
+}
+
 /// Gives each target image all of `from`'s edits, crop included.
 pub fn Service.apply_edits(s: Service, from: sp.revisions.Id, to: [sp.revisions.Id]) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     let adjustments = s.image(from)?.adjustments
     for id in to {
-        if id != from { let _ = s.edit_image(id, [.SetAdjustments { adjustments: adjustments.clone() }])? }
+        if id != from { s.set_adjustments(id, adjustments.clone())? }
     }
 }

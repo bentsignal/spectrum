@@ -762,8 +762,7 @@ priv fn uj_ensure_main(mut p: Pager) needs { std.sys.Fs } fails { Error } {
     let raw = main.raw
     p.files.main = .Some(main)
     let held = try {
-        if std.os.target_os() != 1u8 && !guard_try_slot(raw, .ExclusiveNonBlocking)? { fail Error.Busy }
-        if !guard_try_slot(raw, .RangeExclusive { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? { fail Error.Busy }
+        if !(guard_try_main_lock(raw, true)? is .Acquired) { fail Error.Busy }
         let st = guard_verify_slot(raw, path, .AllowAliases)?
         if st.len != 0 || st.file_id() != .Some(id) { fail Error.Busy }
     }

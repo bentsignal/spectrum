@@ -38,10 +38,10 @@ pub fn Store.active_together(mut s: Store, person: Id) -> Option<Collaboration> 
 pub fn Store.start_collaboration(mut s: Store, source: Id, track: Id, agent: Actor, mode: CollaborationMode) -> Collaboration needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     check_actor(agent)?
     if agent.kind != .Agent { fail invalid("collaboration participants must use an agent actor") }
-    let .Some(person) = s.session(source, track)? else { fail sp.base.Fault.new("session $source does not exist") }
     let at_ms = now_ms()
     let agent_session = Id.new()?
     change(mut s) { mut s =>
+        let .Some(person) = s.session(source, track)? else { fail sp.base.Fault.new("session $source does not exist") }
         if mode == .Together {
             run(mut s, "UPDATE collaborations SET status = 'superseded', updated_at_ms = ?1
                 WHERE source_session_id = ?2 AND mode = 'together' AND status = 'active'", [.Int(at_ms), blob(source)])?
@@ -74,23 +74,35 @@ pub fn Store.has_followed_work(mut s: Store, person: Id) -> bool needs { std.sys
 }
 
 /// Moves a person following an agent to the agent's place, or ends the following once the person
-/// has gone their own way.
+/// has gone their own way. Looks first without writing, then decides in the transaction that acts,
+/// since either may move at any moment.
 pub fn Store.follow(mut s: Store, person: Id) -> Followed needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
-    let .Some(c) = s.active_together(person)? else { return .Idle }
+    let (_, seen) = following(mut s, person)?
+    if seen is .Idle | .Waiting { return seen }
+    let at_ms = now_ms()
+    change(mut s) { mut s =>
+        let (found, next) = following(mut s, person)?
+        if found is .Some(c) {
+            match next {
+                .Split => run(mut s, "UPDATE collaborations SET status = 'split', updated_at_ms = ?1 WHERE agent_session_id = ?2 AND status = 'active'", [.Int(at_ms), blob(c.agent_session)])?
+                .Advanced { to } => {
+                    set_cursor(mut s, person, c.track_id, to, at_ms)?
+                    run(mut s, "UPDATE collaborations SET followed_revision_id = ?1, updated_at_ms = ?2 WHERE agent_session_id = ?3 AND status = 'active'",
+                        [blob(to), .Int(at_ms), blob(c.agent_session)])?
+                }
+                _ => ()
+            }
+        }
+        next
+    }?
+}
+
+/// Whom `person` follows, and what following them would do now.
+priv fn following(mut s: Store, person: Id) -> (Option<Collaboration>, Followed) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(c) = s.active_together(person)? else { return (.None, .Idle) }
     let .Some(source) = s.session(person, c.track_id)? else { fail sp.base.Fault.new("session $person does not exist") }
     let .Some(agent) = s.session(c.agent_session, c.track_id)? else { fail sp.base.Fault.new("session ${c.agent_session} does not exist") }
-    let at_ms = now_ms()
-    if source.cursor != c.followed_revision {
-        change(mut s) { mut s =>
-            run(mut s, "UPDATE collaborations SET status = 'split', updated_at_ms = ?1 WHERE agent_session_id = ?2 AND status = 'active'", [.Int(at_ms), blob(c.agent_session)])?
-        }?
-        return .Split
-    }
-    if agent.cursor == c.followed_revision { return .Waiting }
-    change(mut s) { mut s =>
-        set_cursor(mut s, person, c.track_id, agent.cursor, at_ms)?
-        run(mut s, "UPDATE collaborations SET followed_revision_id = ?1, updated_at_ms = ?2 WHERE agent_session_id = ?3 AND status = 'active'",
-            [blob(agent.cursor), .Int(at_ms), blob(c.agent_session)])?
-    }?
-    .Advanced { to: agent.cursor }
+    let next: Followed = if source.cursor != c.followed_revision { .Split }
+        else if agent.cursor == c.followed_revision { .Waiting } else { .Advanced { to: agent.cursor } }
+    (.Some(c), next)
 }

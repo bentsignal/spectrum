@@ -46,9 +46,18 @@ priv fn media_folder(s: Service) -> str { sp.revisions.join(s.root, "media") }
 
 /// Imports a footage or audio file: copies it into the media store and adds its asset.
 pub fn Service.import_media(s: Service, path: str) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
-    let info = sp.media.probe(path)?
-    let (file, bytes) = s.ingest(path)?
-    s.store_media(stem(path), if info.is_footage() { .Footage } else { .Audio }, sp.media.Media { file, original_name: sp.revisions.name_of(path), bytes, info })?
+    take_media(s, path, sp.media.probe(path)?) { _ => () }?.0
+}
+
+/// Copies a probed file into the media store and adds its asset, returning the file's length too.
+/// `progress` hears the bytes copied so far.
+priv fn take_media(s: Service, path: str, info: sp.media.MediaInfo, progress: u64 -> ()) -> (sp.library.Asset, u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let (file, bytes) = s.ingest(path, progress)?
+    let kind: sp.library.AssetKind = if info.is_footage() { .Footage } else { .Audio }
+    let asset = s.store_media(stem(path), kind, sp.media.Media { file: file.clone(), original_name: sp.revisions.name_of(path), bytes, info: info.clone() })?
+    // Emptying the trash may have deleted the stored file just before this asset claimed it.
+    if !sp.revisions.exists(sp.revisions.join(media_folder(s), file)) { let _ = s.ingest(path, progress)? }
+    (asset, bytes)
 }
 
 priv fn Service.store_media(s: Service, name: str, kind: sp.library.AssetKind, media: sp.media.Media) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
@@ -68,12 +77,12 @@ pub fn Service.copy_media(s: Service, id: sp.revisions.Id, name: str) -> sp.libr
 
 /// Copies a file into the media store, hashing it on the way, and returns its name there and its
 /// length. A file already there is kept as it is.
-priv fn Service.ingest(s: Service, source: str) -> (str, u64) needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
+priv fn Service.ingest(s: Service, source: str, progress: u64 -> ()) -> (str, u64) needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
     let folder = media_folder(s)
     make_folder(folder)?
     let temporary = sp.revisions.join(folder, ".incoming-${sp.revisions.Id.new()?}")
     try {
-        let (hash, bytes) = copy_hashed(source, temporary) catch { e => fail sp.base.io(e, "could not copy $source") }
+        let (hash, bytes) = copy_hashed(source, temporary, progress) catch { e => fail sp.base.io(e, "could not copy $source") }
         let file = "$hash.${store_extension(source)}"
         let stored = sp.revisions.join(folder, file)
         if sp.revisions.exists(stored) {
@@ -109,7 +118,7 @@ priv fn store_extension(path: str) -> str {
 
 /// Copies a file a piece at a time, since footage is larger than memory, and returns its SHA-256 in
 /// hex and its length.
-priv fn copy_hashed(source: str, destination: str) -> (str, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn copy_hashed(source: str, destination: str, progress: u64 -> ()) -> (str, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     let from = std.sys.Fs.open(source, .Read)?
     defer std.sys.close_quiet(move from)
     let to = std.sys.Fs.open(destination, .CreateNew)?
@@ -124,6 +133,7 @@ priv fn copy_hashed(source: str, destination: str) -> (str, u64) needs { std.sys
         hash.update(piece.view_of())
         std.sys.Fs.write_all(to, piece.view_of())?
         done += count
+        progress(done)
     }
     std.sys.Fs.sync(to, .Stable)?
     (sp.document.hex(hash.finish()), done)
@@ -147,6 +157,12 @@ pub fn Service.playback_copy(s: Service, id: sp.revisions.Id) -> Option<str> nee
 priv fn copy_of(s: Service, media: sp.media.Media) -> Option<str> needs { std.sys.Fs } {
     let path = copy_path(s, media.file)
     if sp.media.needs_playback_copy(media.info) && sp.revisions.exists(path) { .Some(path) } else { .None }
+}
+
+/// Whether footage needs a playback copy that is not made yet.
+pub fn Service.needs_playback_copy(s: Service, id: sp.revisions.Id) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let media = s.open_media(id)?.media
+    sp.media.needs_playback_copy(media.info) && !sp.revisions.exists(copy_path(s, media.file))
 }
 
 /// Makes footage's playback copy if it needs one, returning it. `progress` hears the share done and

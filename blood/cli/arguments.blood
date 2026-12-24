@@ -12,8 +12,7 @@ pub struct Arguments {
     /// Work in this agent session (from `agent start`) instead of together with the person.
     @cli.Command(env: "SPECTRUM_SESSION")
     pub session: Option<str>
-    /// Open a library saved by a newer Spectrum anyway. Its format is left as it is, and what this
-    /// version writes may not read back correctly.
+    /// Open a library saved by a newer Spectrum anyway. Its format is left as it is, and what this version writes may not read back correctly.
     pub open_newer_library: bool
     pub command: Domain
 }
@@ -56,8 +55,7 @@ pub enum Domain {
         @cli.Command(positional: true)
         name: str
     },
-    /// Move an asset to the trash for 30 days. Canvases that use it show a same-sized placeholder
-    /// until it is restored.
+    /// Move an asset to the trash for 30 days. Canvases that use it show a same-sized placeholder until it is restored.
     Delete {
         @cli.Command(positional: true)
         asset: str
@@ -146,8 +144,7 @@ pub enum Mode { Together, Separate }
 
 @derive(cli.Command)
 pub enum Agent {
-    /// Start a session from where the person is. Together, the person follows your edits until they
-    /// make their own; separately, they never move. Pass the returned session with --session.
+    /// Start a session from where the person is. Together, the person follows your edits until they make their own; separately, they never move. Pass the returned session with --session.
     Start {
         @cli.Command(positional: true)
         asset: str
@@ -270,8 +267,7 @@ pub enum Images {
     Undo,
     /// Go forward one edit.
     Redo,
-    /// Return to a revision from `history`, or go to where another session is, such as an agent's.
-    /// Editing there branches.
+    /// Return to a revision from `history`, or go to where another session is, such as an agent's. Editing there branches.
     HistoryJump {
         @cli.Command(positional: true)
         revision: Option<str>

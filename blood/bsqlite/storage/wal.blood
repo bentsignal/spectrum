@@ -357,9 +357,10 @@ priv fn shared_view(mut p: Pager, h: WalHeader, live: LivePin) -> Option<WalStat
         let top = shm_region(hi)
         let n = top - base + 1
         if n > SHM_READ_REGIONS { return .None }
-        try { read_slot(shm, base * SHM_BYTES, n * SHM_BYTES, mut p.io.shm)? } catch {
-            e => { p.io.shm.clear(); if e is .Truncated { fail Error.Busy }; fail e }
-        }
+        let read = fd_io(shm.raw, |fd: std.os.Fd| -> Result<(), Error> {
+            try guard_read_fd(fd, base * SHM_BYTES, n * SHM_BYTES, mut p.io.shm)
+        })
+        if read is .Err(e) { p.io.shm.clear(); if e is .Truncated { fail Error.Busy }; fail e }
         let b = p.io.shm.view_of()
         for part in base..(top + 1) {
             let zero = shm_zero(part)

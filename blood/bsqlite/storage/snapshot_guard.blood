@@ -5,9 +5,9 @@ namespace bsqlite;
 priv const GUARD_LOCK_START: u64 = 0x4000_0000
 priv const GUARD_LOCK_LEN: u64 = 512
 
-/// Only Linux and macOS can coordinate writers through SQLite's shared WAL index.
+/// Where writers can coordinate through SQLite's shared WAL index.
 priv fn shared_wal_supported() -> bool {
-    std.os.target() is .Linux | .MacOs
+    std.os.target() is .Linux | .MacOs | .Windows
 }
 
 /// The 32 KiB WAL shared-memory index: two 48-byte header copies, nBackfill,
@@ -58,6 +58,8 @@ priv fn pin_files_in(mut f: Files, access: Access, shared_open: bool) -> (Guard,
     sidecars_distinct(pre, journal, wal, shm)?
     if journal is .Some(j) { f.journal = .Some(guard_open_existing(f.journal_name, how, j, input_links(access))?) }
     if wal is .Some(w) { f.wal = .Some(guard_open_existing(f.wal_name, how, w, input_links(access))?) }
+    // attach_index joins a shared index on Windows, where the pager can also mend one.
+    if on_windows() && !(access is .Exclusive) { return (.Watch, held) }
     if shm is .Some(s) {
         if access is .Exclusive && !lock_exclusive {
             match guard_try_upgrade_main_exclusive(main.raw)? {
@@ -80,7 +82,6 @@ priv fn settle_guard(mut p: Pager, h: DbHeader, wal_bytes: u64) needs { std.sys.
         p.lease.guard = .Private
         return
     }
-    if std.os.target() is .Windows { return }
     // Already holding the exclusive main lock proves sole ownership; calling
     // guard_main_alone would silently downgrade RangeExclusive to RangeShared.
     if p.main_lock is .Exclusive { return }
@@ -122,7 +123,7 @@ priv fn inspect_index_inner(bytes: [u8]) -> Published fails { Error } {
     let raw_size: u64 = le16(bytes, 14)?.to_u64()
     let size: u64 = if raw_size == 1 { MAX_PAGE_SIZE } else { raw_size }
     let backfill: u32 = le32(bytes, GUARD_SHM_BACKFILL)?
-    let attempted = le32(bytes, GUARD_SHM_ATTEMPTED)?
+    let attempted = if on_windows() { backfill } else { le32(bytes, GUARD_SHM_ATTEMPTED)? }
     if backfill > attempted || attempted > frame { fail Error.Busy }
     // Recovery can leave szPage and nPage zero; a restart may instead retain
     // the preceding transaction's page size and count. Like SQLite's
@@ -301,6 +302,17 @@ priv fn guard_lock_error(err: std.sys.IoError) -> Error {
 /// Only contention is retryable; an unsupported GETLK is not evidence that a
 /// live SQLite owner initialized the index.
 priv fn guard_try_lock(fd: std.os.Fd, mode: std.os.FlockMode) -> bool needs { std.sys.Fs } fails { Error } {
+    if on_windows() {
+        match mode {
+            .RangeExclusive { start, len } => if start < GUARD_SHM_REGION { return win_lock_bytes(fd, start, len, true)? },
+            .RangeShared { start, len } => if start < GUARD_SHM_REGION { return win_lock_bytes(fd, start, len, false)? },
+            _ => (),
+        }
+    }
+    guard_lock_once(fd, mode)?
+}
+
+priv fn guard_lock_once(fd: std.os.Fd, mode: std.os.FlockMode) -> bool needs { std.sys.Fs } fails { Error } {
     try { std.sys.Fs.lock(fd, mode)? } catch {
         e => {
             let err: Error = guard_lock_error(e)
@@ -380,6 +392,7 @@ priv enum MainLockTry { Acquired, Busy, Lost }
 /// range alone blocks foreign whole-file owners there without self-conflicting.
 /// Every other target still needs the whole-file ask.
 priv fn guard_try_main_lock(raw: i32, exclusive: bool) -> MainLockTry needs { std.sys.Fs } fails { Error } {
+    if on_windows() { return if win_lock_main(raw, exclusive)? { .Acquired } else { .Busy } }
     let range: std.os.FlockMode = if exclusive {
         .RangeExclusive { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN }
     } else {
@@ -406,6 +419,7 @@ priv fn guard_try_main_lock(raw: i32, exclusive: bool) -> MainLockTry needs { st
 priv enum MainUpgrade { Upgraded, Busy, Lost }
 
 priv fn guard_try_upgrade_main_exclusive(raw: i32) -> MainUpgrade needs { std.sys.Fs } fails { Error } {
+    if on_windows() { return win_upgrade_main(raw)? }
     if !guard_try_slot(raw, .RangeExclusive { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? { return .Busy }
     if !(std.os.target() is .MacOs) {
         let ok = try { guard_try_slot(raw, .ExclusiveNonBlocking)? } catch {
@@ -423,6 +437,7 @@ priv fn guard_try_upgrade_main_exclusive(raw: i32) -> MainUpgrade needs { std.sy
 }
 
 priv fn guard_try_downgrade_main_shared(raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
+    if on_windows() { return win_downgrade_main(raw)? }
     if !(std.os.target() is .MacOs) {
         if !guard_try_slot(raw, .SharedNonBlocking)? { return false }
     }
@@ -430,6 +445,7 @@ priv fn guard_try_downgrade_main_shared(raw: i32) -> bool needs { std.sys.Fs } f
 }
 
 priv fn guard_unlock_main(raw: i32) -> bool needs { std.sys.Fs } {
+    if on_windows() { return win_unlock_main(raw) }
     let ok = true
     if !(std.os.target() is .MacOs) {
         let whole_ok = try { guard_try_slot(raw, .Unlock)? } catch { e => { let _ = e; false } }
@@ -521,7 +537,6 @@ priv fn guard_shm_stat_distinct(f: Files, st: std.sys.Stat) fails { Error } {
 /// mark. Serializing first-owner detection and join under WAL_RECOVER_LOCK
 /// keeps provisional openers from mutually validating a crashed index.
 priv fn guard_pin_shm(mut f: Files, pre: std.sys.Stat, access: Access) -> Guard needs { std.sys.Fs } fails { Error } {
-    if std.os.target() is .Windows && !(access is .Exclusive) { fail Error.Busy }
     if access is .Exclusive && pre.len != 0 && pre.len % GUARD_SHM_REGION != 0 { fail Error.Busy }
     guard_shm_stat_distinct(f, pre)?
     let (shm, writable) = guard_open_shm(f.shm_name, pre, access)?
@@ -633,8 +648,19 @@ priv fn guard_is_eintr(err: std.sys.IoError) -> bool {
 
 /// Write all of `src` at `offset` on an fd-backed index, looping across short
 /// writes and retrying `EINTR` (for layers such as `SimFs` that surface it
-/// directly; `SystemFs` retries `EINTR` internally).
+/// directly; `SystemFs` retries `EINTR` internally). On Windows the lock bytes
+/// are stepped around: they hold no data, and writing over them is refused.
 priv fn guard_write_exact(fd: std.os.Fd, offset: u64, src: [u8]) needs { std.sys.Fs } fails { Error } {
+    if on_windows() && offset < WIN_HOLE_END && offset + src.len > WIN_HOLE_START {
+        if offset < WIN_HOLE_START { guard_write_run(fd, offset, src[0..WIN_HOLE_START - offset])? }
+        let skip = WIN_HOLE_END - offset
+        if skip < src.len { guard_write_run(fd, WIN_HOLE_END, src[skip..src.len])? }
+        return
+    }
+    guard_write_run(fd, offset, src)?
+}
+
+priv fn guard_write_run(fd: std.os.Fd, offset: u64, src: [u8]) needs { std.sys.Fs } fails { Error } {
     if offset > std.sys.MAX_FILE_LEN || src.len > std.sys.MAX_FILE_LEN - offset { fail Error.ResourceLimit }
     let done = 0u64
     let retries = 0u64
@@ -684,7 +710,21 @@ priv struct GuardIndex {
 
 /// Append exactly `n` index bytes at `at` to `dst`; a short index is contention,
 /// while `EINTR` is retried and genuine read errors propagate as `Error.Io`.
+/// On Windows the lock bytes read as zero (see guard_write_exact).
 priv fn guard_append_fd(fd: std.os.Fd, at: u64, n: u64, mut dst: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
+    if at > std.sys.MAX_FILE_LEN || n > std.sys.MAX_FILE_LEN - at { fail Error.ResourceLimit }
+    if on_windows() && at < WIN_HOLE_END && at + n > WIN_HOLE_START {
+        if at < WIN_HOLE_START { guard_append_run(fd, at, WIN_HOLE_START - at, mut dst)? }
+        let end = at + n
+        let hole = std.num.min(end, WIN_HOLE_END) - std.num.max(at, WIN_HOLE_START)
+        dst.resize(dst.len() + hole, 0)
+        if end > WIN_HOLE_END { guard_append_run(fd, WIN_HOLE_END, end - WIN_HOLE_END, mut dst)? }
+        return
+    }
+    guard_append_run(fd, at, n, mut dst)?
+}
+
+priv fn guard_append_run(fd: std.os.Fd, at: u64, n: u64, mut dst: std.bytes.Bytes) needs { std.sys.Fs } fails { Error } {
     if at > std.sys.MAX_FILE_LEN || n > std.sys.MAX_FILE_LEN - at { fail Error.ResourceLimit }
     let base = dst.len()
     let retries = 0u64
@@ -735,6 +775,7 @@ priv fn word_fits(at: u64, len: u64) -> bool { at <= len && 4u64 <= len - at }
 
 /// The index word at `at`: one acquire load from a live map, else one read.
 priv fn guard_word(fd: std.os.Fd, maps: [ShmMap], at: u64, mut scratch: std.bytes.Bytes) -> u32 needs { std.sys.Fs } fails { Error } {
+    let at = if on_windows() && at == GUARD_SHM_ATTEMPTED { GUARD_SHM_BACKFILL } else { at }
     if maps.len != 0 && word_fits(at, maps[0].len()) { return maps[0].load_u32_le(at) }
     guard_read_fd(fd, at, 4, mut scratch)?
     le32(scratch.view_of(), 0)?
@@ -798,6 +839,8 @@ priv fn guard_abandon_slot(fd: std.os.Fd, slot: u64, keep: Option<u32>) -> bool 
 /// exclusive lock, rechecks the header, writes the mark and downgrades without
 /// an unlocked interval. With every positive slot held, share the newest
 /// suitable older mark (a stricter backfill limit, not a lower snapshot end).
+/// On Windows the slot already held is used as it is: locking it again would
+/// count twice, and moving its mark would let go of the snapshot it protects.
 priv fn guard_take_slot(
     fd: std.os.Fd, maps: [ShmMap], b: [u8], frame: u32,
     writable: bool, keep: Option<u32>, name: Option<str>,
@@ -806,12 +849,14 @@ priv fn guard_take_slot(
     let limit: u64 = if frame == 0 { 1 } else { GUARD_SHM_READERS }
     for i in first..limit {
         let n: u32 = le32(b, GUARD_SHM_MARKS + i * 4)?
+        if n == frame && on_windows() && keep == .Some(i.to_u32()) { return .Taken(GuardMark { slot: i, frame }) }
         if n == frame && guard_try_lock(fd, .RangeShared { start: GUARD_WAL_READ_LOCK + i, len: 1 })? {
             return .Taken(GuardMark { slot: i, frame })
         }
     }
     if frame == 0 || !writable { return .Miss }
     for i in 1..GUARD_SHM_READERS {
+        if on_windows() && keep == .Some(i.to_u32()) { continue }
         let start: u64 = GUARD_WAL_READ_LOCK + i
         if !guard_try_lock(fd, .RangeExclusive { start, len: 1 })? { continue }
         // A restart may have raced the first read. Never install a mark from a
@@ -848,7 +893,7 @@ priv fn guard_take_slot(
             if !guard_abandon_slot(fd, i, keep) { return .Lost }
             fail e
         }
-        let down: Result<bool, Error> = try guard_try_lock(fd, .RangeShared { start, len: 1 })
+        let down: Result<bool, Error> = try guard_downgrade_fd(fd, start)
         match down {
             .Ok(true) => (),
             .Ok(false) => {
@@ -876,6 +921,7 @@ priv fn guard_take_slot(
             if n < frame && n > best.frame { best = GuardMark { slot: i, frame: n } }
         }
         if best.slot == 0 { return .Miss }
+        if on_windows() && keep == .Some(best.slot.to_u32()) { return .Taken(best) }
         if guard_try_lock(fd, .RangeShared { start: GUARD_WAL_READ_LOCK + best.slot, len: 1 })? {
             return .Taken(best)
         }

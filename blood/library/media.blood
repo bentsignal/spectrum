@@ -1,5 +1,4 @@
-/// Imported footage and audio, kept once each and named by content: `media/<sha256>.<ext>`. This
-/// version does not import any yet, but deletes what purged assets of the Rust version leave.
+/// Imported footage and audio, kept once each and named by content: `media/<sha256>.<ext>`.
 namespace sp.library
 
 /// How many seconds a file no asset uses may wait for the import that is bringing it in.
@@ -43,11 +42,23 @@ pub fn Library.delete_unused_media(l: Library) -> Vec<str> needs { std.sys.Fs, s
         // A file not claimed yet may belong to an import still running.
         let stale = now() - st.modified.ns / 1_000_000_000 > UNCLAIMED
         if stored && !stale && !released.contains(entry.name) { continue }
-        std.sys.Fs.remove(path) catch { e => fail sp.base.io(e, "could not delete $path") }
+        // Another program may have imported the same file since. The index is this one's while the
+        // file goes, so nobody can claim it meanwhile.
+        let gone = !stored || writing(l) { mut x => try {
+            let claimed = query(mut x, "SELECT 1 FROM media_uses WHERE file=?1 LIMIT 1", [text(entry.name)])?
+            if claimed.rows.is_empty() { std.sys.Fs.remove(path) catch { e => fail sp.base.io(e, "could not delete $path") } }
+            claimed.rows.is_empty()
+        } }?
+        if !gone { continue }
         if stored { delete_derived(dir, entry.name) }
+        else { std.sys.Fs.remove(path) catch { e => fail sp.base.io(e, "could not delete $path") } }
         deleted.push(entry.name.clone())
     }
-    if !released.is_empty() { let _ = writing(l) { mut x => try run(mut x, "DELETE FROM media_released", []) }? }
+    if !released.is_empty() {
+        let _ = writing(l) { mut x => try {
+            for file in released { let _ = run(mut x, "DELETE FROM media_released WHERE file=?1", [text(file)])? }
+        } }?
+    }
     deleted
 }
 

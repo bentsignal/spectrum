@@ -50,7 +50,7 @@ priv fn attach_recover_shm(mut p: Pager, shm: FileRef, size: u64, owns_locks: bo
     }
     let prepared = try {
         guard_verify_names(p.files, input_links(p.lease.access))?
-        guard_recover(mut p, shm, size)?
+        guard_recover(mut p, shm, size, false)?
         true
     }
     if prepared is .Err(e) {
@@ -62,7 +62,7 @@ priv fn attach_recover_shm(mut p: Pager, shm: FileRef, size: u64, owns_locks: bo
     // Release the write/recovery span first, then downgrade the exclusive DMS
     // to shared so another opener can join us while we pin a read mark.
     guard_unlock(raw, GUARD_WAL_WRITE_LOCK, span)?
-    if !guard_try_slot(raw, .RangeShared { start: GUARD_SQLITE_SHM_DMS, len: 1 })? {
+    if !guard_downgrade_slot(raw, GUARD_SQLITE_SHM_DMS)? {
         guard_unlock_raw(raw, GUARD_SQLITE_SHM_DMS, 1)
         fail Error.Busy
     }
@@ -153,6 +153,7 @@ priv fn attach_index(mut p: Pager) needs { std.sys.Fs } fails { Error } {
     p.files.shm_rw = true
     if made.1 { p.shm_needs_sole_owner = .Some(made.0.id) }
     let shm = made.0
+    if on_windows() { return win_attach_index(mut p, shm, size)? }
     let raw = shm.raw
     let span: u64 = GUARD_SQLITE_SHM_DMS - GUARD_WAL_WRITE_LOCK
     match guard_join_shm_dms(p.files, raw, .FileId(shm.id), input_links(p.lease.access))? {
@@ -168,18 +169,37 @@ priv fn attach_index(mut p: Pager) needs { std.sys.Fs } fails { Error } {
 /// Prove no other process holds a shared lock on the main range by upgrading
 /// our own shared range to exclusive and downgrading again (no GETLK probe).
 priv fn guard_main_alone(raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
-    let took = guard_try_slot(raw, .RangeExclusive { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })?
-    if !took { return false }
-    if !guard_try_slot(raw, .RangeShared { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })? { fail Error.Busy }
+    if !guard_main_range_exclusive(raw)? { return false }
+    if !guard_main_range_shared(raw)? { fail Error.Busy }
     true
+}
+
+/// The main range alone, from shared to exclusive and back.
+priv fn guard_main_range_exclusive(raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
+    if on_windows() {
+        return match win_upgrade_main(raw)? { .Upgraded => true, .Busy => false, .Lost => fail Error.Io }
+    }
+    guard_try_slot(raw, .RangeExclusive { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })?
+}
+
+priv fn guard_main_range_shared(raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
+    if on_windows() { return win_downgrade_main(raw)? }
+    guard_try_slot(raw, .RangeShared { start: GUARD_LOCK_START, len: GUARD_LOCK_LEN })?
 }
 
 /// Claim a missing index name exclusively so this lease knows it made it, or
 /// open the one a racing opener made. A reader may continue without an index
 /// only when its subsequent namespace check still finds the name absent.
 priv fn guard_create_shm(name: str, strict: bool) -> Option<(FileRef, bool)> needs { std.sys.Fs } fails { Error } {
+    let made = false
     match move (try std.sys.Fs.open(name, .CreateNew)) {
-        .Ok(fd) => return .Some((finish_claimed_file(name, move fd, true, .Single)?, true)),
+        // Another opener may use the new name at once on Windows, where that is
+        // no reason to give it up: it is opened like any index found there.
+        .Ok(fd) => {
+            if !on_windows() { return .Some((finish_claimed_file(name, move fd, true, .Single)?, true)) }
+            std.sys.close_quiet(move fd)
+            made = true
+        }
         .Err(e) => {
             if !(e.kind is .Exists) {
                 if !strict { return .None }
@@ -195,11 +215,12 @@ priv fn guard_create_shm(name: str, strict: bool) -> Option<(FileRef, bool)> nee
         close_slot(mut slot)
         return .None
     }
-    .Some((held, false))
+    .Some((held, made))
 }
 
 priv fn guard_unlock(raw: i32, start: u64, len: u64) needs { std.sys.Fs } fails { Error } {
     match fd_io(raw, |fd: std.os.Fd| -> Result<(), std.sys.IoError> {
+        if on_windows() { return try win_unlock_bytes(fd, start, len) }
         try std.sys.Fs.lock(fd, .RangeUnlock { start, len })
     }) {
         .Ok(_) => (),
@@ -244,12 +265,29 @@ priv fn guard_truncate(raw: i32, len: u64) needs { std.sys.Fs } fails { Error } 
 /// walIndexRecover under the exclusive DMS and all eight index locks: truncate,
 /// one checked pass over the log hashing committed frames region by region,
 /// then the checkpoint block and both header copies last. A log Blood refuses
-/// fails here exactly as the unlocked scan would have refused it.
-priv fn guard_recover(mut p: Pager, shm: FileRef, size: u64) needs { std.sys.Fs } fails { Error } {
+/// fails here exactly as the unlocked scan would have refused it. `live` says
+/// other connections share the index (win_mend_index), whose read marks stay.
+priv fn guard_recover(mut p: Pager, shm: FileRef, size: u64, live: bool) needs { std.sys.Fs } fails { Error } {
     guard_shm_distinct(p.files, shm.id)?
     check_name(p.files.shm_name, shm, .Single)?
     let raw = shm.raw
-    guard_truncate(raw, 0)?
+    let change = 0u32
+    if on_windows() {
+        // Rebuilt in place: every region written below is written whole, and
+        // the first frame of a later one clears it. Until the new header is
+        // in place there is none.
+        let have = slot_len(.Some(shm))?
+        if have % GUARD_SHM_REGION != 0 { guard_truncate(raw, (have / GUARD_SHM_REGION + 1) * GUARD_SHM_REGION)? }
+        if have != 0 {
+            // A connection that knows an older header must see that this is another.
+            let old = fd_io(raw, |fd: std.os.Fd| -> Result<(), Error> { try guard_read_fd(fd, 8, 4, mut p.io.confirm) })
+            if old is .Err(e) { fail e }
+            change = le32(p.io.confirm.view_of(), 0)?.wrapping_add(1)
+        }
+        guard_write(raw, 0, std.bytes.Bytes.zeroed(96).view_of())?
+    } else {
+        guard_truncate(raw, 0)?
+    }
     let part = std.bytes.Bytes.zeroed(GUARD_SHM_REGION)
     let at_region = 0u64
     let length = slot_len(p.files.wal)?
@@ -324,7 +362,7 @@ priv fn guard_recover(mut p: Pager, shm: FileRef, size: u64) needs { std.sys.Fs 
     let head = std.bytes.Bytes.with_capacity(GUARD_SHM_PREFIX)
     // szPage is set only by a commit; 65536 is stored as 1.
     let stored: u64 = if frames == 0 { 0 } else { (size & 0xff00) | (size >> 16) }
-    write_wal_index_hdr(0, big, stored.to_u16(), committed, salt1, salt2, mut head)
+    write_wal_index_hdr(change, big, stored.to_u16(), committed, salt1, salt2, mut head)
     let copy = std.bytes.Bytes.new()
     copy.push_bytes(head.view_of())
     head.push_bytes(copy.view_of())
@@ -337,7 +375,12 @@ priv fn guard_recover(mut p: Pager, shm: FileRef, size: u64) needs { std.sys.Fs 
     head.push_u32_le(frames)
     head.push_u32_le(0)
     if head.len() != GUARD_SHM_PREFIX { fail Error.Corrupt }
-    guard_write(raw, 96, head.view_range(96, GUARD_SHM_PREFIX))?
+    if live {
+        guard_write(raw, 96, head.view_range(96, GUARD_SHM_MARKS + 4))?
+        win_reset_marks(raw, frames)?
+    } else {
+        guard_write(raw, 96, head.view_range(96, GUARD_SHM_PREFIX))?
+    }
     guard_write_index_header(raw, head.view_range(0, 48))?
 }
 
@@ -356,6 +399,13 @@ priv fn retire_index(f: Files) needs { std.sys.Fs } {
 priv fn guard_retire(f: Files) needs { std.sys.Fs } fails { Error } {
     let .Some(shm) = f.shm else { return }
     let .Some(main) = f.main else { return }
+    if on_windows() {
+        // Alone on main means alone on the index.
+        if !(win_upgrade_main(main.raw)? is .Upgraded) { return }
+        check_name(f.shm_name, shm, .Single)?
+        try { std.sys.Fs.remove(f.shm_name)? } catch { e => fail io_to_err(e) }
+        return
+    }
     if !guard_try_slot(shm.raw, .RangeExclusive { start: GUARD_WAL_WRITE_LOCK, len: GUARD_SQLITE_SHM_DMS - GUARD_WAL_WRITE_LOCK + 1 })? { return }
     // A main this process cannot write keeps its index.
     let fd: std.os.Fd = try { std.sys.Fs.open(f.path, .ReadWrite)? } catch { e => fail io_to_err(e) }
@@ -392,6 +442,8 @@ priv struct ShmRw { priv id: std.sys.FileId, priv handle: std.SharedRwHandle }
 /// rebuilds it, so the mapped prefix stays backed for the whole pin.
 priv fn shm_map_open(mut p: Pager) -> Option<ShmMap> needs { std.sys.Fs } {
     p.io.shm_rw = .None
+    // A mapped index cannot be cut or closed by its other users on Windows.
+    if on_windows() { return .None }
     if !(p.lease.guard is .Live) || p.phase is .Poisoned { return .None }
     let .Some(shm) = p.files.shm else { return .None }
     if shm.raw < 0 { return .None }
@@ -649,6 +701,7 @@ priv fn repin_live_in(mut p: Pager, deadline: u64, maps: [ShmMap]) needs { std.s
     let keep: Option<u32> = if has_old { .Some(old_idx) } else { .None }
     let live = if shm_map_fits(maps, p) { maps } else { maps[0..0] }
     let backoff = GUARD_WAIT_MIN_NS
+    let refusals = 0u64
     loop {
         let fd = std.os.from_raw(raw)
         let got = try guard_pin_live_keep(fd, rights, keep, live, mut p.io.index, mut p.io.confirm, .None)
@@ -674,6 +727,9 @@ priv fn repin_live_in(mut p: Pager, deadline: u64, maps: [ShmMap]) needs { std.s
             }
             .Err(e) => {
                 if !(e is .Busy) { fail e }
+                refusals += 1
+                // Not a commit in passing: perhaps nobody is left to finish it.
+                if refusals % 8 == 2 && (try win_mend_live(mut p)) is .Err(m) && !(m is .Busy) { fail m }
                 let at = std.perf.now_ns()
                 if at >= deadline { fail Error.Busy }
                 let nap = std.num.min(deadline - at, backoff)
@@ -721,6 +777,10 @@ priv fn try_wal_write_lock(mut p: Pager) -> bool needs { std.sys.Fs } fails { Er
 priv fn prove_wal_write_lock(mut p: Pager) needs { std.sys.Fs } fails { Error } {
     p.tx_write_lock = true
     if (try verify_writer_names(p)) is .Err(e) {
+        release_wal_write_lock(mut p)
+        fail e
+    }
+    if (try win_settle_index(mut p)) is .Err(e) {
         release_wal_write_lock(mut p)
         fail e
     }

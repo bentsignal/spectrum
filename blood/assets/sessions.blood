@@ -15,6 +15,9 @@ priv fn reader<M: sp.document.Model<D, C, O>, D, C, O>(s: Service, model: M, pat
     s.person
 }
 
+/// The person's session in this library, which agents start from.
+pub fn Service.person_session(s: Service) -> sp.revisions.Id { s.person }
+
 /// Who this service's edits are made as.
 priv fn editor(s: Service) -> sp.document.Editor {
     if is_person(s) { return .Joined { actor: s.actor.clone(), session: s.person } }

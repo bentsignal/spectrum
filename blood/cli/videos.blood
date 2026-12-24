@@ -27,8 +27,7 @@ pub enum Footage {
         /// Longest edge in pixels; full size when omitted.
         max_size: Option<u32>
     },
-    /// Make the playback copy that heavy footage (larger than HD, or more than 8 bits) scrubs and
-    /// plays from. The app makes it on its own.
+    /// Make the playback copy that heavy footage (larger than HD, or more than 8 bits) scrubs and plays from. The app makes it on its own.
     Prepare {
         @cli.Command(positional: true)
         asset: str
@@ -75,8 +74,7 @@ pub enum Video {
         width: Option<u32>
         /// 1080 when omitted.
         height: Option<u32>
-        /// Frames a second: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60, or a fraction such as
-        /// 30000/1001. 30 when omitted.
+        /// Frames a second: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60, or a fraction such as 30000/1001. 30 when omitted.
         rate: Option<str>
         like: Option<str>
         project: Option<str>
@@ -99,12 +97,9 @@ pub enum Video {
         /// Push later clips along instead of overwriting them.
         insert: bool
     },
-    /// Set a clip's speed (its linked sound follows): velocity keyframes as time=percent pairs
-    /// ("0=100,1.5s=25,3s=-100"), a time remap as clip time=source time pairs ("0=2s,1s=2s,3s=0"),
-    /// or normal; or freeze a frame, or reverse the clip. Times count from the clip's start.
+    /// Set a clip's speed (its linked sound follows): velocity keyframes as time=percent pairs ("0=100,1.5s=25,3s=-100"), a time remap as clip time=source time pairs ("0=2s,1s=2s,3s=0"), or normal; or freeze a frame, or reverse the clip. Times count from the clip's start.
     Speed(SpeedArguments),
-    /// Execute video Command JSON: one object, or an array applied as one edit. See `spectrum video
-    /// schema`.
+    /// Execute video Command JSON: one object, or an array applied as one edit. See `spectrum video schema`.
     Command {
         @cli.Command(positional: true)
         video: str
@@ -123,8 +118,7 @@ pub enum Video {
     },
     /// Export the video outside the library.
     Export(VideoExportArguments),
-    /// Fade a clip (and the clips linked to it) in or out, picture and sound: lengths like 1s, 15f,
-    /// or 0 for none.
+    /// Fade a clip (and the clips linked to it) in or out, picture and sound: lengths like 1s, 15f, or 0 for none.
     Fade {
         @cli.Command(positional: true)
         video: str
@@ -135,8 +129,7 @@ pub enum Video {
         @cli.Command(long: "out")
         fade_out: Option<str>
     },
-    /// Set a video's size, frame rate, or background (the color where no clip covers the frame, as
-    /// rrggbb).
+    /// Set a video's size, frame rate, or background (the color where no clip covers the frame, as rrggbb).
     Settings {
         @cli.Command(positional: true)
         video: str

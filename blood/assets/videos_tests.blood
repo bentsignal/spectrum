@@ -42,7 +42,10 @@ test "footage and audio are stored once and go with their last asset" {
         let source = red_clip(tmp.path())?
         let s = Service.open(sp.revisions.join(tmp.path(), "library"))?
         let first = s.import_media(source)?
-        let second = s.import_media(source)?
+        let heard = 0u64
+        let second = s.import_with_progress([source.clone()], .None) { bytes => { heard = bytes } }?.assets[0].clone()
+        assert heard == std.sys.Fs.read(source)?.len()
+        assert !s.needs_playback_copy(first.id)?
         let sound = s.import_media(tone(tmp.path())?)?
         assert first.kind is .Footage
         assert first.name == "Red"

@@ -101,6 +101,17 @@ pub fn Library.project_assets(l: Library, project: sp.revisions.Id) -> Vec<Asset
     } }?
 }
 
+/// When each asset joined a project, in Unix seconds.
+pub fn Library.project_added(l: Library, project: sp.revisions.Id) -> Vec<(sp.revisions.Id, i64)> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try added_to(mut x, project) }?
+}
+
+priv fn added_to(mut x: Index, project: sp.revisions.Id) -> Vec<(sp.revisions.Id, i64)> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<(sp.revisions.Id, i64)> = []
+    for row in query(mut x, "SELECT asset, added FROM project_assets WHERE project=?1", [key(project)])?.rows { out.push((id_at(row, 0)?, int_at(row, 1)?)) }
+    out
+}
+
 /// The projects an asset is in.
 pub fn Library.asset_projects(l: Library, asset: sp.revisions.Id) -> Vec<Project> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
     reading(l) { mut x => try projects_holding(mut x, asset) }?
