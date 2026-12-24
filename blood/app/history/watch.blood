@@ -32,36 +32,40 @@ pub fn check_watching(mut a: App) needs { Outside } {
     let .Some(session) = a.history.watching else { return }
     let .Some(asset) = a.history.watched.asset else { return }
     if a.store.is_none() { return }
-    if a.history_asset() != .Some(asset) { a.history.watching = .None; return }
+    if a.history_asset() != .Some(asset) { a.history.watching = .None; a.following.stamp = .None; return }
     // What was just saved may be newer than what that check sees, so the next look is not skipped.
     if a.history.watch_busy { a.following.stamp = .None; return }
     a.history.watch_busy = true
     let placed = a.history.watched.placed
-    a.send(.Now, .History(.Watch { asset, session, placed }))
+    let over = a.photo_revision(asset)
+    a.send(.Now, .History(.Watch { asset, session, placed, over }))
 }
 
-pub fn follow_session(root: str, asset: sp.revisions.Id, session: sp.revisions.Id, placed: Option<sp.revisions.Id>) -> WatchStep needs { Away } fails { sp.base.Fault } {
+pub fn follow_session(root: str, asset: sp.revisions.Id, session: sp.revisions.Id, placed: Option<sp.revisions.Id>, over: Option<sp.revisions.Id>) -> WatchStep needs { Away } fails { sp.base.Fault } {
     let service = sp.assets.Service.open(root)?
     let mine = service.session_place(asset, service.person_session())?
     if placed is .Some(at) && at != mine { return .Left }
     let theirs = service.session_place(asset, session)?
-    if theirs != mine { service.move_to(asset, theirs)? }
+    if theirs != mine && !show_and_move(service, asset, mine, theirs, over)? { return .Left }
     .With { place: theirs, moved: theirs != mine }
 }
 
 pub fn watch_done(mut a: App, asset: sp.revisions.Id, found: WatchStep, wrong: str) needs { Outside } {
     a.history.watch_busy = false
-    if a.history.watching.is_none() { return }
+    // Not shown any more, so what was saved then is looked at again.
+    if a.history.watching.is_none() { a.following.stamp = .None; return }
     match found {
         .Left => {
             a.history.watching = .None
-            if wrong != "" { a.say_error(wrong) }
+            if wrong != "" {
+                a.say_error(wrong)
+                show_moved_asset(mut a, asset, .None)
+            }
         }
         .With { place, moved } => {
             a.history.watched.placed = .Some(place)
-            if !moved { return }
-            show_moved_asset(mut a, asset)
-            if a.mode == .History { load_history(mut a) }
+            if moved { show_moved_asset(mut a, asset, .Some(place)) }
         }
     }
+    if a.mode == .History { load_history(mut a) }
 }

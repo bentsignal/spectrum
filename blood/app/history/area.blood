@@ -72,21 +72,24 @@ pub enum HistoryMsg {
     Release
 }
 
+/// `over` is the revision the photo editor shows then.
 pub enum HistoryWork {
     Load(sp.revisions.Id)
-    Move { asset: sp.revisions.Id, to: sp.revisions.Id }
+    Move { asset: sp.revisions.Id, to: sp.revisions.Id, over: Option<sp.revisions.Id> }
     /// "" clears the name.
     Name { asset: sp.revisions.Id, revision: sp.revisions.Id, name: str }
     Preview { asset: sp.revisions.Id, revision: sp.revisions.Id }
     Large { asset: sp.revisions.Id, revision: sp.revisions.Id }
     /// `placed` is where the person was put last.
-    Watch { asset: sp.revisions.Id, session: sp.revisions.Id, placed: Option<sp.revisions.Id> }
+    Watch { asset: sp.revisions.Id, session: sp.revisions.Id, placed: Option<sp.revisions.Id>, over: Option<sp.revisions.Id> }
 }
 
 /// `took` is how many milliseconds the work itself was, for the benchmark.
 pub enum HistoryDone {
     Loaded { asset: sp.revisions.Id, shown: Option<HistoryShown>, wrong: str, took: f64 }
-    Moved { asset: sp.revisions.Id, wrong: str, took: f64 }
+    /// What a photo looks like where the person is going, before that is saved.
+    Arriving { asset: sp.revisions.Id, to: sp.revisions.Id, image: sp.image.Image, over: Option<sp.revisions.Id> }
+    Moved { asset: sp.revisions.Id, to: sp.revisions.Id, wrong: str, took: f64 }
     Named { wrong: str }
     /// `None` when it could not be drawn.
     Preview { revision: sp.revisions.Id, picture: Option<sp.imaging.Pixels>, took: f64 }
@@ -125,9 +128,9 @@ pub fn history_work(root: str, move w: HistoryWork) -> HistoryDone needs { Away 
                 .Err(e) => .Loaded { asset, shown: .None, wrong: e.message.clone(), took: 0.0 }
             }
         }
-        .Move { asset, to } => {
-            let wrong = problem(try move_person(root, asset, to))
-            .Moved { asset, wrong, took: ms_since(started) }
+        .Move { asset, to, over } => {
+            let wrong = problem(try move_person(root, asset, to, over))
+            .Moved { asset, to, wrong, took: ms_since(started) }
         }
         .Name { asset, revision, name } => .Named { wrong: problem(try save_branch_name(root, asset, revision, name)) }
         .Preview { asset, revision } => {
@@ -135,8 +138,8 @@ pub fn history_work(root: str, move w: HistoryWork) -> HistoryDone needs { Away 
             .Preview { revision, picture, took: ms_since(started) }
         }
         .Large { asset, revision } => .Large { asset, revision, picture: (try revision_picture(root, asset, revision, REVISION_PREVIEW_LARGE)).ok() }
-        .Watch { asset, session, placed } => {
-            match try follow_session(root, asset, session, placed) {
+        .Watch { asset, session, placed, over } => {
+            match try follow_session(root, asset, session, placed, over) {
                 .Ok(found) => .Watched { asset, found, wrong: "" }
                 .Err(e) => .Watched { asset, found: .Left, wrong: e.message.clone() }
             }
@@ -150,9 +153,10 @@ pub fn history_done(mut a: App, move d: HistoryDone) needs { Outside } {
             if shown.is_some() { a.record_value("history_load", took) }
             history_loaded(mut a, asset, shown, wrong)
         }
-        .Moved { asset, wrong, took } => {
+        .Arriving { asset, to, image, over } => show_moved_image(mut a, asset, image, to, over)
+        .Moved { asset, to, wrong, took } => {
             if wrong == "" { a.record_value("history_jump", took) }
-            person_moved(mut a, asset, wrong)
+            person_moved(mut a, asset, to, wrong)
         }
         .Named { wrong } => { if wrong != "" { a.say_error(wrong) } else { load_history(mut a) } }
         .Preview { revision, picture, took } => {

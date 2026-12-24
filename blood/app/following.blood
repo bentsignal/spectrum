@@ -4,8 +4,10 @@
 namespace sp.app
 
 priv const EVERY: i64 = 1500 * MS
-/// Checks come this often while watching a session, so it shows live.
+/// How often to see whether a check is due, in milliseconds, and how often while watching a session,
+/// so that it shows live.
 priv const WATCHING: u32 = 150
+priv const LIVE: u32 = 40
 
 pub struct Following {
     /// A check for an agent's newer work is running.
@@ -28,7 +30,7 @@ pub fn follow_tick(mut a: App) needs { Outside } {
         check_following(mut a)
         a.following.checked = a.ui.now
     } else if !stale { a.ui.stale = false }
-    let _ = a.ui.after(WATCHING, .Shell(.Follow))
+    let _ = a.ui.after(if a.history.watching.is_some() { LIVE } else { WATCHING }, .Shell(.Follow))
 }
 
 /// Notes the document file this app just saved, so its own saves never look like an agent's work.
@@ -37,7 +39,8 @@ pub fn saved_stamp(mut a: App, id: sp.revisions.Id, stamp: Option<(i64, u64)>) {
 }
 
 priv fn check_following(mut a: App) needs { Outside } {
-    if a.following.busy { return }
+    // While the person goes to a revision, the library is behind what shows.
+    if a.following.busy || a.history.moving.is_some() { return }
     let (id, shown, canvas) = if a.canvas_settled() is .Some((id, shown)) { (id, shown, true) } else if a.image_settled() is .Some((id, shown)) { (id, shown, false) } else { return }
     // Only a document whose file changed can hold an agent's new work; checking costs one look at
     // the file until then.
@@ -45,9 +48,10 @@ priv fn check_following(mut a: App) needs { Outside } {
     if stamp.is_some() && a.following.stamp == .Some((id, stamp)) { return }
     a.following.stamp = .Some((id, stamp))
     a.ui.stale = true
-    // Someone saved: the history view shows it, and watching follows it.
-    if a.mode == .History { load_history(mut a) }
+    // Someone saved. Watching follows it first, and the history shows it once the person is there, as
+    // both read the same document.
     if a.history.watching.is_some() { check_watching(mut a); return }
+    if a.mode == .History { load_history(mut a) }
     a.following.busy = true
     a.send(.Behind, .Follow { id, shown, canvas })
 }
