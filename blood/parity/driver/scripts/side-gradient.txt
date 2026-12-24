@@ -79,3 +79,17 @@ shot overlay
 wheel 100 700 0 -20
 wait 300
 shot overlay-end
+# The canvas's background, and the two default colors.
+key ctrl-5
+wait 400
+click 260 331
+wait 300
+shot background
+click 440 616
+wait 300
+shot background-picked
+key escape
+wait 300
+key ctrl-1
+wait 500
+shot overview

@@ -46,17 +46,6 @@ wait 500
 move 700 5
 wait 200
 shot sampled
-# The canvas's background, and the two default colors.
 key escape
-key ctrl-5
-wait 400
-click 260 331
 wait 300
-shot background
-click 440 616
-wait 300
-shot background-picked
-key escape
-key ctrl-1
-wait 500
-shot overview
+shot escaped

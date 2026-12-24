@@ -110,7 +110,15 @@ priv fn open_fonts(mut a: App) needs { Outside } {
     a.ui.set_value(.Fonts, "")
     set_focus(mut a, .Field(.Fonts))
     ensure_fonts(mut a)
-    if a.canvas_ui.side.fonts.found { show_current_font(mut a) }
+    show_first_font(mut a)
+}
+
+/// Goes to the top of the list, and shows the family there on the canvas.
+priv fn show_first_font(mut a: App) needs { Outside } {
+    a.canvas_ui.side.fonts.at = 0
+    a.canvas_ui.side.fonts.over = .None
+    a.ui.scroll_to("font-list", 0.0, 0.0)
+    preview_font(mut a)
 }
 
 /// Closes the browser and drops any preview.
@@ -208,14 +216,7 @@ priv fn apply_font_file(mut a: App, path: str) needs { Outside } {
 pub fn font_field(mut a: App, what: FieldEvent) needs { Outside } {
     if !a.canvas_ui.side.fonts.open { return }
     match what {
-        .Change => {
-            // Opening the list empties the field, which is no search.
-            if a.ui.value(.Fonts).is_empty() && a.canvas.font_preview.is_none() { return }
-            a.canvas_ui.side.fonts.at = 0
-            a.canvas_ui.side.fonts.over = .None
-            a.ui.scroll_to("font-list", 0.0, 0.0)
-            preview_font(mut a)
-        }
+        .Change => show_first_font(mut a)
         .Enter { .. } => {
             let rows = a.shown_fonts()
             let at = a.canvas_ui.side.fonts.at

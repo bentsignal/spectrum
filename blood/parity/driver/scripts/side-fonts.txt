@@ -75,6 +75,18 @@ key down
 key enter
 wait 1500
 shot weight
+wait 2500
+shot weight-later
 key ctrl-z
 wait 1000
 shot undone
+# Open again, on the layer's own family.
+click 143 501
+wait 1000
+shot again
+key down
+wait 1000
+shot again-down
+key escape
+wait 500
+shot left
