@@ -1,0 +1,139 @@
+/// Footage in the player: opening, scrubbing, playing, and the transport's shortcuts, on the heaviest
+/// common camera format: 4K at 59.94 fps in 10-bit 4:2:2 HEVC at a camera's bitrate, with sound. And a
+/// song.
+namespace sp.app
+
+priv fn footage_open(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    enter_project(mut a, f.motion)
+    open_item(mut a, .Media(f.footage))
+    match until(mut a, mut e, w, 20000, { a => a.play_settled() }) {
+        .Some(took) => outcome(mut a, "footage_open", [("elapsed", took)])
+        .None => outcome(mut a, "footage_open", [], .Some("the footage never showed"))
+    }
+}
+
+/// The frame on screen.
+pub fn App.frame_shown(a: App) -> Option<i64> { if a.playback.picture is .Some(p) { .Some(p.index) } else { .None } }
+pub fn App.shows_sharp(a: App) -> bool { a.play_settled() && (if a.playback.picture is .Some(p) { p.sharp } else { false }) }
+
+/// Drags the playhead through `share(0)` to `share(1)` of what is open at 60 moves a second, as a hand
+/// does. The answer is how many different frames showed.
+priv fn scrub_along(mut a: App, mut e: sp.program.Engine, w: Works, share: f64 -> f64) -> u64 needs { Outside } {
+    let seen: Vec<i64> = []
+    let long = a.playback.timing.duration.flicks.to_f64()
+    for step in 0..121u32 {
+        let _ = seek(mut a, sp.time.Time { flicks: (long * share(step.to_f64() / 120.0)).to_i64() })
+        pause(mut a, mut e, w, 16)
+        if a.frame_shown() is .Some(i) && !seen.contains(i) { seen.push(i) }
+    }
+    seen.len()
+}
+
+/// Across the clip and back, then waits for the frame under the pointer.
+priv fn footage_scrub(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
+    let seen = scrub_along(mut a, mut e, w) { t => std.f64.abs(0.95 - (1.0 - std.f64.abs(t * 2.0 - 1.0) * 0.9) * 0.9) }
+    let caught_up = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    // The paused frame then redraws from the original at full quality.
+    let sharp = until(mut a, mut e, w, 10000, { a => a.shows_sharp() })
+    let extra: Vec<(str, f64)> = [("frames_seen", seen.to_f64())]
+    if caught_up is .Some(took) { extra.push(("caught_up", took)) }
+    if sharp is .Some(took) { extra.push(("sharp", took)) }
+    let problem: Option<str> = if caught_up.is_none() {
+        .Some("the picture never caught up with the scrub")
+    } else if sharp.is_none() {
+        .Some("the paused frame never redrew from the original")
+    } else if seen < 8 {
+        .Some("only $seen frames showed during a two-second scrub")
+    } else { .None }
+    outcome(mut a, "footage_scrub", extra, problem)
+}
+
+/// Plays for a time. What was measured while it did is kept as the outcome's own.
+priv fn play_for(mut a: App, mut e: sp.program.Engine, w: Works, ms: u32) -> Map<str, Vec<f64>> needs { Outside } {
+    let _ = a.drain()
+    let _ = toggle_play(mut a)
+    pause(mut a, mut e, w, ms)
+    let _ = toggle_play(mut a)
+    spin(mut a, mut e, w, 0)
+    a.drain()
+}
+
+/// An outcome with what `play_for` measured in it.
+priv fn played_outcome(mut a: App, name: str, move played: Map<str, Vec<f64>>, extra: Vec<(str, f64)>, move problem: Option<str>) -> Outcome {
+    let out = outcome(mut a, name, extra, move problem)
+    for kind in played.keys() { for v in played.get_cloned(kind) ?? Vec.new() { add_sample(mut out.samples, kind, v) } }
+    out
+}
+
+/// Plays three seconds from the start, then checks that each transport shortcut moves the picture as it
+/// should.
+priv fn footage_play(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
+    let _ = seek(mut a, sp.time.Time.zero())
+    let _ = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    let played = play_for(mut a, mut e, w, 3000)
+    let problems: Vec<str> = []
+    let reached = a.frame_shown() ?? 0
+    let expected = a.playback.timing.rate.fps() * 3.0
+    if reached.to_f64() < expected * 0.85 || reached.to_f64() > expected * 1.15 { problems.push("playing three seconds reached frame $reached") }
+    for p in transport_problems(mut a, mut e, w) { problems.push(p.clone()) }
+    played_outcome(mut a, "footage_play", move played, [], all_problems(problems))
+}
+
+/// The frame shown once the picture has caught up with the playhead.
+priv fn settled_frame(mut a: App, mut e: sp.program.Engine, w: Works) -> i64 needs { Outside } {
+    let _ = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    a.frame_shown() ?? -1
+}
+
+/// Home, the arrows, a typed time, End, and J, K, and L each land where they should.
+priv fn transport_problems(mut a: App, mut e: sp.program.Engine, w: Works) -> Vec<str> needs { Outside } {
+    let rate = a.playback.timing.rate
+    let last = a.playback.timing.frames - 1
+    let problems: Vec<str> = []
+    let keys: [(str, str, i64); 4] = [("home", "Home", 0), ("right", "Right arrow", 1), ("shift-right", "Shift-Right arrow", 11), ("left", "Left arrow", 10)]
+    for (key, name, want) in keys {
+        strike(mut a, key)
+        let at = settled_frame(mut a, mut e, w)
+        if at != want { problems.push("$name showed frame $at, not $want") }
+    }
+    let typed = sp.time.Time.parse("00:00:02:00", .Some(rate)) catch { _ => sp.time.Time.zero() }
+    let _ = seek(mut a, typed)
+    let at = settled_frame(mut a, mut e, w)
+    if at != rate.frame_at(typed) { problems.push("a typed time showed frame $at, not ${rate.frame_at(typed)}") }
+    strike(mut a, "end")
+    let at = settled_frame(mut a, mut e, w)
+    if at != last { problems.push("End showed frame $at, not $last") }
+    // L plays forward and J backward for a second; K stops.
+    let second = std.f64.round(rate.fps()).to_i64()
+    for forward in [true, false] {
+        let start = if forward { second } else { last - second }
+        let _ = seek(mut a, rate.time_of(start))
+        let _ = settled_frame(mut a, mut e, w)
+        strike(mut a, if forward { "l" } else { "j" })
+        pause(mut a, mut e, w, 1000)
+        strike(mut a, "k")
+        let at = settled_frame(mut a, mut e, w)
+        let moved = if forward { at - start } else { start - at }
+        if moved < second / 2 || moved > second * 3 / 2 { problems.push("${if forward { "L" } else { "J" }} for a second moved $moved frames") }
+    }
+    problems
+}
+
+/// Opens a song, waits for its waveform, and plays a second and a half.
+priv fn audio_play(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    enter_project(mut a, f.motion)
+    open_item(mut a, .Media(f.song))
+    let drawn = until(mut a, mut e, w, 20000, { a => if a.player is .Some(p) { p.waveform.is_some() } else { false } })
+    let _ = toggle_play(mut a)
+    pause(mut a, mut e, w, 1500)
+    let _ = toggle_play(mut a)
+    spin(mut a, mut e, w, 0)
+    let at = a.playhead().seconds()
+    let problem: Option<str> = if drawn.is_none() {
+        .Some("the waveform never showed")
+    } else if at < 1.1 || at > 1.9 {
+        .Some("playing a second and a half reached ${fixed(at.to_f32(), 2)} s")
+    } else { .None }
+    let extra: Vec<(str, f64)> = if drawn is .Some(took) { [("elapsed", took)] } else { [] }
+    outcome(mut a, "audio_play", extra, problem)
+}

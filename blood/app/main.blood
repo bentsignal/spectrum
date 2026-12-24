@@ -1,7 +1,7 @@
 namespace sp.app
 
-/// `spectrum-desktop [--library DIR]`. For checks against the Rust app, on a window nobody sees:
-/// `--script FILE`; see `script.blood`.
+/// `spectrum-desktop [--library DIR]`. For checks: `--script FILE` on a window nobody sees, see
+/// `script.blood`; `--benchmark`, see `benchmark/options.blood`.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process } {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native, sp.program.Wave } {
         if updates_startup() { return 0 }
@@ -10,16 +10,23 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Ra
             say_line("${sp.library.app_name()} ${current_version() ?? VERSION}")
             return 0
         }
+        let bench: Option<Bench> = .None
+        if bench_options(args) is .Some(options) {
+            let fixtures = make_benchmark(options) catch { e => return refuse(e) }
+            bench = .Some(Bench { options, fixtures })
+        }
         let script: Option<Script> = .None
         let root = ""
         try {
             if option(args, "--script") is .Some(path) { script = .Some(Script.read(path)?) }
-            root = if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
+            root = if bench is .Some(b) { b.fixtures.root.clone() } else if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
         } catch { e => return refuse(e) }
-        // Scripts play without sound.
-        let output: sp.program.Output = if script.is_some() { .Silent } else { .Speakers }
+        // Nothing nobody sees is heard.
+        let unseen = script.is_some() || (if bench is .Some(b) { b.options.hidden } else { false })
+        let output: sp.program.Output = if unseen { .Silent } else { .Speakers }
         let works = Works.new()
-        let code: u8 = try { begin(root, move script, output, works)?; 0 } catch { e => refuse(e) }
+        let code: u8 = try { begin(root, move script, bench, output, works)?; 0 } catch { e => refuse(e) }
+        if bench is .Some(b) { clear_benchmark(b.fixtures.folder) }
         works.release()
         code
     }
@@ -40,13 +47,13 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
 /// What the app's own loop needs beside `Outside`: the playback engine's files and sound.
 priv bundle Program = { Outside, std.sys.Process, sp.program.Wave, sp.program.Files, Desk }
 
-priv fn begin(root: str, move script: Option<Script>, output: sp.program.Output, works: Works) needs { Outside, std.sys.Process, sp.program.Wave } fails { sp.base.Fault } {
-    provide { Office(works), sp.assets.LibraryFiles(root) } { start(root, move script, output, works)? }
+priv fn begin(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Outside, std.sys.Process, sp.program.Wave } fails { sp.base.Fault } {
+    provide { Office(works), sp.assets.LibraryFiles(root) } { start(root, move script, bench, output, works)? }
 }
 
-priv fn start(root: str, move script: Option<Script>, output: sp.program.Output, works: Works) needs { Program } fails { sp.base.Fault } {
+priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Program } fails { sp.base.Fault } {
     let (w, h) = if script is .Some(s) { s.size() } else { (1280.0f32, 820.0f32) }
-    let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: script.is_some() })?
+    let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: output is .Silent })?
     let ui = Ui { win: move win, text: Lettering { text: sp.window.Text.open() }, tree: sp.flex.Tree.new(), scene: .Some(sp.window.Scene.new()), now: std.sys.Clock.now().to_i64(), wall: std.sys.Clock.wall().ns / 1000000000 }
     let a = App { ui: move ui, root: root.clone() }
     a.ui.caret.active = a.ui.win.active()
@@ -58,7 +65,7 @@ priv fn start(root: str, move script: Option<Script>, output: sp.program.Output,
     watch_for_updates(mut a)
     // Beside the playback engine, whose threads end with it.
     let held = move script
-    sp.program.run(sp.program.Options { output }) { mut engine => run(mut a, mut engine, std.mem.take(mut held), works) }
+    sp.program.run(sp.program.Options { output }) { mut engine => run(mut a, mut engine, std.mem.take(mut held), bench, works) }
     a.ui.win.close()
 }
 
@@ -112,19 +119,26 @@ priv fn worker(root: str, jobs: std.sync.Channel<Work>) needs { Away } {
     while (try jobs.recv()).ok() is .Some(w) { Desk.tell(run_work(root, w)) }
 }
 
-priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Script>, works: Works) needs { Outside, std.sys.Process, Desk } {
+priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Script>, bench: Option<Bench>, works: Works) needs { Outside, std.sys.Process, Desk } {
     let root = a.root.clone()
     scope {
         let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for i in 0..WORKERS.len() {
             for _ in 0..WORKERS[i].1 { crew.push_linear(fork { worker(root, works.lanes[i]) }) }
         }
+        let code: u8 = 0
+        if bench is .Some(b) {
+            let outcomes = run_scenarios(mut a, mut engine, works, b.fixtures, b.options.only)
+            if !bench_report(outcomes, b.options) { code = 1 }
+            a.ui.closing = true
+        }
         let wait = 0u32
         while !a.ui.closing { one_turn(mut a, mut engine, mut script, works, mut wait) }
         finish_saving(mut a, works)
         for i in 0..works.lanes.len_linear() { works.lanes[i].close() }
         // Work still under way, such as an export, ends here, as it does when any app is closed.
-        std.sys.Process.exit(0)
+        if bench is .Some(b) { clear_benchmark(b.fixtures.folder) }
+        std.sys.Process.exit(code)
         Vec.drain_with(move crew) { move t => t.join_ok() }
     }
 }
@@ -132,9 +146,10 @@ priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Scrip
 /// One turn of the loop: what happened in the window and in other threads, what is due, a pass of
 /// the engine, and a frame if anything changed. `wait` is how long the next turn may wait for
 /// something to happen, in milliseconds.
-priv fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, works: Works, mut wait: u32) needs { Outside } {
-    let events = a.ui.win.poll(if a.ui.stale || a.ui.moving { 0 } else { wait })
+pub fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, works: Works, mut wait: u32) needs { Outside } {
+    let events = a.ui.win.poll(if a.ui.stale || a.ui.moving { 0 } else { a.perf.may_wait(wait) })
     a.ui.now = std.sys.Clock.now().to_i64()
+    a.tick()
     a.ui.wall = std.sys.Clock.wall().ns / 1000000000
     for e in move events { handle(mut a, move e) }
     let now = std.mem.take(mut script)
