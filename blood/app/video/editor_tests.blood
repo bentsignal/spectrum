@@ -37,8 +37,8 @@ priv fn App.later(mut a: App, ms: i64) needs { Outside } {
 }
 
 priv fn saved_video(a: App) -> sp.video.Video needs { Outside } fails { sp.base.Fault } {
-    let .Some(v) = a.video else { fail sp.base.Fault.new("nothing is open") }
-    let .Some(s) = a.store else { fail sp.base.Fault.new("nothing is open") }
+    let .Some(v) = a.video else { fail sp.base.Fault.new("no video is open") }
+    let .Some(s) = a.store else { fail sp.base.Fault.new("no library is open") }
     s.service.video(v.id)?
 }
 
@@ -121,14 +121,14 @@ test "a drag shows its edit without saving, and letting go keeps it" {
         let track = base.at(sp.time.Time.zero(), .Video)[0].track
         let clip = base.tracks[track].clips[0].id
         for second in [1.0f64, 2.0, 3.0] {
-            a.with_video() { mut v => v.drag = .Some(TimelineDrag { base, kind: .Move, from: (0.0, 0.0), started: 0, command: .Some(.Move { clips: [clip], by: sp.time.Time.from_seconds(second) }) }) }
+            a.with_video() { mut v => v.drag = .Some(TimelineDrag { base: base.clone(), kind: .Move, from: (0.0, 0.0), started: 0, command: .Some(.Move { clips: [clip], by: sp.time.Time.from_seconds(second) }) }) }
             preview_drag(mut a)
         }
         assert doc_of(a).tracks[track].clips[0].start == sp.time.Time.from_seconds(3.0)
         assert a.videos_saved()
         cancel_drag(mut a)
         assert doc_of(a) == base
-        a.with_video() { mut v => v.drag = .Some(TimelineDrag { base, kind: .Move, from: (0.0, 0.0), started: 0, command: .Some(.Move { clips: [clip], by: sp.time.Time.from_seconds(1.0) }) }) }
+        a.with_video() { mut v => v.drag = .Some(TimelineDrag { base: base.clone(), kind: .Move, from: (0.0, 0.0), started: 0, command: .Some(.Move { clips: [clip], by: sp.time.Time.from_seconds(1.0) }) }) }
         preview_drag(mut a)
         finish_drag(mut a)
         a.later(400)

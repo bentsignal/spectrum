@@ -179,6 +179,7 @@ pub enum Msg {
     Video(VideoMsg)
     History(HistoryMsg)
     Export(ExportMsg)
+    Color(ColorMsg)
     /// The sliders' typed readouts.
     Control(ControlMsg)
     /// What text fields send themselves.
@@ -209,6 +210,7 @@ pub fn update(mut a: App, move msg: Msg, mut ev: Ev) needs { Outside } {
         .Video(m) => video_update(mut a, m, mut ev)
         .History(m) => history_update(mut a, m, mut ev)
         .Export(m) => export_update(mut a, m, mut ev)
+        .Color(m) => color_update(mut a, m, mut ev)
         .Control(m) => control_update(mut a, m, mut ev)
         .Field(m) => field_msg(mut a, m, mut ev)
     }
@@ -255,6 +257,7 @@ pub enum Paint {
     Canvas(CanvasPaint)
     Video(VideoPaint)
     History(HistoryPaint)
+    Color(ColorPaint)
 }
 
 pub fn paint_canvas(a: App, p: Paint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {
@@ -264,6 +267,7 @@ pub fn paint_canvas(a: App, p: Paint, at: sp.window.Rect, mut pen: Pen) needs { 
         .Canvas(p) => paint_board(a, p, at, mut pen)
         .Video(p) => paint_video(a, p, at, mut pen)
         .History(p) => paint_history(a, p, at, mut pen)
+        .Color(p) => paint_color(a, p, at, mut pen)
     }
 }
 

@@ -52,6 +52,7 @@ priv fn start(root: str, move script: Option<Script>, output: sp.program.Output,
     add_fields(mut a)
     a.updates.track = a.saved_track()
     a.updates.current = current_version()
+    load_color_format(mut a)
     open_library(mut a, false)
     start_following(mut a)
     watch_for_updates(mut a)

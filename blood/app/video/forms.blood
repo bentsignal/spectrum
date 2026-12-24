@@ -21,6 +21,8 @@ pub enum FormatMsg {
     ExportSizePicked
     KeepShape
     KeepExportShape
+    /// A color was picked for where no clip covers the frame.
+    Background
     InToOut(bool)
     Sound
 }
@@ -87,10 +89,14 @@ pub fn sync_video_settings(mut a: App) needs { Outside } {
     let (w, h) = ("${v.doc.width}", "${v.doc.height}")
     a.ui.set_value(.Video(.Format(.Width)), w)
     a.ui.set_value(.Video(.Format(.Height)), h)
+    let color = seen_background(v.doc)
+    show_color(mut a, "video-background", color)
     // An export starts at the video's size until a size is chosen.
     if a.ui.value(.Video(.Format(.ExportWidth))) == "" { a.ui.set_value(.Video(.Format(.ExportWidth)), w) }
     if a.ui.value(.Video(.Format(.ExportHeight))) == "" { a.ui.set_value(.Video(.Format(.ExportHeight)), h) }
 }
+
+priv fn seen_background(doc: sp.video.Video) -> sp.imaging.Rgba { sp.imaging.Rgba { r: doc.background.red, g: doc.background.green, b: doc.background.blue, a: 255 } }
 
 /// The size a list's choice names.
 priv fn picked_size(ui: Ui, list: str) -> Option<(u32, u32)> {
@@ -99,7 +105,7 @@ priv fn picked_size(ui: Ui, list: str) -> Option<(u32, u32)> {
     .None
 }
 
-priv fn format_update(mut a: App, move m: FormatMsg) needs { Outside } {
+priv fn format_update(mut a: App, move m: FormatMsg, ev: Ev) needs { Outside } {
     match m {
         .SizePicked => { if picked_size(a.ui, "video-size") is .Some(size) { set_video_format(mut a, .Some(size), .None) } }
         .RatePicked => { if (try sp.time.FrameRate.from_text(a.ui.choice("video-rate") ?? "")).ok() is .Some(rate) { set_video_format(mut a, .None, .Some(rate)) } }
@@ -111,6 +117,11 @@ priv fn format_update(mut a: App, move m: FormatMsg) needs { Outside } {
         }
         .KeepShape => a.with_video() { mut v => v.forms.video_locked = !v.forms.video_locked }
         .KeepExportShape => a.with_video() { mut v => v.forms.export_locked = !v.forms.export_locked }
+        .Background => {
+            let .Some(v) = a.video else { return }
+            let color = sp.video.Color { red: ev.color.r, green: ev.color.g, blue: ev.color.b }
+            if v.doc.background != color { video_commands(mut a, [.SetBackground { color }]) }
+        }
         .InToOut(on) => a.with_video() { mut v => v.forms.in_to_out = on }
         .Sound => a.with_video() { mut v => v.forms.sound = !v.forms.sound }
     }

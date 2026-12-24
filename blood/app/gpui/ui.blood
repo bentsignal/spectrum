@@ -103,6 +103,8 @@ pub struct Ev {
     pub paths: Vec<str> = []
     /// The new value of a slider or a switch.
     pub value: f32 = 0.0
+    /// The color picked in a well.
+    pub color: sp.imaging.Rgba = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 }
     /// Set by a listener: nothing else hears of this.
     pub stop: bool = false
     /// Set by a listener: the usual does not happen, such as taking the keyboard.

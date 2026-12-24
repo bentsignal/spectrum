@@ -18,13 +18,7 @@ pub enum ImageDone { Nothing }
 pub enum ImagePaint { Nothing }
 
 @derive(Copy, std.Eq, std.Hash)
-pub enum ColorField { Hex }
-
-@derive(Copy, std.Eq, std.Hash)
 pub enum GradientField { Hex }
-
-/// The color pickers, wherever they are.
-pub struct Colors { pub n: u8 = 0 }
 
 pub fn image_update(mut a: App, move m: ImageMsg, mut ev: Ev) needs { Outside } {}
 pub fn image_work(root: str, move w: ImageWork) -> ImageDone needs { Away } { .Nothing }
@@ -58,10 +52,6 @@ pub fn zoom_by(mut a: App, steps: i32) needs { Outside } {}
 /// Zooms what is open to `scale`, or to fit.
 pub fn zoom_any(mut a: App, scale: Option<f32>) needs { Outside } {}
 
-pub fn add_color_fields(mut a: App) {}
-pub fn color_field(mut a: App, f: ColorField, what: FieldEvent) needs { Outside } {}
 pub fn gradient_field(mut a: App, f: GradientField, what: FieldEvent) needs { Outside } {}
-/// Takes a color from the screen for the picker that asked.
+/// A picker asked for a color from the canvas: the next click takes it, whatever the tool.
 pub fn start_sampling(mut a: App) needs { Outside } {}
-/// Says whether a color was being taken.
-pub fn stop_sampling(mut a: App) -> bool needs { Outside } { false }
