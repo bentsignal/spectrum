@@ -1,0 +1,120 @@
+/// Sound out through Windows' waveform audio. Elsewhere there is no sound yet, and playback keeps
+/// time by the clock.
+namespace sp.desktop
+
+@repr(C) @derive(Copy)
+struct WaveFormat {
+    tag: u16 = 1
+    channels: u16 = 2
+    rate: u32 = 48000
+    bytes_a_second: u32 = 192000
+    block: u16 = 4
+    bits: u16 = 16
+    extra: u16 = 0
+}
+
+/// How many frames were heard: `kind` 2 asks for samples.
+@repr(C) @derive(Copy)
+struct WaveTime { kind: u32 = 2, value: u32 = 0, more: u32 = 0 }
+
+pub extern service Wave {
+    @target(os = "windows")
+    fn open(mut device: u64, id: u32, format: WaveFormat, callback: u64, instance: u64, flags: u32) -> u32 = "waveOutOpen"
+    @target(os = "windows")
+    fn prepare(device: u64, header: std.ffi.MutPtr<u16>, size: u32) -> u32 = "waveOutPrepareHeader"
+    @target(os = "windows")
+    fn unprepare(device: u64, header: std.ffi.MutPtr<u16>, size: u32) -> u32 = "waveOutUnprepareHeader"
+    @target(os = "windows")
+    fn write(device: u64, header: std.ffi.MutPtr<u16>, size: u32) -> u32 = "waveOutWrite"
+    @target(os = "windows")
+    fn position(device: u64, mut time: WaveTime, size: u32) -> u32 = "waveOutGetPosition"
+    @target(os = "windows")
+    fn reset(device: u64) -> u32 = "waveOutReset"
+    @target(os = "windows")
+    fn close(device: u64) -> u32 = "waveOutClose"
+}
+
+/// The system's default output.
+priv const ANY_DEVICE: u32 = 0xffffffff
+/// A header: where the samples are, how many bytes, and flags at byte 24.
+priv const HEADER_SIZE: u32 = 48
+priv const FLAGS_AT: u64 = 12
+priv const DONE: u16 = 1
+/// Stereo frames in a block, and blocks waiting at once: about half a second.
+pub const BLOCK_FRAMES: u64 = 4096
+priv const BLOCKS: u64 = 6
+
+pub struct Speaker {
+    device: u64 = 0
+    blocks: Vec<std.ffi.MutPtr<u16>> = []
+    waiting: Vec<bool> = []
+    /// Frames handed over since playing began.
+    pub written: u64 = 0
+}
+
+/// Opens the output, or a speaker that is closed when there is none.
+pub fn Speaker.open() -> Speaker needs { Wave, Dialogs, std.Unsafe } {
+    let s = Speaker {}
+    if std.os.target_os() != 2 { return s }
+    if Wave.open(mut s.device, ANY_DEVICE, WaveFormat {}, 0, 0, 0) != 0 { s.device = 0; return s }
+    for _ in 0..BLOCKS {
+        let at = Dialogs.alloc(ZEROED, std.ffi.CSize.from_u64(HEADER_SIZE.to_u64() + BLOCK_FRAMES * 4))
+        if at.is_null() { continue }
+        let words = std.ffi.MutPtr.from_raw<u64>(at.raw())
+        words.write_at(0, at.raw() + HEADER_SIZE.to_u64())
+        words.write_at(1, BLOCK_FRAMES * 4)
+        let _ = Wave.prepare(s.device, at, HEADER_SIZE)
+        s.blocks.push(at)
+        s.waiting.push(false)
+    }
+    s
+}
+
+pub fn Speaker.is_open(s: Speaker) -> bool { s.device != 0 && s.blocks.len() > 0 }
+
+/// A block free to fill, or none while all are waiting to be heard.
+pub fn Speaker.free(mut s: Speaker) -> Option<u64> needs { std.Unsafe } {
+    for i in 0..s.blocks.len() {
+        if !s.waiting[i] || s.blocks[i].read_at(FLAGS_AT) & DONE != 0 { s.waiting[i] = false; return .Some(i) }
+    }
+    .None
+}
+
+/// Queues `samples`, stereo and as long as a block, in block `i`.
+pub fn Speaker.play(mut s: Speaker, i: u64, samples: [f32]) needs { Wave, std.Unsafe } {
+    let first = HEADER_SIZE.to_u64() / 2
+    for n in 0..BLOCK_FRAMES * 2 { s.blocks[i].write_at(first + n, sound_word(samples[n])) }
+    if Wave.write(s.device, s.blocks[i], HEADER_SIZE) == 0 { s.waiting[i] = true }
+    s.written += BLOCK_FRAMES
+}
+
+/// A sample as signed 16 bits, held in an unsigned word.
+pub fn sound_word(x: f32) -> u16 {
+    let level = std.f32.round(std.f32.clamp(x, -1.0, 1.0) * 32767.0).to_i32()
+    (if level < 0 { level + 65536 } else { level }).to_u16()
+}
+
+/// Frames heard since playing began.
+pub fn Speaker.heard(s: Speaker) -> u64 needs { Wave } {
+    let t = WaveTime {}
+    if s.device == 0 || Wave.position(s.device, mut t, 12) != 0 { return 0 }
+    // Some drivers answer in bytes.
+    if t.kind == 4 { t.value.to_u64() / 4 } else { t.value.to_u64() }
+}
+
+/// Stops at once, dropping what was waiting.
+pub fn Speaker.stop(mut s: Speaker) needs { Wave } {
+    if s.device == 0 { return }
+    let _ = Wave.reset(s.device)
+    for i in 0..s.waiting.len() { s.waiting[i] = false }
+    s.written = 0
+}
+
+pub fn Speaker.close(mut s: Speaker) needs { Wave, Dialogs } {
+    if s.device == 0 { return }
+    s.stop()
+    for at in s.blocks { let _ = Wave.unprepare(s.device, at, HEADER_SIZE); let _ = Dialogs.free(at) }
+    s.blocks = []
+    let _ = Wave.close(s.device)
+    s.device = 0
+}

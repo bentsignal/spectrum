@@ -94,7 +94,10 @@ pub fn library_panel(s: App, mut v: ui.View<Msg>) {
     v.col("library", ui.Box { gap: 20.0 }) { mut v =>
         v.col("add", ui.Box { gap: 8.0 }) { mut v =>
             framed(mut v, "import", "Import", true, .Import)
-            framed(mut v, "canvas", "New canvas", false, .NewCanvas)
+            v.row("new", ui.Box { gap: 8.0 }) { mut v =>
+                framed(mut v, "canvas", "New canvas", false, .NewCanvas)
+                framed(mut v, "video", "New video", false, .NewVideo)
+            }
         }
         field(mut v, "search", "Search", s.search) { move t => .Search(move t) }
         v.col("shelves", ui.Box { gap: 2.0 }) { mut v =>
@@ -119,7 +122,10 @@ pub fn project_panel(s: App, mut v: ui.View<Msg>) {
     v.col("project", ui.Box { gap: 20.0 }) { mut v =>
         v.col("add", ui.Box { gap: 8.0 }) { mut v =>
             framed(mut v, "import", "Import", true, .Import)
-            framed(mut v, "canvas", "New canvas", false, .NewCanvas)
+            v.row("new", ui.Box { gap: 8.0 }) { mut v =>
+                framed(mut v, "canvas", "New canvas", false, .NewCanvas)
+                framed(mut v, "video", "New video", false, .NewVideo)
+            }
         }
         field(mut v, "search", "Search", s.search) { move t => .Search(move t) }
     }

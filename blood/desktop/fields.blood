@@ -25,6 +25,7 @@ pub enum Key {
     Texture, Clarity, Dehaze, Sharpening, NoiseReduction, Vignette, Straighten
     Opacity, Rotation, Size, LineHeight, Tracking, Corner, Outline
     Hue, Vividness, Brightness, BrushSize, BrushHardness
+    Gain, Pace, FadeIn, FadeOut
 }
 
 pub struct Field {

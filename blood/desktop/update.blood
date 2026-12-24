@@ -40,6 +40,8 @@ pub enum Msg {
     Jump(str)
     NewCanvas
     Board(BoardMsg)
+    NewVideo
+    Cut(CutMsg)
 }
 
 /// What a crop drag holds: a corner, or the whole box.
@@ -76,7 +78,7 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .PickAll => { s.picked = []; for i in s.visible() { s.picked.push(s.cards[i].id.clone()) } }
         .PickNone => { s.menu = false; s.picked = [] }
         .Open(i) => {
-            if s.cards[i].kind == .Image || s.cards[i].kind == .Canvas { s.jobs.push(.Open(s.cards[i].id.clone())) }
+            if s.cards[i].kind == .Image || s.cards[i].kind == .Canvas || s.cards[i].kind == .Video { s.jobs.push(.Open(s.cards[i].id.clone())) }
             else { s.notice = "${s.cards[i].kind.label()} documents cannot be opened in this version yet." }
         }
         .Import => { s.jobs.push(.Import) }
@@ -87,6 +89,14 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Redo => { s.jobs.push(.Redo) }
         .Jump(id) => { s.jobs.push(.Jump(move id)) }
         .NewCanvas => { s.jobs.push(.NewCanvas) }
+        .NewVideo => { s.jobs.push(.NewVideo) }
+        .Cut(m) => {
+            let held = std.mem.take(mut s.cut)
+            if move held is .Some(c) {
+                on_cut(mut c, move m, s.cards, mut s.jobs)
+                s.cut = .Some(move c)
+            }
+        }
         .Board(m) => {
             let held = std.mem.take(mut s.board)
             if move held is .Some(b) {
@@ -99,6 +109,11 @@ pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             if move held is .Some(b) {
                 slide_board(mut b, key, value, done, mut s.jobs)
                 s.board = .Some(move b)
+            }
+            let cut = std.mem.take(mut s.cut)
+            if move cut is .Some(c) {
+                slide_cut(mut c, key, value, done, mut s.jobs)
+                s.cut = .Some(move c)
             }
             edit_open(mut s, .Slide { key, value, done })
         }
@@ -122,6 +137,8 @@ priv fn back(mut s: App) {
         let held = std.mem.take(mut s.board)
         if move held is .Some(b) { b.save_text(mut s.jobs) }
         s.editor = .None
+        s.cut = .None
+        s.jobs.push(.Transport)
     } else {
         s.project = .None
     }

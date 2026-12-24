@@ -51,7 +51,7 @@ pub fn layers_panel(s: App, b: Board, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn sized(key: Key, label: str, min: f32, max: f32, step: f32, rest: f32) -> Field {
+pub fn sized(key: Key, label: str, min: f32, max: f32, step: f32, rest: f32) -> Field {
     Field { key, label: label.clone(), section: .Light, min, max, step, rest, plain: true }
 }
 

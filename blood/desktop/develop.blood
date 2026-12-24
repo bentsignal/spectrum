@@ -88,7 +88,7 @@ priv fn room(v: ui.View<Msg>) -> ui.Size {
 }
 
 /// `w` by `h` made as large as fits.
-priv fn fit(w: u32, h: u32, room: ui.Size) -> ui.Size {
+pub fn fit(w: u32, h: u32, room: ui.Size) -> ui.Size {
     if w == 0 || h == 0 { return ui.Size { w: 1.0, h: 1.0 } }
     let k = std.f32.min(room.w / w.to_f32(), room.h / h.to_f32())
     ui.Size { w: w.to_f32() * k, h: h.to_f32() * k }

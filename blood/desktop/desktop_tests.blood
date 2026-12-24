@@ -107,6 +107,7 @@ test "search leaves the assets whose names hold the words" {
 
 test "kinds without an editor say so instead of opening" {
     let app = home_app()
+    app.cards[1].kind = .Audio
     let _ = on(mut app, .Open(1), ui.Cmds.new())
     assert app.jobs.is_empty() && app.notice != ""
 }
@@ -277,4 +278,84 @@ test "a lifted layer lands between what is under and over it" {
     let q = laid_over(l, -1, 0)
     assert q.pixel(0, 0) == [255, 0, 0, 255] && q.pixel(1, 0) == [0, 0, 0, 255]
     assert laid_over(l, 9, 9).pixel(0, 0) == [0, 0, 0, 255]
+}
+
+priv fn at_second(s: f64) -> sp.time.Time { sp.time.Time.from_seconds(s) }
+
+/// Two five second images on V1, one after the other.
+priv fn cut_app() -> App {
+    let v = sp.video.Video.new("Trip", 1920, 1080, sp.time.FrameRate.new(30, 1))
+    try {
+        for n in 0..2u64 { let _ = sp.video.apply(mut v, .AddClip { source: .Image { asset: "0199aaaa-0000-7000-8000-00000000000a" }, at: at_second(n.to_f64() * 5.0), duration: at_second(5.0), name: "Clip $n" })? }
+    } catch { _ => {} }
+    let area = ui.Size { w: W - SIDEBAR_WIDTH, h: H - HEADER_HEIGHT }
+    App { mode: .Clip, area, cut: .Some(Cut { id: "v", name: "Trip", doc: v.clone(), saved: v.clone(), area, shown: Drawn { image: ui.ImageId.none() } }) }
+}
+
+/// The window point of a time on a track, counted from the bottom.
+priv fn Bench.on_track(b: Bench, seconds: f32, track: u64) -> (f32, f32) {
+    let .Some(c) = b.app.cut else { return (0.0, 0.0) }
+    let lane = (c.doc.tracks.len() - 1 - track).to_f32()
+    (SIDEBAR_WIDTH + NAMES + seconds * c.zoom, H - c.tall() + RULER + (lane + 0.5) * LANE)
+}
+
+priv fn Bench.pull(mut b: Bench, from: (f32, f32), to: (f32, f32)) {
+    b.send(.Move { x: from.0, y: from.1 })
+    b.send(.Down { x: from.0, y: from.1 })
+    b.send(.Move { x: (from.0 + to.0) / 2.0, y: (from.1 + to.1) / 2.0 })
+    b.send(.Move { x: to.0, y: to.1 })
+    b.send(.Up { x: to.0, y: to.1 })
+}
+
+priv fn cuts_sent(jobs: Vec<Job>) -> Vec<sp.video.Command> {
+    let out: Vec<sp.video.Command> = []
+    for j in jobs { if j is .Cut { commands, .. } { for c in commands { out.push(c.clone()) } } }
+    out
+}
+
+test "dragging a clip moves it and saves one move, snapped to a cut" {
+    let b = bench(cut_app())
+    let track = b.app.cut is .Some(c) && c.doc.tracks[2].clips.len() == 2
+    assert track
+    // Its start lands 4 points from the end of the last clip.
+    b.pull(b.on_track(2.0, 2), b.on_track(12.1, 2))
+    let sent = cuts_sent(b.app.jobs)
+    assert sent.len() == 1 && sent[0] is .Move { by, tracks, .. } && by == at_second(10.0) && tracks == 0
+    assert b.app.cut is .Some(now) && now.doc.tracks[2].clips.len() == 2 && now.doc.tracks[2].clips[1].start == at_second(10.0)
+}
+
+test "dragging a clip's end trims it" {
+    let b = bench(cut_app())
+    let from = b.on_track(9.95, 2)
+    b.pull(from, (from.0 - 80.0, from.1))
+    let sent = cuts_sent(b.app.jobs)
+    assert sent.len() == 1 && sent[0] is .Trim { edge, by, .. } && edge == .End && by == at_second(-2.0)
+}
+
+test "a click picks a clip, and a click on the ruler moves the playhead" {
+    let b = bench(cut_app())
+    let spot = b.on_track(7.0, 2)
+    b.pull(spot, spot)
+    assert cuts_sent(b.app.jobs).is_empty()
+    assert b.app.cut is .Some(c) && c.picked.len() == 1 && c.doc.find(c.picked[0]) is .Some(p) && p.clip == 1
+    let ruler = (b.on_track(3.0, 0).0, H - (if b.app.cut is .Some(k) { k.tall() } else { 0.0 }) + 10.0)
+    b.pull(ruler, ruler)
+    assert b.app.cut is .Some(d) && d.at == at_second(3.0)
+}
+
+test "Space plays and pauses" {
+    let b = bench(cut_app())
+    b.send(.Key { key: .Space })
+    assert b.app.cut is .Some(c) && c.playing
+    b.send(.Key { key: .Space })
+    assert b.app.cut is .Some(d) && !d.playing
+}
+
+test "marks on the ruler are far enough apart to read" {
+    assert mark_gap(40.0) == 2.0 && mark_gap(1.0) == 300.0 && mark_gap(2000.0) == 0.1
+    assert short_time(75.0, 1.0) == "1:15" && short_time(1.5, 0.5) == "0:01.5"
+}
+
+test "samples become signed words" {
+    assert sound_word(0.0) == 0 && sound_word(1.0) == 32767 && sound_word(-1.0) == 32769 && sound_word(5.0) == 32767
 }

@@ -7,7 +7,7 @@ priv const EVENTS: u64 = 32
 /// `spectrum-desktop [--library DIR]`. For pictures of the app without a window:
 /// `--headless-daemon --screenshot OUT.png [--open ASSET] [--mode MODE] [--section SECTION]`.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env } {
-    provide { std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, sp.fonts.Native, Dialogs, std.Unsafe } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
         try { start(std.os.args())?; 0 } catch { e => { std.sys.Stdio.eprintln(e.message); 1 } }
     }
 }
@@ -17,19 +17,21 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
-priv fn start(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+priv fn start(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     let root = if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
     let desk = Desk { service: sp.assets.Service.open(root)? }
     let sh = ui.Window.open(WIDTH, HEIGHT, "Spectrum", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { fail sp.base.Fault.new("could not open a window") }
+    let player = Player.new()
+    defer player.close()
     let app = App { library: root, icons: load_icons(mut sh)?, jobs: [.Load] }
     if option(args, "--open") is .Some(id) { app.jobs.push(.Open(id.clone())) }
     let w = ui.Scene.open<Msg>(64, WIDTH, HEIGHT)
     let text = ui.OutlineText { advance: 8.5 }
     if option(args, "--screenshot") is .Some(path) {
-        run_jobs(mut app, mut desk, mut sh)
+        run_jobs(mut app, mut desk, mut player, mut sh)
         choose(mut app, option(args, "--mode") ?? "", option(args, "--section") ?? "")
-        run_jobs(mut app, mut desk, mut sh)
+        run_jobs(mut app, mut desk, mut player, mut sh)
         while draw_a_thumb(mut app, mut desk, mut sh) {}
         for _ in 0..3u32 {
             let kind = w.step_with(app, mut sh, text, draw)
@@ -44,8 +46,8 @@ priv fn start(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
     while open {
         fit_window(mut app, mut desk, sh, w.vp())
         save_typing(mut app, mut desk)
-        run_jobs(mut app, mut desk, mut sh)
-        let busy = draw_a_thumb(mut app, mut desk, mut sh)
+        run_jobs(mut app, mut desk, mut player, mut sh)
+        let busy = keep_playing(mut app, mut desk, mut player, mut sh) || draw_a_thumb(mut app, mut desk, mut sh)
         let kind = w.step_with(app, mut sh, text, draw)
         if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, EVENTS)
@@ -66,6 +68,12 @@ priv fn fit_window(mut s: App, mut desk: Desk, sh: ui.Window, vp: ui.Size) needs
     if move held is .Some(b) {
         b.area = area
         s.board = .Some(move b)
+        s.jobs.push(.Draw)
+    }
+    let cut = std.mem.take(mut s.cut)
+    if move cut is .Some(c) {
+        c.area = area
+        s.cut = .Some(move c)
         s.jobs.push(.Draw)
     }
 }

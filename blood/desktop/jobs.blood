@@ -24,11 +24,11 @@ priv const IMAGES: str = "Images|*.jpg;*.jpeg;*.png;*.webp|"
 priv const EXPORTS: str = "JPEG|*.jpg|PNG|*.png|WebP|*.webp|TIFF|*.tif|"
 
 /// Does the work updates asked for. Draws in a row are one draw, since only the last is seen.
-pub fn run_jobs(mut s: App, mut desk: Desk, mut sh: ui.Window) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, Dialogs, std.Unsafe } {
+pub fn run_jobs(mut s: App, mut desk: Desk, mut p: Player, mut sh: ui.Window) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } {
     let jobs = std.mem.take(mut s.jobs)
     let redraw = false
     for job in jobs {
-        try { redraw = run(mut s, mut desk, mut sh, job)? || redraw } catch { e => { s.notice = e.message.clone() } }
+        try { redraw = run(mut s, mut desk, mut p, mut sh, job)? || redraw } catch { e => { s.notice = e.message.clone() } }
     }
     if !redraw { return }
     draw_open(mut s, mut desk, mut sh)
@@ -37,21 +37,66 @@ pub fn run_jobs(mut s: App, mut desk: Desk, mut sh: ui.Window) needs { std.sys.F
         draw_board(mut b, mut desk, mut sh, desk.sharp) catch { e => { s.notice = e.message.clone() } }
         s.board = .Some(move b)
     }
+    let cut = std.mem.take(mut s.cut)
+    if move cut is .Some(c) {
+        draw_cut(mut c, mut desk, mut p, mut sh) catch { e => { s.notice = e.message.clone() } }
+        s.cut = .Some(move c)
+    }
+}
+
+/// Plays the open video on: true when a new frame was drawn, so the loop should not wait.
+pub fn keep_playing(mut s: App, mut desk: Desk, mut p: Player, mut sh: ui.Window) -> bool needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.media.Native, ui.WindowHost, Wave, std.Unsafe } {
+    let held = std.mem.take(mut s.cut)
+    let busy = false
+    if move held is .Some(c) {
+        busy = c.playing
+        try { if play_on(mut c, mut p)? { draw_cut(mut c, mut desk, mut p, mut sh)? } } catch { e => { s.notice = e.message.clone(); c.playing = false } }
+        s.cut = .Some(move c)
+    }
+    busy
+}
+
+/// Runs a job on the open video, which stays open if the job fails.
+priv fn in_cut(mut s: App, mut desk: Desk, mut p: Player, job: Job) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let held = std.mem.take(mut s.cut)
+    if move held is .Some(c) {
+        try {
+            match job {
+                .Cut { id, commands } => if id == c.id { cut_commit(mut c, desk, mut p, commands)? }
+                .AddToCut { id, asset, name } => if id == c.id { add_to_cut(mut c, desk, mut p, asset, name)? }
+                .Undo => step_cut(mut c, desk, true)?
+                .Redo => step_cut(mut c, desk, false)?
+                .Jump(to) => jump_cut(mut c, desk, to)?
+                _ => {}
+            }
+        } catch { f => { s.notice = f.message.clone(); c.doc = c.saved.clone() } }
+        forget_picture(mut desk, c.id)
+        s.cut = .Some(move c)
+    }
+    true
 }
 
 /// One job. True when the open image must be drawn again.
-priv fn run(mut s: App, mut desk: Desk, mut sh: ui.Window, job: Job) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, Dialogs, std.Unsafe } fails { sp.base.Fault } {
+priv fn run(mut s: App, mut desk: Desk, mut p: Player, mut sh: ui.Window, job: Job) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, ui.WindowHost, sp.fonts.Native, sp.media.Native, Wave, Dialogs, std.Unsafe } fails { sp.base.Fault } {
     match job {
         .Load => { load(mut s, desk)?; false }
         .Open(id) => {
             let kind = desk.service.asset(id_of(id)?)?.kind
-            if kind == .Canvas { open_board(mut s, mut desk, id)? } else { open_image(mut s, mut desk, id)? }
+            if kind == .Canvas { open_board(mut s, mut desk, id)? } else if kind == .Video { open_cut(mut s, mut desk, mut p, id)? } else { open_image(mut s, mut desk, id)? }
             true
         }
         .Draw => true
         .Save => in_editor(mut s, mut desk, job)?
-        .Undo | .Redo | .Jump(_) => if s.board.is_some() { in_board(mut s, mut desk, job)? } else { in_editor(mut s, mut desk, job)? }
+        .Undo | .Redo | .Jump(_) => if s.cut.is_some() { in_cut(mut s, mut desk, mut p, job)? } else if s.board.is_some() { in_board(mut s, mut desk, job)? } else { in_editor(mut s, mut desk, job)? }
         .Lift | .Commit { .. } | .Stroke { .. } | .AddPicture => in_board(mut s, mut desk, job)?
+        .Cut { .. } | .AddToCut { .. } => in_cut(mut s, mut desk, mut p, job)?
+        .Transport => { set_playing(s.cut, mut p); false }
+        .NewVideo => {
+            let project: Option<sp.revisions.Id> = if s.project is .Some(at) { .Some(id_of(at)?) } else { .None }
+            let made = desk.service.create_video("Untitled", 1920, 1080, sp.time.FrameRate.new(30, 1), project)?
+            open_cut(mut s, mut desk, mut p, "${made.id}")?
+            true
+        }
         .Typed => { desk.typed = std.sys.Clock.now(); false }
         .NewCanvas => {
             let project: Option<sp.revisions.Id> = if s.project is .Some(p) { .Some(id_of(p)?) } else { .None }
@@ -67,7 +112,7 @@ priv fn run(mut s: App, mut desk: Desk, mut sh: ui.Window, job: Job) -> bool nee
             false
         }
         .Export => {
-            let (id, name) = if s.editor is .Some(e) { (e.id.clone(), e.name.clone()) } else if s.board is .Some(b) { (b.id.clone(), b.name.clone()) } else { return false }
+            let (id, name) = if s.editor is .Some(e) { (e.id.clone(), e.name.clone()) } else if s.board is .Some(b) { (b.id.clone(), b.name.clone()) } else if s.cut is .Some(c) { (c.id.clone(), c.name.clone()) } else { return false }
             if pick_destination("Export", EXPORTS, name, "jpg") is .Some(path) {
                 desk.service.export(id_of(id)?, path)?
                 s.notice = "Exported to $path"

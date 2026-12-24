@@ -21,6 +21,7 @@ priv fn shortcuts(s: App, mut v: ui.View<Msg>) {
     let modes = s.modes()
     for i in 0..modes.len() { v.key(ui.KeyIn.Char { ch: 49 + i.to_u32() }, ctrl, .Show(modes[i])) }
     if s.board is .Some(b) { board_keys(b, mut v) }
+    if s.cut is .Some(_) { cut_keys(mut v) }
     if s.is_editing() {
         v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
         v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
@@ -49,6 +50,22 @@ priv fn board_keys(b: Board, mut v: ui.View<Msg>) {
     }
 }
 
+/// Space plays; the arrows step a frame, or ten with Shift.
+priv fn cut_keys(mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    v.key(ui.KeyIn.Space, none, .Cut(.Play))
+    v.key(ui.KeyIn.Char { ch: 's' }, none, .Cut(.Split))
+    v.key(ui.KeyIn.Delete, none, .Cut(.Remove { ripple: false }))
+    v.key(ui.KeyIn.Backspace, none, .Cut(.Remove { ripple: false }))
+    v.key(ui.KeyIn.Delete, ui.Mods { shift: true }, .Cut(.Remove { ripple: true }))
+    v.key(ui.KeyIn.Home, none, .Cut(.Start))
+    v.key(ui.KeyIn.End, none, .Cut(.End))
+    for (far, mods) in [(1i64, none), (10i64, ui.Mods { shift: true })] {
+        v.key(ui.KeyIn.Left, mods, .Cut(.Step(0 - far)))
+        v.key(ui.KeyIn.Right, mods, .Cut(.Step(far)))
+    }
+}
+
 pub fn plural(n: u64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }
 
 priv fn header(s: App, mut v: ui.View<Msg>) {
@@ -60,6 +77,9 @@ priv fn header(s: App, mut v: ui.View<Msg>) {
     } else if s.board is .Some(b) {
         title = b.name.clone()
         detail = "Canvas · ${b.doc.width} × ${b.doc.height}"
+    } else if s.cut is .Some(c) {
+        title = c.name.clone()
+        detail = "Video · ${c.doc.width} × ${c.doc.height}"
     } else if s.project is .Some(_) {
         title = s.project_name.clone()
         detail = plural(s.cards.len(), "asset")
@@ -91,6 +111,7 @@ priv fn main_area(s: App, mut v: ui.View<Msg>) {
         return
     }
     if s.board is .Some(b) { board_view(s, b, mut v); return }
+    if s.cut is .Some(c) { cut_view(s, c, mut v); return }
     if s.project.is_none() && s.mode == .Projects { projects(s, mut v); return }
     if s.project.is_none() && s.mode == .Settings { settings(s, mut v); return }
     grid(s, mut v)
@@ -110,6 +131,13 @@ priv fn sidebar(s: App, mut v: ui.View<Msg>) {
                     .Info => info_panel(e, mut v)
                     .History => history_panel(e.steps, "Reset all", mut v)
                     _ => color_panel(e, mut v)
+                }
+            } else if s.cut is .Some(c) {
+                match s.mode {
+                    .Clip => clip_panel(c, mut v)
+                    .Info => cut_info(c, mut v)
+                    .History => history_panel(c.steps, "", mut v)
+                    _ => cut_media(s, c, mut v)
                 }
             } else if s.board is .Some(b) {
                 match s.mode {
