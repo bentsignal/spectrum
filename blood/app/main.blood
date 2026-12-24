@@ -136,6 +136,7 @@ priv fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<S
     hand_out(mut a, lanes, flags)
     if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() { draw(mut a) }
     hand_out(mut a, lanes, flags)
+    if script.is_some() { a.record_since("turn", a.ui.now) }
 }
 
 /// Saves a video's last edits before the app goes, waiting a little for a save under way.
