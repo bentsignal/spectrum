@@ -8,15 +8,16 @@ shot export
 click 144 250
 wait 400
 shot codec-list
-key down
+text hevc
+wait 300
 key enter
 wait 400
 shot codec
 click 144 332
 wait 400
 shot size-list
-key down
-key down
+text dci
+wait 300
 key enter
 wait 400
 shot size
@@ -45,7 +46,8 @@ shot typed-height
 click 144 492
 wait 400
 shot rate-list
-key down
+text 23.976
+wait 300
 key enter
 wait 400
 shot rate

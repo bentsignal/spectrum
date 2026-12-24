@@ -35,7 +35,8 @@ shot typed-height
 click 144 407
 wait 400
 shot rate-list
-key down
+text 25
+wait 300
 key enter
 wait 1800
 shot rate
