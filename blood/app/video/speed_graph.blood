@@ -1,0 +1,187 @@
+/// A clip's timing as a line across it, in either view: velocity (Sony Vegas, how fast the source
+/// plays) or time remap (After Effects, which source moment shows). Both views show the same timing
+/// and the same keyframes; switching changes nothing.
+namespace sp.app
+
+/// Velocity across the line's height, from -1 at the bottom to 1 at the top. Most of the height goes
+/// to what speed ramps live in, 0% to 300%; past -100% and 300% the scale tightens toward -1000% and
+/// 1000%.
+priv const SPEED_SCALE: [(f64, f64); 7] = [
+    (-1000.0, -1.0), (-100.0, -0.7), (0.0, -0.45), (100.0, 0.1), (200.0, 0.45), (300.0, 0.7), (1000.0, 1.0)
+]
+
+pub fn velocity_height(percent: f64) -> f64 {
+    let at = std.f64.max(std.f64.min(percent, sp.video.MAX_PERCENT), -sp.video.MAX_PERCENT)
+    for i in 1..SPEED_SCALE.len() {
+        let (p0, h0) = SPEED_SCALE[i - 1]
+        let (p1, h1) = SPEED_SCALE[i]
+        if at <= p1 { return h0 + (h1 - h0) * (at - p0) / (p1 - p0) }
+    }
+    1.0
+}
+
+pub fn height_velocity(height: f64) -> f64 {
+    let at = std.f64.max(std.f64.min(height, 1.0), -1.0)
+    for i in 1..SPEED_SCALE.len() {
+        let (p0, h0) = SPEED_SCALE[i - 1]
+        let (p1, h1) = SPEED_SCALE[i]
+        if at <= h1 { return p0 + (p1 - p0) * (at - h0) / (h1 - h0) }
+    }
+    sp.video.MAX_PERCENT
+}
+
+/// A keyframe of either kind of speed: its value is a percent, or a source time in seconds.
+@derive(Copy, std.Eq)
+pub struct SpeedKey { pub at: sp.time.Time, pub value: f64, pub curve: sp.video.Curve }
+
+pub fn speed_keys(s: sp.video.Speed) -> Vec<SpeedKey> {
+    match s {
+        .Normal => []
+        .Velocity { keys, .. } => [SpeedKey { at: k.at, value: k.percent, curve: k.curve } for k in keys]
+        .Remap { keys, .. } => [SpeedKey { at: k.at, value: k.source.seconds(), curve: k.curve } for k in keys]
+    }
+}
+
+/// The same kind of speed with these keyframes, put in order.
+pub fn with_speed_keys(s: sp.video.Speed, keys: Vec<SpeedKey>) -> sp.video.Speed {
+    let sorted = keys.clone()
+    sorted.sort_by({ a, b => a.at.flicks.cmp(b.at.flicks) })
+    let most = sp.video.MAX_PERCENT
+    match s {
+        .Normal => .Normal
+        .Velocity { origin, .. } => .Velocity { keys: [sp.video.VelocityKey { at: k.at, percent: std.f64.max(std.f64.min(k.value, most), -most), curve: k.curve } for k in sorted], origin }
+        .Remap { origin, .. } => .Remap { keys: [sp.video.RemapKey { at: k.at, source: sp.time.Time.from_seconds(std.f64.max(k.value, 0.0)), curve: k.curve } for k in sorted], origin }
+    }
+}
+
+/// Whether `s` is kept as the keyframes `view` shows.
+pub fn kept_as(s: sp.video.Speed, view: sp.video.SpeedForm) -> bool {
+    match s { .Normal => false, .Velocity { .. } => view == .Velocity, .Remap { .. } => view == .Remap }
+}
+
+/// The source's length in seconds, for a remap's height.
+priv fn source_length(c: sp.video.Clip) -> f64 { std.f64.max((c.source_duration ?? c.duration).seconds(), 0.001) }
+
+/// The line's height at `offset` seconds into the clip, from -1 to 1.
+priv fn speed_height(c: sp.video.Clip, view: sp.video.SpeedForm, offset: f64) -> f64 {
+    let into = sp.time.Time.from_seconds(offset)
+    if view == .Velocity { velocity_height(c.speed.rate(into) * 100.0) } else { c.source_seconds(c.start.plus(into)) / source_length(c) * 2.0 - 1.0 }
+}
+
+/// What a keyframe reads in `view`: its own value when kept as that view, otherwise the timing
+/// there. Velocity in percent, remap in source seconds.
+pub fn key_reading(c: sp.video.Clip, view: sp.video.SpeedForm, index: u64) -> Option<f64> {
+    let keys = speed_keys(c.speed)
+    if index >= keys.len() { return .None }
+    let k = keys[index]
+    if kept_as(c.speed, view) { return .Some(if view == .Velocity { k.value } else { c.wrap(k.value) }) }
+    let offset = k.at.minus(c.speed.origin())
+    .Some(if view == .Velocity { c.speed.rate(offset) * 100.0 } else { c.source_seconds(c.start.plus(offset)) })
+}
+
+/// The keyframe nearest `at` in keyframe time.
+pub fn nearest_key(s: sp.video.Speed, at: sp.time.Time) -> Option<u64> {
+    let keys = speed_keys(s)
+    let best: Option<u64> = .None
+    for i in 0..keys.len() {
+        if best is .Some(b) && std.i64.abs(keys[b].at.flicks - at.flicks) <= std.i64.abs(keys[i].at.flicks - at.flicks) { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+@derive(Copy)
+pub struct SpeedDot { pub x: f32, pub y: f32, pub index: u64 }
+
+/// The height on the timeline of a place on the line, from -1 to 1.
+priv fn ClipBox.level(b: ClipBox, unit: f64) -> f32 { b.top + b.height / 2.0 - unit.to_f32() * (b.height / 2.0 - 4.0) }
+
+/// The line's points, every 3 points across the part of the clip on screen.
+pub fn LineView.speed_points(v: LineView, c: sp.video.Clip, b: ClipBox, view: sp.video.SpeedForm) -> Vec<(f32, f32)> {
+    let from = std.f64.max(((TIMELINE_HEADER - b.left) / v.zoom).to_f64(), 0.0)
+    let to = std.f64.min(((v.at.w - b.left) / v.zoom).to_f64(), c.duration.seconds())
+    let samples = std.f32.max((v.across(b, to) - v.across(b, from)) / 3.0, 2.0).to_u64()
+    let out: Vec<(f32, f32)> = Vec.with_capacity(samples + 1)
+    for i in 0..samples + 1 {
+        let offset = from + (to - from) * i.to_f64() / samples.to_f64()
+        out.push((v.across(b, offset), b.level(speed_height(c, view, offset))))
+    }
+    out
+}
+
+/// How far across the timeline `offset` seconds into the clip is.
+priv fn LineView.across(v: LineView, b: ClipBox, offset: f64) -> f32 { b.left + offset.to_f32() * v.zoom }
+
+/// The keyframes inside the clip, where they show on its line.
+pub fn LineView.speed_dots(v: LineView, c: sp.video.Clip, b: ClipBox, view: sp.video.SpeedForm) -> Vec<SpeedDot> {
+    let out: Vec<SpeedDot> = []
+    let keys = speed_keys(c.speed)
+    let origin = c.speed.origin().seconds()
+    for i in 0..keys.len() {
+        let offset = keys[i].at.seconds() - origin
+        if offset < 0.0 || offset > c.duration.seconds() { continue }
+        let .Some(value) = key_reading(c, view, i) else { continue }
+        let unit = if view == .Velocity { velocity_height(value) } else { value / source_length(c) * 2.0 - 1.0 }
+        out.push(SpeedDot { x: v.across(b, offset), y: b.level(unit), index: i })
+    }
+    out
+}
+
+/// The heights of 0% and 100% in the velocity view.
+pub fn speed_guides(b: ClipBox) -> (f32, f32) { (b.level(velocity_height(0.0)), b.level(velocity_height(100.0))) }
+
+/// The keyframe of a clip's line under a point of the timeline.
+pub fn LineView.speed_key_at(v: LineView, c: sp.video.Clip, b: ClipBox, view: sp.video.SpeedForm, x: f32, y: f32) -> Option<u64> {
+    for d in v.speed_dots(c, b, view) {
+        if d.x >= TIMELINE_HEADER && std.f32.abs(d.x - x) <= 6.0 && std.f32.abs(d.y - y) <= 6.0 { return .Some(d.index) }
+    }
+    .None
+}
+
+/// Whether a point is on the line itself, not just inside the clip.
+pub fn LineView.on_speed_line(v: LineView, c: sp.video.Clip, b: ClipBox, view: sp.video.SpeedForm, x: f32, y: f32) -> bool {
+    if x < std.f32.max(b.left, TIMELINE_HEADER) || x > b.right { return false }
+    let best: Option<(f32, f32)> = .None
+    for p in v.speed_points(c, b, view) {
+        if best is .Some(n) && std.f32.abs(n.0 - x) <= std.f32.abs(p.0 - x) { continue }
+        best = .Some(p)
+    }
+    if best is .Some(n) { std.f32.abs(n.1 - y) <= 8.0 } else { false }
+}
+
+/// The clip's speed (already in the view's form) with a keyframe at `now` on the timeline that keeps
+/// the timing there, and that keyframe's place.
+pub fn with_key_at(c: sp.video.Clip, now: sp.time.Time) -> (sp.video.Speed, u64) {
+    let offset = sp.time.Time.of(std.num.max(now.minus(c.start).flicks, 0))
+    let at = offset.plus(c.speed.origin())
+    let value = if c.speed.is_absolute() { c.unwrapped_seconds(now) } else { c.speed.rate(offset) * 100.0 }
+    let keys = speed_keys(c.speed)
+    keys.retain({ k => k.at != at })
+    let curve: sp.video.Curve = .Smooth
+    for k in keys { if k.at < at { curve = k.curve } }
+    keys.push(SpeedKey { at, value, curve })
+    let speed = with_speed_keys(c.speed, keys)
+    (speed, key_place(speed, at) ?? 0)
+}
+
+/// Which keyframe is at `at`.
+pub fn key_place(s: sp.video.Speed, at: sp.time.Time) -> Option<u64> {
+    let keys = speed_keys(s)
+    for i in 0..keys.len() { if keys[i].at == at { return .Some(i) } }
+    .None
+}
+
+/// The speed a keyframe drag makes: keyframe `index` of a clip (kept as the view's form) moved to
+/// `at` on the timeline and height `y` within the clip's box, and kept between its neighbors.
+pub fn dragged_speed(c: sp.video.Clip, view: sp.video.SpeedForm, index: u64, at: sp.time.Time, y: f32, b: ClipBox) -> sp.video.Speed {
+    let keys = speed_keys(c.speed)
+    if index >= keys.len() { return c.speed.clone() }
+    let unit = held((b.top + b.height / 2.0 - y) / (b.height / 2.0 - 4.0), -1.0, 1.0).to_f64()
+    let value = if view == .Velocity { height_velocity(unit) } else { (unit + 1.0) / 2.0 * source_length(c) }
+    // Up to its neighbors, which a freeze's keyframes share times with.
+    let low: i64 = if index == 0 { 0 } else { keys[index - 1].at.flicks }
+    let high: i64 = if index + 1 < keys.len() { keys[index + 1].at.flicks } else { std.i64.MAX }
+    let to = at.minus(c.start).plus(c.speed.origin()).flicks
+    keys[index] = SpeedKey { at: sp.time.Time.of(std.num.max(std.num.min(to, high), low)), value, curve: keys[index].curve }
+    with_speed_keys(c.speed, keys)
+}

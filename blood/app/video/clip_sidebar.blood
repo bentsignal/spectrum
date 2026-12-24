@@ -1,0 +1,72 @@
+/// The tool button every video tab starts with, and the Clip tab: the selected clips' settings.
+namespace sp.app
+
+/// The current tool; it and Ctrl+P list the tools and the editor's commands.
+pub fn video_tool_button(a: App) -> El {
+    let tool: VideoTool = if a.video is .Some(v) { v.tool } else { .Select }
+    div().id("video-tool").h(34.0).px(u(3.0)).flex().items_center().gap(u(2.5)).rounded_md().border_1().border_color(rgb(BORDER))
+        .bg(rgb(SURFACE)).hover(lit(HOVER))
+        .child(div().min_w(20.0).h(20.0).px(u(1.0)).flex().items_center().justify_center().rounded_sm().border_1().border_color(rgb(BORDER))
+            .text_xs().text_color(rgb(MUTED)).say(tool.key().upper()))
+        .child(div().flex_1().text_sm().say(tool.label()))
+        .child(div().text_xs().text_color(rgb(FAINT)).say(if std.os.target() is .MacOs { "⌘P" } else { "Ctrl+P" }))
+        .on_click(on_timeline(.ListTools))
+}
+
+/// A line of explanation under what it explains.
+pub fn small_note(words: str) -> El { div().text_xs().text_color(rgb(FAINT)).say(words.clone()) }
+
+/// What the Clip tab says of the selection.
+priv struct Picked {
+    count: u64 = 0
+    enabled: bool = true
+    /// The first picture's opacity, in percent, and the first sound's level.
+    opacity: Option<f32> = .None
+    volume: Option<f32> = .None
+    first: Option<sp.video.Clip> = .None
+    /// The first clip's name covers them all: one clip, or footage's picture and sound.
+    one: bool = false
+}
+
+priv fn VideoEditor.picked(v: VideoEditor) -> Picked {
+    let out = Picked {}
+    let last: Option<u64> = .None
+    for id in v.selected {
+        let .Some(p) = v.doc.find(id) else { continue }
+        let c = v.doc.clip(p)
+        out.count += 1
+        out.enabled = out.enabled && c.enabled
+        last = c.link
+        if out.first.is_none() { out.first = .Some(c.to_owned()) }
+        if v.doc.tracks[p.track].kind == .Video {
+            // As the slider's steps have it, whatever dividing by 100 did.
+            if out.opacity.is_none() { out.opacity = .Some((c.opacity * 100000.0).round() / 1000.0) }
+        } else if out.volume.is_none() { out.volume = .Some(c.gain_db) }
+    }
+    if out.first is .Some(c) { out.one = out.count == 1 || out.count == 2 && c.link.is_some() && c.link == last }
+    out
+}
+
+/// The Clip tab.
+pub fn video_edit_sidebar(a: App) -> El {
+    let .Some(v) = a.video else { return div() }
+    let snap = group("Timeline", .None).child(toggle("snapping", "Snap to edges and the playhead", v.snapping).on_click(on_timeline(.Do(.Snapping))))
+    let e = div().flex().flex_col().gap(u(7.0)).child(snap)
+    let picked = v.picked()
+    let .Some(first) = picked.first else {
+        return e.child(small_note("Select a clip to see its settings. Right-click a clip, or press ⌘P, for what it can do."))
+    }
+    let title = if picked.one { first.name.clone() } else { "${picked.count} clips" }
+    let facts = "Starts ${first.start.timecode(v.doc.rate)} · lasts ${first.duration.timecode(v.doc.rate)}"
+    let clip = group("Clip", .None).gap(u(3.0))
+        .child(div().flex().flex_col().child(div().text_sm().truncate().say(title)).child(small_note(facts)))
+        .child(toggle("enabled", "Enabled", picked.enabled).on_click(on_timeline(.Do(.Enable))))
+    if picked.opacity is .Some(o) {
+        clip = clip.child(slider_row(a, "Opacity", "${fixed(o, 0)}%", Slide { id: "clip-opacity", value: o, on: on_timeline(.Opacity) }))
+    }
+    if picked.volume is .Some(d) {
+        let sign = if d < 0.0 { "" } else { "+" }
+        clip = clip.child(slider_row(a, "Volume", "$sign${fixed(d, 1)} dB", Slide { id: "clip-volume", value: d, min: -60.0, max: 12.0, step: 0.5, on: on_timeline(.Volume) }))
+    }
+    e.child(clip)
+}

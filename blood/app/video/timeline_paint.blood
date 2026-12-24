@@ -1,0 +1,144 @@
+/// What is drawn over the clips: sound's waveform (following the clip's speed), fades, and speed
+/// lines with their keyframes. Everything is in points of the timeline, from `at`.
+namespace sp.app
+
+/// A sound's loudest sample is kept for each fiftieth of a second.
+priv const LEVELS_A_SECOND: f64 = 50.0
+priv const SPEED_LINE: u32 = 0xf2c14e
+
+/// Draws clip by clip, so a clip's lines never cover the next clip's.
+pub fn paint_lines_over(a: App, v: VideoEditor, at: sp.window.Rect, mut pen: Pen) {
+    let view = v.view()
+    let layout = v.lines(view)
+    let chosen = v.speed_clip_id()
+    for row in layout.rows {
+        if row.top + row.height < LINE_TOP || row.top > layout.height { continue }
+        let Some(i) = v.doc.track_index(row.track) else { continue }
+        for c in v.doc.tracks[i].clips {
+            if !view.shows(c, at.w) { continue }
+            let b = view.box_of(row, c)
+            if c.source is .Sound { asset, track } {
+                if a.playback.levels.get_view(sound_key(asset, track)) is .Some(levels) && !levels.is_empty() { paint_levels(view, c, b, levels, at, mut pen) }
+            }
+            paint_fades(view, c, b, v.selected.contains(c.id), at, mut pen)
+            let own = chosen == .Some(c.id)
+            if !own && (c.speed.is_normal() || !v.doc.draws_speed(row.kind, c.id)) { continue }
+            let key: Option<u64> = if v.key is .Some(k) && k.0 == c.id { .Some(k.1) } else { .None }
+            paint_speed(view, c, b, v.speed_view, key, !own, at, mut pen)
+        }
+    }
+}
+
+/// Whether a clip's speed has a line of its own: sound linked to a picture shares the picture's.
+priv fn sp.video.Video.draws_speed(doc: sp.video.Video, kind: sp.video.TrackKind, clip: u64) -> bool {
+    if kind == .Video { return true }
+    for id in doc.linked(clip) { if kind_of(doc, id) == .Some(.Video) { return false } }
+    true
+}
+
+/// Only the part on screen, as one shape: a clip far wider than the timeline would otherwise take
+/// thousands of pieces each time the playhead moves.
+priv fn paint_levels(v: LineView, c: sp.video.Clip, b: ClipBox, levels: Vec<f32>, at: sp.window.Rect, mut pen: Pen) {
+    let left = std.f32.max(b.left, TIMELINE_HEADER)
+    let right = std.f32.min(b.right, at.w)
+    if right <= left { return }
+    let middle = b.top + b.height / 2.0
+    let reach = b.height / 2.0 - 2.0
+    let halves: Vec<f32> = Vec.with_capacity(((right - left) / 2.0).to_u64() + 1)
+    let x = left
+    while x <= right {
+        // The source this column of the timeline plays.
+        let second = c.source_seconds(sp.time.Time.from_seconds(v.scroll + ((x - TIMELINE_HEADER) / v.zoom).to_f64()))
+        let index = std.f64.max(second * LEVELS_A_SECOND, 0.0).to_u64()
+        let level = if index < levels.len() { levels[index] } else { 0.0 }
+        halves.push(std.f32.max(std.f32.sqrt(level) * reach, 0.5))
+        x += 2.0
+    }
+    let shape = sp.window.PathBuilder.fill()
+    for i in 0..halves.len() {
+        let px = at.x + left + i.to_f32() * 2.0
+        if i == 0 { shape.move_to(px, at.y + middle - halves[i]) } else { shape.line_to(px, at.y + middle - halves[i]) }
+    }
+    for back in 0..halves.len() {
+        let i = halves.len() - 1 - back
+        shape.line_to(at.x + left + i.to_f32() * 2.0, at.y + middle + halves[i])
+    }
+    shape.close()
+    pen.path(shape.build(), rgba(0xa8d8b9, 128.0 / 255.0))
+}
+
+/// The share of a fade done at `t`, eased as the engine eases it.
+priv fn fade_share(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+/// The curve a fade follows between two sides of a clip, rising or falling.
+priv fn fade_curve(b: ClipBox, from: f32, to: f32, rising: bool) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = Vec.with_capacity(17)
+    for i in 0..17 {
+        let t = i.to_f32() / 16.0
+        let share = if rising { fade_share(t) } else { 1.0 - fade_share(t) }
+        out.push((std.f32.max(from + (to - from) * t, TIMELINE_HEADER), b.top + b.height - share * b.height))
+    }
+    out
+}
+
+/// A clip's fades: the faded part darkened under a curve, a crossfade as an X, and for a selected
+/// clip the handles that drag them.
+priv fn paint_fades(v: LineView, c: sp.video.Clip, b: ClipBox, selected: bool, at: sp.window.Rect, mut pen: Pen) {
+    if !c.has_fades() && !selected { return }
+    let in_x = v.x_of(c.start.plus(c.fade_in))
+    let out_x = v.x_of(c.end().minus(c.fade_out))
+    let (fades_in, fades_out) = (c.fade_in.flicks > 0, c.fade_out.flicks > 0)
+    if fades_in {
+        let rising = fade_curve(b, b.left, in_x, true)
+        shade_fade(rising, b.left, b.top, at, mut pen)
+        line_fade(rising, at, mut pen)
+        // The clip before fading out: the other arm of the X.
+        if c.crossfade { line_fade(fade_curve(b, b.left, in_x, false), at, mut pen) }
+    }
+    if fades_out {
+        let falling = fade_curve(b, out_x, b.right, false)
+        shade_fade(falling, b.right, b.top, at, mut pen)
+        line_fade(falling, at, mut pen)
+    }
+    if !selected { return }
+    for x in [if fades_in { in_x } else { b.left + 4.0 }, if fades_out { out_x } else { b.right - 4.0 }] {
+        if x >= TIMELINE_HEADER { pen.fill(rect(at.x + x - 3.0, at.y + b.top, 6.0, 6.0), rgb(0xececec)) }
+    }
+}
+
+priv fn shade_fade(points: Vec<(f32, f32)>, corner_x: f32, corner_y: f32, at: sp.window.Rect, mut pen: Pen) {
+    let path = sp.window.PathBuilder.fill()
+    path.move_to(at.x + corner_x, at.y + corner_y)
+    for p in points { path.line_to(at.x + p.0, at.y + p.1) }
+    path.close()
+    pen.path(path.build(), rgba(0x000000, 112.0 / 255.0))
+}
+
+priv fn line_fade(points: Vec<(f32, f32)>, at: sp.window.Rect, mut pen: Pen) { pen.path(line_through(points, 1.0, at), rgba(0xffffff, 176.0 / 255.0)) }
+
+priv fn line_through(points: Vec<(f32, f32)>, width: f32, at: sp.window.Rect) -> sp.window.Path {
+    let line = sp.window.PathBuilder.stroke(width)
+    for i in 0..points.len() {
+        let (x, y) = (at.x + points[i].0, at.y + points[i].1)
+        if i == 0 { line.move_to(x, y) } else { line.line_to(x, y) }
+    }
+    line.build()
+}
+
+/// A clip's speed line in `form`, with its keyframes as dots; `key` is the chosen one.
+priv fn paint_speed(v: LineView, c: sp.video.Clip, b: ClipBox, form: sp.video.SpeedForm, key: Option<u64>, dim: bool, at: sp.window.Rect, mut pen: Pen) {
+    if form == .Velocity {
+        let left = std.f32.max(b.left, TIMELINE_HEADER)
+        let (still, normal) = speed_guides(b)
+        let wide = std.f32.max(b.right - left, 0.0)
+        pen.fill(rect(at.x + left, at.y + still, wide, 1.0), rgba(0xffffff, 28.0 / 255.0))
+        pen.fill(rect(at.x + left, at.y + normal, wide, 1.0), rgba(0xffffff, 56.0 / 255.0))
+    }
+    pen.path(line_through(v.speed_points(c, b, form), 1.5, at), rgba(SPEED_LINE, if dim { 128.0 / 255.0 } else { 1.0 }))
+    for d in v.speed_dots(c, b, form) {
+        let on = key == .Some(d.index)
+        let r = if on { 5.0f32 } else { 4.0 }
+        let color = if on { rgb(0xffffff) } else { rgba(SPEED_LINE, if dim { 153.0 / 255.0 } else { 1.0 }) }
+        pen.fill(rect(at.x + d.x - r, at.y + d.y - r, r * 2.0, r * 2.0), color)
+    }
+}

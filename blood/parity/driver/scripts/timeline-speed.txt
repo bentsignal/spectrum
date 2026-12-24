@@ -1,0 +1,72 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+# Speed: the line, its keyframes, and both views.
+click 480 630
+wait 400
+key ctrl-2
+wait 500
+shot speed-tab
+# A double-click on the line adds a keyframe.
+double 500 615
+wait 800
+shot key-added
+double 650 615
+wait 800
+shot second-key
+move 650 615
+down 650 615
+drag 652 613
+drag 655 602
+wait 400
+shot dragging-key
+up 655 602
+wait 800
+shot dragged-key
+click 655 602 right
+wait 500
+shot key-menu
+key escape
+wait 300
+click 655 602 right
+wait 400
+move 720 470
+wait 300
+shot key-menu-hover
+key escape
+wait 300
+click 500 620
+wait 400
+click 1000 760
+wait 600
+shot dim-line
+click 655 602
+wait 500
+shot picked-by-its-key
+click 655 602 right
+wait 400
+key down
+key down
+wait 200
+shot key-menu-keys
+key enter
+wait 800
+shot curve-set
+click 134 306
+wait 600
+shot remap
+click 40 306
+wait 500
+key ctrl-1
+wait 400
+shot clip-tab
+key ctrl-z
+wait 900
+key ctrl-z
+wait 900
+key ctrl-z
+wait 900
+key ctrl-z
+wait 900
+shot normal-again

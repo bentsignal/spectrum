@@ -1,0 +1,32 @@
+/// The Media tab: the project's footage, audio, images, and canvases as a grid to search, drag onto
+/// the timeline, or choose for , and .
+namespace sp.app
+
+/// Media being dragged onto the timeline.
+pub struct DraggedMedia { pub id: sp.revisions.Id, pub name: str }
+
+/// What follows the pointer while it is dragged.
+pub fn media_ghost(a: App, m: DraggedMedia) -> El {
+    div().px(u(3.0)).py(u(1.5)).rounded_md().bg(rgb(SELECTED)).shadow_lg().text_sm().say(m.name.clone())
+}
+
+pub fn video_media_sidebar(a: App) -> El {
+    let .Some(v) = a.video else { return div() }
+    let .Some(s) = a.store else { return div() }
+    let width = (SIDEBAR_WIDTH - 32.0 - 10.0) / 2.0
+    let tiles: Vec<El> = []
+    for m in a.media_named(a.ui.value(timeline_box(.Media))) {
+        let e = div().id_for("media", "${m.id}").w(width).p(u(1.0)).flex().flex_col().gap(u(1.0)).rounded_md().hover(lit(HOVER))
+        if v.media == .Some(m.id) { e = e.bg(rgb(SELECTED)) }
+        tiles.push(e.child(frame(a.ui.now, s.thumbs.get_cloned(m.id), width - 8.0, (width - 8.0) * 9.0 / 16.0))
+            .child(div().px(u(0.5)).text_xs().truncate().say(m.name.clone()))
+            .child(div().px(u(0.5)).text_xs().text_color(rgb(FAINT)).say(kind_label(m.kind)))
+            // Drag onto the timeline; a click chooses it for , (insert) and . (overwrite); a
+            // double-click adds it at the playhead.
+            .on_drag(.Media(DraggedMedia { id: m.id, name: m.name.clone() })).on_click(on_timeline(.Media(m.id))))
+    }
+    div().flex().flex_col().gap(u(3.0))
+        .child(field(a.ui, timeline_box(.Media), FieldLook { size: .Small }))
+        .child(div().flex().flex_wrap().gap(10.0).children(tiles))
+        .child(small_note("Drag onto a track, or choose one and press , to insert or . to overwrite at the playhead."))
+}
