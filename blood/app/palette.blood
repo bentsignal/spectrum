@@ -81,7 +81,7 @@ pub fn open_palette(mut a: App) needs { Outside } {
 /// Ctrl+P or the tool button: the palette lists tools, or in History, the branches.
 pub fn open_tools(mut a: App) needs { Outside } {
     if a.mode == .History && a.history_shown() { open_branches(mut a); return }
-    if a.canvas.is_none() && a.video.is_none() { return }
+    if !a.canvas.is_open() && a.video.is_none() { return }
     a.palette.adding.clear()
     a.palette.tools = true
     a.palette.branches = false

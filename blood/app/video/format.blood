@@ -3,7 +3,7 @@
 namespace sp.app
 
 /// A size's shape, as people say it: 16:9, 4:5, or 1.90:1.
-pub fn shape_of(width: u32, height: u32) -> str {
+pub fn aspect_of(width: u32, height: u32) -> str {
     let d = width
     let rest = height
     while rest != 0 {
@@ -34,7 +34,7 @@ pub fn video_format_sidebar(a: App) -> El {
             .child(select(a.ui, "video-size"))
             .child(size_fields(a.ui, .Width, .Height))
             .child(toggle("video-aspect", "Keep the shape", v.forms.video_locked).on_click(.Video(.Format(.KeepShape))))
-            .child(hint("$w × $h is ${shape_of(w, h)}")))
+            .child(hint("$w × $h is ${aspect_of(w, h)}")))
         .child(group("Frame rate", .None).gap(u(2.0)).child(select(a.ui, "video-rate")).child(small_field(a.ui, .Fps)))
         .child(color_row("Background", color_well(a, "video-background", seen_background(v.doc), .Video(.Format(.Background)))))
         .child(hint("The background shows wherever no clip covers the frame."))
@@ -55,7 +55,7 @@ pub fn video_export_sidebar(a: App) -> El {
             .child(select(a.ui, "export-size"))
             .child(size_fields(a.ui, .ExportWidth, .ExportHeight))
             .child(toggle("export-aspect", "Keep the video's shape", v.forms.export_locked).on_click(.Video(.Format(.KeepExportShape))))
-            .child(hint("The video is ${shape_of(v.doc.width, v.doc.height)}")))
+            .child(hint("The video is ${aspect_of(v.doc.width, v.doc.height)}")))
         .child(group("Frame rate", .None).gap(u(2.0)).child(select(a.ui, "export-rate")).child(small_field(a.ui, .ExportFps)))
         .child(group("Bitrate (Mb/s)", .None).gap(u(2.0)).child(small_field(a.ui, .Bitrate))
             .child(hint("Empty picks one from the size and frame rate. ProRes ignores it.")))

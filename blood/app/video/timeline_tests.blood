@@ -54,7 +54,7 @@ test "zooming keeps the moment under the pointer" {
     assert v.zoom == 250.0
     assert std.f32.abs(v.x_of(moment(8.0)) - before) < 0.01
     v.zoom_around(8.0, 9000.0)
-    assert v.zoom == ZOOM_MOST
+    assert v.zoom == LINE_ZOOM_MOST
 }
 
 test "the top track is the last and presses find what is there" {

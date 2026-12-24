@@ -1,0 +1,233 @@
+/// The canvas's tools. One is current; its button and Ctrl+P open the list of them. Text goes where it
+/// is clicked, boxes and circles are drawn by dragging, and a click makes one of a usual size. After
+/// placing something, Move is the tool again.
+namespace sp.app
+
+@derive(Copy, std.Eq)
+pub enum Tool { Move, Text, Box, Circle, Gradient, Image, Marquee, EllipseSelect, Lasso, Wand, Brush, Eraser, Crop, Pen, Eyedropper }
+
+/// Whether it makes or changes the selection. These stay the tool after use.
+pub fn Tool.selects(t: Tool) -> bool { t is .Marquee | .EllipseSelect | .Lasso | .Wand }
+
+pub fn Tool.paints(t: Tool) -> bool { t is .Brush | .Eraser }
+
+/// In the order of the list: each tool's name, what it does, and Photoshop's key for it.
+priv const TOOLS: [(Tool, str, str, str); 15] = [
+    (.Move, "Move", "Select, move, and resize layers", "V")
+    (.Marquee, "Marquee", "Drag to select a box; Shift adds, Option subtracts", "M")
+    (.EllipseSelect, "Ellipse select", "Drag to select an ellipse; Shift adds, Option subtracts", "⇧M")
+    (.Lasso, "Lasso", "Draw around what to select; Shift adds, Option subtracts", "L")
+    (.Wand, "Magic wand", "Click to select similar colors", "W")
+    (.Brush, "Brush", "Paint with the foreground color on a Paint layer", "B")
+    (.Eraser, "Eraser", "Erase part of whatever layer you start on", "E")
+    (.Text, "Text", "Click to place text", "T")
+    (.Box, "Box", "Drag to draw a box", "U")
+    (.Circle, "Circle", "Drag to draw a circle", "⇧U")
+    (.Gradient, "Gradient", "Drag to fill a new layer from the foreground to the background color", "G")
+    (.Pen, "Pen", "Click points to draw a shape; click the first point or press Enter to close", "P")
+    (.Crop, "Crop", "Drag the area to crop the canvas to", "C")
+    (.Eyedropper, "Eyedropper", "Click to take a color from the canvas; Option sets the background", "I")
+    (.Image, "Image", "Place an image from the project", "")
+]
+
+pub fn Tool.name(t: Tool) -> str {
+    for one in TOOLS { if one.0 == t { return one.1.clone() } }
+    "Move"
+}
+
+/// A small mark for each tool.
+priv fn tool_glyph(t: Tool) -> El {
+    let outline = div().size(11.0).border_1().border_color(rgb(MUTED))
+    let mark = match t {
+        .Box => outline.rounded_xs()
+        .Circle => outline.rounded_full()
+        .Gradient => outline.rounded_xs().fill(.Gradient { angle: 90.0, from: rgb(0x2a2a2a), from_at: 0.0, to: rgb(MUTED), to_at: 1.0 })
+        .Text => div().text_sm().font_medium().text_color(rgb(MUTED)).say("T")
+        .Marquee => outline.border_dashed()
+        .EllipseSelect => outline.rounded_full().border_dashed()
+        .Lasso => tool_icon(.Lasso)
+        .Wand => tool_icon(.Wand)
+        .Brush => tool_icon(.Brush)
+        .Eraser => tool_icon(.Eraser)
+        .Pen => tool_icon(.Pen)
+        .Eyedropper => tool_icon(.Pipette)
+        .Crop => icon_small(.Maximize).text_color(rgb(MUTED))
+        .Image => icon_small(.Frame).text_color(rgb(MUTED))
+        .Move => canvas(.Canvas(.Arrow)).size(14.0)
+    }
+    div().size(16.0).flex().items_center().justify_center().child(mark)
+}
+
+priv fn tool_icon(i: Icon) -> El { svg_icon(i).size(14.0).text_color(rgb(MUTED)) }
+
+/// The Move tool's mark: a pointer.
+priv fn paint_arrow(at: sp.window.Rect, mut pen: Pen) {
+    let (x, y) = (at.x + 3.0, at.y + 1.0)
+    let p = sp.window.PathBuilder.fill()
+    p.move_to(x, y)
+    for to in [(0.0f32, 11.0f32), (3.0, 8.5), (5.5, 13.0), (7.0, 12.3), (4.7, 7.8), (8.5, 7.8)] { p.line_to(x + to.0, y + to.1) }
+    p.close()
+    pen.path(p.build(), rgb(MUTED))
+}
+
+/// The current tool, as a button that opens the list of tools.
+pub fn tool_button(a: App) -> El {
+    div().id("tool").h(34.0).px(u(3.0)).flex().items_center().gap(u(2.5)).rounded_md().border_1().border_color(rgb(BORDER))
+        .bg(rgb(SURFACE)).hover(lit(HOVER))
+        .child(tool_glyph(a.canvas.tool))
+        .child(div().flex_1().text_sm().say(a.canvas.tool.name()))
+        .child(div().text_xs().text_color(rgb(FAINT)).say(if std.os.target() is .MacOs { "⌘P" } else { "Ctrl+P" }))
+        .on_click(.Canvas(.OpenTools))
+}
+
+/// The palette's list of tools whose name has `typed` in it.
+pub fn tool_choices(typed: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for t in TOOLS { if finds(typed, t.1) { out.push(Choice { glyph: tool_glyph(t.0), label: t.1.clone(), detail: t.2.clone(), key: t.3.clone(), msg: .Canvas(.PickTool(t.0)) }) } }
+    out
+}
+
+pub fn pick_tool(mut a: App, t: Tool) needs { Outside } {
+    if t == .Image { open_place_picker(mut a); return }
+    a.canvas.tool = t
+    keep_flat(mut a)
+    stop_editing_text(mut a)
+    a.ui.stale = true
+}
+
+/// Photoshop's keys: one for each tool, Shift to change between two that share one, X and D for the
+/// colors, and the brackets for the brush's size.
+pub fn tool_key(mut a: App, k: KeyIn) needs { Outside } {
+    if k.mods.ctrl || k.mods.alt || k.mods.meta || !a.canvas.is_open() { return }
+    let shift = k.mods.shift
+    let now = a.canvas.tool
+    let t: Tool = match k.key {
+        "v" => .Move
+        "m" => next_of(now, .Marquee, .EllipseSelect, shift)
+        "l" => .Lasso
+        "w" => .Wand
+        "b" => .Brush
+        "e" => .Eraser
+        "t" => .Text
+        "u" => next_of(now, .Box, .Circle, shift)
+        "g" => .Gradient
+        "p" => .Pen
+        "c" => .Crop
+        "i" => .Eyedropper
+        "[" | "]" => {
+            // Ten percent smaller or larger, and at least a pixel.
+            let size = a.canvas_ui.brush_size
+            let next = if k.key == "]" { std.f32.max(size * 1.1, size + 1.0) } else { std.f32.min(size / 1.1, size - 1.0) }
+            a.canvas_ui.brush_size = sp.imaging.clamp(next, 1.0, 400.0)
+            a.ui.settle_slider("brush-size", 0)
+            return
+        }
+        "x" => {
+            let (fore, back) = (a.canvas_ui.fore, a.canvas_ui.back)
+            set_default_color(mut a, back, false)
+            set_default_color(mut a, fore, true)
+            return
+        }
+        "d" => {
+            set_default_color(mut a, sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 }, false)
+            set_default_color(mut a, sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 255 }, true)
+            return
+        }
+        _ => { return }
+    }
+    pick_tool(mut a, t)
+}
+
+/// Which of two tools that share a key it picks: the current one again, or with Shift the other.
+priv fn next_of(now: Tool, first: Tool, second: Tool, shift: bool) -> Tool {
+    if now == first { return if shift { second } else { first } }
+    if now == second && !shift { return second }
+    first
+}
+
+/// What dragging from `start` to `end` with a tool makes. A click makes something of a usual size.
+priv fn create_with_tool(mut a: App, t: Tool, start: (f32, f32), end: (f32, f32)) needs { Outside } {
+    match t {
+        .Gradient => { create_gradient(mut a, start, end); return }
+        .Brush | .Eraser => { finish_stroke(mut a); return }
+        .Crop => { crop_canvas_to(mut a, start, end); return }
+        .Marquee | .EllipseSelect | .Lasso => { finish_canvas_selection(mut a, t, start, end); return }
+        .Text | .Box | .Circle => {}
+        _ => { return }
+    }
+    a.canvas.tool = .Move
+    let short = std.num.min(a.canvas.doc.width, a.canvas.doc.height).to_f32()
+    let side = std.f32.max(std.f32.round(short * 0.4), 8.0)
+    let from = (std.f32.min(start.0, end.0), std.f32.min(start.1, end.1))
+    let to = (std.f32.max(start.0, end.0), std.f32.max(start.1, end.1))
+    if to.0 - from.0 < 4.0 && to.1 - from.1 < 4.0 {
+        let w = if t == .Box { side * 1.4 } else { side }
+        from = (start.0 - w / 2.0, start.1 - side / 2.0)
+        to = (start.0 + w / 2.0, start.1 + side / 2.0)
+    }
+    let width = std.f32.max(std.f32.round(to.0 - from.0), 1.0).to_u32()
+    let height = std.f32.max(std.f32.round(to.1 - from.1), 1.0).to_u32()
+    let color = a.canvas_ui.fore
+    let made: sp.canvas.Command = match t {
+        .Text => .AddText { text: "Text", name: .None, font_size: std.f32.max(std.f32.round(short * 0.12), 12.0), color, x: start.0, y: start.1, shaping: .None }
+        .Circle => .AddEllipse { name: .None, width, height, color, x: from.0, y: from.1 }
+        _ => .AddRectangle { name: .None, width, height, color, corner_radius: 0.0, x: from.0, y: from.1 }
+    }
+    canvas_commands(mut a, [made])
+    if t == .Text {
+        edit_text(mut a)
+        // Empty, so typing takes the place of the word there. Empty text is never applied: the layer
+        // says "Text" until something is typed.
+        a.ui.set_value(.Text, "")
+    }
+}
+
+/// A layer over the whole canvas, filled from the foreground to the background color along the drag.
+priv fn create_gradient(mut a: App, start: (f32, f32), end: (f32, f32)) needs { Outside } {
+    a.canvas.tool = .Move
+    let (width, height) = (a.canvas.doc.width, a.canvas.doc.height)
+    let (w, h) = a.canvas.size()
+    let (angle, offset, extent) = gradient_along((start.0 / w, start.1 / h), (end.0 / w, end.1 / h))
+    let (fore, back) = (a.canvas_ui.fore, a.canvas_ui.back)
+    let stops: Vec<sp.imaging.GradientStop> = [sp.imaging.GradientStop { position: 0.0, color: fore }, sp.imaging.GradientStop { position: 1.0, color: back }]
+    let id = a.canvas.doc.next_id
+    canvas_commands(mut a, [
+        .AddRectangle { name: .Some("Gradient"), width, height, color: fore, corner_radius: 0.0, x: 0.0, y: 0.0 }
+        .SetShapeFill { id, fill: .Some(.Gradient(sp.imaging.Gradient { angle, offset, extent, stops })) }
+    ])
+}
+
+/// The angle of a linear gradient between two places in its layer, given as parts of its size, where
+/// it starts, and how far it reaches.
+priv fn gradient_along(from: (f32, f32), to: (f32, f32)) -> (f32, f32, f32) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+    let long = std.f32.hypot(dx, dy)
+    if long < 0.01 { return (0.0, 0.0, 1.0) }
+    let (x, y) = (dx / long, dy / long)
+    (std.f32.rem_euclid(std.f32.atan2(y, x) * DEGREES, 360.0), (from.0 - 0.5) * x + (from.1 - 0.5) * y + 0.5, long)
+}
+
+/// Ctrl+E or a double click: edits the selected text layer on the canvas.
+pub fn edit_text(mut a: App) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    if !(a.canvas.doc.layers[i].kind is .Text { .. }) { return }
+    a.canvas.editing = .Some(a.canvas.doc.layers[i].id)
+    a.canvas.drag = .None
+    sync_layer_controls(mut a)
+    set_focus(mut a, .Field(.Text))
+    a.ui.stale = true
+}
+
+test "a key two tools share changes between them with Shift" {
+    assert next_of(.Move, .Box, .Circle, false) == .Box
+    assert next_of(.Move, .Box, .Circle, true) == .Box
+    assert next_of(.Box, .Box, .Circle, true) == .Circle
+    assert next_of(.Circle, .Box, .Circle, true) == .Box
+    assert next_of(.Circle, .Box, .Circle, false) == .Circle
+}
+
+test "a gradient runs along the drag" {
+    assert gradient_along((0.0, 0.5), (1.0, 0.5)) == (0.0, 0.0, 1.0)
+    assert gradient_along((0.5, 0.25), (0.5, 0.75)) == (90.0, 0.25, 0.5)
+    assert gradient_along((0.5, 0.5), (0.505, 0.5)) == (0.0, 0.0, 1.0)
+}

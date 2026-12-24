@@ -138,7 +138,7 @@ priv fn format_field(mut a: App, f: FormatField, what: FieldEvent) needs { Outsi
         }
         .Width | .Height | .ExportWidth | .ExportHeight => {
             // Leaving the field applies it.
-            if entered { set_focus(mut a, .Workspace) } else { typed_size(mut a, f) }
+            if entered { set_focus(mut a, .Workspace) } else { typed_video_size(mut a, f) }
         }
         .ExportFps | .Bitrate => {}
     }
@@ -155,7 +155,7 @@ priv fn other_side(typed: u32, times: f64) -> u32 { std.num.max(std.f64.round(ty
 
 /// A width or height was typed: with the shape kept, the other side follows. The Video tab then
 /// applies the size.
-priv fn typed_size(mut a: App, f: FormatField) needs { Outside } {
+priv fn typed_video_size(mut a: App, f: FormatField) needs { Outside } {
     let .Some(v) = a.video else { return }
     let ours = f == .Width || f == .Height
     let wide = f == .Width || f == .ExportWidth

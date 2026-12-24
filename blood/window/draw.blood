@@ -357,6 +357,20 @@ pub fn Drawing.picture(mut d: Drawing, id: Option<ImageId>, w: i32, h: i32, pixe
     ImageId { n }
 }
 
+pub fn Drawing.blank_picture(mut d: Drawing, w: i32, h: i32) -> ImageId needs { Native } {
+    let n = d.next_picture
+    d.next_picture += 1
+    if d.colors.place(w, h) is .Some(t) { d.pictures.insert(n, t) }
+    ImageId { n }
+}
+
+/// Changes part of a picture, if all of the part is in it.
+pub fn Drawing.update_picture(mut d: Drawing, id: ImageId, x: i32, y: i32, w: i32, h: i32, pixels: [u8]) needs { Native } {
+    let .Some(t) = d.pictures.lookup(id.n) else { return }
+    if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > t.w || y + h > t.h { return }
+    Native.upload(t.texture, t.x + x, t.y + y, w, h, pixels)
+}
+
 pub fn Drawing.free_picture(mut d: Drawing, id: ImageId) needs { Native } {
     if d.pictures.lookup(id.n) is .Some(t) {
         d.colors.free(t)

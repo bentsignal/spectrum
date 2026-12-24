@@ -22,8 +22,8 @@ pub const PANEL_MIN: f32 = LINE_TOP + AUDIO_ROW
 /// of picture.
 priv const MONITOR_MIN: f32 = HEADER_HEIGHT + 56.0 + 48.0
 /// How far in and out the timeline zooms, in points a second.
-pub const ZOOM_LEAST: f32 = 2.0
-pub const ZOOM_MOST: f32 = 2000.0
+pub const LINE_ZOOM_LEAST: f32 = 2.0
+pub const LINE_ZOOM_MOST: f32 = 2000.0
 
 /// The tallest the timeline can be in a window this tall.
 pub fn panel_most(window: f32) -> f32 { std.f32.max(window - MONITOR_MIN, PANEL_MIN) }
@@ -55,7 +55,7 @@ pub fn LineView.time_at(v: LineView, x: f32) -> sp.time.Time {
 /// Zooms to `zoom`, keeping what is at `seconds` where it is.
 pub fn LineView.zoom_around(mut v: LineView, seconds: f64, zoom: f32) {
     let x = (seconds - v.scroll).to_f32() * v.zoom
-    v.zoom = held(zoom, ZOOM_LEAST, ZOOM_MOST)
+    v.zoom = held(zoom, LINE_ZOOM_LEAST, LINE_ZOOM_MOST)
     v.scroll = std.f64.max(seconds - (x / v.zoom).to_f64(), 0.0)
 }
 

@@ -1,0 +1,262 @@
+/// Style > Effects, as Photoshop's Layer Style dialog: a fixed list of every effect with its switch,
+/// and below it the chosen effect's settings. Turning effects on and off never moves anything. Every
+/// change is one `SetLayerStyle` command.
+namespace sp.app
+
+@derive(Copy, std.Eq)
+pub enum Effect { Shadow, Stroke, OuterGlow, InnerShadow, InnerGlow, Bevel, Satin, ColorOverlay, GradientOverlay }
+
+priv const EFFECTS: [Effect; 9] = [.Shadow, .Stroke, .OuterGlow, .InnerShadow, .InnerGlow, .Bevel, .Satin, .ColorOverlay, .GradientOverlay]
+
+@derive(Copy)
+pub enum EffectMsg {
+    /// Its row was clicked: show its settings, and turn it on.
+    Choose
+    /// Its switch.
+    Switch(bool)
+    On
+    /// These take `ev.color`.
+    Color
+    ShadowColor
+    /// Its slider with this number moved: `ev.value`.
+    Slide(u64)
+    Position(sp.canvas.StrokePosition)
+    Bevel(sp.canvas.BevelStyle)
+    Up(bool)
+    Invert(bool)
+}
+
+/// One of an effect's sliders. `start` is its value when the effect is turned on.
+priv struct EffectSlide { label: str, max: f32, start: f32, min: f32 = 0.0, unit: str = "" }
+
+/// Whether an effect is on, its main color, and what its sliders show, in their order.
+pub struct EffectNow { pub on: bool, pub color: sp.imaging.Rgba, pub values: Vec<f32> = [] }
+
+priv fn effect_message(of: Effect, does: EffectMsg) -> Msg { .Canvas(.Side(.Effect { of, does })) }
+
+priv fn Effect.label(e: Effect) -> str {
+    match e {
+        .Shadow => "Drop shadow"
+        .Stroke => "Stroke"
+        .OuterGlow => "Outer glow"
+        .InnerShadow => "Inner shadow"
+        .InnerGlow => "Inner glow"
+        .Satin => "Satin"
+        .ColorOverlay => "Color overlay"
+        .GradientOverlay => "Gradient overlay"
+        .Bevel => "Bevel & emboss"
+    }
+}
+
+/// The name of its row, and of its color's well.
+priv fn Effect.name(e: Effect) -> str {
+    match e {
+        .Shadow => "effect-shadow"
+        .Stroke => "effect-stroke"
+        .OuterGlow => "effect-outer-glow"
+        .InnerShadow => "effect-inner-shadow"
+        .InnerGlow => "effect-inner-glow"
+        .Satin => "effect-satin"
+        .ColorOverlay => "effect-overlay"
+        .GradientOverlay => "effect-gradient-overlay"
+        .Bevel => "effect-bevel"
+    }
+}
+
+priv fn Effect.slides(e: Effect) -> Vec<EffectSlide> {
+    match e {
+        .Shadow => [EffectSlide { label: "Distance", max: 100.0, start: 17.0 }, EffectSlide { label: "Blur", max: 128.0, start: 10.0 }, EffectSlide { label: "Angle", max: 360.0, start: 135.0, unit: "°" }]
+        .InnerShadow => [EffectSlide { label: "Distance", max: 60.0, start: 17.0 }, EffectSlide { label: "Blur", max: 60.0, start: 10.0 }, EffectSlide { label: "Angle", max: 360.0, start: 135.0, unit: "°" }]
+        .Stroke => [EffectSlide { label: "Size", min: 1.0, max: 50.0, start: 3.0 }]
+        .OuterGlow | .InnerGlow => [EffectSlide { label: "Size", max: 100.0, start: 16.0 }, EffectSlide { label: "Spread", max: 100.0, start: 0.0, unit: "%" }]
+        .Satin => [EffectSlide { label: "Distance", max: 100.0, start: 11.0 }, EffectSlide { label: "Size", max: 100.0, start: 14.0 }, EffectSlide { label: "Angle", max: 360.0, start: 19.0, unit: "°" }]
+        .Bevel => [
+            EffectSlide { label: "Size", max: 100.0, start: 8.0 }, EffectSlide { label: "Depth", max: 1000.0, start: 100.0, unit: "%" }
+            EffectSlide { label: "Angle", max: 360.0, start: 120.0, unit: "°" }, EffectSlide { label: "Altitude", max: 90.0, start: 30.0, unit: "°" }
+        ]
+        .ColorOverlay | .GradientOverlay => []
+    }
+}
+
+priv const HALF_TURN: f32 = 180.0
+
+/// A shadow's offset as a distance and the angle light comes from, and back.
+priv fn light_of(x: f32, y: f32) -> (f32, f32) {
+    (std.f32.hypot(x, y), std.f32.rem_euclid(std.f32.atan2(y, -x) * (HALF_TURN / std.f32.PI), 360.0))
+}
+
+priv fn offset_of(distance: f32, angle: f32) -> (f32, f32) {
+    let radians = angle * (std.f32.PI / HALF_TURN)
+    (-std.f32.cos(radians) * distance, std.f32.sin(radians) * distance)
+}
+
+/// What an effect is set to in `s`, or its defaults when it is off.
+pub fn Effect.read(e: Effect, s: sp.canvas.LayerStyle) -> EffectNow {
+    match e {
+        .Shadow | .InnerShadow => {
+            let had = if e == .Shadow { s.drop_shadow } else { s.inner_shadow }
+            let d = had ?? sp.canvas.DropShadow {}
+            let (distance, angle) = light_of(d.offset_x, d.offset_y)
+            EffectNow { on: had.is_some(), color: d.color, values: [distance, d.blur_radius, angle] }
+        }
+        .Stroke => {
+            let d = s.stroke ?? sp.canvas.LayerStroke {}
+            EffectNow { on: s.stroke.is_some(), color: d.color, values: [d.size] }
+        }
+        .OuterGlow | .InnerGlow => {
+            let had = if e == .OuterGlow { s.outer_glow } else { s.inner_glow }
+            let d = had ?? sp.canvas.Glow {}
+            EffectNow { on: had.is_some(), color: d.color, values: [d.size, d.spread * 100.0] }
+        }
+        .Satin => {
+            let d = s.satin ?? sp.canvas.Satin {}
+            EffectNow { on: s.satin.is_some(), color: d.color, values: [d.distance, d.size, d.angle] }
+        }
+        .Bevel => {
+            let d = s.bevel ?? sp.canvas.BevelEmboss {}
+            EffectNow { on: s.bevel.is_some(), color: d.highlight, values: [d.size, d.depth * 100.0, d.angle, d.altitude] }
+        }
+        .ColorOverlay => {
+            let d = s.color_overlay ?? sp.canvas.ColorOverlay {}
+            EffectNow { on: s.color_overlay.is_some(), color: d.color }
+        }
+        .GradientOverlay => EffectNow { on: s.gradient_overlay.is_some(), color: sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 } }
+    }
+}
+
+pub fn effect_update(mut a: App, e: Effect, m: EffectMsg, mut ev: Ev) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let id = a.canvas.doc.layers[i].id
+    let style = a.canvas.doc.layers[i].style.clone()
+    let was_on = e.read(style).on
+    if m is .Choose {
+        a.canvas_ui.side.effect = e
+        if was_on { return }
+    }
+    // The switch's row stays as it was.
+    if m is .Switch(_) { ev.stop = true }
+    let on = match m { .Switch(on) => on, .Slide(_) => was_on, _ => true }
+    if !was_on && !on { return }
+    let (fore, back) = (a.canvas_ui.fore, a.canvas_ui.back)
+    e.change(mut style, on, m, ev.value, ev.color, fore, back)
+    canvas_commands(mut a, [.SetLayerStyle { id, style }])
+}
+
+/// Adds, edits, or removes one effect and keeps the others. One turned on starts from its defaults,
+/// and a gradient runs from the foreground to the background color.
+pub fn Effect.change(e: Effect, mut s: sp.canvas.LayerStyle, on: bool, m: EffectMsg, slid: f32, picked: sp.imaging.Rgba, fore: sp.imaging.Rgba, back: sp.imaging.Rgba) {
+    let now = e.read(s)
+    let v = now.values
+    if !now.on { let slides = e.slides(); for k in 0..slides.len() { v[k] = slides[k].start } }
+    if m is .Slide(k) && k < v.len() { v[k] = slid }
+    let color = if m is .Color { picked } else { now.color }
+    match e {
+        .Shadow | .InnerShadow => {
+            let made: Option<sp.canvas.DropShadow> = .None
+            if on {
+                let (x, y) = offset_of(v[0], v[2])
+                made = .Some(sp.canvas.DropShadow { color, offset_x: x, offset_y: y, blur_radius: v[1] })
+            }
+            if e == .Shadow { s.drop_shadow = made } else { s.inner_shadow = made }
+        }
+        .Stroke => {
+            let d = s.stroke ?? sp.canvas.LayerStroke {}
+            if m is .Position(p) { d.position = p }
+            s.stroke = if on { .Some(sp.canvas.LayerStroke { size: v[0], color, position: d.position }) } else { .None }
+        }
+        .OuterGlow | .InnerGlow => {
+            let made: Option<sp.canvas.Glow> = if on { .Some(sp.canvas.Glow { color, size: v[0], spread: v[1] / 100.0 }) } else { .None }
+            if e == .OuterGlow { s.outer_glow = made } else { s.inner_glow = made }
+        }
+        .Satin => {
+            let d = s.satin ?? sp.canvas.Satin {}
+            if m is .Invert(to) { d.invert = to }
+            s.satin = if on { .Some(sp.canvas.Satin { color, distance: v[0], size: v[1], angle: v[2], ..d }) } else { .None }
+        }
+        .Bevel => {
+            let d = s.bevel ?? sp.canvas.BevelEmboss {}
+            match m { .Bevel(to) => d.style = to, .Up(to) => d.up = to, .ShadowColor => d.shadow = picked, _ => {} }
+            s.bevel = if on { .Some(sp.canvas.BevelEmboss { size: v[0], depth: v[1] / 100.0, angle: v[2], altitude: v[3], highlight: color, ..d }) } else { .None }
+        }
+        .ColorOverlay => s.color_overlay = if on { .Some(sp.canvas.ColorOverlay { color }) } else { .None }
+        .GradientOverlay => {
+            if !on { s.gradient_overlay = .None } else if !now.on { s.gradient_overlay = .Some(sp.canvas.GradientOverlay { gradient: gradient_between(fore, back) }) }
+        }
+    }
+}
+
+/// Moves the effects' sliders and open picker to the selected layer's effects.
+pub fn sync_effects(mut a: App) {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    for e in EFFECTS {
+        let now = e.read(a.canvas.doc.layers[i].style)
+        show_color(mut a, e.name(), now.color)
+        for k in 0..now.values.len() { a.ui.settle_slider(e.name(), k) }
+    }
+    let shadow = if a.canvas.doc.layers[i].style.bevel is .Some(b) { b.shadow } else { (sp.canvas.BevelEmboss {}).shadow }
+    show_color(mut a, "bevel-shadow", shadow)
+}
+
+pub fn effects_section(a: App, s: sp.canvas.LayerStyle) -> El {
+    let rows = div().flex().flex_col().gap(u(0.5))
+    for e in EFFECTS { rows = rows.child(effect_row(e, s, e == a.canvas_ui.side.effect)) }
+    div().flex().flex_col().gap(u(4.0)).child(rows).child(div().h(1.0).bg(rgb(BORDER))).child(effect_settings(a, a.canvas_ui.side.effect, s))
+}
+
+priv fn effect_row(e: Effect, s: sp.canvas.LayerStyle, chosen: bool) -> El {
+    let now = e.read(s)
+    let row = div().id(e.name()).h(32.0).px(u(2.0)).flex().items_center().gap(u(2.0)).rounded_md().cursor_pointer()
+    row = if chosen { row.bg(rgb(SELECTED)) } else { row.hover(lit(HOVER)) }
+    row = row.child(toggle("effect-switch", "", now.on).on_click(effect_message(e, .Switch(!now.on))))
+        .child(div().flex_1().text_sm().text_color(rgb(if now.on { TEXT } else { MUTED })).say(e.label()))
+    if now.on && e != .GradientOverlay { row = row.child(div().size(12.0).rounded_sm().border_1().border_color(rgb(BORDER)).bg(seen(now.color))) }
+    row.on_click(effect_message(e, .Choose))
+}
+
+/// The settings of one effect, or a way to turn it on.
+priv fn effect_settings(a: App, e: Effect, s: sp.canvas.LayerStyle) -> El {
+    let now = e.read(s)
+    let head = div().flex().items_center().justify_between().child(div().text_sm().font_medium().say(e.label()))
+    if now.on && e != .GradientOverlay { head = head.child(color_well(a, e.name(), now.color, effect_message(e, .Color))) }
+    let body = div().flex().flex_col().gap(u(3.0)).child(head)
+    if !now.on {
+        return body.child(div().flex().items_center().justify_between().text_sm().text_color(rgb(FAINT)).say("Off")
+            .child(chip("effect-turn-on", "Turn on", false).flex_none().px(u(3.0)).on_click(effect_message(e, .On))))
+    }
+    let slides = e.slides()
+    for k in 0..slides.len() {
+        let c = slides[k]
+        body = body.child(slider_row(a, c.label, "${fixed(now.values[k], 0)}${c.unit}", Slide { id: e.name(), which: k, value: now.values[k], min: c.min, max: c.max, on: effect_message(e, .Slide(k)) }))
+    }
+    match e {
+        .Stroke => {
+            let p = (s.stroke ?? sp.canvas.LayerStroke {}).position
+            body = body.child(effect_choices(e, [
+                ("stroke-outside", "Outside", .Position(.Outside), p == .Outside), ("stroke-inside", "Inside", .Position(.Inside), p == .Inside)
+                ("stroke-center", "Center", .Position(.Center), p == .Center)
+            ]))
+        }
+        .Bevel => {
+            let b = s.bevel ?? sp.canvas.BevelEmboss {}
+            body = body.child(effect_choices(e, [
+                ("bevel-inner", "Inner", .Bevel(.Inner), b.style == .Inner), ("bevel-outer", "Outer", .Bevel(.Outer), b.style == .Outer)
+                ("bevel-emboss", "Emboss", .Bevel(.Emboss), b.style == .Emboss), ("bevel-pillow", "Pillow", .Bevel(.Pillow), b.style == .Pillow)
+            ])).child(effect_choices(e, [("bevel-up", "Up", .Up(true), b.up), ("bevel-down", "Down", .Up(false), !b.up)]))
+                .child(color_row("Shadow", color_well(a, "bevel-shadow", b.shadow, effect_message(e, .ShadowColor))))
+        }
+        .Satin => {
+            let inside_out = (s.satin ?? sp.canvas.Satin {}).invert
+            body = body.child(effect_choices(e, [("satin-edges", "Edges", .Invert(true), inside_out), ("satin-center", "Center", .Invert(false), !inside_out)]))
+        }
+        .GradientOverlay => body = body.child(gradient_editor(a, .Overlay))
+        _ => {}
+    }
+    body.child(div().text_xs().text_color(rgb(FAINT)).say("A color's alpha sets how strong its style is."))
+}
+
+/// Chips of which one is on: each one's name, label, what it does, and whether it is the one.
+priv fn effect_choices(e: Effect, all: Vec<(str, str, EffectMsg, bool)>) -> El {
+    let row = div().flex().gap(u(1.5))
+    for c in all { row = row.child(chip(c.0, c.1, c.3).on_click(effect_message(e, c.2))) }
+    row
+}

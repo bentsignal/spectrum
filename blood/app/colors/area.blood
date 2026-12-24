@@ -8,16 +8,10 @@
 namespace sp.app
 
 pub struct Colors {
-    /// New layers take the foreground.
-    pub fore: sp.imaging.Rgba = START_FORE
-    pub back: sp.imaging.Rgba = START_BACK
     /// How every picker writes colors.
     pub format: ColorFormat = .Hex
     pub picking: Picking = Picking {}
 }
-
-pub const START_FORE: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 }
-pub const START_BACK: sp.imaging.Rgba = sp.imaging.Rgba { r: 214, g: 214, b: 214, a: 255 }
 
 pub enum ColorMsg {
     /// A well was pressed.
@@ -79,14 +73,17 @@ pub fn color_update(mut a: App, move m: ColorMsg, mut ev: Ev) needs { Outside } 
         .CopyShown => a.colors.picking.copied = false
         .Paste => { if a.ui.win.clipboard() is .Some(words) && read_color(words, a.colors.format) is .Some(c) { take_color(mut a, c) } }
         .Swatch(i) => { if i < SWATCHES.len() { take_color(mut a, SWATCHES[i]) } }
-        .Default { back } => { if back { a.colors.back = ev.color } else { a.colors.fore = ev.color } }
+        .Default { back } => set_default_color(mut a, ev.color, back)
         .Swap => {
-            let (fore, back) = (a.colors.fore, a.colors.back)
+            let (fore, back) = (a.canvas_ui.fore, a.canvas_ui.back)
             set_default_color(mut a, back, false)
             set_default_color(mut a, fore, true)
         }
     }
 }
+
+/// A color as text, as the pickers write it.
+pub fn color_code(a: App, c: sp.imaging.Rgba) -> str { color_words(c, a.colors.format) }
 
 pub fn paint_color(a: App, p: ColorPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {
     match p { .Hues => paint_hues(at, mut pen) }
@@ -103,7 +100,7 @@ pub fn load_color_format(mut a: App) needs { std.sys.Fs } {
 
 /// Sets the foreground color, or the background color, and shows it if its picker is open.
 pub fn set_default_color(mut a: App, color: sp.imaging.Rgba, back: bool) {
-    if back { a.colors.back = color } else { a.colors.fore = color }
+    if back { a.canvas_ui.back = color } else { a.canvas_ui.fore = color }
     show_color(mut a, if back { "back" } else { "fore" }, color)
     a.ui.stale = true
 }
@@ -117,8 +114,8 @@ pub fn color_row(label: str, move well: El) -> El {
 pub fn color_pair(a: App) -> El {
     div().flex().items_center().gap(u(1.0))
         .child(div().flex_1().flex().flex_col().gap(u(2.0))
-            .child(default_row(a, "fore", "Foreground", a.colors.fore, false))
-            .child(default_row(a, "back", "Background", a.colors.back, true)))
+            .child(default_row(a, "fore", "Foreground", a.canvas_ui.fore, false))
+            .child(default_row(a, "back", "Background", a.canvas_ui.back, true)))
         .child(div().id("swap-colors").w(30.0).h(56.0).flex().items_center().justify_center().rounded_md().text_color(rgb(MUTED))
             .hover(Change { fill: .Some(.Solid(rgb(HOVER))), color: .Some(rgb(TEXT)) })
             .child(svg_icon(.Swap).size(22.0))
