@@ -1,0 +1,26 @@
+/// What the interaction benchmark measures: how long an edit takes to reach the screen, how late the
+/// loop runs, and what goes wrong on the way. Outside the benchmark nothing is kept.
+namespace sp.app
+
+pub struct Perf {
+    pub on: bool = false
+    pub samples: Map<str, Vec<f64>> = Map.new()
+}
+
+/// Keeps one measurement that is not a time, such as a distance.
+pub fn App.record_value(mut a: App, kind: str, value: f64) {
+    if !a.perf.on { return }
+    let kept = a.perf.samples.remove(kind) ?? Vec.new()
+    kept.push(value)
+    a.perf.samples.insert(kind.clone(), kept)
+}
+
+/// Keeps the milliseconds since `started`, a moment of `a.ui.now`'s clock. The names are the Rust
+/// app's, which the budgets use: `image_edit_to_screen`, `canvas_edit_to_screen`, `image_save`, …
+/// Work on another thread sends its own time back with what it made.
+pub fn App.record_since(mut a: App, kind: str, started: i64) needs { std.sys.Clock } {
+    if a.perf.on { a.record_value(kind, (std.sys.Clock.now().to_i64() - started).to_f64() / 1000000.0) }
+}
+
+/// Takes every measurement kept so far, leaving none.
+pub fn App.drain(mut a: App) -> Map<str, Vec<f64>> { std.mem.take(mut a.perf.samples) }

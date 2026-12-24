@@ -1,0 +1,194 @@
+namespace sp.raw
+
+// Fujifilm's X-Trans and any other filter of red, green, and blue that is not a Bayer one. Rawler
+// treats these as if they were Bayer, writing over the very samples it goes on to read, so that
+// what a pixel becomes depends on those before it. Here they are worked in bands all the same: each
+// starts so many rows early that its own rows come out as if everything above had been done first.
+
+const ANY_BAND: u64 = 96
+
+/// How many rows up each of the three steps can carry an influence.
+@derive(std.Copy)
+priv struct Reach { green: u64, along: u64, across: u64 }
+
+/// Colors of a band of rows, three a pixel, and what color each pixel of the filter's rows is.
+priv struct Filled { w: u64, low: u64, tile: u64, tints: Vec<u8>, full: Vec<f32> }
+
+/// Develops every row of the photo that shows.
+priv fn develop_any(raw: RawImage, level: Level, cfa: Cfa, area: Rect, out: Rect, b: Balance) -> Picture needs { std.tasks.Tasks } {
+    let rgba: Vec<u8> = Vec.filled(out.w * out.h * 4, 255u8)
+    let steps = Steps.new()
+    let known = reach_of(cfa)
+    let reach = known ?? Reach { green: area.h, along: 0, across: 0 }
+    let band = if known.is_some() { ANY_BAND } else { out.h }
+    std.tasks.par_for_chunks_mut(mut rgba, out.w * 4 * band) { index, mut to =>
+        let first = out.y + index * band
+        let s = filled_rows(raw, level, cfa, area, reach, first, to.len() / (out.w * 4))
+        for i in 0..to.len() / (out.w * 4) {
+            let from = ((first + i - s.low) * area.w + out.x) * 3
+            for x in 0..out.w {
+                let at = from + x * 3
+                put_pixel(b, steps, s.full[at], s.full[at + 1], s.full[at + 2], 0.0, false, mut to, (i * out.w + x) * 4)
+            }
+        }
+    }
+    Picture { width: out.w, height: out.h, rgba: move rgba }
+}
+
+/// Follows, over the repeating filter, which pixels read ones the same step wrote before. None if
+/// that never ends.
+priv fn reach_of(cfa: Cfa) -> Option<Reach> {
+    let (w, h) = (cfa.width, cfa.height)
+    let most: [u64; 3] = [0; 3]
+    for step in 0..3u64 {
+        let far: Vec<u64> = Vec.filled(w * h, 0u64)
+        for _ in 0..64u64 {
+            for i in 0..w * h {
+                let (row, col) = (i / w, i % w)
+                let c = cfa.at(row, col)
+                let n: u64 = 0
+                if (c == 1) == (step == 1) {
+                    // Up, left, and for the last step both ways across, one and two rows up.
+                    let near: [(u64, u64); 4] = [(1, 0), (0, w - 1), (1, 0), (1, 0)]
+                    if step == 2 { near = [(1, 1), (1, w - 1), (2, 2), (2, w * 2 - 2)] }
+                    for d in near {
+                        let (y, x) = ((row + h * 2 - d.0) % h, (col + d.1) % w)
+                        let o = cfa.at(y, x)
+                        let read = if step == 0 { o != 1 } else if step == 1 { o == 1 } else { o != 1 && (o == c) == (d.0 == 1) }
+                        if read { n = std.num.max(n, far[y * w + x] + d.0) }
+                    }
+                }
+                far[i] = n
+            }
+        }
+        for v in far { most[step] = std.num.max(most[step], v) }
+        if most[step] > 8 { return .None }
+    }
+    .Some(Reach { green: most[0], along: most[1], across: most[2] })
+}
+
+/// `count` rows from `first` on of the active area with all their colors, and some rows around them.
+priv fn filled_rows(raw: RawImage, level: Level, cfa: Cfa, area: Rect, reach: Reach, first: u64, count: u64) -> Filled {
+    let (w, h) = (area.w, area.h)
+    let across = first.saturating_sub(reach.across)
+    let along = across.saturating_sub(2 + reach.along)
+    let green = along.saturating_sub(1 + reach.green)
+    let low = green.saturating_sub(2)
+    let end = first + count
+    let high = std.num.min(end + 5, h)
+    let tints: Vec<u8> = Vec.with_capacity(cfa.height * (w + 1))
+    for row in 0..cfa.height { for col in 0..w + 1 { tints.push(cfa.at(row, col)) } }
+    let s = Filled { w, low, tile: cfa.height, tints: move tints, full: Vec.filled((high - low) * w * 3, 0.0f32) }
+    let line: Vec<f32> = Vec.filled(w, 0.0f32)
+    for row in low..high {
+        level.row(raw, area.x, area.y + row, mut line)
+        let (at, t) = ((row - low) * w, row % s.tile * (w + 1))
+        for col in 0..w { s.full[(at + col) * 3 + s.tints[t + col].to_u64()] = line[col] }
+    }
+    fill_edges(mut s, cfa, h, low, high)
+    let last = h - 3
+    for row in std.num.max(green, 3)..std.num.min(end + 3, last) { fill_green(mut s, row) }
+    for row in std.num.max(along, 3)..std.num.min(end + 2, last) { fill_along(mut s, row) }
+    for row in std.num.max(across, 3)..std.num.min(end, last) { fill_across(mut s, row) }
+    move s
+}
+
+/// Green where the filter has another color, from the side where that color changes least.
+priv fn fill_green(mut s: Filled, row: u64) {
+    let w = s.w
+    let (t, base) = (row % s.tile * (w + 1), (row - s.low) * w)
+    let g: u64 = 1
+    for col in 3..w - 3 {
+        let c = s.tints[t + col].to_u64()
+        if c != g {
+            let at = (base + col) * 3
+            let x = s.full[at + c]
+            let (n1, n2) = (s.full[at - w * 3 + g], s.full[at - w * 6 + c])
+            let (e1, e2) = (s.full[at + 3 + g], s.full[at + 6 + c])
+            let (s1, s2) = (s.full[at + w * 3 + g], s.full[at + w * 6 + c])
+            let (w1, w2) = (s.full[at - 3 + g], s.full[at - 6 + c])
+            let n = (x - n2).abs() * 2.0 + (n1 - s1)
+            let e = (x - e2).abs() * 2.0 + (w1 - e1)
+            let we = (x - w2).abs() * 2.0 + (w1 - e1)
+            let so = (x - s2).abs() * 2.0 + (n1 - s1)
+            let least = n
+            if e < least { least = e }
+            if we < least { least = we }
+            if so < least { least = so }
+            s.full[at + g] = if least == n { (n1 * 3.0 + s1 + x - n2) / 4.0 }
+                else if least == e { (e1 * 3.0 + w1 + x - e2) / 4.0 }
+                else if least == we { (w1 * 3.0 + e1 + x - w2) / 4.0 }
+                else { (s1 * 3.0 + n1 + x - s2) / 4.0 }
+        }
+    }
+}
+
+/// The other two colors where the filter has green, from the pixels beside and above.
+priv fn fill_along(mut s: Filled, row: u64) {
+    let w = s.w
+    let (t, below, base) = (row % s.tile * (w + 1), (row + 1) % s.tile * (w + 1), (row - s.low) * w)
+    let g: u64 = 1
+    for col in 3..w - 3 {
+        if s.tints[t + col] == 1 {
+            let at = (base + col) * 3
+            let (a, b) = (s.tints[t + col + 1].to_u64(), s.tints[below + col].to_u64())
+            let x = s.full[at + g]
+            // Read before either is written: the two may be one color.
+            let (gw, ge, gn, gs) = (s.full[at - 3 + g], s.full[at + 3 + g], s.full[at - w * 3 + g], s.full[at + w * 3 + g])
+            s.full[at + a] = turn(gw, x, ge, s.full[at - 3 + a], s.full[at + 3 + a])
+            s.full[at + b] = turn(gn, x, gs, s.full[at - w * 3 + b], s.full[at + w * 3 + b])
+        }
+    }
+}
+
+/// Blue where the filter has red and red where it has blue, along the steadier diagonal.
+priv fn fill_across(mut s: Filled, row: u64) {
+    let w = s.w
+    let (t, base) = (row % s.tile * (w + 1), (row - s.low) * w)
+    let g: u64 = 1
+    for col in 3..w - 3 {
+        let c = s.tints[t + col].to_u64()
+        if c != g {
+            let y = 2 - c
+            let at = (base + col) * 3
+            let (ne, sw, nw, se) = (at - w * 3 + 3, at + w * 3 - 3, at - w * 3 - 3, at + w * 3 + 3)
+            let (x, gx) = (s.full[at + c], s.full[at + g])
+            let rising = (s.full[ne + y] - s.full[sw + y]).abs() + (s.full[at - w * 6 + 6 + c] - x).abs() + (x - s.full[at + w * 6 - 6 + c]).abs()
+                + (s.full[ne + g] - gx).abs() + (gx - s.full[sw + g]).abs()
+            let falling = (s.full[nw + y] - s.full[se + y]).abs() + (s.full[at - w * 6 - 6 + c] - x).abs() + (x - s.full[at + w * 6 + 6 + c]).abs()
+                + (s.full[nw + g] + gx).abs() + (gx - s.full[se + g]).abs()
+            s.full[at + y] = if rising < falling { turn(s.full[ne + g], gx, s.full[sw + g], s.full[ne + y], s.full[sw + y]) }
+                else { turn(s.full[nw + g], gx, s.full[se + g], s.full[nw + y], s.full[se + y]) }
+        }
+    }
+}
+
+/// A color between two neighbors, by where green is between them.
+@inline(always)
+priv fn turn(l1: f32, l2: f32, l3: f32, v1: f32, v3: f32) -> f32 {
+    if (l1 < l2 && l2 < l3) || (l1 > l2 && l2 > l3) { v1 + (v3 - v1) * (l2 - l1) / (l3 - l1) }
+    else { (v1 + v3) / 2.0 + (l2 * 2.0 - l1 - l3) / 4.0 }
+}
+
+/// Within three pixels of the edge, the plain mean of the neighbors that have the color.
+priv fn fill_edges(mut s: Filled, cfa: Cfa, h: u64, low: u64, high: u64) {
+    let w = s.w
+    for row in low..high {
+        let col: u64 = 0
+        while col < w {
+            if col == 3 && row >= 3 && row < h - 3 { col = w - 3 }
+            let sum: [f32; 3] = [0.0; 3]
+            let count: [f32; 3] = [0.0; 3]
+            for y in std.num.max(row.saturating_sub(1), low)..std.num.min(row + 2, high) {
+                for x in col.saturating_sub(1)..std.num.min(col + 2, w) {
+                    let c = cfa.at(y, x).to_u64()
+                    sum[c] += s.full[((y - low) * w + x) * 3 + c]
+                    count[c] += 1.0
+                }
+            }
+            let own = cfa.at(row, col).to_u64()
+            for c in 0..3u64 { if c != own && count[c] > 0.0 { s.full[((row - low) * w + col) * 3 + c] = sum[c] / count[c] } }
+            col += 1
+        }
+    }
+}

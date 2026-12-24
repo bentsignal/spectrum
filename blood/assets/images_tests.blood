@@ -81,7 +81,7 @@ test "one bad file imports none" {
             assert false
             return
         }
-        assert std.text.contains("$e", "camera RAW")
+        assert std.text.contains("$e", "Sony RAW")
         assert s.assets()?.is_empty()
         assert s.imports()?.is_empty()
     }
