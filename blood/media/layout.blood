@@ -100,5 +100,7 @@ priv const SPACE_BT709: i32 = 1
 priv const SPACE_UNKNOWN: i32 = 2
 priv const RANGE_VIDEO: i32 = 1
 priv const RANGE_FULL: i32 = 2
+/// Leaves out frames no other frame is decoded from.
+priv const DISCARD_UNUSED: i64 = 8
 /// Turns a quality number into the units encoders take (`FF_QP2LAMBDA`).
 priv const QUALITY_UNIT: i64 = 118

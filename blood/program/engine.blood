@@ -34,8 +34,6 @@ pub linear struct Engine {
 /// Runs the engine's threads while `body`, the app's loop, runs.
 @inline
 pub fn run<R>(options: Options, body: (mut Engine) -> R fails E) -> R needs { sp.media.Native, Wave, Files, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails E {
-    let hardware = sp.media.Hardware.open()
-    defer sp.media.Hardware.close(hardware)
     let (bgra, output) = (options.bgra, options.output)
     let store = std.sync.Shared.new_mutex(PreviewStore { frames: std.Map.new(), bytes: 0 })
     defer std.sync.Shared.release_mutex(move store)
@@ -80,19 +78,19 @@ pub fn run<R>(options: Options, body: (mut Engine) -> R fails E) -> R needs { sp
         waveforms: Waveforms { desk: Desk { state: reading.share(), bell: waveform_bell.sink() }, asked: std.Map.new() }
     }
     scope {
-        let a = fork { draw_pictures(pictures, picture_bell, store, hardware, bgra, false) }
+        let a = fork { draw_pictures(pictures, picture_bell, store, bgra, false) }
         defer std.tasks.Task.join_ok(move a)
-        let b = fork { draw_pictures(originals, original_bell, store, hardware, bgra, true) }
+        let b = fork { draw_pictures(originals, original_bell, store, bgra, true) }
         defer std.tasks.Task.join_ok(move b)
         let c = fork { make_sound(sound, sound_bell, output_bell) }
         defer std.tasks.Task.join_ok(move c)
         let d = fork { play_sound(sound, output_bell, sound_bell, output) }
         defer std.tasks.Task.join_ok(move d)
-        let e = fork { render_previews(rendering, preview_bell, store, hardware, bgra) }
+        let e = fork { render_previews(rendering, preview_bell, store, bgra) }
         defer std.tasks.Task.join_ok(move e)
         let f = fork { make_copies(copying, copy_bell) }
         defer std.tasks.Task.join_ok(move f)
-        let g = fork { write_exports(exporting, export_bell, hardware) }
+        let g = fork { write_exports(exporting, export_bell) }
         defer std.tasks.Task.join_ok(move g)
         let h = fork { read_waveforms(reading, waveform_bell) }
         defer std.tasks.Task.join_ok(move h)

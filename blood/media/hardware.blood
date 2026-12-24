@@ -4,29 +4,37 @@
 /// graphics card until one is shown, then are copied out once.
 namespace sp.media
 
-/// The graphics card's video decoder, for readers to share: opening one takes a moment and memory,
-/// so a program opens one and passes it on. Holds nothing on a computer without one.
-@derive(Copy)
-pub struct Hardware { priv device: u64 }
-
-/// Opens the graphics card's decoder, quietly: without one, readers decode in software. So they do
-/// when `SPECTRUM_HARDWARE_DECODING=off`, to compare or to work around a driver.
-pub fn Hardware.open() -> Hardware needs { Native } {
-    if !hardware_allowed() { return Hardware.none() }
-    let device = 0u64
-    Native.log_level(LOG_QUIET)
-    let made = Native.hardware_open(mut device, DEVICE_D3D11, 0, 0, 0)
-    Native.log_level(LOG_ERRORS)
-    Hardware { device: if made >= 0 { device } else { 0 } }
+/// The graphics card's video decoder, for readers to share. Opening it takes a moment and tens of
+/// megabytes, so it opens with the first reader that gains from it, and goes once it and those
+/// readers are closed. Playback copies need none.
+pub struct Hardware {
+    priv device: u64 = 0
+    /// Opening it was tried, or is not wanted.
+    priv tried: bool = false
 }
 
+pub fn Hardware.new() -> Hardware { Hardware {} }
+
 /// Decodes everything in software.
-pub fn Hardware.none() -> Hardware { Hardware { device: 0 } }
+pub fn Hardware.none() -> Hardware { Hardware { tried: true } }
 
 /// Lets go of the decoder. Readers opened with it keep working.
-pub fn Hardware.close(hardware: Hardware) needs { Native } {
-    let device = hardware.device
-    if device != 0 { Native.buffer_free(mut device) }
+pub fn Hardware.close(mut hardware: Hardware) needs { Native } {
+    if hardware.device != 0 { Native.buffer_free(mut hardware.device) }
+    hardware = Hardware.new()
+}
+
+/// The device to decode with, or 0 for none. Opened quietly: without one, readers decode in
+/// software. So they do when `SPECTRUM_HARDWARE_DECODING=off`, to compare or to work around a
+/// driver.
+priv fn hardware_device(mut hardware: Hardware) -> u64 needs { Native } {
+    if !hardware.tried && hardware_allowed() {
+        Native.log_level(LOG_QUIET)
+        if Native.hardware_open(mut hardware.device, DEVICE_D3D11, 0, 0, 0) < 0 { hardware.device = 0 }
+        Native.log_level(LOG_ERRORS)
+    }
+    hardware.tried = true
+    hardware.device
 }
 
 priv fn hardware_allowed() -> bool needs { Native } {
@@ -42,12 +50,6 @@ priv fn wants_hardware(parameters: u64) -> bool needs { Native } {
     let rows = [0u8]
     if details != 0 { Native.copy_bytes(mut rows, details + PIXEL_COLOR_ROWS, 1) }
     rows[0] == 1
-}
-
-/// Offers the hardware to a decoder that is not open yet.
-priv fn attach_hardware(context: u64, hardware: Hardware) needs { Native } {
-    if hardware.device == 0 { return }
-    poke_address(context + CONTEXT_DEVICE, Native.buffer_share(hardware.device))
 }
 
 /// Whether a decoded frame lives on the graphics card.

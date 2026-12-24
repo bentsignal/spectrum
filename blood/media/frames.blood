@@ -48,21 +48,25 @@ pub linear struct FrameReader {
     /// Where the file was last moved to, in the stream's units, or nothing for its start.
     priv sought: Option<i64>
     priv sent_end: bool
+    priv hurry: Hurry
 }
+
+/// Leaving out frames nobody asked for: those before `before` (in the stream's units) that no
+/// other frame is decoded from. Getting to a frame far from its keyframe takes much less this way.
+@derive(Copy)
+priv struct Hurry { before: i64 = NO_TIME, on: bool = false }
 
 /// Opens a file on its own. A program that opens several shares one `Hardware` among them.
 pub fn FrameReader.open(path: str) -> FrameReader needs { Native } fails { sp.base.Fault } {
-    open_reader(path, .None)?
+    let hardware = Hardware.new()
+    defer Hardware.close(mut hardware)
+    FrameReader.open_with(path, mut hardware)?
 }
 
 /// Opens a file to decode with `hardware`, or in software where that cannot.
-pub fn FrameReader.open_with(path: str, hardware: Hardware) -> FrameReader needs { Native } fails { sp.base.Fault } {
-    open_reader(path, .Some(hardware))?
-}
-
-priv fn open_reader(path: str, hardware: Option<Hardware>) -> FrameReader needs { Native } fails { sp.base.Fault } {
+pub fn FrameReader.open_with(path: str, mut hardware: Hardware) -> FrameReader needs { Native } fails { sp.base.Fault } {
     let input = open_input(path)?
-    let (info, video, index, decoder, unsure) = open_picture(input, path, hardware) catch {
+    let (info, video, index, decoder, unsure) = open_picture(input, path, mut hardware) catch {
         e => {
             close_input(move input)
             fail e
@@ -75,30 +79,28 @@ priv fn open_reader(path: str, hardware: Option<Hardware>) -> FrameReader needs 
         input, stream: index, decoder, packet: Native.packet_alloc(), time_base, start
         info, rate: video.rate, frames: video.frames, rotation: video.rotation
         scaler: .None, bgra: false, current: .None, ahead: .None
-        in_memory: .None, used_hardware: false, unsure, sought: .None, sent_end: false
+        in_memory: .None, used_hardware: false, unsure, sought: .None, sent_end: false, hurry: Hurry {}
     }
 }
 
-priv fn open_picture(input: Input, path: str, hardware: Option<Hardware>) -> (MediaInfo, VideoInfo, u64, u64, bool) needs { Native } fails { sp.base.Fault } {
+priv fn open_picture(input: Input, path: str, mut hardware: Hardware) -> (MediaInfo, VideoInfo, u64, u64, bool) needs { Native } fails { sp.base.Fault } {
     let info = read_info(input, path)?
     let .Some(video) = info.video.clone() else { fail sp.base.Fault.new("the file has no picture") }
     let .Some(index) = picture_stream(input) else { fail sp.base.Fault.new("the file has no picture") }
     let stream = stream_at(input, index)
-    // Without one to share, a file that gains from hardware opens its own, which lasts as long as
-    // its decoder.
-    let device = if !wants_hardware(peek_address(stream + STREAM_PARAMETERS)) { Hardware.none() } else { hardware ?? Hardware.open() }
+    let device = if wants_hardware(peek_address(stream + STREAM_PARAMETERS)) { hardware_device(mut hardware) } else { 0 }
     let opened = try { Option<u64>.Some(open_decoder(stream, device)?) } catch { _ => Option<u64>.None }
-    if hardware is .None { device.close() }
     // Software when hardware does not open.
-    let decoder = opened ?? open_decoder(stream, Hardware.none()) catch {
+    let decoder = opened ?? open_decoder(stream, 0) catch {
         e => fail e.because("Spectrum cannot decode ${video.codec} pictures")
     }
-    (info, video, index, decoder, opened is .Some(_) && peek_address(decoder + CONTEXT_DEVICE) != 0)
+    (info, video, index, decoder, opened is .Some(_) && device != 0)
 }
 
-/// Opens a decoder for a stream, using the hardware or every processor for pictures. The hardware
-/// needs one thread: each more makes it hold another full-size frame and decodes no faster.
-priv fn open_decoder(stream: u64, hardware: Hardware) -> u64 needs { Native } fails { sp.base.Fault } {
+/// Opens a decoder for a stream, offering it a hardware `device` unless that is 0. Without one,
+/// pictures use every processor. The hardware needs one thread: each more makes it hold another
+/// full-size frame, and decodes no faster.
+priv fn open_decoder(stream: u64, device: u64) -> u64 needs { Native } fails { sp.base.Fault } {
     let parameters = peek_address(stream + STREAM_PARAMETERS)
     let codec = Native.find_decoder(peek_i32(parameters + PARAMETERS_CODEC))
     if codec == 0 { fail sp.base.Fault.new("FFmpeg has no decoder for it") }
@@ -108,8 +110,8 @@ priv fn open_decoder(stream: u64, hardware: Hardware) -> u64 needs { Native } fa
     let code = Native.parameters_to_codec(context, parameters)
     if code >= 0 { code = Native.set_ratio(context, zero_ended("pkt_timebase"), peek_ratio(stream + STREAM_TIME_BASE), 0) }
     if code >= 0 && peek_i32(parameters + PARAMETERS_KIND) == KIND_VIDEO {
-        attach_hardware(context, hardware)
-        code = Native.set_int(context, zero_ended("threads"), if peek_address(context + CONTEXT_DEVICE) != 0 { 1 } else { 0 }, 0)
+        if device != 0 { poke_address(context + CONTEXT_DEVICE, Native.buffer_share(device)) }
+        code = Native.set_int(context, zero_ended("threads"), if device != 0 { 1 } else { 0 }, 0)
     }
     if code >= 0 { code = Native.codec_open(context, codec, mut options) }
     if code < 0 {
@@ -216,6 +218,20 @@ priv fn FrameReader.decode_to(mut r: FrameReader, wanted: i64) needs { Native } 
         near = r.rate.time_of(wanted).minus(current.time).flicks <= DECODE_AHEAD
     }
     if !near { r.seek_before(wanted)? }
+    // The last few are all decoded, in case the frame asked for is missing and the one before it
+    // shows.
+    let sure = wanted - 2
+    r.hurry.before = timestamp(r.rate.time_of(std.num.max(sure, 0)), r.time_base, r.start)
+    let done = try r.decode_up_to(wanted)
+    r.hurry.before = NO_TIME
+    done?
+    if r.current is .Some(current) && current.index < sure {
+        r.seek_before(wanted)?
+        r.decode_up_to(wanted)?
+    }
+}
+
+priv fn FrameReader.decode_up_to(mut r: FrameReader, wanted: i64) needs { Native } fails { sp.base.Fault } {
     loop {
         let .Some(found) = r.next_frame()? else { return }
         if found.index > wanted && r.current is .Some(_) {
@@ -320,8 +336,9 @@ priv fn FrameReader.restart(mut r: FrameReader) needs { Native } {
 /// Starts over from where the file was last moved to, in software on every processor: the hardware
 /// turned out not to decode this stream, and its decoder has one thread.
 priv fn FrameReader.use_processors(mut r: FrameReader) needs { Native } fails { sp.base.Fault } {
-    let made = open_decoder(stream_at(r.input, r.stream), Hardware.none())?
+    let made = open_decoder(stream_at(r.input, r.stream), 0)?
     let old = std.mem.replace(mut r.decoder, made)
+    r.hurry.on = false
     Native.codec_free(mut old)
     let stream = r.stream.to_i32()
     let code = if r.sought is .Some(target) { Native.seek_file(r.input.context, stream, NO_TIME, target, target, 0) } else { Native.seek_file(r.input.context, stream, NO_TIME, NO_TIME, NO_TIME, 5) }
@@ -333,7 +350,7 @@ priv fn FrameReader.use_processors(mut r: FrameReader) needs { Native } fails { 
 priv fn FrameReader.decode_next(mut r: FrameReader) -> Option<Decoded> needs { Native } fails { sp.base.Fault } {
     let frame = Native.frame_alloc()
     loop {
-        let more = decode_step(r.input, r.stream, r.decoder, r.packet, frame, mut r.sent_end) catch {
+        let more = decode_step(r.input, r.stream, r.decoder, r.packet, frame, mut r.sent_end, mut r.hurry) catch {
             e => {
                 Native.frame_free(mut frame)
                 fail e.because("could not decode the picture")
@@ -369,18 +386,18 @@ priv fn frame_time(frame: u64) -> i64 needs { Native } {
 }
 
 /// Decodes one frame into `frame`, reading as much of the file as that takes. False at the end.
-priv fn decode_step(input: Input, stream: u64, decoder: u64, packet: u64, frame: u64, mut sent_end: bool) -> bool needs { Native } fails { sp.base.Fault } {
+priv fn decode_step(input: Input, stream: u64, decoder: u64, packet: u64, frame: u64, mut sent_end: bool, mut hurry: Hurry) -> bool needs { Native } fails { sp.base.Fault } {
     loop {
         let code = Native.receive_frame(decoder, frame)
         if code >= 0 { return true }
         if code == ERROR_END || (code == ERROR_AGAIN && sent_end) { return false }
         if code != ERROR_AGAIN { fail sp.base.Fault.new(error_text(code)) }
-        feed(input, stream, decoder, packet, mut sent_end)?
+        feed(input, stream, decoder, packet, mut sent_end, mut hurry)?
     }
 }
 
 /// Sends the decoder the stream's next packet, or the end of the stream.
-priv fn feed(input: Input, stream: u64, decoder: u64, packet: u64, mut sent_end: bool) needs { Native } fails { sp.base.Fault } {
+priv fn feed(input: Input, stream: u64, decoder: u64, packet: u64, mut sent_end: bool, mut hurry: Hurry) needs { Native } fails { sp.base.Fault } {
     loop {
         let read = Native.read_packet(input.context, packet)
         if read == ERROR_END {
@@ -392,6 +409,11 @@ priv fn feed(input: Input, stream: u64, decoder: u64, packet: u64, mut sent_end:
         if peek_i32(packet + PACKET_STREAM).to_u64() != stream {
             Native.packet_unref(packet)
             continue
+        }
+        let time = peek_i64(packet + PACKET_PTS)
+        let skip = time != NO_TIME && time < hurry.before
+        if skip != hurry.on {
+            hurry.on = Native.set_int(decoder, zero_ended("skip_frame"), if skip { DISCARD_UNUSED } else { 0 }, 0) >= 0 && skip
         }
         let sent = Native.send_packet(decoder, packet)
         Native.packet_unref(packet)

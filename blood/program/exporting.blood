@@ -63,14 +63,14 @@ pub fn Exports.close(move e: Exports) {
 }
 
 /// Writes what is asked at `desk` until nobody will ring `bell` again.
-priv fn write_exports(desk: std.sync.Shared<std.sync.Mutex<ExportDesk>>, bell: std.sync.Channel<u8>, hardware: sp.media.Hardware) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
+priv fn write_exports(desk: std.sync.Shared<std.sync.Mutex<ExportDesk>>, bell: std.sync.Channel<u8>) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
     while wait_for_bell(bell, .None) != .Closed {
         let job = std.sync.Shared.with_mutex(desk) { mut d =>
             d.running = d.job.is_some()
             std.mem.take(mut d.job)
         }
         let .Some(work) = move job else { continue }
-        let program = Program.with_hardware(hardware)
+        let program = Program.new()
         let ended = try write_export(desk, mut program, work)
         program.close()
         std.sync.Shared.with_mutex(desk) { mut d =>

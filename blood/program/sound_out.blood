@@ -81,7 +81,7 @@ priv linear struct SoundStage {
 /// Reads or mixes sound ahead until the player closes.
 priv fn make_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.sync.Channel<u8>, output: std.sync.Channel<u8>) needs { sp.media.Native, Files } {
     let out = output.sink()
-    let stage = SoundStage { scene: .Nothing, readers: Vec.new_linear(), track: 0, program: Program.with_hardware(sp.media.Hardware.none()), position: sp.time.Time.zero() }
+    let stage = SoundStage { scene: .Nothing, readers: Vec.new_linear(), track: 0, program: Program.new(), position: sp.time.Time.zero() }
     let active: Option<u64> = .None
     let piece: Vec<f32> = Vec.filled(SOUND_PIECE * 2, 0.0f32)
     let full = false
@@ -131,7 +131,7 @@ priv fn SoundDesk.make_room(mut d: SoundDesk) {
 priv fn SoundStage.take_up(mut s: SoundStage, move scene: SoundScene, edited: bool) needs { sp.media.Native } {
     if !edited {
         while s.readers.try_pop() is .Some(r) { r.close() }
-        let old = std.mem.replace(mut s.program, Program.with_hardware(sp.media.Hardware.none()))
+        let old = std.mem.replace(mut s.program, Program.new())
         old.close()
     }
     s.scene = move scene

@@ -3,9 +3,8 @@ namespace sp.program
 /// Draws a video's frames and mixes its sound from real files. Keeps readers and stills open
 /// between calls, so it is fastest asked for one moment after another. Close it when done.
 pub linear struct Program {
-    /// The graphics card's decoder: one given to share, or this program's own once it needs one.
-    priv hardware: Option<sp.media.Hardware>
-    priv owns_hardware: bool
+    /// The graphics card's decoder, which its footage shares.
+    priv hardware: sp.media.Hardware
     /// Pictures in blue, green, red, alpha order, as the screen takes them.
     priv bgra: bool
     priv files: Vec<File>
@@ -75,33 +74,22 @@ priv struct Recent { asset: str, index: i64, fit: Size, picture: sp.imaging.Pixe
 
 priv struct Motion { asset: str, index: i64, fit: Size, pair: sp.imaging.MotionPair }
 
-pub fn Program.new() -> Program { make(.None) }
-
-/// A program that decodes with `hardware`, which others share and which outlives it.
-pub fn Program.with_hardware(hardware: sp.media.Hardware) -> Program { make(.Some(hardware)) }
-
-priv fn make(hardware: Option<sp.media.Hardware>) -> Program {
+pub fn Program.new() -> Program {
     Program {
-        hardware, owns_hardware: false, bgra: false, motion: .None
-        files: [], readers: Vec.new_linear(), sounds: Vec.new_linear(), windows: [], stills: [], recent: [], recent_bytes: 536870912, broken: [], missing: [], problem: .None
+        hardware: sp.media.Hardware.new(), bgra: false, motion: .None
+        files: [], readers: Vec.new_linear(), sounds: Vec.new_linear(), windows: [], stills: [], recent: [], recent_bytes: MOST_RECENT, broken: [], missing: [], problem: .None
     }
 }
 
-/// Keeps at most this much memory of recent frames, rather than half a gigabyte: enough where
+/// The most memory recent frames take: a group decoded at once to play backward fits.
+priv const MOST_RECENT: u64 = 536870912
+
+/// Keeps at most this much memory of recent frames, except while playing backward: enough where
 /// frames are asked for in order.
 pub fn Program.keep_at_most(mut p: Program, bytes: u64) { p.recent_bytes = bytes }
 
 /// Pictures in blue, green, red, alpha order from now on, as the screen takes them.
 pub fn Program.use_bgra(mut p: Program) { p.bgra = true }
-
-/// The hardware footage decodes with, opened now if this program has none yet.
-priv fn hardware_of(mut p: Program) -> sp.media.Hardware needs { sp.media.Native } {
-    if p.hardware is .Some(known) { return known }
-    let opened = sp.media.Hardware.open()
-    p.hardware = .Some(opened)
-    p.owns_hardware = true
-    opened
-}
 
 /// The hardware that decoded an asset's frames so far, or nothing for software.
 pub fn Program.decoded_by(p: Program, asset: str) -> Option<str> {
@@ -170,10 +158,10 @@ pub fn Program.forget_file(mut p: Program, asset: str) needs { sp.media.Native }
 pub fn Program.problem(p: Program) -> Option<sp.base.Fault> { p.problem.clone() }
 
 pub fn Program.close(move p: Program) needs { sp.media.Native } {
-    let Program { readers, sounds, hardware, owns_hardware, .. } = move p
+    let Program { readers, sounds, hardware, .. } = move p
     readers.drain_with { move r => close_picture(move r) }
     sounds.drain_with { move s => close_sound(move s) }
-    if owns_hardware && hardware is .Some(opened) { opened.close() }
+    hardware.close()
 }
 
 priv fn close_picture(move r: PictureReader) needs { sp.media.Native } {
@@ -304,9 +292,7 @@ priv fn footage(mut p: Program, clip: sp.video.Clip, asset: str, seconds: f64, f
 priv fn reader_of(mut p: Program, asset: str) -> u64 needs { sp.media.Native } fails { sp.base.Fault } {
     for i in 0..p.readers.len() { if p.readers[i].asset == asset { return i } }
     let file = file_of(p, asset, false)?
-    // Playback copies decode faster in software.
-    let hardware = if file.copy is .Some(_) { sp.media.Hardware.none() } else { hardware_of(mut p) }
-    let reader = sp.media.FrameReader.open_with(if file.copy is .Some(c) { c.0.clone() } else { file.path.clone() }, hardware) catch {
+    let reader = sp.media.FrameReader.open_with(if file.copy is .Some(c) { c.0.clone() } else { file.path.clone() }, mut p.hardware) catch {
         e => {
             give_up(mut p, asset, false)
             fail e
@@ -337,25 +323,25 @@ priv fn footage_frame(mut p: Program, at: u64, index: i64, fit: Size) -> sp.imag
             let picture = scaled(move image, size)
             if number == clamped { found = .Some(picture.clone()) }
             // Frames asked for past the end show the last.
-            keep(mut p, Recent { asset: asset.clone(), index: if number == clamped { index } else { number }, fit, picture: move picture })
+            keep(mut p, Recent { asset: asset.clone(), index: if number == clamped { index } else { number }, fit, picture: move picture }, MOST_RECENT)
         }
         if found is .Some(picture) { return picture.clone() }
     }
     let rate = p.readers[at].reader.rate()
     let frame = p.readers[at].reader.frame_at(rate.time_of(clamped), long)?
     let picture = scaled(move frame.image, size)
-    keep(mut p, Recent { asset, index, fit, picture: picture.clone() })
+    keep(mut p, Recent { asset, index, fit, picture: picture.clone() }, p.recent_bytes)
     picture
 }
 
 /// Keeps a decoded frame among the recent ones, forgetting the oldest past a few frames and the
 /// memory allowed.
-priv fn keep(mut p: Program, move frame: Recent) {
+priv fn keep(mut p: Program, move frame: Recent, most: u64) {
     p.recent.retain { r => r.index != frame.index || r.fit != frame.fit || r.asset != frame.asset }
     p.recent.push(move frame)
     let bytes = 0u64
     for r in p.recent { bytes += r.picture.data.len() }
-    while p.recent.len() > 4 && bytes > p.recent_bytes {
+    while p.recent.len() > 4 && bytes > most {
         if p.recent.try_remove(0) is .Some(old) { bytes -= old.picture.data.len() }
     }
 }

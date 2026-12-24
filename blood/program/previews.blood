@@ -117,7 +117,7 @@ priv fn previewed(store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, key: u64
 }
 
 /// Renders what is asked at `desk` until nobody will ring `bell` again.
-priv fn render_previews(desk: std.sync.Shared<std.sync.Mutex<PreviewDesk>>, bell: std.sync.Channel<u8>, store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, hardware: sp.media.Hardware, bgra: bool) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
+priv fn render_previews(desk: std.sync.Shared<std.sync.Mutex<PreviewDesk>>, bell: std.sync.Channel<u8>, store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, bgra: bool) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
     while wait_for_bell(bell, .None) != .Closed {
         let job = std.sync.Shared.with_mutex(desk) { mut d =>
             let job = std.mem.take(mut d.job)
@@ -128,7 +128,7 @@ priv fn render_previews(desk: std.sync.Shared<std.sync.Mutex<PreviewDesk>>, bell
             job
         }
         let .Some(work) = move job else { continue }
-        let program = player_program(hardware, bgra)
+        let program = player_program(bgra)
         let failed = try render_frames(desk, store, mut program, work)
         program.close()
         std.sync.Shared.with_mutex(desk) { mut d =>

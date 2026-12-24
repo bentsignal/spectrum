@@ -71,7 +71,6 @@ priv linear struct Stage {
     program: Program
     /// Stills found, and how large.
     stills: Vec<(str, u32)>
-    hardware: sp.media.Hardware
     bgra: bool
 }
 
@@ -81,9 +80,9 @@ priv struct Playing { on: bool, next: i64, ask: Ask, chunk: Vec<Made> }
 /// needed for a while.
 priv fn draw_pictures(
     desk: std.sync.Shared<std.sync.Mutex<PictureDesk>>, bell: std.sync.Channel<u8>, previews: std.sync.Shared<std.sync.Mutex<PreviewStore>>,
-    hardware: sp.media.Hardware, bgra: bool, rests: bool,
+    bgra: bool, rests: bool,
 ) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
-    let stage = Stage { scene: .Nothing, readers: Vec.new_linear(), program: player_program(hardware, bgra), stills: [], hardware, bgra }
+    let stage = Stage { scene: .Nothing, readers: Vec.new_linear(), program: player_program(bgra), stills: [], bgra }
     let playing = Playing { on: false, next: 0, ask: Ask { from: sp.time.Time.zero(), step: 0, size: 0, generation: 0, fine: false }, chunk: [] }
     loop {
         if !playing.on {
@@ -125,8 +124,8 @@ priv fn draw_pictures(
 }
 
 /// A program that keeps little: a player asks for frames in order.
-priv fn player_program(hardware: sp.media.Hardware, bgra: bool) -> Program {
-    let p = Program.with_hardware(hardware)
+priv fn player_program(bgra: bool) -> Program {
+    let p = Program.new()
     p.keep_at_most(PLAYER_MEMORY)
     if bgra { p.use_bgra() }
     p
@@ -171,7 +170,7 @@ priv fn place(mut d: PictureDesk, mut held: Option<Made>) {
 priv fn Stage.take_up(mut s: Stage, move scene: Scene, edited: bool) needs { sp.media.Native } {
     if !edited {
         s.close_readers()
-        let old = std.mem.replace(mut s.program, player_program(s.hardware, s.bgra))
+        let old = std.mem.replace(mut s.program, player_program(s.bgra))
         old.close()
         s.stills = []
     }
@@ -293,7 +292,7 @@ priv fn Stage.frames_back(mut s: Stage, last: i64, ask: Ask) -> Vec<Made> needs 
 priv fn Stage.open_footage(mut s: Stage) needs { sp.media.Native } fails { sp.base.Fault } {
     if s.readers.len() > 0 { return }
     let .Footage { path, rotation } = s.scene else { fail sp.base.Fault.new("no footage is open") }
-    let reader = sp.media.FrameReader.open_with(path, s.hardware)?
+    let reader = sp.media.FrameReader.open(path)?
     if rotation is .Some(degrees) { reader.set_rotation(degrees) }
     if s.bgra { reader.use_bgra() }
     s.readers.push_linear(move reader)
