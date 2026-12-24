@@ -165,3 +165,14 @@ test "typed percents" {
     assert typed_percent("-20") == .Some(-20.0)
     assert typed_percent("fast") == .None
 }
+
+test "the pointer shows what a press would grab" {
+    let edge = LineHit.Clip { clip: 10, edge: .Some(.Start) }
+    for tool in [VideoTool.Select, .Ripple, .Roll] { assert cursor_over(edge, tool) == .Some(.ResizeEw) }
+    // The others move or cut a clip wherever they press it.
+    for tool in [VideoTool.Razor, .Slip, .Slide] { assert cursor_over(edge, tool) == .None }
+    assert cursor_over(.Clip { clip: 10, edge: .None }, .Select) == .None
+    assert cursor_over(.Mark(true), .Razor) == .Some(.ResizeColumn)
+    assert cursor_over(.Fade { clip: 10, out: true }, .Select) == .Some(.Pointer)
+    assert cursor_over(.Header(1), .Select) == .Some(.Grab)
+}
