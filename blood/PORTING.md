@@ -98,7 +98,15 @@ Learned porting to 0.0.22. The compiler's hints are good: read them.
   `#[serde(default)]`; `@std.Json(tag: ..., rename_all: ...)` matches tagged enums.
 - 128-bit math: `std.u64.mul_wide`, `std.u64.div_rem_wide`.
 - Parallel loops: `std.tasks.par_for_chunks_mut(mut data, n) { index, mut chunk => ... }`.
-- `bsqlite` writers hold the file until closed: open, write, close.
+- `bsqlite` (in `blood/bsqlite`, our copy; its README says what we changed) shares
+  WAL databases with SQLite on Windows, so a file may be open here and in the
+  Rust app at once. Open with `open_waiting` or `open_rw_waiting`, which wait
+  their turn; the plain ones fail with `Busy` at once.
+- Files Blood opens can be deleted or replaced by others while they are open;
+  the Rust version's cannot. The Rust version removes a document's working copy,
+  its `publish.lock` included, without taking the lock. So after waiting for a
+  lock, or writing, check the file is still the one its path names, as
+  `sp.revisions` does (`held`, `in_place`).
 - No `use`: names are written in full. Test files share the package's namespace.
 - A guard on any `match` arm makes every arm's payload borrowed. To move payloads
   out, match without guards and test inside the arm.
