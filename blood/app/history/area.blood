@@ -46,6 +46,7 @@ pub struct HistoryView {
     /// Whether the view has been placed on the person's revision.
     pub placed: bool = false
     pub pressed: Option<TreePress> = .None
+    pub gestures: Gestures = Gestures {}
     pub selected: Option<sp.revisions.Id> = .None
 
     /// Revisions visited before and after this one, for Back and Forward.
