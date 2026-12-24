@@ -163,7 +163,9 @@ priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Scrip
 /// the engine, and a frame if anything changed. `wait` is how long the next turn may wait for
 /// something to happen, in milliseconds.
 pub fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, works: Works, mut wait: u32) needs { Outside } {
-    let events = a.ui.win.poll(if a.ui.stale || a.ui.moving { 0 } else { a.perf.may_wait(wait) })
+    // What happens is answered at once, though the last frame may still wait for the screen.
+    let drawing = (a.ui.stale || a.ui.moving) && !a.ui.win.minimized()
+    let events = a.ui.win.poll(a.perf.may_wait(wait), drawing)
     a.ui.now = std.sys.Clock.now().to_i64()
     a.tick()
     a.ui.wall = std.sys.Clock.wall().ns / 1000000000
@@ -178,7 +180,7 @@ pub fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Sc
     wait = std.num.min(next, run_stage(mut a, mut engine))
     if script.is_some() { wait = std.num.min(wait, 5) }
     hand_out(mut a, works)
-    if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() { draw(mut a) }
+    if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() && a.ui.win.may_draw() { draw(mut a) }
     hand_out(mut a, works)
 }
 

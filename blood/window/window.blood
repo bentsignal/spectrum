@@ -50,13 +50,17 @@ pub fn Window.active(w: Window) -> bool { w.now.active != 0 }
 pub fn Window.mods(w: Window) -> Mods { mods_of(w.now.mods) }
 
 /// Waits until something happens, but no longer than `wait_ms`, and says what did. While the person
-/// drags the window's edge it still returns, with `Resized` and `Redraw`.
-pub fn Window.poll(mut w: Window, wait_ms: u32) -> Vec<Event> needs { Native } {
+/// drags the window's edge it still returns, with `Resized` and `Redraw`. A program that is
+/// `drawing`, which has a frame to show, also hears when the screen can take one: see `may_draw`.
+pub fn Window.poll(mut w: Window, wait_ms: u32, drawing: bool = false) -> Vec<Event> needs { Native } {
     let out = std.mem.take(mut w.waiting)
-    let _ = Native.poll(if out.is_empty() { wait_ms } else { 0 })
+    let _ = Native.poll(if out.is_empty() { wait_ms } else { 0 }, if drawing { 1 } else { 0 })
     w.gather(mut out)
     out
 }
+
+/// Whether the screen can take a frame now: the last one has had its turn.
+pub fn Window.may_draw(w: Window) -> bool needs { Native } { Native.may_draw() != 0 }
 
 /// Waits as long as it takes.
 pub const FOREVER: u32 = 0xffffffff
@@ -266,7 +270,7 @@ pub fn Window.pick_save(mut w: Window, folder: str, name: str) -> Option<str> ne
 priv fn Window.answer(mut w: Window) -> Vec<str> needs { Native } {
     w.picking = true
     while w.picked.is_none() {
-        let _ = Native.poll(FOREVER)
+        let _ = Native.poll(FOREVER, 0)
         let more = std.mem.take(mut w.waiting)
         w.gather(mut more)
         w.waiting = more

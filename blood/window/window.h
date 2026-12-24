@@ -65,8 +65,11 @@ typedef struct SpEvent {
 
 /// Waits for something to happen, at most `wait_ms`, and returns how many events are ready. It also
 /// returns from inside the system's own loops while the user drags the window's edge, so the app
-/// keeps drawing.
-int32_t sp_window_poll(uint32_t wait_ms);
+/// keeps drawing. With `drawing` the app has a frame to show, and it returns as soon as the screen
+/// can take one.
+int32_t sp_window_poll(uint32_t wait_ms, int32_t drawing);
+/// Whether the screen can take a frame now. The last one may not have had its turn.
+int32_t sp_window_may_draw(void);
 /// Takes the next event: 1, or 0 when there is none.
 int32_t sp_window_next(SpEvent *out);
 /// The text of the event just taken.
