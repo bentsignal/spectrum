@@ -34,6 +34,8 @@ static struct {
     HICON big, small_;
     // A frame was shown and its turn on the screen has not come.
     bool pacing;
+    // The app has another frame to show.
+    bool drawing;
     ULONGLONG paced_at;
 } w;
 
@@ -159,16 +161,20 @@ static LRESULT hit_test(HWND h, WPARAM wp, LPARAM lp) {
 
 // ---- Fibers ----
 
+/// Whether the screen takes another frame yet.
+static bool screen_open(void) {
+    if (!w.pacing) return true;
+    HANDLE pace = gfx_pace();
+    bool open = !pace || WaitForSingleObject(pace, 0) == WAIT_OBJECT_0;
+    if (open || GetTickCount64() - w.paced_at >= PACE_MS) w.pacing = false;
+    return !w.pacing;
+}
+
 static bool ready(void) {
     if (w.wait) return WaitForSingleObject(w.wait, 0) == WAIT_OBJECT_0;
     shell_poll();
     if (InterlockedExchange(&w.woken, 0)) tell(SP_WAKE, 0, 0, 0);
-    if (w.pacing) {
-        HANDLE pace = gfx_pace();
-        bool open = !pace || WaitForSingleObject(pace, 0) == WAIT_OBJECT_0;
-        if (!open && GetTickCount64() - w.paced_at < PACE_MS) return false;
-        w.pacing = false;
-    }
+    if (w.drawing && screen_open()) return true;
     return w.count || GetTickCount64() >= w.until;
 }
 
@@ -195,11 +201,10 @@ static void CALLBACK pump(void *) {
         DWORD n = 1;
         ULONGLONG now = GetTickCount64();
         DWORD ms = w.wait || w.until == ~0ull ? INFINITE : (DWORD)(w.until > now ? w.until - now : 0);
-        if (w.pacing && !w.wait) {
+        if (w.drawing && w.pacing && !w.wait) {
             HANDLE pace = gfx_pace();
             if (pace) on[n++] = pace;
-            // The wait is for the screen now, not for what the app asked.
-            ms = (DWORD)PACE_MS;
+            if (ms > (DWORD)PACE_MS) ms = (DWORD)PACE_MS;
         }
         uint32_t rest = gfx_rest();
         if (rest < ms && !w.wait) ms = rest;
@@ -214,12 +219,15 @@ static void run_pump(void) {
     SwitchToFiber(w.pump);
 }
 
-extern "C" int32_t sp_window_poll(uint32_t wait_ms) {
+extern "C" int32_t sp_window_poll(uint32_t wait_ms, int32_t drawing) {
     if (!sp_hwnd) return 0;
+    w.drawing = drawing != 0;
     w.until = wait_ms == ~0u ? ~0ull : GetTickCount64() + wait_ms;
     run_pump();
     return (int32_t)w.count;
 }
+
+extern "C" int32_t sp_window_may_draw(void) { return screen_open(); }
 
 void wait_for(HANDLE done) {
     if (!sp_hwnd || GetCurrentThreadId() != w.thread || w.on_pump) {

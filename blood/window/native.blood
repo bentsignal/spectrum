@@ -40,7 +40,9 @@ pub shareable extern service Native {
     @target(os = "windows")
     priv fn state(mut out: State) = "sp_window_state"
     @target(os = "windows")
-    priv fn poll(wait_ms: u32) -> i32 = "sp_window_poll"
+    priv fn poll(wait_ms: u32, drawing: i32) -> i32 = "sp_window_poll"
+    @target(os = "windows")
+    priv fn may_draw() -> i32 = "sp_window_may_draw"
     @target(os = "windows")
     priv fn next(mut out: Raw) -> i32 = "sp_window_next"
     @target(os = "windows")

@@ -74,7 +74,7 @@ pub struct JxlHeader {
     ]
     bias: [f32; 3] = [-0.0037930732552754493, -0.0037930732552754493, -0.0037930732552754493]
     /// What a frequency written as 1 or -1 stands for, per color, and the pull to 0 of larger ones.
-    lone: [f32; 3] = [0.94534992669284599, 0.92994550108251307, 0.950064896662656355]
+    lone: [f32; 3] = [0.945349931716919, 0.9299454689025879, 0.9500648975372314]
     pull: f32 = 0.145
     /// Weights for making a picture 2, 4 and 8 times larger, when they are not the usual ones.
     grow: [Vec<f32>; 3] = [[], [], []]
