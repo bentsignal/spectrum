@@ -1,0 +1,581 @@
+# The playhead across parity/driver/long.py's clips and back: run with DEMO=out/long.
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+key ctrl-0
+wait 800
+wheel 366 620 0 3
+wait 100
+wheel 366 620 0 3
+wait 100
+wheel 366 620 0 3
+wait 100
+move 400 524
+wait 50
+down 400 524
+drag 400 524
+wait 1
+drag 405 524
+wait 1
+drag 410 524
+wait 1
+drag 415 524
+wait 1
+drag 420 524
+wait 1
+drag 425 524
+wait 1
+drag 430 524
+wait 1
+drag 435 524
+wait 1
+drag 440 524
+wait 1
+drag 445 524
+wait 1
+drag 450 524
+wait 1
+drag 455 524
+wait 1
+drag 460 524
+wait 1
+drag 465 524
+wait 1
+drag 470 524
+wait 1
+drag 475 524
+wait 1
+drag 480 524
+wait 1
+drag 485 524
+wait 1
+drag 490 524
+wait 1
+drag 495 524
+wait 1
+drag 500 524
+wait 1
+drag 505 524
+wait 1
+drag 510 524
+wait 1
+drag 515 524
+wait 1
+drag 520 524
+wait 1
+drag 525 524
+wait 1
+drag 530 524
+wait 1
+drag 535 524
+wait 1
+drag 540 524
+wait 1
+drag 545 524
+wait 1
+drag 550 524
+wait 1
+drag 555 524
+wait 1
+drag 560 524
+wait 1
+drag 565 524
+wait 1
+drag 570 524
+wait 1
+drag 575 524
+wait 1
+drag 580 524
+wait 1
+drag 585 524
+wait 1
+drag 590 524
+wait 1
+drag 595 524
+wait 1
+drag 600 524
+wait 1
+drag 605 524
+wait 1
+drag 610 524
+wait 1
+drag 615 524
+wait 1
+drag 620 524
+wait 1
+drag 625 524
+wait 1
+drag 630 524
+wait 1
+drag 635 524
+wait 1
+drag 640 524
+wait 1
+drag 645 524
+wait 1
+drag 650 524
+wait 1
+drag 655 524
+wait 1
+drag 660 524
+wait 1
+drag 665 524
+wait 1
+drag 670 524
+wait 1
+drag 675 524
+wait 1
+drag 680 524
+wait 1
+drag 685 524
+wait 1
+drag 690 524
+wait 1
+drag 695 524
+wait 1
+drag 700 524
+wait 1
+drag 705 524
+wait 1
+drag 710 524
+wait 1
+drag 715 524
+wait 1
+drag 720 524
+wait 1
+drag 725 524
+wait 1
+drag 730 524
+wait 1
+drag 735 524
+wait 1
+drag 740 524
+wait 1
+drag 745 524
+wait 1
+drag 750 524
+wait 1
+drag 755 524
+wait 1
+drag 760 524
+wait 1
+drag 765 524
+wait 1
+drag 770 524
+wait 1
+drag 775 524
+wait 1
+drag 780 524
+wait 1
+drag 785 524
+wait 1
+drag 790 524
+wait 1
+drag 795 524
+wait 1
+drag 800 524
+wait 1
+drag 805 524
+wait 1
+drag 810 524
+wait 1
+drag 815 524
+wait 1
+drag 820 524
+wait 1
+drag 825 524
+wait 1
+drag 830 524
+wait 1
+drag 835 524
+wait 1
+drag 840 524
+wait 1
+drag 845 524
+wait 1
+drag 850 524
+wait 1
+drag 855 524
+wait 1
+drag 860 524
+wait 1
+drag 865 524
+wait 1
+drag 870 524
+wait 1
+drag 875 524
+wait 1
+drag 880 524
+wait 1
+drag 885 524
+wait 1
+drag 890 524
+wait 1
+drag 895 524
+wait 1
+drag 900 524
+wait 1
+drag 905 524
+wait 1
+drag 910 524
+wait 1
+drag 915 524
+wait 1
+drag 920 524
+wait 1
+drag 925 524
+wait 1
+drag 930 524
+wait 1
+drag 935 524
+wait 1
+drag 940 524
+wait 1
+drag 945 524
+wait 1
+drag 950 524
+wait 1
+drag 955 524
+wait 1
+drag 960 524
+wait 1
+drag 965 524
+wait 1
+drag 970 524
+wait 1
+drag 975 524
+wait 1
+drag 980 524
+wait 1
+drag 985 524
+wait 1
+drag 990 524
+wait 1
+drag 995 524
+wait 1
+drag 1000 524
+wait 1
+drag 1005 524
+wait 1
+drag 1010 524
+wait 1
+drag 1015 524
+wait 1
+drag 1020 524
+wait 1
+drag 1025 524
+wait 1
+drag 1030 524
+wait 1
+drag 1035 524
+wait 1
+drag 1040 524
+wait 1
+drag 1045 524
+wait 1
+drag 1050 524
+wait 1
+drag 1055 524
+wait 1
+drag 1060 524
+wait 1
+drag 1065 524
+wait 1
+drag 1070 524
+wait 1
+drag 1075 524
+wait 1
+drag 1080 524
+wait 1
+drag 1085 524
+wait 1
+drag 1090 524
+wait 1
+drag 1095 524
+wait 1
+drag 1100 524
+wait 1
+drag 1100 524
+wait 1
+drag 1095 524
+wait 1
+drag 1090 524
+wait 1
+drag 1085 524
+wait 1
+drag 1080 524
+wait 1
+drag 1075 524
+wait 1
+drag 1070 524
+wait 1
+drag 1065 524
+wait 1
+drag 1060 524
+wait 1
+drag 1055 524
+wait 1
+drag 1050 524
+wait 1
+drag 1045 524
+wait 1
+drag 1040 524
+wait 1
+drag 1035 524
+wait 1
+drag 1030 524
+wait 1
+drag 1025 524
+wait 1
+drag 1020 524
+wait 1
+drag 1015 524
+wait 1
+drag 1010 524
+wait 1
+drag 1005 524
+wait 1
+drag 1000 524
+wait 1
+drag 995 524
+wait 1
+drag 990 524
+wait 1
+drag 985 524
+wait 1
+drag 980 524
+wait 1
+drag 975 524
+wait 1
+drag 970 524
+wait 1
+drag 965 524
+wait 1
+drag 960 524
+wait 1
+drag 955 524
+wait 1
+drag 950 524
+wait 1
+drag 945 524
+wait 1
+drag 940 524
+wait 1
+drag 935 524
+wait 1
+drag 930 524
+wait 1
+drag 925 524
+wait 1
+drag 920 524
+wait 1
+drag 915 524
+wait 1
+drag 910 524
+wait 1
+drag 905 524
+wait 1
+drag 900 524
+wait 1
+drag 895 524
+wait 1
+drag 890 524
+wait 1
+drag 885 524
+wait 1
+drag 880 524
+wait 1
+drag 875 524
+wait 1
+drag 870 524
+wait 1
+drag 865 524
+wait 1
+drag 860 524
+wait 1
+drag 855 524
+wait 1
+drag 850 524
+wait 1
+drag 845 524
+wait 1
+drag 840 524
+wait 1
+drag 835 524
+wait 1
+drag 830 524
+wait 1
+drag 825 524
+wait 1
+drag 820 524
+wait 1
+drag 815 524
+wait 1
+drag 810 524
+wait 1
+drag 805 524
+wait 1
+drag 800 524
+wait 1
+drag 795 524
+wait 1
+drag 790 524
+wait 1
+drag 785 524
+wait 1
+drag 780 524
+wait 1
+drag 775 524
+wait 1
+drag 770 524
+wait 1
+drag 765 524
+wait 1
+drag 760 524
+wait 1
+drag 755 524
+wait 1
+drag 750 524
+wait 1
+drag 745 524
+wait 1
+drag 740 524
+wait 1
+drag 735 524
+wait 1
+drag 730 524
+wait 1
+drag 725 524
+wait 1
+drag 720 524
+wait 1
+drag 715 524
+wait 1
+drag 710 524
+wait 1
+drag 705 524
+wait 1
+drag 700 524
+wait 1
+drag 695 524
+wait 1
+drag 690 524
+wait 1
+drag 685 524
+wait 1
+drag 680 524
+wait 1
+drag 675 524
+wait 1
+drag 670 524
+wait 1
+drag 665 524
+wait 1
+drag 660 524
+wait 1
+drag 655 524
+wait 1
+drag 650 524
+wait 1
+drag 645 524
+wait 1
+drag 640 524
+wait 1
+drag 635 524
+wait 1
+drag 630 524
+wait 1
+drag 625 524
+wait 1
+drag 620 524
+wait 1
+drag 615 524
+wait 1
+drag 610 524
+wait 1
+drag 605 524
+wait 1
+drag 600 524
+wait 1
+drag 595 524
+wait 1
+drag 590 524
+wait 1
+drag 585 524
+wait 1
+drag 580 524
+wait 1
+drag 575 524
+wait 1
+drag 570 524
+wait 1
+drag 565 524
+wait 1
+drag 560 524
+wait 1
+drag 555 524
+wait 1
+drag 550 524
+wait 1
+drag 545 524
+wait 1
+drag 540 524
+wait 1
+drag 535 524
+wait 1
+drag 530 524
+wait 1
+drag 525 524
+wait 1
+drag 520 524
+wait 1
+drag 515 524
+wait 1
+drag 510 524
+wait 1
+drag 505 524
+wait 1
+drag 500 524
+wait 1
+drag 495 524
+wait 1
+drag 490 524
+wait 1
+drag 485 524
+wait 1
+drag 480 524
+wait 1
+drag 475 524
+wait 1
+drag 470 524
+wait 1
+drag 465 524
+wait 1
+drag 460 524
+wait 1
+drag 455 524
+wait 1
+drag 450 524
+wait 1
+drag 445 524
+wait 1
+drag 440 524
+wait 1
+drag 435 524
+wait 1
+drag 430 524
+wait 1
+drag 425 524
+wait 1
+drag 420 524
+wait 1
+drag 415 524
+wait 1
+drag 410 524
+wait 1
+drag 405 524
+wait 1
+up 405 524
+wait 1000
+shot end
