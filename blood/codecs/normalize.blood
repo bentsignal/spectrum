@@ -51,7 +51,7 @@ priv fn jpeg_candidate(source: view Image, background: u32, qualities: [u32], bu
     jpeg_under_limit(matte, qualities, budget)?
 }
 
-priv fn normalize_valid(bytes: [u8], limits: Limits) -> NormalizeResult fails { Error } {
+priv fn normalize_valid(bytes: [u8], limits: Limits) -> NormalizeResult needs { std.tasks.Tasks } fails { Error } {
     let caps = Caps { max_pixels: limits.max_pixels, max_chunks: limits.max_chunks }
     let source = image_source(bytes, caps)?
     let format = source.header.format
@@ -113,7 +113,7 @@ priv fn normalize_valid(bytes: [u8], limits: Limits) -> NormalizeResult fails { 
     size_error(bytes, decoded.w, decoded.h)
 }
 
-pub fn normalize(bytes: [u8], limits: Limits) -> NormalizeResult {
+pub fn normalize(bytes: [u8], limits: Limits) -> NormalizeResult needs { std.tasks.Tasks } {
     try { normalize_valid(bytes, limits)? } catch {
         Error.PixelLimit { w, h } => size_error(bytes, w, h),
         Error.Malformed => .DecodeError,
