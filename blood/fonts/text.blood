@@ -8,9 +8,14 @@ priv const FARTHEST_SHADOW: i64 = 8_192
 /// that one lacks. The number tells fonts apart in a `GlyphCache`.
 pub struct TextFonts { pub chosen: Option<Face>, pub bundled: Face, priv chosen_id: u64 }
 
-pub fn TextFonts.new(move chosen: Option<Face>) -> TextFonts needs { Native } fails { sp.base.Fault } {
+/// `hash` is the SHA-256 of the chosen font's file where that is known, in hex: working it out is most
+/// of the time a short text takes.
+pub fn TextFonts.new(move chosen: Option<Face>, hash: str = "") -> TextFonts needs { Native } fails { sp.base.Fault } {
     let id: u64 = 0
-    if chosen is .Some(f) {
+    if hash.len() == 64 {
+        for digit in std.bytes.of_str(hash)[0..16] { id = id << 4 | (std.enc.hex_nibble(digit) ?? 0).to_u64() }
+        id |= 1
+    } else if chosen is .Some(f) {
         let digest: [u8; 32] = [0; 32]
         std.crypto.sha256_into(f.data, mut digest)
         id = std.bytes.load_u64_be(digest, 0) | 1

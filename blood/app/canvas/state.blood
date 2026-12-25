@@ -165,7 +165,6 @@ pub fn close_canvas(mut a: App) needs { Outside } {
     }
     let token = a.canvas.token + 1
     a.canvas = CanvasState { token }
-    a.send(.Now, .Canvas(.TurnTo { token }))
     a.ui.stale = true
 }
 

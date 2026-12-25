@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a script in the Rust app and in this one, each on a fresh copy of the demo library, and says
-# where their pictures differ: compare.sh NAME, for scripts/NAME.txt. Pictures go to
-# blood/out/compare/{rust,blood,diff}/NAME.
+# where their pictures differ: compare.sh NAME, for scripts/NAME.txt. Both get the messages Windows
+# sends for a mouse and a keyboard, from real.py. Pictures go to blood/out/compare/{rust,blood,diff}/NAME.
 #   ONLY=blood   keeps Rust's pictures of the last run
 #   EXE, RUST    the two apps; out/app.exe and out/driver/spectrum-rust.exe unless given
 #   DEMO         the library to copy; out/demo unless given
@@ -20,13 +20,12 @@ run() { # rust|blood command...
   rm -rf "$base/lib-$who/$name" "$base/$who/$name"
   mkdir -p "$base/lib-$who/$name" "$base/$who/$name"
   cp -r "$DEMO" "$base/lib-$who/$name/library"
-  python "$here/slow.py" "$here/scripts/$name.txt" "$(cygpath -m "$base/$who/$name")" > "$base/$who/$name/script.txt"
   local library; library="$(cygpath -w "$base/lib-$who/$name/library")"
   local beside=
   if [ -n "${BESIDE:-}" ]; then python "$here/$BESIDE" "$library" "$base/$who/$name/log.txt" & beside=$!; fi
-  SPECTRUM_LIBRARY="$library" SPECTRUM_CACHE="$(cygpath -w "$base/cache-$who/$name")" \
-    timeout "${T:-300}" "$@" --library "$library" --script "$(cygpath -m "$base/$who/$name/script.txt")" \
-    > "$base/$who/$name/log.txt" 2>&1 || { echo "$who failed:"; tail -8 "$base/$who/$name/log.txt"; }
+  SPECTRUM_CACHE="$(cygpath -w "$base/cache-$who/$name")" timeout "${T:-600}" \
+    python "$here/real.py" "$(cygpath -w "$1")" "$library" "$here/scripts/$name.txt" "$(cygpath -w "$base/$who/$name")" \
+    || { echo "$who failed:"; tail -8 "$base/$who/$name/app.txt"; }
   if [ -n "$beside" ]; then kill "$beside"; wait "$beside" 2>/dev/null; fi
 }
 

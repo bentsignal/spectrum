@@ -35,7 +35,7 @@ BUTTONS = {"left": (0x201, 1), "right": (0x204, 2), "middle": (0x207, 16)}
 
 class App:
     def __init__(self, exe, library, setup, folder):
-        self.log = open(os.path.join(folder, "log.txt"), "w")
+        self.log = open(os.path.join(folder, "app.txt"), "w")
         script = os.path.join(folder, "driver.txt")
         with open(script, "w") as f: f.write(setup + "\nwait 3600000\n")
         # The Rust app knows its library by the variable alone.
@@ -66,6 +66,14 @@ class App:
         u.SetWindowPos(self.h, None, far, 0, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0040)
         u.AttachThreadInput(k.GetCurrentThreadId(), self.thread, True)
         u.SetActiveWindow(self.h); u.SetFocus(self.h)
+
+    def size(self, width, height):
+        """The size of what is inside the window, as `size` gives it."""
+        out, box, s = w.RECT(), w.RECT(), self.scale()
+        u.GetWindowRect(self.h, ctypes.byref(out)); u.GetClientRect(self.h, ctypes.byref(box))
+        extra = out.right - out.left - box.right, out.bottom - out.top - box.bottom
+        u.SetWindowPos(self.h, None, 0, 0, int(width * s) + extra[0], int(height * s) + extra[1], 0x0002 | 0x0004 | 0x0010)
+        self.settle()
 
     def settle(self):
         u.SendMessageTimeoutW(self.h, 0, 0, 0, 2, 5000, None)
@@ -169,7 +177,17 @@ class App:
         u.PostMessageW(self.h, 0x10, 0, 0)
         try: self.child.wait(15)
         except subprocess.TimeoutExpired: print("the app did not close"); self.child.kill()
-        else: print(f"closed with {self.child.returncode}")
+        else:
+            if self.child.returncode: print(f"closed with {self.child.returncode}")
+
+
+COST = {"shot": 0.7, "click": 0.9, "double": 1.1, "key": 0.2, "text": 0.6, "wheel": 0.1}
+
+
+def cost(line):
+    """About how long a command takes, in seconds."""
+    a = line.split()
+    return float(a[1]) / 1000 if a[0] == "wait" else COST.get(a[0], 0.05)
 
 
 def main():
@@ -177,15 +195,27 @@ def main():
     os.makedirs(folder, exist_ok=True)
     lines = [l.strip() for l in open(path, encoding="utf-8") if l.strip() and not l.startswith("#")]
     first = next((i for i, l in enumerate(lines) if l.split()[0] not in ("size", "project", "open", "wait")), len(lines))
-    app = App(exe, library, "\n".join(lines[:first]), folder)
-    waits = sum(int(l.split()[1]) if l.startswith("wait") else 1500 for l in lines[:first] if not l.startswith("size"))
-    time.sleep(1.5); app.show(); time.sleep(waits / 1000 + 1)
+    # An `open` later on is the driver's too, at a time by which everything before it is surely done.
+    setup, opens, at = lines[:first], [], 0.0
+    for line in lines[first:]:
+        if line.startswith("open "):
+            when = at * 1.25 + 6 if not opens else opens[-1] + (at - gone) * 1.25 + 6
+            setup += [f"wait {int((when - (opens[-1] + 1.5 if opens else 0)) * 1000)}", line]
+            opens.append(when); gone = at
+        at += cost(line)
+    app = App(exe, library, "\n".join(setup), folder)
+    waits = sum(cost(l) if l.startswith("wait") else 1.5 for l in lines[:first] if not l.startswith("size"))
+    begun = time.monotonic() + waits
+    time.sleep(1.5); app.show(); time.sleep(waits + 1)
     for line in lines[first:]:
         a = line.split()
         n = lambda i: float(a[i])
         match a[0]:
             case "wait": time.sleep(n(1) / 1000)
-            case "shot": app.shot(os.path.join(folder, os.path.basename(a[1]).removesuffix(".png") + ".png"))
+            case "shot":
+                app.shot(os.path.join(folder, a[1] + ".png"))
+                # What works beside the app waits for these lines.
+                with open(os.path.join(folder, "log.txt"), "a") as f: f.write(line + "\n")
             case "key": app.key(a[1]); time.sleep(0.06)
             case "text": app.text(line[5:]); time.sleep(0.06)
             case "hold": app.hold(a[1:])
@@ -196,6 +226,11 @@ def main():
                     app.mouse("down", n(1), n(2), a[3:]); time.sleep(0.06); app.mouse("up", n(1), n(2), a[3:]); time.sleep(0.06)
                 time.sleep(0.55)
             case "move" | "drag" | "down" | "up": app.mouse(a[0], n(1), n(2), a[3:])
+            case "size": app.size(n(1), n(2))
+            case "open":
+                left = begun + opens.pop(0) - time.monotonic()
+                if left < 1: print("too late for:", line)
+                time.sleep(max(left, 0) + 3.5)
             case _: print("not a command here:", line)
         if not u.IsWindow(app.h): sys.exit(f"the window is gone after: {line}")
     app.close()

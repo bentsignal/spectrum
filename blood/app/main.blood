@@ -109,20 +109,19 @@ priv fn Flags.put(f: Flags, i: u64, to: u64) {
 }
 
 /// The way to the other threads and back: work for each lane, what is done, and the flags; and what
-/// drawing keeps of the open canvas, which is the one opened as `token`.
+/// drawing canvases keeps.
 pub struct Works {
     priv lanes: Vec<std.sync.Channel<Work>>
     priv done: std.sync.Channel<Done>
     priv flags: Flags
     priv pictures: sp.canvas.Pictures
     priv images: sp.assets.KnownImages
-    priv token: std.sync.Atomic<u64>
 }
 
 priv fn Works.new() -> Works {
     let lanes: Vec<std.sync.Channel<Work>> = Vec.new_linear<std.sync.Channel<Work>>()
     for _ in WORKERS { lanes.push_linear(std.sync.Channel.unbounded<Work>()) }
-    Works { lanes: move lanes, done: std.sync.Channel.unbounded<Done>(), flags: Flags {}, pictures: sp.canvas.Pictures.interactive(), images: sp.assets.KnownImages.new(), token: std.sync.Atomic.new(0u64) }
+    Works { lanes: move lanes, done: std.sync.Channel.unbounded<Done>(), flags: Flags {}, pictures: sp.canvas.Pictures.interactive(), images: sp.assets.KnownImages.new() }
 }
 
 priv fn Works.release(move w: Works) {
@@ -140,12 +139,8 @@ priv layer Office(works: Works): Desk needs { sp.window.Native } {
         let _ = works.done.send(d)
         sp.window.wake()
     }
-    fn pictures(token: u64) -> sp.canvas.Pictures { if works.token.load(.Acquire) == token { works.pictures.share() } else { sp.canvas.Pictures.new() } }
+    fn pictures() -> sp.canvas.Pictures { works.pictures.share() }
     fn images() -> sp.assets.KnownImages { works.images.share() }
-    fn turn_to(token: u64) {
-        works.token.store(token, .Release)
-        works.pictures.clear()
-    }
 }
 
 priv fn worker(root: str, jobs: std.sync.Channel<Work>) needs { Away } {

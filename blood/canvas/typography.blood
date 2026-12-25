@@ -45,6 +45,12 @@ pub fn FontAsset.source(f: FontAsset) -> sp.fonts.FontSource needs { std.sys.Fs 
     font
 }
 
+/// The font file's bytes, checked as `source` does.
+fn FontAsset.file(f: FontAsset) -> Vec<u8> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let sp.fonts.FontSource { bytes, .. } = f.source()?
+    bytes
+}
+
 /// How text is shaped: with default OpenType features, in a BCP 47 language when one is set.
 @derive(std.Eq, std.Json)
 pub struct TextShaping { @std.Json(omit_empty) pub language: Option<str> = .None }

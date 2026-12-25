@@ -99,7 +99,7 @@ priv struct Kept {
 }
 
 /// What drawing keeps for the next time: decoded image files, drawn glyphs, and, for a canvas that
-/// is redrawn while something on it moves, resized pictures. Keep one for each open canvas; an
+/// is redrawn while something on it moves, resized pictures. Keep one and share it; an
 /// empty one draws the same pixels. A file that changes is read again. Threads share one with
 /// `share`, and each lets go of its own with `release`.
 pub struct Pictures { kept: std.sync.Shared<std.sync.Mutex<Kept>>, keeps_parts: bool }
