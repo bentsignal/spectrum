@@ -49,6 +49,8 @@ wait 1200
 shot unit-moved
 key ctrl-z
 wait 1000
+move 800 640
+wait 300
 shot unit-undone
 click 650 200
 wait 300

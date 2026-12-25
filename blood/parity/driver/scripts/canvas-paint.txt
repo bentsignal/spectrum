@@ -38,11 +38,15 @@ wait 1200
 shot eraser-done
 key ctrl-z
 wait 1000
+move 700 600
+wait 300
 shot eraser-undone
 key ctrl-z
 wait 900
 key ctrl-z
 wait 900
+move 700 600
+wait 300
 shot all-undone
 move 780 260
 down 780 260
