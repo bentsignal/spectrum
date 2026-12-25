@@ -256,12 +256,13 @@ pub fn canvas_frame(mut a: App) needs { Outside } {
     if a.perf.on { record_canvas_lag(mut a) }
 }
 
-/// Whether everything shows sharp and nothing is being drawn.
+/// Whether everything shows sharp and nothing is being drawn. As in Rust, an edited image shown from
+/// its stand-in counts while its full picture is still made; `full_preview` says how long that took.
 pub fn App.canvas_drawn(a: App) -> bool {
     let c = a.canvas
     let art = c.art
     if !c.loaded || c.reload || c.loading || c.gliding.is_some() || art.drawing || art.part_busy || art.drawn != c.version { return false }
-    if !art.busy.is_empty() || !art.detail_busy.is_empty() || a.image.making.any({ m => c.id == .Some(m.0) }) { return false }
+    if !art.busy.is_empty() || !art.detail_busy.is_empty() { return false }
     if c.zoomed_at is .Some(at) && a.ui.now - at < 90 * MS { return false }
     let seen = a.canvas_seen()
     c.is_sharp(seen) && c.is_part_sharp(seen)
