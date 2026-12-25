@@ -363,6 +363,12 @@ texture shine through. The benchmark's feature checks pass. Timed once each:
 | Edit an edited photo | 91 ms | 113 ms |
 | Resize text | 33 ms | 57 ms |
 
+The last two are slower than Rust. Editing an edited photo took 102 and 113 ms in two
+runs and 431 ms in a third, over its budget of 180, on a Mac with three cores that
+other jobs may share. Held to three cores, a Windows PC takes 51 to 53 ms, and 13 ms
+(as Rust) with all of its cores. Letting the small pictures of a drag overtake its
+first full-size one was tried and did not help.
+
 ## Parity
 
 One line per Rust source file in `apps/spectrum-desktop/src` as it is matched
