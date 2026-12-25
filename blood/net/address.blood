@@ -28,8 +28,14 @@ pub fn Address.parse(url: str) -> Address fails { sp.base.Fault } {
     Address { secure, host, port: port.to_u16(), path }
 }
 
-/// `host:port` of a proxy named by its address. `None` for the kinds Windows cannot be told of
-/// here: those that need a password, and SOCKS.
+/// The whole address again. The usual port is left out, or it would be in the `Host` header.
+pub fn Address.url(a: Address) -> str {
+    let usual = a.port == if a.secure { 443 } else { 80 }
+    "${if a.secure { "https" } else { "http" }}://${a.host}${if usual { "" } else { ":${a.port}" }}${a.path}"
+}
+
+/// `host:port` of a proxy named by its address. `None` for the kinds the system cannot be told
+/// of here: those that need a password, and SOCKS.
 pub fn proxy_named(url: str) -> Option<str> {
     let place = url.clone()
     if place.starts_with("http://") { place = place[7..].clone() }

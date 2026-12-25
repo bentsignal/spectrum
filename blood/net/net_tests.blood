@@ -19,9 +19,9 @@ priv fn answer_once(listener: std.os.Fd, answer: str) -> str needs { std.sys.Net
 
 test "addresses are taken apart, and only secure ones are taken" {
     let a = Address.parse("https://api.github.com/repos/a/b?per_page=100")?
-    assert a.secure && a.host == "api.github.com" && a.port == 443 && a.path == "/repos/a/b?per_page=100"
+    assert a.secure && a.host == "api.github.com" && a.port == 443 && a.path == "/repos/a/b?per_page=100" && a.url() == "https://api.github.com/repos/a/b?per_page=100"
     let b = Address.parse("http://127.0.0.1:8080")?
-    assert !b.secure && b.port == 8080 && b.path == "/"
+    assert !b.secure && b.port == 8080 && b.path == "/" && b.url() == "http://127.0.0.1:8080/"
     for bad in ["http://github.com/", "ftp://github.com/", "https://", "https://me@github.com/", "https://github.com:x/"] {
         let r = try Address.parse(bad)
         assert r is .Err(_)
@@ -45,7 +45,15 @@ test "a request sends its headers and nothing about the person" {
             let got = try get("http://127.0.0.1:$port/list?n=1", [Header { name: "User-Agent", value: "Spectrum-updater" }, Header { name: "Accept", value: "text/x" }])
             let asked = std.tasks.Task.join_ok(move t)
             assert got is .Ok("hello")
-            assert asked == "GET /list?n=1 HTTP/1.1\r\nConnection: Keep-Alive\r\nAccept: text/x\r\nUser-Agent: Spectrum-updater\r\nHost: 127.0.0.1:$port\r\n\r\n"
+            if std.os.target() is .MacOs {
+                // It sends more than that, in an order of its own.
+                let lines: Vec<str> = []
+                for l in asked.split("\r\n") { lines.push(l.clone()) }
+                lines.sort()
+                assert std.text.join(lines, "|") == "||Accept-Encoding: identity|Accept-Language: *|Accept: text/x|Connection: keep-alive|GET /list?n=1 HTTP/1.1|Host: 127.0.0.1:$port|User-Agent: Spectrum-updater"
+            } else {
+                assert asked == "GET /list?n=1 HTTP/1.1\r\nConnection: Keep-Alive\r\nAccept: text/x\r\nUser-Agent: Spectrum-updater\r\nHost: 127.0.0.1:$port\r\n\r\n"
+            }
         }
     }
 }

@@ -1,11 +1,12 @@
 /// Reads from the web through the operating system, which knows its proxies and certificates and is
-/// kept up to date by its maker. Windows for now, in `winhttp.blood`; a Mac version goes beside it.
+/// kept up to date by its maker: WinHTTP on Windows, and NSURLSession on a Mac.
 Package {
     name: "sp.net"
     deps: [Dep { name: "sp.base" }]
     test_caps: [.Net, .Scheduler, .Stdio]
     ffi: Ffi {
-        symbols: ["WinHttp*", "GetLastError", "GetEnvironmentVariableW"]
+        symbols: ["WinHttp*", "GetLastError", "GetEnvironmentVariableW", "sp_net_*"]
+        macos: Link { c_sources: ["urlsession.m"], c_flags: ["-std=c17", "-O2", "-fobjc-arc"], frameworks: ["Foundation", "CFNetwork"] }
         windows: Link { libs: ["winhttp"] }
     }
 }
