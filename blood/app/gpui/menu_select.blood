@@ -181,7 +181,7 @@ priv fn choice_row(id: u64, i: u64, name: str, lit: bool) -> El {
         .text_color(rgb(KIT_TEXT)).justify_between().text_sm()
     row = if lit { row.bg(rgb(KIT_ACCENT)) } else { row.hover(Change { fill: .Some(.Solid(rgba(KIT_ACCENT, 0.7))) }) }
     div().id_of("choice", i).w_full().relative().overflow_hidden().on_click(.Ui(.SelectPick { id, at: i }))
-        .child(row.child(h_flex().w_full().justify_between().gap_x(u(1.0)).child(div().w_full().child(div().nowrap().say(name.clone())))))
+        .child(row.h_full().child(h_flex().w_full().justify_between().gap_x(u(1.0)).child(div().w_full().child(div().nowrap().say(name.clone())))))
 }
 
 /// A list shows a turning mark for this long after each change of the search, however fast it is.
