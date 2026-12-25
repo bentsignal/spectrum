@@ -19,9 +19,6 @@ pub struct PhotoView {
     priv grabbed: Option<((f32, f32), (f32, f32))> = .None
     pub detail: Option<Detail> = .None
     pub detail_busy: bool = false
-    /// A timer will look whether the part on screen needs drawing.
-    pub detail_timed: bool = false
-    pub detail_due: i64 = 0
     /// The photo at its own size, read when first zoomed in, unless a thread draws from it.
     pub full: Option<sp.imaging.Pixels> = .None
     pub full_size: Option<(u32, u32)> = .None

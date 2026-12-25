@@ -1,0 +1,59 @@
+# Adding from the library to a new project. The menu's first entry opens the system's dialog: never press it.
+size 1280 820
+wait 1000
+click 140 128
+wait 500
+text Second
+wait 200
+key enter
+wait 1200
+click 60 128
+move 700 400
+wait 500
+shot import-menu
+click 78 191
+wait 1200
+shot opened
+click 488 190
+wait 300
+shot one
+down 932 190 shift
+up 932 190 shift
+wait 300
+shot range
+click 636 190
+wait 300
+shot let-one-go
+click 700 93
+text mo
+wait 500
+shot searched
+text zz
+wait 500
+shot found-none
+key ctrl-a
+key backspace
+wait 500
+shot all-again
+click 1095 293
+wait 1200
+shot added
+# What is in the project is not offered again. Escape and a press outside close it.
+click 60 128
+wait 400
+click 78 191
+wait 1000
+shot offered-again
+key escape
+wait 400
+shot escaped
+click 60 128
+wait 400
+click 78 191
+wait 800
+click 784 700
+wait 500
+shot pressed-outside
+key ctrl-z
+wait 900
+shot nothing-to-undo

@@ -317,7 +317,7 @@ and checked against the running Rust app. A file not listed is not done.
 | compare.rs | photo/view | photo-sections, photo-more, photo-small, photo-large |
 | crop.rs | photo/crop, crop_view | photo-crop |
 | preview.rs | photo/preview, saves | photo-sliders, photo-more; timed with photo-drag, photo-drag-heavy |
-| image_zoom.rs, gesture.rs | photo/zoom, zoom_control, zoom_anim, detail, gesture | photo-zoom; two-finger scrolls only by tests |
+| image_zoom.rs, gesture.rs | photo/zoom, zoom_control, zoom_anim, detail, gesture | photo-zoom, photo-pan; two-finger scrolls only by tests |
 | info.rs | photo/info | photo-more, photo-small, photo-large |
 | export.rs | export/area | photo-export, photo-grid; not the system's save dialog |
 | color_picker.rs, color_text.rs, colors.rs | colors/color_picker, colors/color_text, colors/area | side-picker, side-typed, side-gradient; not Copy and Paste, which would take the person's clipboard |
@@ -325,3 +325,74 @@ and checked against the running Rust app. A file not listed is not done.
 | canvas_layers.rs | canvas/layer_list, canvas/side | side-layers, side-edit, side-small, side-large |
 | canvas_style.rs, layer_styles.rs | canvas/style, canvas/effects | side-look, side-effects, side-drag |
 | font_browser.rs, font_lists.rs | canvas/font_browser, canvas/font_lists | side-fonts. After a weight is picked, Rust's canvas keeps the old face; this one shows the new |
+| main.rs | main, shortcuts, gpui/run | shell1 to shell4, system-window |
+| shortcuts.rs | shortcuts | shell4 and every script that presses keys |
+| workspace.rs | state, shell, main, fields | shell1, editors |
+| editors.rs | photo/area, canvas/area, video/area | editors |
+| titlebar.rs | titlebar, shell | system-window |
+| mode_menu.rs | mode_menu, shell | shell4, editors |
+| header.rs | header | editors, shell2 |
+| sidebar.rs | sidebar | shell1, shell2, small |
+| home.rs | home | shell1, small, large |
+| project.rs | library | shell1 |
+| library.rs | library | shell1, shell2, shell3, system-dialogs |
+| grid.rs | grid, thumbs | shell2, shell3, photo-grid |
+| marquee.rs | marquee | shell2 |
+| kinds.rs | kinds | shell2 |
+| picker.rs | picker | shell-picker; placing and replacing an image read only |
+| palette.rs | palette, canvas/tools, video/timeline_menu, history/moves | shell1, shell3, timeline-media, history-go |
+| settings.rs | settings | shell3, small, large |
+| updates.rs | updates | read only, and tests |
+| prefs.rs | prefs, colors/area | read only |
+| store.rs | store | every script |
+| edits.rs | edits | photo-more |
+| following.rs | following | history-watch |
+| trash.rs | trash | shell3 |
+| copies.rs | copies | read only |
+| retire.rs | none: the window frees its own pictures | read only |
+| theme.rs | theme, gpui/button_theme | every script |
+| icons.rs | icons | every script; all 64 drawings are the same as the SVG files |
+| controls.rs | controls, gpui/slider | side-typed, timeline-more |
+| perf.rs | perf, script | photo-drag, photo-pan |
+| rotate.rs | photo/rotate | canvas-arrange |
+| crop_tool.rs | photo/crop_tool, canvas/size | canvas-pen |
+| stand_ins.rs | photo/stand_ins, canvas/pictures | read only |
+| canvas_state.rs | canvas/state, area, whole, cache | canvas-move, canvas-blend |
+| canvas_view.rs | canvas/input, drag, view, place | canvas-move, canvas-view, canvas-arrange |
+| canvas_split.rs | canvas/split | canvas-blend |
+| canvas_stack.rs | canvas/place, pictures, patch | canvas-move, canvas-paint |
+| layer_cache.rs | canvas/cache, layers, pictures | canvas-move, canvas-inside |
+| layer_detail.rs | canvas/layers, whole, zoom | canvas-view |
+| layer_clipboard.rs | canvas/clipboard | canvas-arrange |
+| layer_drag.rs | canvas/layer_list | side-layers, canvas-inside |
+| layer_masks.rs | canvas/masks | canvas-inside, canvas-paint, canvas-select |
+| selection_view.rs | canvas/selection, ants | canvas-select |
+| tools.rs, tool_options.rs | canvas/tools, area | canvas-tools, canvas-options |
+| tool_panel.rs | canvas/tool_panel | canvas-options |
+| zoom.rs | canvas/zoom, photo/zoom_control | canvas-view |
+| guides.rs | canvas/guides, drag | canvas-size, canvas-arrange |
+| canvas_size.rs | canvas/size | canvas-size |
+| eyedropper.rs | canvas/eyedropper | canvas-pen, canvas-options |
+| brush.rs | canvas/brush, patch | canvas-paint, canvas-options |
+| pen.rs | canvas/pen | canvas-pen |
+| unit_drag.rs | canvas/unit_drag | canvas-inside |
+| video_state.rs | video/editor, editing | video-editor, history-video |
+| video_view.rs | video/monitor | video-editor, video-split |
+| video_program.rs, video_preview.rs | video/marks, stage; program/pictures, program, previews | video-editor, timeline-scrub |
+| video_timeline.rs | video/timeline_input, timeline_snap | timeline-select, timeline-tools, timeline-more |
+| video_layout.rs | video/timeline_layout, timeline_editor | timeline-view, timeline-long |
+| video_tracks.rs | video/timeline_view, timeline_tracks | timeline-menus, timeline-view |
+| video_menu.rs | video/timeline_menu, clip_edits | timeline-menus |
+| video_clips.rs | video/clip_pictures, timeline_paint | timeline-view, timeline-long |
+| video_adding.rs | video/adding | timeline-media |
+| video_sidebar.rs | video/clip_sidebar, media_sidebar, clip_edits, exports | timeline-more, timeline-media |
+| video_speed.rs, video_speed_panel.rs | video/speed_edit, speed_graph, speed_sidebar | timeline-speed |
+| video_export.rs | video/forms, format, exports | video-forms, video-export; not the system's save dialog |
+| player.rs | video/playback, player; program/player | video-player, video-audio; playing itself only by tests, as it is heard |
+| player_view.rs | video/player_view, transport | video-player, video-audio |
+| player_open.rs | video/player; program/engine | video-player, video-audio |
+| player_decode.rs, audio_out.rs | program/pictures, player, sound_out, sound, speakers | video-player for paused frames; the rest read only, and tests |
+| history_layout.rs | history/layout | history-photo, history-branch |
+| history_view.rs | history/moves, view, watch, pictures | history-go, history-name, history-watch, history-canvas, history-video |
+| history_panel.rs | history/panel | history-photo, history-name, history-small, history-large |
+| history_paint.rs | history/tree | every history script |

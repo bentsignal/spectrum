@@ -138,7 +138,7 @@ pub fn image_update(mut a: App, move m: ImageMsg, mut ev: Ev) needs { Outside } 
         .ZoomTo(scale) => zoom_any(mut a, scale)
         .Sharpen => sharpen(mut a)
         .SaveDue => save_due(mut a)
-        .DetailDue => detail_due(mut a)
+        .DetailDue => refresh_detail(mut a)
     }
 }
 
