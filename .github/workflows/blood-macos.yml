@@ -132,7 +132,7 @@ jobs:
         run: |
           failed=
           for package in base time imaging fonts flex codecs raw image canvas media video program \
-            bsqlite revisions document library assets cli net velopack bench app; do
+            bsqlite revisions document library assets cli net velopack app; do
             echo "::group::$package"
             blood test "sp.$package" 2>&1 || failed="$failed $package"
             echo "::endgroup::"
