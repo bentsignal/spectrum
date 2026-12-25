@@ -8,7 +8,7 @@
 #include <vector>
 
 enum { NORMAL, ITALIC, OBLIQUE };
-enum { VARIANTS = 4, LOOK_SIZE = 16 };
+constexpr int VARIANTS = 4, LOOK_SIZE = 16;
 
 /// Something of CoreFoundation's that is let go at the end.
 template <class T> struct Held {

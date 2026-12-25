@@ -5,7 +5,8 @@
 #include <Carbon/Carbon.h>
 #include <math.h>
 
-enum { REPEAT_MOVE_MS = 16, RECENT_MOST = 256, RECENT_KEPT = 64 };
+constexpr int REPEAT_MOVE_MS = 16;
+enum { RECENT_MOST = 256, RECENT_KEPT = 64 };
 enum { WHEEL_BEGINS, WHEEL_GOES_ON, WHEEL_ENDS, WHEEL_PIXELS = 2, WHEEL_LINES = 3 };
 
 /// A key as GPUI names it.

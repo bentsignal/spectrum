@@ -104,6 +104,7 @@ jobs:
         if: always()
         run: blood pkg fetch
       - name: Check every package
+        id: check
         if: always()
         run: |
           failed=
@@ -114,10 +115,12 @@ jobs:
           done
           [ -z "$failed" ] || { echo "::error::mistakes in:$failed"; exit 1; }
       - name: Test the window layer
+        id: window
         run: blood test sp.window
 
       - name: Build the app and the command line
         id: build
+        if: always() && steps.window.outcome != 'skipped'
         run: bash build.sh
       - name: Keep the app
         if: steps.build.outcome == 'success'

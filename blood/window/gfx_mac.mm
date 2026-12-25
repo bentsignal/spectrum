@@ -52,14 +52,14 @@ static struct {
     int32_t w, h;            // of the frame being made
     int32_t shown_w, shown_h;
     int32_t texture_count, texture_room;
-    size_t sent;             // bytes of pictures on their way with `send`
+    size_t sent;             // bytes of pictures on their way with `upload`
 } g;
 static CAMetalLayer *layer;
 static id<CAMetalDrawable> drawable;
 static id<MTLTexture> target;        // what the frame is drawn into
 static id<MTLTexture> hidden_frame;  // a hidden window's own
 static id<MTLTexture> path_layer, path_samples;
-static id<MTLCommandBuffer> frame, send;
+static id<MTLCommandBuffer> frame, upload;
 static id<MTLRenderCommandEncoder> pass;
 static id<MTLBlitCommandEncoder> copy;
 static Chunks items, pictures;
@@ -174,7 +174,7 @@ void gfx_close(void) {
     drop_frame();
     if (copy) [copy endEncoding];
     copy = nil;
-    send = nil;
+    upload = nil;
     pictures = {};
     hidden_frame = path_layer = path_samples = nil;
     for (int32_t i = 0; i < g.texture_count; i++) textures[i] = {};
@@ -246,17 +246,17 @@ static void hand_over(Chunks *c, id<MTLCommandBuffer> b) {
 }
 
 static void send_pictures(void) {
-    if (!send) return;
+    if (!upload) return;
     [copy endEncoding];
-    hand_over(&pictures, send);
-    [send commit];
+    hand_over(&pictures, upload);
+    [upload commit];
     copy = nil;
-    send = nil;
+    upload = nil;
     g.sent = 0;
 }
 
 void gfx_rest(void) {
-    if (!send) return;
+    if (!upload) return;
     @autoreleasepool { send_pictures(); }
 }
 
@@ -311,9 +311,9 @@ extern "C" void sp_gfx_upload(int32_t texture, int32_t x, int32_t y, int32_t w, 
     @autoreleasepool {
         Slice s = put(&pictures, pixels, need);
         if (!s.buffer) return;
-        if (!send) {
-            send = [card.queue commandBuffer];
-            copy = [send blitCommandEncoder];
+        if (!upload) {
+            upload = [card.queue commandBuffer];
+            copy = [upload blitCommandEncoder];
         }
         [copy copyFromBuffer:s.buffer sourceOffset:s.at sourceBytesPerRow:row sourceBytesPerImage:need
                   sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1) toTexture:t->texture destinationSlice:0
