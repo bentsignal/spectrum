@@ -31,7 +31,12 @@ pub fn Image.photo(image: Image, for_screen: bool = false) -> Photo needs { std.
 }
 
 /// An image's source photo in the form Spectrum works on, without its edits.
-pub fn Image.pixels(image: Image, for_screen: bool = false) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } { image.photo(for_screen)?.pixels() }
+pub fn Image.pixels(image: Image, for_screen: bool = false) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    if is_raw_image(image.path) { return image.photo(for_screen)?.pixels() }
+    // Decoded to this form at once: a `Photo` would take the samples apart only to join them again.
+    let bytes = std.sys.Fs.read(image.path) catch { e => fail sp.base.io(e, "could not open ${image.path}") }
+    decode(bytes) catch { e => fail e.because("could not decode ${image.path}") }
+}
 
 /// A look at an image's source photo for lists, at least `size` pixels long if the file has that.
 /// Camera RAW shows a picture the camera made, which looks close to the developed one.

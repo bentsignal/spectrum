@@ -420,6 +420,13 @@ priv fn pragma_control(mut s: Session, op: PragmaOp, labels: bool, mut out: Outp
         .SetSynchronous(_) => {
             if in_transaction(s.pager) { fail Error.Transaction }
             local_pragma(op, header(s.pager), ss_pages(s.pager), mut s.settings, labels, mut out)?
+            let was = s.pager.unsynced
+            s.pager.unsynced = s.settings.sync is .Off
+            if was && !s.pager.unsynced {
+                // What OFF left unflushed is what later flushes build on.
+                if s.pager.files.wal is .Some(_) { ww_stable_wal(s.pager)? }
+                if s.pager.files.main is .Some(_) { ww_stable_main(s.pager)? }
+            }
         }
         .SetLockingMode(exclusive) => {
             if in_transaction(s.pager) { fail Error.Transaction }

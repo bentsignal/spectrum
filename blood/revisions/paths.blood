@@ -34,4 +34,9 @@ priv fn name_start(path: str) -> u64 {
     at
 }
 
+/// How long a file is; 0 when there is none.
+priv fn length(path: str) -> u64 needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) { .Ok(found) => found.len, .Err(_) => 0 }
+}
+
 pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }

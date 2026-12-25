@@ -83,7 +83,8 @@ pub enum ImageWork {
     Draw(PhotoToDraw)
     ReadFull { id: sp.revisions.Id, turn: u64 }
     Detail(DetailWork)
-    Save { does: Durable, from: Option<sp.revisions.Id> }
+    /// The library comes open, as opening it takes a good part of a save.
+    Save { service: sp.assets.Service, does: Durable, from: Option<sp.revisions.Id> }
     Shared { image: sp.revisions.Id, edits: sp.imaging.Adjustments }
     FullPreview { canvas: sp.revisions.Id, image: sp.revisions.Id }
 }
@@ -147,7 +148,7 @@ pub fn image_work(root: str, move w: ImageWork) -> ImageDone needs { Away } {
         .Draw(d) => .Drawn(draw_photo(d))
         .ReadFull { id, turn } => .FullRead(read_full(root, id, turn))
         .Detail(d) => .Detail(draw_detail(d))
-        .Save { does, from } => .Saved(save_photo(root, does, from))
+        .Save { service, does, from } => .Saved(save_photo(service, does, from))
         .Shared { image, edits } => .Shared { image, wrong: save_everywhere(root, image, edits) }
         .FullPreview { canvas, image } => {
             let from = std.sys.Clock.now().to_i64()

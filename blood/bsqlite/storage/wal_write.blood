@@ -168,11 +168,13 @@ priv fn ww_cut(p: Pager, len: u64) needs { std.sys.Fs } fails { Error } {
 }
 
 priv fn ww_stable_main(p: Pager) needs { std.sys.Fs } fails { Error } {
+    if p.unsynced { return }
     let .Some(main) = p.files.main else { fail Error.Io }
     ww_stable(main.raw)?
 }
 
 priv fn ww_stable_wal(p: Pager) needs { std.sys.Fs } fails { Error } {
+    if p.unsynced { return }
     let .Some(wal) = p.files.wal else { fail Error.Io }
     ww_stable(wal.raw)?
 }
@@ -680,8 +682,8 @@ priv fn append_log(mut p: Pager, batch: Sealed, config: Settings) -> Frontier ne
     }
     // One commit drain after the last frame. Under FULL/EXTRA, a fresh
     // generation's header rides on this drain too.
-    // synchronous=OFF skips the drain like NORMAL; a later checkpoint still
-    // drains the log before main changes.
+    // synchronous=OFF skips the drain like NORMAL, whose later checkpoint still
+    // drains the log before main changes; under OFF it does not either.
     let drained = false
     if !(sync is .Normal | .Off) {
         drained = ww_commit_drain(p, config.fullfsync)?

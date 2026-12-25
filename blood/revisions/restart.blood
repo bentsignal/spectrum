@@ -1,0 +1,63 @@
+/// Working copies are not flushed to disk, only the document is, as in the Rust version. When a
+/// program is stopped nothing is lost, as Windows still has what it wrote. When the computer is, a
+/// working copy may be left with only some of its last changes, and is checked before it is used.
+namespace sp.revisions
+
+/// Wall time is corrected now and then, by a little.
+priv const CORRECTION_NS: i64 = 10_000_000_000
+
+/// Whether a working copy was last written before the computer started.
+priv fn from_before_restart(working: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let started = std.sys.Clock.wall().ns - std.sys.Clock.now().to_i64() + CORRECTION_NS
+    let .Ok(st) = try std.sys.Fs.stat(working) else { return false }
+    st.modified.ns < started
+}
+
+/// Whether a working copy holds all it says: it is the document byte for byte when it says it is
+/// the `same`, or else its tables and everything stored in them are sound.
+priv fn is_whole(mut s: Store, working: str, path: str, same: bool) -> bool needs { std.sys.Fs } {
+    if same && length("$working-wal") == 0 && (try same_content(working, path)) is .Ok(true) { return true }
+    (try is_sound(mut s)) is .Ok(true)
+}
+
+priv fn same_content(a: str, b: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let one = std.sys.Fs.open(a, .Read)?
+    defer std.sys.Fs.close_quiet(move one)
+    let two = std.sys.Fs.open(b, .Read)?
+    defer std.sys.Fs.close_quiet(move two)
+    let len = std.sys.Fs.size(one)?
+    if std.sys.Fs.size(two)? != len { return false }
+    let left = std.bytes.Bytes.new()
+    let right = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < len {
+        read_up_to(one, at, std.num.min(CHUNK, len - at), mut left)?
+        read_up_to(two, at, std.num.min(CHUNK, len - at), mut right)?
+        if left.len() == 0 || left.view_of() != right.view_of() { return false }
+        at += left.len()
+    }
+    true
+}
+
+priv fn is_sound(mut s: Store) -> bool needs { std.sys.Fs } fails { sp.base.Fault } {
+    let checked = query(mut s, "PRAGMA integrity_check", [])?
+    if checked.len() != 1 || text(checked.rows[0], 0)? != "ok" { return false }
+    // One at a time, as a document can hold many photos.
+    for (table, key) in [("snapshots", "revision_id"), ("operation_payloads", "revision_id"), ("assets", "sha256")] {
+        let keys = query(mut s, "SELECT $key FROM $table", [])?
+        for row in keys.rows {
+            let found = query(mut s, "SELECT bytes, sha256 FROM $table WHERE $key = ?1", [bsqlite.OwnedVal.blob(bytes(row, 0)?)])?
+            if found.len() == 0 { return false }
+            for one in found.rows { if digest(bytes(one, 0)?) != bytes(one, 1)? { return false } }
+        }
+    }
+    true
+}
+
+/// Moves a damaged working copy out of the way, still there for someone to look into.
+priv fn set_aside(working: str) needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
+    let kept = join(folder_of(working), "damaged-${Id.new()?}.sqlite")
+    for suffix in ["-wal", ""] {
+        if exists("$working$suffix") { std.sys.Fs.rename("$working$suffix", "$kept$suffix") catch { e => fail sp.base.io(e, "could not set aside $working") } }
+    }
+}

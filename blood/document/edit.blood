@@ -23,15 +23,26 @@ priv fn run<M: Model<D, C, O>, D: std.Json + std.Eq + std.Clone + std.Storable, 
     let .Some(found) = s.session(session, info.default_track_id)? else { fail sp.base.Fault.new("session $session does not exist") }
     let from = base ?? found.cursor
     let files = sp.revisions.files_folder(path, info.project_id)
-    let at = load(model, mut s, files, from, apply)?
-    if from != found.cursor { s.move_session(session, found.cursor, from)? }
-    let w = Work { info, files, session, cursor: from, at }
+    // A step at the start needs only the document it steps to.
+    let first: Option<Step> = if from == found.cursor && !commands.is_empty() { Model.step<M>(commands[0]) } else { .None }
     let outputs: Vec<O> = []
+    let w = if first is .Some(step) {
+        let (target, at) = step_from(model, mut s, session, from, files, step, apply)?
+        outputs.push(Model.stepped<M>(step))
+        Work { info, files, session, cursor: target, at }
+    } else {
+        let at = load(model, mut s, files, from, apply)?
+        if from != found.cursor { s.move_session(session, found.cursor, from)? }
+        Work { info, files, session, cursor: from, at }
+    }
     let batch: Vec<C> = []
-    for command in commands {
+    for i in (if first is .Some { 1u64 } else { 0u64 })..commands.len() {
+        let command = commands[i]
         if Model.step<M>(command) is .Some(step) {
             flush(model, mut s, mut w, mut batch, mut outputs, prepare, apply)?
-            step_history(model, mut s, mut w, step, apply)?
+            let (target, at) = step_from(model, mut s, w.session, w.cursor, w.files, step, apply)?
+            w.cursor = target
+            w.at = move at
             outputs.push(Model.stepped<M>(step))
         } else if Model.transient<M>(command) {
             flush(model, mut s, mut w, mut batch, mut outputs, prepare, apply)?
@@ -122,25 +133,25 @@ priv fn flush<M: Model<D, C, O>, D: std.Json + std.Eq + std.Clone + std.Storable
     for output in move done { outputs.push(move output) }
 }
 
-/// Back one revision, or forward to the one this session last left, or the only one.
-priv fn step_history<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, mut s: sp.revisions.Store, mut w: Work<D>, step: Step, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+/// Moves a session at `from` back one revision, or forward to the one it last left, or the only one.
+/// Returns where it is then, and the document there.
+priv fn step_from<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, mut s: sp.revisions.Store, session: sp.revisions.Id, from: sp.revisions.Id, files: str, step: Step, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) -> (sp.revisions.Id, Loaded<D>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     let target = match step {
         .Undo => {
-            let .Some(parent) = s.revision(w.cursor)?.parent_id else { fail sp.base.Fault.new("nothing to undo") }
+            let .Some(parent) = s.revision(from)?.parent_id else { fail sp.base.Fault.new("nothing to undo") }
             parent
         }
         .Redo => {
-            if s.preferred_child(w.session, w.cursor)? is .Some(child) { child } else {
-                let children = s.children(w.cursor)?
+            if s.preferred_child(session, from)? is .Some(child) { child } else {
+                let children = s.children(from)?
                 if children.is_empty() { fail sp.base.Fault.new("nothing to redo") }
                 if children.len() > 1 { fail sp.base.Fault.new("choose which future to follow") }
                 children[0]
             }
         }
     }
-    let at = load(model, mut s, w.files, target, apply)?
-    if step == .Undo { s.remember_child(w.session, target, w.cursor)? }
-    s.move_session(w.session, w.cursor, target)?
-    w.cursor = target
-    w.at = move at
+    let at = load(model, mut s, files, target, apply)?
+    if step == .Undo { s.remember_child(session, target, from)? }
+    s.move_session(session, from, target)?
+    (target, at)
 }

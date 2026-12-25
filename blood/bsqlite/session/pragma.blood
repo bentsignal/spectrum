@@ -146,8 +146,8 @@ priv fn parse_pragma_inner(sql: [u8]) -> PragmaOp fails { Error } {
         if name_eq(text, "extra") || text == "3" { return .SetSynchronous(.Extra) }
         if name_eq(text, "full") || text == "2" { return .SetSynchronous(.Full) }
         if name_eq(text, "normal") || text == "1" { return .SetSynchronous(.Normal) }
-        // In WAL mode OFF skips the commit drain like NORMAL (checkpoints still
-        // drain); in DELETE mode NORMAL keeps 3 syncs and OFF skips all syncs.
+        // In WAL mode NORMAL skips the commit drain (checkpoints still drain) and
+        // OFF every drain; in DELETE mode NORMAL keeps 3 syncs and OFF skips all.
         if name_eq(text, "off") || text == "0" { return .SetSynchronous(.Off) }
     } else if name_eq(name, "locking_mode") {
         // SQLite answers the current mode for any other word.

@@ -128,6 +128,9 @@ Learned porting to 0.0.22. The compiler's hints are good: read them.
   its `publish.lock` included, without taking the lock. So after waiting for a
   lock, or writing, check the file is still the one its path names, as
   `sp.revisions` does (`held`, `in_place`).
+- A document's file is replaced at every edit, and the replaced file is written to
+  at the next one (`revisions/publish.blood`). Read documents through
+  `sp.revisions`, which locks what it reads against that; do not open the file.
 - No `use`: names are written in full. Test files share the package's namespace.
 - A guard on any `match` arm makes every arm's payload borrowed. To move payloads
   out, match without guards and test inside the arm.

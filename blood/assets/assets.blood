@@ -38,8 +38,8 @@ pub struct ImageView {
     pub can_redo: bool
 }
 
-/// An image after an edit, and what each command did.
-pub struct ImageEdit { pub view: ImageView, pub outputs: Vec<sp.image.CommandOutput> }
+/// An image after an edit, what each command did, and the document's file, for `file_stamp`.
+pub struct ImageEdit { pub view: ImageView, pub outputs: Vec<sp.image.CommandOutput>, pub document: str }
 
 /// Export quality and size.
 pub struct ExportOptions {

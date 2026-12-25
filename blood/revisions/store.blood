@@ -89,6 +89,7 @@ priv fn open_writer(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Err
     let s = Store { db: bsqlite.Database.open_rw_waiting(path, PATIENCE_MS)? }
     let ready = try {
         s.db.exec("PRAGMA foreign_keys = ON")?
+        s.db.exec("PRAGMA synchronous = OFF")?
         s.db.exec("PRAGMA wal_autocheckpoint = 0")?
     }
     if ready is .Err(e) {

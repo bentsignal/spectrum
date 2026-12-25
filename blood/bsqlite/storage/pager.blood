@@ -288,6 +288,8 @@ pub struct Pager {
     pub err_primary: i32 = 0,
     /// Optional SQLite extended error code recorded right before failing (e.g. UNIQUE = 2067).
     pub err_ext: i32 = 0,
+    /// Under `PRAGMA synchronous=OFF` nothing in WAL mode is flushed, as in SQLite.
+    priv unsynced: bool = false,
     /// PRAGMA busy_timeout in milliseconds (0..2^31-1).
     pub busy_timeout_ms: i64 = 0,
     /// The last published WAL index header this connection's snapshot follows.

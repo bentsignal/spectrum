@@ -28,7 +28,7 @@ priv fn tone(dir: str) -> str needs { std.sys.Process } fails { sp.base.Fault } 
     path
 }
 
-priv fn picture_at(path: str) -> sp.imaging.Pixels needs { std.sys.Fs } fails { sp.base.Fault } {
+priv fn picture_at(path: str) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "test") }
     sp.image.decode(bytes)?
 }

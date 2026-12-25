@@ -95,14 +95,15 @@ pub fn App.photos_saved(a: App) -> bool { a.image.edits.idle() && !a.image.share
 
 /// Does what is queued in order, one at a time, away from the screen.
 priv fn next_durable(mut a: App) {
-    if a.store.is_none() || a.image.edits.busy || a.image.edits.queue.is_empty() { return }
+    if a.image.edits.busy || a.image.edits.queue.is_empty() { return }
+    let service = if a.store is .Some(s) { s.service.clone() } else { return }
     let first = (try a.image.edits.queue.remove(0)).ok()
     let .Some(does) = move first else { return }
     a.image.edits.busy = true
     let id = match does { .Save { id, .. } => id, .Step { id, .. } => id }
     // Edits go on from the revision on screen, never from where an agent has moved on to.
     let from = a.image.edits.revisions.get_cloned(id)
-    a.send(.Now, .Image(.Save { does, from }))
+    a.send(.Now, .Image(.Save { service, does, from }))
 }
 
 /// What a save or a step came to.
@@ -115,7 +116,7 @@ pub struct Saved {
     pub cost: i64 = 0
 }
 
-pub fn save_photo(root: str, move does: Durable, from: Option<sp.revisions.Id>) -> Saved needs { Away } {
+pub fn save_photo(service: sp.assets.Service, move does: Durable, from: Option<sp.revisions.Id>) -> Saved needs { Away } {
     let began = std.sys.Clock.now().to_i64()
     let (id, reload, command) = match move does {
         .Save { id, edits } => (id, false, sp.image.Command.SetAdjustments { adjustments: edits })
@@ -123,9 +124,8 @@ pub fn save_photo(root: str, move does: Durable, from: Option<sp.revisions.Id>) 
     }
     let out = Saved { id, reload }
     let done = try {
-        let service = sp.assets.Service.open(root)?
         let edit = service.edit_image(id, [command], from)?
-        (edit.view.revision, service.document_stamp(id))
+        (edit.view.revision, sp.assets.file_stamp(edit.document))
     }
     match done {
         .Ok((revision, stamp)) => { out.revision = .Some(revision); out.stamp = stamp }
