@@ -205,9 +205,10 @@ pictures go to FFmpeg's own threads as one (`media/convert.blood`).
 
 ## On a Mac
 
-Everything is written for Apple silicon and nothing of it has run: there was no
-Mac to compile it on. `.github/workflows/blood-macos.yml` builds, tests, and
-photographs it on one of GitHub's, by hand or when `blood-rewrite` is pushed.
+For Apple silicon. No Mac was at hand, so all of this ran on GitHub's:
+`.github/workflows/blood-macos.yml` builds, tests, photographs, and benchmarks it
+when `blood-rewrite` is pushed, and `blood-mac-compare.yml` runs it beside the
+Rust app with real clicks and typing (`parity/driver/mac`).
 
 ```sh
 brew install nasm ffmpeg     # for FFmpeg's own build, and the command that makes the tests' clips
@@ -261,22 +262,9 @@ Not the same, and known:
 - On a device with one channel, Rust plays the average of both sides, and this
   version what Core Audio makes of them.
 
-### What only a Mac can tell
-
-- Whether the Objective-C++ compiles with Apple's headers. It was checked with
-  clang against headers written by hand from the documentation, every method name
-  against the bindings Rust uses, and every function against `window.h` and the
-  calls Blood makes.
-- Whether AppKit bears its event loop on a second stack of the main thread
-  (`window_mac.mm`). If not, that file is the one to change: the app would run on
-  the second stack, or on a thread of its own.
-- Resizing, full screen, dialogs, and the title bar's drag, which run loops of
-  AppKit's own; input methods, the accent menu, and dead keys; momentum.
-- Letters beside the Rust app's: rounding, smoothing, fallback fonts, and emoji.
-- The pictures the workflow takes off screen come from Metal but not from a
-  window. Only the last step opens a real one.
-- FFmpeg's list of frameworks when linked statically, and VideoToolbox's frames.
-- Sound: how far what is heard is from the picture.
+Not tried for real on a Mac: input methods and the accent menu, a trackpad's
+momentum, two screens of different sharpness, and sound (how far what is heard is
+from the picture).
 
 The language source, standard library, and packages are readable in a clone of
 the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the
@@ -350,7 +338,30 @@ Different on purpose, mostly where Rust loses work or shows something late:
 - A brush stroke stops at 4096 points. Rust loses such a stroke.
 - Going to a revision of an open video shows it at once.
 - Right-clicking through a dialog does nothing.
+- The history tree opens in the middle of its view. Rust sometimes centers it
+  for a window of another size.
+- A new text layer on a Mac has the keyboard at once. Rust's field does not, so
+  typing changes tools.
+- Going to another branch right after naming one shows that branch's name. Rust's
+  field keeps the first name, and gives it to the second branch once it is left.
 - The app keeps its library and settings in "Spectrum Blood", not "Spectrum".
+
+### On a Mac
+
+Checked on December 25, 2026, on GitHub's Macs (macOS 26, Apple silicon, a sharp
+1920 by 1200 screen): the same 73 scripts with real mouse and keyboard events, and
+one for zooming, minimizing, and full screen. What still differs is as on Windows,
+and the first and last row of some pictures, where GPUI lets the neighbors in a
+texture shine through. The benchmark's feature checks pass. Timed once each:
+
+| | Rust | Blood |
+| --- | --- | --- |
+| Open an edited photo | 604 ms | 371 ms |
+| Open a very large canvas | 3.6 s | 0.8 s |
+| Zoom a canvas until sharp | 968 ms | 150 ms |
+| Scrub a video | 74 ms | 45 ms |
+| Edit an edited photo | 91 ms | 113 ms |
+| Resize text | 33 ms | 57 ms |
 
 ## Parity
 
