@@ -4,12 +4,15 @@ namespace sp.canvas
 /// one.
 priv fn text_fonts(d: Document, typography: TextTypography) -> sp.fonts.TextFonts needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
     let chosen: Option<sp.fonts.Face> = .None
+    let hash = ""
     if typography.font_id is .Some(id) {
         for font in d.font_assets {
-            if font.id == id { chosen = .Some(sp.fonts.Face.parse(font.source()?.bytes.clone(), 0)?) }
+            if font.id != id { continue }
+            hash = font.content_hash.clone()
+            chosen = .Some(sp.fonts.Face.parse(font.file()?, 0)?)
         }
     }
-    sp.fonts.TextFonts.new(move chosen)?
+    sp.fonts.TextFonts.new(move chosen, hash)?
 }
 
 priv fn lay_out(text: str, size: f32, t: TextTypography, fonts: sp.fonts.TextFonts) -> sp.fonts.TextLayout needs { sp.fonts.Native } fails { sp.base.Fault } {
