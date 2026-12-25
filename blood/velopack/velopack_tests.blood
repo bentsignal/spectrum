@@ -166,6 +166,68 @@ test "a package is fetched, checked and kept, and the older ones go" {
     }
 }
 
+/// What a server answers with `body` when it says it has `whole` bytes.
+priv fn answer(status: str, body: [u8], whole: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes("HTTP/1.1 $status\r\nContent-Length: $whole\r\nConnection: close\r\n\r\n")
+    out.push_bytes(body)
+    out
+}
+
+/// Answers one request on `listener` with `raw` as it is.
+priv fn serve_raw(listener: std.os.Fd, raw: [u8]) needs { std.sys.Net } {
+    let peer = std.sys.Net.accept(listener) catch { _ => return }
+    let asked = std.bytes.Bytes.new()
+    while !(asked.to_str() ?? "").ends_with("\r\n\r\n") { if (std.sys.Net.recv_upto(peer, mut asked, 4096) ?? 0) == 0 { break } }
+    let _ = try std.sys.Net.send(peer, raw)
+    let _ = try std.sys.Net.close(move peer)
+}
+
+test "a package that is damaged, cut off, or missing changes nothing in the install" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sp.net.Native, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let here = made_up(tmp.join("app")?.replace("/", "\\"))?
+        std.sys.Fs.write("${here.packages}\\Spectrum-0.1.7-full.nupkg", archive("Spectrum.nuspec", SQ_VERSION))?
+        let package = archive("lib/app/Squirrel.exe", "new updater")
+        let sum = std.crypto.Sha256.new()
+        sum.update(package)
+        let asset = Asset { version: "0.1.8", kind: "Full", file_name: "Spectrum-0.1.8-full.nupkg", sha1: "", sha256: hex(sum.finish()), size: package.len() }
+        let damaged = package.clone()
+        damaged[package.len() / 2] = damaged[package.len() / 2] ^ 255
+        let answers = [answer("200 OK", damaged, package.len()), answer("200 OK", package[..package.len() / 2], package.len()), answer("404 Not Found", bytes_of("no"), 2)]
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+        let said: Vec<str> = []
+        for raw in answers {
+            scope {
+                let t = fork { serve_raw(listener, raw) }
+                if (try fetch(here, base, asset, []) { _ => () }) is .Err(e) { said.push("$e") }
+                std.tasks.Task.join_ok(move t)
+            }
+            assert exists("${here.packages}\\Spectrum-0.1.7-full.nupkg") && !exists(kept_at(here, asset))
+            assert std.sys.Fs.read_text(here.updater)? == "old updater"
+            assert (try apply(here, asset)) is .Err(_)
+        }
+        assert said.len() == 3 && said[0].starts_with("Checksum did not match for ") && said[1].contains("the connection ended after") && said[2].ends_with("404")
+    }
+}
+
+test "a second update waits for the first, then says that one is under way" {
+    provide { std.sys.Host, sp.net.Native, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let here = made_up(tmp.join("app")?.replace("/", "\\"))?
+        let lock = Lock.take("${here.packages}\\.velopack_lock")?
+        let asset = Asset { version: "0.1.8", kind: "Full", file_name: "Spectrum-0.1.8-full.nupkg", sha1: "", sha256: "AB", size: 1 }
+        let r = try fetch(here, "http://127.0.0.1:1/", asset, []) { _ => () }
+        lock.release()
+        let .Err(e) = r else { assert false; return }
+        assert "$e" == "another update is already under way"
+    }
+}
+
 test "only what needs quotes gets them" {
     let here = Install { root: "C:\\My Apps\\S", updater: "C:\\My Apps\\S\\Update.exe", packages: "C:\\My Apps\\S\\packages", manifest: Manifest.parse(SQ_VERSION)? }
     assert command_line(here.updater, apply_args(here, "C:\\p.nupkg", 12)) == "\"C:\\My Apps\\S\\Update.exe\" apply --package C:\\p.nupkg --waitPid 12 --root \"C:\\My Apps\\S\" --packageDir \"C:\\My Apps\\S\\packages\""
