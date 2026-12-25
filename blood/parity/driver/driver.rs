@@ -32,6 +32,15 @@ fn modifiers(words: &[&str]) -> Modifiers {
     }
 }
 
+/// Says which modifier keys are down.
+fn held(window: &mut Window, modifiers: Modifiers, cx: &mut App) {
+    let event = ModifiersChangedEvent {
+        modifiers,
+        capslock: Capslock::default(),
+    };
+    window.dispatch_event(PlatformInput::ModifiersChanged(event), cx);
+}
+
 /// The button as `MK_*` has it, and the message for pressing it.
 fn button(words: &[&str]) -> (usize, u32) {
     if words.contains(&"right") {
@@ -194,7 +203,19 @@ pub fn run(ws: &mut Workspace, text: String, window: &mut Window, cx: &mut Conte
                 "key" => {
                     let stroke = Keystroke::parse(words[1]).expect("a key");
                     cx.update(|window, cx| {
-                        window.dispatch_keystroke(stroke, cx);
+                        held(window, stroke.modifiers, cx);
+                        // As Windows has it, Enter types nothing where no one takes it;
+                        // `dispatch_keystroke` would add a line break.
+                        if stroke.key == "enter" {
+                            let event = KeyDownEvent {
+                                keystroke: stroke,
+                                is_held: false,
+                            };
+                            window.dispatch_event(PlatformInput::KeyDown(event), cx);
+                        } else {
+                            window.dispatch_keystroke(stroke, cx);
+                        }
+                        held(window, Modifiers::default(), cx);
                         window.refresh();
                     })
                     .ok();

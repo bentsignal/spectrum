@@ -137,8 +137,8 @@ priv fn format_field(mut a: App, f: FormatField, what: FieldEvent) needs { Outsi
             if (try sp.time.FrameRate.from_text(a.ui.value(.Video(.Format(.Fps))))).ok() is .Some(rate) { set_video_format(mut a, .None, .Some(rate)) }
         }
         .Width | .Height | .ExportWidth | .ExportHeight => {
-            // Leaving the field applies it.
-            if entered { set_focus(mut a, .Workspace) } else { typed_video_size(mut a, f) }
+            if entered { set_focus(mut a, .Workspace) }
+            typed_video_size(mut a, f)
         }
         .ExportFps | .Bitrate => {}
     }

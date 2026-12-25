@@ -189,7 +189,7 @@ priv const SEARCHING: i64 = 100 * MS
 pub fn Choices.is_searching(c: Choices, now: i64) -> bool { c.searched > 0 && now - c.searched < SEARCHING }
 
 priv fn search_field(ui: Ui, id: u64, searching: bool) -> El {
-    field(ui, .Find(id), FieldLook { appearance: false, prefix: .Some(icon_of(.Search, .Medium).text_color(rgb(KIT_MUTED))), cleanable: true, loading: searching, pad: .Some(0.0) })
+    field(ui, .Find(id), FieldLook { appearance: false, prefix: .Some(icon_of(.Search, .Small).text_color(rgb(KIT_MUTED))), cleanable: true, loading: searching, pad: .Some(0.0) })
 }
 
 /// Takes in what was typed in the search since the last frame, scrolls the one lit into view,
