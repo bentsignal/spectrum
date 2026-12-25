@@ -127,20 +127,9 @@ jobs:
         # As one file, which keeps what may be run and what is a link.
         run: ditto -c -k --keepParent out/Spectrum.app out/Spectrum-macOS.zip
 
-      - name: Test the packages
-        if: always() && steps.build.outcome == 'success'
-        run: |
-          failed=
-          for package in base time imaging fonts flex codecs raw image canvas media video program \
-            bsqlite revisions document library assets cli net velopack app; do
-            echo "::group::$package"
-            blood test "sp.$package" 2>&1 || failed="$failed $package"
-            echo "::endgroup::"
-          done
-          [ -z "$failed" ] || { echo "::error::tests failed in:$failed"; exit 1; }
-
       - name: Take pictures of the app off screen
         id: pictures
+        timeout-minutes: 8
         if: always() && steps.build.outcome == 'success'
         run: |
           app=out/Spectrum.app/Contents/MacOS
@@ -150,14 +139,47 @@ jobs:
       - name: Open the real window
         if: always() && steps.pictures.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 8
         run: |
           app=out/Spectrum.app/Contents/MacOS
           bash parity/driver/screens.sh "$app/spectrum" "$app/spectrum-desktop" out/pictures-window window
 
       # Shared machines are too uneven for time budgets: --gate fails only on what is the same anywhere.
       - name: Every feature works, saves, undoes, and shows no error
+        timeout-minutes: 20
         if: always() && steps.build.outcome == 'success' && (github.event_name == 'push' || inputs.benchmark)
         run: out/spectrum/spectrum-desktop --benchmark --hidden --profile ci --gate --report out/interaction-report.json
+
+      - name: Test the packages
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 60
+        run: |
+          mkdir -p out/stuck
+          failed=
+          for package in base time imaging fonts flex codecs raw image canvas media video program \
+            bsqlite revisions document library assets cli net velopack app; do
+            echo "::group::$package"
+            # A test that never ends is stopped, once what it was doing is written down.
+            blood test "sp.$package" > "out/stuck/$package.txt" 2>&1 &
+            running=$! waited=0
+            while kill -0 "$running" 2> /dev/null && [ "$waited" -lt 420 ]; do sleep 1; waited=$((waited + 1)); done
+            if kill -0 "$running" 2> /dev/null; then
+              echo "::error::$package was still going after $waited seconds"
+              ps -axo pid,ppid,etime,%cpu,command | sort -k4 -rn | head -15
+              for it in $(pgrep -f "blood" || true); do
+                sample "$it" 2 -file "out/stuck/$package-$it.sample.txt" > /dev/null 2>&1 || true
+              done
+              pkill -9 -P "$running" || true
+              kill -9 "$running" || true
+              failed="$failed $package(stuck)"
+            else
+              wait "$running" || failed="$failed $package"
+            fi
+            cat "out/stuck/$package.txt"
+            echo "$package took $waited s"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::tests failed in:$failed"; exit 1; }
 
       - name: Keep what a crash left
         if: failure()
@@ -175,4 +197,5 @@ jobs:
             blood/out/pictures-window/
             blood/out/interaction-report.json
             blood/out/crashes/
+            blood/out/stuck/
           if-no-files-found: ignore
