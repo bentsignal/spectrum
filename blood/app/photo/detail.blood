@@ -5,7 +5,7 @@ namespace sp.app
 /// How far past the screen a sharp part reaches, as a share of the screen.
 priv const DETAIL_MARGIN: f32 = 0.25
 /// Quiet time after a zoom or a pan before the part on screen is drawn sharp.
-priv const DETAIL_AFTER: i64 = 60 * MS
+priv const DETAIL_AFTER: u32 = 60
 
 /// The sharp part: the edited photo's pixels in `part`, at `zoom`, with `edits`.
 pub struct Detail { pub shown: Shown, pub part: sp.imaging.PixelRegion, pub zoom: f32, pub edits: sp.imaging.Adjustments }
@@ -37,21 +37,8 @@ pub fn read_full(root: str, id: sp.revisions.Id, turn: u64) -> FullPhoto needs {
 
 priv fn read_full_pixels(root: str, id: sp.revisions.Id) -> sp.imaging.Pixels needs { Away } fails { sp.base.Fault } { sp.assets.Service.open(root)?.image(id)?.pixels(true)? }
 
-/// Draws the part on screen sharp once moving pauses.
-pub fn detail_soon(mut a: App) {
-    a.image.view.detail_due = a.ui.now + DETAIL_AFTER
-    if a.image.view.detail_timed { return }
-    a.image.view.detail_timed = true
-    let _ = a.ui.after((DETAIL_AFTER / MS).to_u32(), .Image(.DetailDue))
-}
-
-priv fn detail_due(mut a: App) needs { Outside } {
-    a.image.view.detail_timed = false
-    let left = a.image.view.detail_due - a.ui.now
-    if left <= 0 { refresh_detail(mut a); return }
-    a.image.view.detail_timed = true
-    let _ = a.ui.after((left / MS).to_u32() + 1, .Image(.DetailDue))
-}
+/// Draws what a zoom or a pan brought on screen sharp a moment later, also while a long one goes on.
+pub fn detail_soon(mut a: App) { let _ = a.ui.after(DETAIL_AFTER, .Image(.DetailDue)) }
 
 /// Where the sharp part is drawn, when it shows for the current edits.
 pub fn App.detail_rect(a: App) -> Option<sp.window.Rect> {
