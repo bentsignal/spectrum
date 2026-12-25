@@ -22,7 +22,11 @@ pub struct LJpeg {
 
 /// Reads headers. `long_max` is for old DNG files, and `by_order` for files that name their parts wrong.
 pub fn LJpeg.open(src: [u8], long_max: bool, by_order: bool) -> LJpeg fails { sp.base.Fault } {
-    if src.len() < 4 || src[0] != 0xff || src[1] != 0xd8 { fail sp.base.Fault.new("the photo's data is not lossless JPEG") }
+    if src.is_empty() { fail misfit() }
+    if src[0] != 0xff { fail refused("ljpeg get_next_marker() (noskip) expected fill marker 0XFF but got 0x${hexed(byte(src, 0), true)}") }
+    if src.len() < 4 { fail misfit() }
+    if src[1] == 0 || src[1] == 0xff { fail refused("ljpeg get_next_marker() (noskip) expected marker but found STUFF or FILL (0x${hexed(byte(src, 1), true)})") }
+    if src[1] != 0xd8 { fail refused("ljpeg: Image did not start with SOI. Probably not LJPEG") }
     let j = LJpeg {
         columns: 0, height: 0, parts: 0, precision: 0, predictor: 0, shift: 0
         table_of: [0; 4], across: 0, down: 0, tables: [], start: 0
@@ -31,7 +35,7 @@ pub fn LJpeg.open(src: [u8], long_max: bool, by_order: bool) -> LJpeg fails { sp
     let names: [u32; 4] = [0; 4]
     let at: u64 = 2
     loop {
-        at = marker_after(src, at) ?? { fail cut_short() }
+        at = marker_after(src, at) ?? { fail if at + 1 < src.len() && src[src.len() - 1] != 0xff { refused("No marker found inside rest of buffer") } else { cut_short() } }
         let mark = src[at - 1]
         match mark {
             0xc3 => {
@@ -40,9 +44,10 @@ pub fn LJpeg.open(src: [u8], long_max: bool, by_order: bool) -> LJpeg fails { sp
                 j.height = be16(src, at + 3).to_u64()
                 j.columns = be16(src, at + 5).to_u64()
                 j.parts = byte(src, at + 7).to_u64()
-                if j.precision > 16 || j.precision < 10 || j.parts < 1 || j.parts > 4 || len.to_u64() != 8 + j.parts * 3 {
-                    fail sp.base.Fault.new("the photo's lossless JPEG is of an unknown kind")
-                }
+                if j.precision > 16 { fail refused("ljpeg: More than 16 bits per channel is not supported.") }
+                if j.parts < 1 || j.parts > 4 { fail refused("ljpeg: Only from 1 to 4 components are supported.") }
+                if len.to_u64() != 8 + j.parts * 3 { fail refused("ljpeg: Header size mismatch.") }
+                if j.precision < 10 { fail refused("ljpeg: sof.precision ${j.precision}") }
                 for i in 0..j.parts { names[i] = byte(src, at + 8 + i * 3) }
                 j.across = byte(src, at + 9) >> 4
                 j.down = byte(src, at + 9) & 15
@@ -50,7 +55,8 @@ pub fn LJpeg.open(src: [u8], long_max: bool, by_order: bool) -> LJpeg fails { sp
             }
             0xc4 => { read_tables(src, at, mut j.tables, long_max)?; at += 2 }
             0xda => {
-                if j.columns == 0 || byte(src, at + 2).to_u64() != j.parts { fail cut_short() }
+                if j.columns == 0 { fail refused("ljpeg: Trying to parse SOS before SOF") }
+                if byte(src, at + 2).to_u64() != j.parts { fail refused("ljpeg: component number mismatch in SOS") }
                 for i in 0..j.parts {
                     let name = byte(src, at + 3 + i * 2)
                     let which = i
@@ -59,7 +65,8 @@ pub fn LJpeg.open(src: [u8], long_max: bool, by_order: bool) -> LJpeg fails { sp
                         while which < j.parts && names[which] != name { which += 1 }
                     }
                     let table = (byte(src, at + 4 + i * 2) >> 4).to_u64()
-                    if which >= j.parts || table > 3 { fail cut_short() }
+                    if which >= j.parts { fail refused("ljpeg: invalid component selector $name") }
+                    if table > 3 { fail refused("ljpeg: Invalid Huffman table selection") }
                     j.table_of[which] = table
                 }
                 let end = at + 3 + j.parts * 2
@@ -69,7 +76,8 @@ pub fn LJpeg.open(src: [u8], long_max: bool, by_order: bool) -> LJpeg fails { sp
                 if j.start > src.len() || j.shift >= j.precision { fail cut_short() }
                 return move j
             }
-            0xd9 | 0xdb => { fail sp.base.Fault.new("the photo's data is not lossless JPEG") }
+            0xd9 => { fail refused("ljpeg: reached EOI before SOS") }
+            0xdb => { fail refused("ljpeg: not a valid raw file, found DQT") }
             _ => {}
         }
     }
@@ -92,11 +100,13 @@ priv fn read_tables(src: [u8], from: u64, mut tables: Vec<Huff>, long_max: bool)
     let at = from + 2
     while left > 0 {
         let head = byte(src, at)
-        if head > 3 { fail cut_short() }
+        if head > 15 { fail refused("ljpeg: unsuported table class in DHT") }
+        if head > 3 { fail refused("ljpeg: unsuported table id $head") }
         let counts: [u32; 17] = [0; 17]
         let total: u64 = 0
         for i in 1..17u64 { counts[i] = byte(src, at + i); total += counts[i].to_u64() }
-        if total > 256 || left < 17 + total { fail cut_short() }
+        if total > 256 { fail refused("ljpeg: invalid DHT table") }
+        if left < 17 + total { fail refused("ljpeg: invalid DHT table length") }
         let lengths: Vec<u32> = []
         for i in 0..total { lengths.push(byte(src, at + 17 + i)) }
         tables[head.to_u64()] = Huff.new(counts, lengths, [], long_max)?
@@ -130,9 +140,9 @@ pub fn LJpeg.decode(j: LJpeg, src: [u8], mut out: [u16], x: u64, stride: u64, wi
         (1, 1) => {
             if j.predictor == 8 { decode_pairs(j, src, mut out, width)? }
             else if j.predictor >= 1 && j.predictor <= 7 { decode_plain(j, src, mut out, x, stride, width, height)? }
-            else { fail sp.base.Fault.new("the photo's lossless JPEG is of an unknown kind") }
+            else { fail refused("ljpeg: predictor ${j.predictor} not supported") }
         }
-        _ => { fail sp.base.Fault.new("the photo's lossless JPEG is of an unknown kind") }
+        _ => { fail refused("ljpeg: unsupported interleave configuration, super_h: ${j.across}, super_v: ${j.down}") }
     }
 }
 
@@ -143,7 +153,8 @@ pub fn LJpeg.decode_sony(j: LJpeg, src: [u8], mut out: [u16], x: u64, stride: u6
 }
 
 priv fn decode_plain(j: LJpeg, src: [u8], mut out: [u16], x: u64, stride: u64, width: u64, height: u64) fails { sp.base.Fault } {
-    if j.width() < width || j.height < height || height == 0 || width == 0 { fail misfit() }
+    if j.width() < width || j.height < height { fail refused("ljpeg: trying to decode ${j.columns}x${j.height} into ${width}x$height") }
+    if height == 0 || width == 0 { fail misfit() }
     let last = x + (width + j.parts - 1) / j.parts * j.parts
     if (height - 1) * stride + last > out.len() { fail misfit() }
     for c in 0..j.parts { if j.table(c).width == 0 { fail cut_short() } }
@@ -205,7 +216,8 @@ priv fn rows_of(j: LJpeg, src: [u8], mut out: [u16], x: u64, stride: u64, width:
 /// Four lights and one pair of colors for each block of 2 by 2 pixels, which all get the colors.
 @overflow(wrap)
 priv fn decode_420(j: LJpeg, src: [u8], mut out: [u16], width: u64, height: u64, sony: bool) fails { sp.base.Fault } {
-    if j.columns * 3 != width || j.height != height || width % 6 != 0 || height % 2 != 0 || out.len() < width * height || j.parts < 3 { fail misfit() }
+    if j.columns * 3 != width || j.height != height { fail refused("ljpeg: trying to decode ${j.columns * 3}x${j.height} into ${width}x$height") }
+    if width % 6 != 0 || height % 2 != 0 || out.len() < width * height || j.parts < 3 { fail misfit() }
     let (light, blue, red) = (j.table(0), j.table(1), j.table(2))
     let p = Bits { order: .Jpeg, at: j.start }
     let start = first_guess(j)
@@ -248,7 +260,8 @@ priv fn put_color(mut out: [u16], at: u64, y: i32, u: u16, v: u16) {
 /// Two lights and one pair of colors for each two pixels of a row.
 @overflow(wrap)
 priv fn decode_422(j: LJpeg, src: [u8], mut out: [u16], width: u64, height: u64) fails { sp.base.Fault } {
-    if j.columns * 3 != width || j.height != height || width % 6 != 0 || out.len() < width * height || j.parts < 3 { fail misfit() }
+    if j.columns * 3 != width || j.height != height { fail refused("ljpeg: trying to decode ${j.columns * 3}x${j.height} into ${width}x$height") }
+    if width % 6 != 0 || out.len() < width * height || j.parts < 3 { fail misfit() }
     let (light, blue, red) = (j.table(0), j.table(1), j.table(2))
     let p = Bits { order: .Jpeg, at: j.start }
     let start = first_guess(j)
@@ -306,7 +319,9 @@ pub fn LJpeg.leaf(j: LJpeg, src: [u8], width: u64, height: u64) -> Vec<u16> need
         offsets.push(next)
         at = next
     }
-    if offsets.len() != (height - 1) / 8 + 1 || j.table(0).width == 0 || j.table(1).width == 0 { fail misfit() }
+    let strips = (height - 1) / 8 + 1
+    if offsets.len() != strips { fail refused("MOS: expecting $strips strips found ${offsets.len()}") }
+    if j.table(0).width == 0 || j.table(1).width == 0 { fail misfit() }
     let out: Vec<u16> = Vec.filled(width * height, 0u16)
     let start = first_guess(j)
     std.tasks.par_for_chunks_mut(mut out, width * 8) { index, mut strip =>

@@ -33,8 +33,8 @@ pub fn ari_notes(d: [u8]) -> Notes fails { sp.base.Fault } {
 priv fn mos_word(root: Ifd, name: str) -> str fails { sp.base.Fault } {
     let e = root.root_get(0x02bc) ?? { fail missing(0x02bc) }
     let first = std.bytes.of_str("<tiff:$name>")
-    let start = place_of(e.data, first) ?? { fail missing(0x02bc) }
-    let end = place_of(e.data, std.bytes.of_str("</tiff:$name>")) ?? { fail missing(0x02bc) }
+    let start = place_of(e.data, first) ?? { fail refused("MOS: Couldn't find XMP tag $name") }
+    let end = place_of(e.data, std.bytes.of_str("</tiff:$name>")) ?? { fail refused("MOS: Couldn't find XMP tag $name") }
     if start + first.len() > end { fail misfit() }
     text_of(e.data[start + first.len()..end])
 }
@@ -47,13 +47,13 @@ priv fn mos_camera(root: Ifd) -> Camera fails { sp.base.Fault } {
 
 pub fn mos_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let camera = mos_camera(root)?
-    let raw = root.first_with(0x0144) ?? { fail missing(0x0144) }
+    let raw = root.first_with(0x0144) ?? { fail no_directory("TileOffsets") }
     let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
     let src = rest(d, raw.need(0x0144)?.uint(0))?
     let samples = match raw.need(0x0103)?.uint(0) {
         1 => unpack16(src, root.big, width, height, dummy)?
         7 | 99 => leaf_unpack(src, camera.hint("interlaced"), width, height, dummy)?
-        _ => { fail unknown_packing() }
+        v => { fail unsupported(camera, "MOS: unsupported compression $v") }
     }
     let wb: [f32; 4] = [NO_WB; 4]
     let e = root.root_get(0x8606) ?? { fail missing(0x8606) }
@@ -166,7 +166,7 @@ priv fn exif_segment(d: [u8]) -> (u64, u64) fails { sp.base.Fault } {
 }
 
 pub fn read_exif(d: [u8], at: u64) -> Ifd fails { sp.base.Fault } {
-    if !has_at(d, at + 4, b"Exif\x00\x00") { fail sp.base.Fault.new("the JPEG file holds no camera notes") }
+    if !has_at(d, at + 4, b"Exif\x00\x00") { fail misfit() }
     read_chain(d, 0, (at + 10).to_u32(), 0, 0, false, [SUB_IFDS, EXIF_IFD, GPS_IFD, ICC_PROFILE])?
 }
 
@@ -197,7 +197,7 @@ priv fn dcr_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
 
 pub fn dcr_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let (camera, notes) = dcr_open(d, root)?
-    let raw = root.first_with(CFA_PATTERN) ?? { fail missing(CFA_PATTERN) }
+    let raw = root.first_with(CFA_PATTERN) ?? { fail no_directory("CFAPattern") }
     let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
     let src = rest(d, raw.need(STRIPS)?.uint(0))?
     let line = notes.need(0x090d)?
@@ -258,7 +258,7 @@ priv fn kodak_unpack(src: [u8], curve: Dither, width: u64, height: u64, dummy: b
 
 pub fn dcs_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let camera = named_camera(root, "")?
-    let raw = root.first_where(0x00fe, 0) ?? { fail missing(0x00fe) }
+    let raw = root.first_where(0x00fe, 0) ?? { fail refused("Failed to find IFD with subfile type 0") }
     let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
     let src = rest(d, raw.need(STRIPS)?.uint(0))?
     let line = root.root_get(0x0123) ?? { fail missing(0x0123) }
@@ -277,12 +277,12 @@ pub fn naked_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } f
         match camera.file_size * 8 / width / height {
             10 => unpack(d, .Be10InWords16, width, height, width * 10 / 8, dummy)?
             12 => unpack(d, .Be12InWords16, width, height, width * 12 / 8, dummy)?
-            _ => { fail unknown_packing() }
+            v => { fail unsupported(camera, "Naked: Don't know about $v bps images") }
         }
     }
     plain_mosaic(camera, [NO_WB; 4], move samples, dummy)?
 }
 
 pub fn naked_camera(d: [u8]) -> Camera fails { sp.base.Fault } {
-    find_by_size(d.len()) ?? { fail sp.base.Fault.new("Spectrum does not know RAW files of this kind") }
+    find_by_size(d.len()) ?? { fail unsupported_by("No decoder found", "", "", "") }
 }

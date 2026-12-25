@@ -4,15 +4,15 @@ namespace sp.raw
 
 priv fn srw_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
     let camera = named_camera(root, "")?
-    let exif = root.first_with(MAKER_NOTE) ?? { fail missing(MAKER_NOTE) }
+    let exif = root.first_with(MAKER_NOTE) ?? { fail no_note() }
     let read = exif.maker_note(d, true, [])?
-    let .Some(notes) = move read else { fail missing(MAKER_NOTE) }
+    let .Some(notes) = move read else { fail no_note() }
     (move camera, move notes)
 }
 
 pub fn srw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let (camera, notes) = srw_open(d, root)?
-    let raw = root.first_with(STRIPS) ?? { fail missing(STRIPS) }
+    let raw = root.first_with(STRIPS) ?? { fail no_directory("StripOffsets") }
     let width = raw.need(0x0100)?.uint(0)
     let height = raw.need(0x0101)?.uint(0)
     let src = rest(d, raw.need(STRIPS)?.uint(0))?
@@ -26,17 +26,17 @@ pub fn srw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
                 srw_first(src, rest(d, at)?, width, height, dummy)?
             }
             else if bits == 14 { unpack(src, .Le14Low, width, height, width * 2, dummy)? }
-            else if bits != 12 { fail unknown_packing() }
+            else if bits != 12 { fail unsupported(camera, "SRW: Don't know how to handle bps $bits") }
             else if way == 32769 { unpack(src, .Le12Low, width, height, width * 2, dummy)? }
             else { unpack12(src, !camera.hint("little_endian"), width, height, dummy)? }
         }
         32772 => srw_second(src, width, height, dummy)?
         32773 => srw_third(src, width, height, dummy)?
-        _ => { fail unknown_packing() }
+        v => { fail unsupported(camera, "SRW: Don't know how to handle compression $v") }
     }
     let levels = notes.need(0xa021)?
     let blacks = notes.need(0xa028)?
-    if levels.count != 4 || blacks.count != 4 { fail sp.base.Fault.new("the photo does not say its white balance") }
+    if levels.count != 4 || blacks.count != 4 { fail refused("SRW: RGGB Levels and Blacks don't have 4 elements") }
     let wb: [f32; 4] = [NO_WB; 4]
     for i in 0..3u64 {
         let k: u64 = if i == 2 { 3 } else { i }

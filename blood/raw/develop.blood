@@ -118,7 +118,7 @@ priv fn raised(v: f32) -> f32 { if v.to_bits() >= 0x8000_0000 { 0.0 } else { v }
 /// All samples of a photo that has every color at every pixel, scaled.
 priv fn leveled(raw: RawImage) -> Vec<f32> needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let n = raw.white.len()
-    if raw.black.levels.len() != n || n == 0 { fail sp.base.Fault.new("the photo's black level does not match its sensor") }
+    if raw.black.levels.len() != n || n == 0 { fail misfit() }
     let line = raw.width * raw.cpp
     let count = line * raw.height
     let out: Vec<f32> = Vec.filled(count, 0.0f32)

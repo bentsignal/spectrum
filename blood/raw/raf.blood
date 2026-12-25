@@ -52,21 +52,19 @@ priv fn fuji_table(d: [u8], at: u32) -> Ifd fails { sp.base.Fault } {
 
 priv fn raf_camera(d: [u8], root: Ifd) -> Camera fails { sp.base.Fault } {
     let camera = named_camera(root, "")?
-    let missing_note = sp.base.Fault.new("the photo lacks the camera's own notes")
-    let exif = root.holder(MAKER_NOTE) ?? { fail move missing_note }
-    if exif.maker_note(d, false, [])? is .None { fail move missing_note }
+    let exif = root.holder(MAKER_NOTE) ?? { fail no_note() }
+    if exif.maker_note(d, false, [])? is .None { fail no_note() }
     move camera
 }
 
 priv fn raf_table(root: view Ifd) -> view Ifd fails { sp.base.Fault } {
     if root.sub(FUJI_TABLE) is .Some(t) { return t }
-    fail sp.base.Fault.new("the photo lacks the table of its sizes")
+    fail refused("No RAF data IFD found")
 }
 
 pub fn raf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let camera = raf_camera(d, root)?
-    let no_place = missing(FUJI_PLACE)
-    let raw = root.holder(FUJI_PLACE) ?? { fail move no_place }
+    let raw = root.holder(FUJI_PLACE) ?? { fail refused("No StripOffsets found") }
     let (width, height): (u64, u64) = (0, 0)
     if raw.get(0xf001) is .Some(w) { width = w.uint(0); height = raw.need(0xf002)?.uint(0) }
     else {
@@ -77,7 +75,7 @@ pub fn raf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     check_size(width, height)?
     if width == 0 || height == 0 { fail misfit() }
     let bits: u64 = if raw.get(0xf003) is .Some(e) { e.u32(0).to_u64() } else { 16 }
-    if bits > 64 { fail unknown_packing() }
+    if bits > 64 { fail misfit() }
     // The filter as the file gives it, last color first, counts more than what is known of the camera.
     if root.sub(FUJI_TABLE) is .Some(t) && t.get(0x0131) is .Some(e) {
         let name = ""
@@ -86,14 +84,14 @@ pub fn raf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     }
     let cfa = Cfa.new(camera.cfa)?
     let offset = raw.base.to_u64() + raw.need(FUJI_PLACE)?.uint(0)
-    let len = if raw.get(0xf008) is .Some(e) { e.uint(0) } else { if offset >= d.len() { fail cut_short() }; d.len() - offset }
+    let len = if raw.get(0xf008) is .Some(e) { e.uint(0) } else { if offset >= d.len() { fail behind("subview_until_eof_padded", "$offset") }; d.len() - offset }
     let src = roomy(d, offset, len)?
     let samples = if camera.hint("double_width") { unpack(src, .Le16, width, height, width * 4, dummy)? }
         else if camera.hint("jpeg32") {
             match bits {
                 12 => unpack_run(src, .Be12InWords32, width, height, dummy)?
                 14 => unpack_run(src, .Be14InWords32, width, height, dummy)?
-                _ => { fail unknown_packing() }
+                _ => { fail unsupported(camera, "RAF: Don't know how to decode bps $bits") }
             }
         } else if camera.clean_model == "DBP for GX680" { fuji_plates(src, width, height, dummy)? }
         else if len + 16 < bits * width * height / 8 { fuji_unpack(src, width, height, cfa, dummy)? }
@@ -102,7 +100,7 @@ pub fn raf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
                 12 => unpack12(src, false, width, height, dummy)?
                 14 => unpack(src, .Le14Low, width, height, width * 2, dummy)?
                 16 => unpack16(src, root.big, width, height, dummy)?
-                _ => { fail unknown_packing() }
+                _ => { fail unsupported(camera, "RAF: Don't know how to decode bps $bits") }
             }
         }
     let black: Option<Black> = .None

@@ -246,7 +246,7 @@ priv fn byte_order(d: [u8], at: u64) -> bool fails { sp.base.Fault } {
     match le16(d, at) {
         0x4949 => false
         0x4d4d => true
-        _ => { fail sp.base.Fault.new("not a TIFF file") }
+        v => { fail bad_tiff("TIFF: don't know marker 0x${hexed(v, false)}") }
     }
 }
 
@@ -263,17 +263,17 @@ priv fn read_chain(d: [u8], offset: u32, base: u32, corr: i32, most: u64, strict
     let head = base.to_u64() + offset.to_u64()
     if head + 8 > d.len() { fail cut_short() }
     let big = byte_order(d, head)?
-    if strict && read16(d, head + 2, big) != 42 { fail sp.base.Fault.new("not a TIFF file") }
+    if strict && read16(d, head + 2, big) != 42 { fail bad_tiff("Invalid magic marker for TIFF") }
     let next = read32(d, head + 4, big)
-    if next == 0 { fail sp.base.Fault.new("the TIFF file holds no directory") }
+    if next == 0 { fail bad_tiff("Invalid TIFF header, contains no root IFD") }
     let root = Ifd.read(d, corrected(next, corr), base, corr, big, sub_tags)?
-    if root.entries.is_empty() { fail sp.base.Fault.new("the TIFF file holds an empty directory") }
+    if root.entries.is_empty() { fail bad_tiff("TIFF is invalid, IFD must contain at least one entry") }
     next = root.next
     // A chain that loops would never end: no file has this many directories.
     while next != 0 && root.chain.len() < 256 {
         let to = if strict { corrected(next, corr) } else { next }
         let ifd = Ifd.read(d, to, base, corr, big, sub_tags)?
-        if ifd.entries.is_empty() { fail sp.base.Fault.new("the TIFF file holds an empty directory") }
+        if ifd.entries.is_empty() { fail bad_tiff("TIFF is invalid, IFD must contain at least one entry") }
         next = ifd.next
         root.chain.push(move ifd)
         if most > 0 && root.chain.len() > most { break }
@@ -290,14 +290,17 @@ pub fn Ifd.get(ifd: view Ifd, tag: u32) -> Option<view Entry> {
 
 pub fn Ifd.has(ifd: Ifd, tag: u32) -> bool { ifd.get(tag) is .Some(_) }
 
+/// The value of `tag` if it is of whole numbers of 32 bits.
+pub fn Ifd.long(ifd: view Ifd, tag: u32) -> Option<view Entry> {
+    if ifd.get(tag) is .Some(e) && e.kind == LONG { return .Some(e) }
+    .None
+}
+
 /// The value of `tag`, or a fault naming it.
 pub fn Ifd.need(ifd: view Ifd, tag: u32) -> view Entry fails { sp.base.Fault } {
     if ifd.get(tag) is .Some(e) { return e }
     fail missing(tag)
 }
-
-@cold
-priv fn missing(tag: u32) -> sp.base.Fault { sp.base.Fault.new("the file does not say its TIFF value $tag") }
 
 /// The first directory `tag` points to.
 pub fn Ifd.sub(ifd: view Ifd, tag: u32) -> Option<view Ifd> {
@@ -411,7 +414,7 @@ pub fn Ifd.place(ifd: Ifd, e: Entry) -> u64 { ifd.base.to_u64() + e.offset.to_u6
 /// notes whose offsets count from the note itself.
 pub fn Ifd.maker_note(ifd: Ifd, d: [u8], relative: bool, sub_tags: [u32]) -> Option<Ifd> fails { sp.base.Fault } {
     let .Some(e) = ifd.get(MAKER_NOTE) else { return .None }
-    if e.kind != UNDEFINED { fail sp.base.Fault.new("the camera's own notes are not in a form this can read") }
+    if e.kind != UNDEFINED { fail bad_tiff("EXIF makernote has unknown type") }
     let v: [u8] = e.data
     if v.len() < 9 { fail cut_short() }
     let off: u32 = 0

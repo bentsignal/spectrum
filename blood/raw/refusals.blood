@@ -1,0 +1,209 @@
+namespace sp.raw
+
+// Why a file cannot be read, in rawler's words: a person and a program get the same answer from
+// either edition of Spectrum.
+
+priv const ORIGIN: str = "Failed to decode image, possibly corrupt image. Origin error was: "
+
+/// A file rawler reads to a point and then gives up on, for the reason `why`.
+@cold
+priv fn refused(why: str) -> sp.base.Fault { sp.base.Fault.new("$ORIGIN$why") }
+
+/// The reason alone, to put in another sentence.
+priv fn reason(e: sp.base.Fault) -> str { e.message.replace(ORIGIN, "") }
+
+/// A photo of a known camera, in a form rawler does not read.
+@cold
+priv fn unsupported(c: Camera, what: str) -> sp.base.Fault { unsupported_by(what, c.make, c.model, c.mode) }
+
+@cold
+priv fn unsupported_by(what: str, make: str, model: str, mode: str) -> sp.base.Fault {
+    sp.base.Fault.new("Error: $what, model '$model', make: '$make', mode: '$mode'")
+}
+
+/// Data that contradicts itself, over which rawler falls and gets up again with these words.
+@cold
+priv fn cut_short() -> sp.base.Fault {
+    refused("Caught a panic while decoding.\nPlease file a bug with a sample file at https://github.com/dnglab/dnglab/issues")
+}
+
+@cold
+priv fn misfit() -> sp.base.Fault { cut_short() }
+
+/// Bytes wanted from past the end of the file. `by` is what rawler calls the way they are taken.
+@cold
+priv fn behind(by: str, place: str) -> sp.base.Fault { refused("I/O Error without context: $by(): Offset $place is behind EOF") }
+
+@cold
+priv fn no_note() -> sp.base.Fault { refused("File has not makernotes") }
+
+/// No directory has `tag`.
+@cold
+priv fn no_directory(tag: str) -> sp.base.Fault { refused("Failed to find a IFD with $tag tag") }
+
+/// A directory lacks `tag`.
+@cold
+priv fn missing(tag: u32) -> sp.base.Fault { missing_named(tag_name(tag)) }
+
+@cold
+priv fn missing_named(name: str) -> sp.base.Fault { refused("Couldn't find tag $name") }
+
+/// A fault of a TIFF file's own form.
+@cold
+priv fn bad_tiff(why: str) -> sp.base.Fault { refused("General error: $why") }
+
+/// `v` in base 16.
+priv fn hexed(v: u32, large: bool) -> str {
+    let digits: [u8] = if large { b"0123456789ABCDEF" } else { b"0123456789abcdef" }
+    let out: Vec<u8> = []
+    let at: u32 = 32 - v.leading_zeros()
+    at = std.num.max((at + 3) / 4, 1)
+    while at > 0 { at -= 1; out.push(digits[((v >> (at * 4)) & 15).to_u64()]) }
+    std.bytes.to_str(out) ?? ""
+}
+
+/// What rawler calls a kind of TIFF value.
+priv fn kind_name(kind: u32) -> str {
+    match kind {
+        1 => "BYTE"
+        2 => "ASCII"
+        3 => "SHORT"
+        4 => "LONG"
+        5 => "RATIONAL"
+        6 => "SBYTE"
+        7 => "UNDEF"
+        8 => "SSHORT"
+        9 => "SLONG"
+        10 => "SRATIONAL"
+        11 => "FLOAT"
+        12 => "DOUBLE"
+        _ => "UNKNOWN ($kind)"
+    }
+}
+
+/// What rawler calls a way to pack a TIFF picture.
+priv fn packing_name(way: u32) -> Option<str> {
+    .Some(match way {
+        1 => "None"
+        2 => "Huffman"
+        3 => "Fax3"
+        4 => "Fax4"
+        5 => "LZW"
+        6 => "OldJPEG"
+        7 => "ModernJPEG"
+        8 => "Deflate"
+        0x80b2 => "OldDeflate"
+        0x8005 => "PackBits"
+        34892 => "LossyJPEG"
+        52546 => "JPEGXL"
+        _ => { return .None }
+    })
+}
+
+/// Bytes past the end of the file that a directory gives for its picture.
+@cold
+priv fn behind_directory(at: u64, len: u64) -> sp.base.Fault {
+    refused("I/O error: Custom { kind: UnexpectedEof, error: \"subview(): Offset $at+$len is behind EOF\" }")
+}
+
+/// Bytes past the end of the file wanted while doing `what`. Whoever knows the file's name puts it
+/// at the end.
+@cold
+priv fn behind_in(what: str, at: u64, len: u64) -> sp.base.Fault {
+    refused("I/O error in context '$what', subview(): Offset $at+$len is behind EOF on file: ")
+}
+
+priv fn tag_name(tag: u32) -> str {
+    let common = match tag {
+        0x0002 => "PanaWidth"
+        0x0003 => "PanaLength"
+        0x00fe => "NewSubFileType"
+        0x0100 => "ImageWidth"
+        0x0101 => "ImageLength"
+        0x0102 => "BitsPerSample"
+        0x0103 => "Compression"
+        0x0106 => "PhotometricInt"
+        0x010f => "Make"
+        0x0110 => "Model"
+        0x0111 => "StripOffsets"
+        0x0115 => "SamplesPerPixel"
+        0x0116 => "RowsPerStrip"
+        0x0117 => "StripByteCounts"
+        0x0118 => "PanaOffsets"
+        0x0123 => "GrayResponse"
+        0x013d => "Predictor"
+        0x0142 => "TileWidth"
+        0x0143 => "TileLength"
+        0x0144 => "TileOffsets"
+        0x0145 => "TileByteCounts"
+        0x014a => "SubIFDs"
+        0x02bc => "Xmp"
+        0x03fd => "DcrWB"
+        0x090d => "DcrLinearization"
+        0x0e80 => "EpsonWB"
+        0x0f00 => "KodakWB"
+        0x2ff0 => "RafOldWB"
+        0x7010 => "SonyCurve"
+        0x7200 => "SonyOffset"
+        0x7201 => "SonyLength"
+        0x7221 => "SonyKey"
+        0x001d => "NefSerial"
+        0x00a7 => "NefKey"
+        0x008c => "NefMeta1"
+        0x8290 => "KodakIFD"
+        0x828e => "CFAPattern"
+        0x8606 => "LeafMetadata"
+        0xc628 => "AsShotNeutral"
+        0xc634 => "DNGPrivateArea"
+        0xfd00 => "KdcWidth"
+        0xfd01 => "KdcLength"
+        0xfd04 => "KdcOffset"
+        _ => ""
+    }
+    if !common.is_empty() { return "TiffCommonTag::$common" }
+    match tag {
+        0x0201 => "ExifTag::JPEGInterchangeFormat"
+        0x0202 => "ExifTag::JPEGInterchangeFormatLength"
+        0x000a => "PanasonicTag::BitsPerSample"
+        0x003b => "PanasonicTag::CF2ClipVal"
+        0x003c => "PanasonicTag::CF2HufInitVal0"
+        0x003d => "PanasonicTag::CF2HufInitVal1"
+        0x003e => "PanasonicTag::CF2HufInitVal2"
+        0x003f => "PanasonicTag::CF2HufInitVal3"
+        0x0042 => "PanasonicTag::CF2NumberOfStripsH"
+        0x0043 => "PanasonicTag::CF2NumberOfStripsV"
+        0xa021 => "SrwMakernote::SrwRGGBLevels"
+        0xa028 => "SrwMakernote::SrwRGGBBlacks"
+        0xf002 => "FujiIFD::RawImageFullHeight"
+        0xf007 => "FujiIFD::StripOffsets"
+        _ => "0x${hexed(tag, false)}"
+    }
+}
+
+/// Sigma's X3F, which rawler looks into but never decodes: how far it gets with this file.
+priv fn x3f_refusal(d: [u8]) -> sp.base.Fault {
+    if d.len() < 4 { return misfit() }
+    let list = le32(d, d.len() - 4).to_u64()
+    if list + 12 > d.len() { return misfit() }
+    if le32(d, list + 4) < 0x00020000 { return refused("X3F: Directory version too old ${le32(d, list + 4)}") }
+    let note: Option<u64> = .None
+    let format: Option<u32> = .None
+    for i in 0..le32(d, list + 8).to_u64() {
+        let e = list + 12 + i * 12
+        if e + 12 > d.len() { return misfit() }
+        if !has_at(d, e + 8, b"IMA2") { continue }
+        let at = le32(d, e).to_u64()
+        if at + 28 > d.len() { return misfit() }
+        let kind = le32(d, at + 8)
+        if note is .None && kind == 2 && le32(d, at + 12) == 0x12 { note = .Some(at + 28) }
+        if format is .None && (kind == 1 || kind == 3) { format = .Some(le32(d, at + 12)) }
+    }
+    let .Some(at) = note else { return refused("X3F: Couldn't find camera info") }
+    if !has_at(d, at + 6, b"Exif") { return refused("X3F: Couldn't find EXIF info") }
+    match move try Ifd.read(d, (at + 12).to_u32(), 0, 0, false, []) {
+        .Ok(ifd) => { match move try named_camera(ifd, "") { .Ok(_) => {}, .Err(e) => { return move e } } }
+        .Err(e) => { return move e }
+    }
+    let .Some(way) = format else { return refused("X3F: Couldn't find image") }
+    if way == 35 { refused("X3F decoding not implemented yet") } else { refused("X3F Don't know how to decode format $way") }
+}

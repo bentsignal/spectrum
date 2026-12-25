@@ -84,18 +84,17 @@ priv struct Nikon { camera: Camera, notes: Ifd }
 priv fn nef_raw(root: view Ifd) -> view Ifd fails { sp.base.Fault } {
     if root.first_with(0x828e) is .Some(r) { return r }
     if root.first_where(0x00fe, 0) is .Some(r) { return r }
-    fail sp.base.Fault.new("the file holds no photo Spectrum can find")
+    fail refused("Failed to find a suitable IFD in NEF decoder")
 }
 
 priv fn nef_open(d: [u8], root: Ifd) -> Nikon fails { sp.base.Fault } {
     let raw = nef_raw(root)?
     let bits = raw.need(0x0102)?.uint(0)
     let camera = named_camera(root, "${bits}bit")?
-    let missing_note = sp.base.Fault.new("the photo lacks the camera's own notes")
-    let exif = root.first_with(MAKER_NOTE) ?? { fail move missing_note }
+    let exif = root.first_with(MAKER_NOTE) ?? { fail no_note() }
     match move exif.maker_note(d, false, [])? {
         .Some(notes) => Nikon { camera: move camera, notes: move notes }
-        .None => { fail move missing_note }
+        .None => { fail no_note() }
     }
 }
 
@@ -112,8 +111,8 @@ pub fn nef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let kind: Option<u32> = .None
     if n.notes.get(0x0051) is .Some(e) { kind = .Some(le16(e.data, 10)) } else if n.notes.get(NIKON_PACKING) is .Some(e) { kind = .Some(e.u16(0)) }
     if kind is .Some(k) {
-        if k == 13 || k == 14 { fail sp.base.Fault.new("Nikon's High Efficiency RAW is not supported") }
-        if k == 0 || k > 14 || k == 11 || k == 12 { fail unknown_packing() }
+        if k == 13 || k == 14 { fail refused("NEF compression Some(HighEfficency${if k == 14 { "Star" } else { "" }}) is not supported") }
+        if k == 0 || k > 14 || k == 11 || k == 12 { fail refused("unknown nef compression: $k") }
     }
     check_size(width, height)?
     if width == 0 || height == 0 { fail misfit() }
@@ -122,7 +121,7 @@ pub fn nef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let whole = size
     let per_strip = if raw.need(0x0116)?.number(0) is .Some(v) { v.to_u64() } else { height }
     if per_strip != height {
-        if sizes.kind != LONG { fail unknown_packing() }
+        if sizes.kind != LONG { fail refused("StripByteCounts is not of type LONG") }
         whole = 0
         for i in 0..sizes.count { whole += sizes.raw32(i).to_u64() }
     }
@@ -143,7 +142,7 @@ pub fn nef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
             14 => if low && kind is .Some(10) { unpack(src, .Le14, width, height, width * 14 / 8 + more, dummy)? }
                 else { unpack(src, if low { .Le14Low } else { .Be14Low }, width, height, width * 2, dummy)? }
             12 => if low { unpack(src, .Le12, width, height, width * 12 / 8 + more, dummy)? } else { unpack12(src, true, width, height, dummy)? }
-            _ => { fail unknown_packing() }
+            v => { fail unsupported(camera, "Don't know uncompressed bps $v") }
         }
     } else if size == width * height * 3 {
         cpp = 3
@@ -151,7 +150,7 @@ pub fn nef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     } else if packing == 34713 {
         let table = if n.notes.get(0x0096) is .Some(e) { e } else { n.notes.need(0x008c)? }
         nef_packed(src, table.data, n.notes.big, width, height, bits.to_u32(), dummy)?
-    } else { fail unknown_packing() }
+    } else { fail unsupported(camera, "NEF: Don't know compression $packing") }
     if samples.width != width * cpp || (cpp != 1 && cpp != 3) { fail misfit() }
     let black: Option<Black> = .None
     if n.notes.get(0x003d) is .Some(e) {
@@ -230,7 +229,7 @@ priv fn nef_balance(camera: Camera, notes: Ifd) -> [f32; 4] fails { sp.base.Faul
             0x103 => [10, 11, 11, 12]
             0x204 => [3, 4, 5, 6]
             0x205 => [7, 8, 9, 10]
-            _ => { fail sp.base.Fault.new("the photo's white balance is of a version Spectrum does not know") }
+            v => { fail unsupported(camera, "NEF: Don't know about WB version 0x${hexed(v, false)}") }
         }
         let own: Vec<u8> = []
         if version >= 0x204 {
@@ -247,7 +246,7 @@ priv fn nef_balance(camera: Camera, notes: Ifd) -> [f32; 4] fails { sp.base.Faul
 pub fn nef_packed(src: [u8], table: [u8], big: bool, width: u64, height: u64, bits: u32, dummy: bool) -> Samples fails { sp.base.Fault } {
     let s = Samples.new(width, height, dummy)?
     if dummy { return move s }
-    if table.len() < 12 || width & 1 == 1 || (bits != 12 && bits != 14) { fail unknown_packing() }
+    if table.len() < 12 || width & 1 == 1 || (bits != 12 && bits != 14) { fail misfit() }
     let (v0, v1) = (table[0], table[1])
     let at: u64 = 2
     if v0 == 73 || v1 == 88 { at += 2110 }
@@ -373,7 +372,7 @@ priv fn nikon_lens(camera: Camera, notes: Ifd) -> Option<Lens> fails { sp.base.F
         0x204 => 0x0c
         0x400 | 0x401 | 0x402 | 0x403 => 0
         0x800 | 0x801 | 0x802 => 0x0d
-        _ => { fail sp.base.Fault.new("the photo's lens data is of a version Spectrum does not know") }
+        _ => { fail misfit() }
     }
     let data = e.data.clone()
     if version > 0x101 {

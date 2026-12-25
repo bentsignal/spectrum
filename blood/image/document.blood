@@ -30,14 +30,21 @@ pub struct Image {
 pub fn Image.import(path: str) -> Image needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let format = file_extension(path)
     if !is_supported_image(path) { fail sp.base.Fault.new("unsupported image type: $path") }
-    let full = std.sys.Fs.resolve(path) catch { e => fail sp.base.io(e, "could not find image $path") }
-    let bytes = std.sys.Fs.read(full) catch { e => fail sp.base.io(e, "could not open $path") }
+    let full = full_path(path) catch { e => fail sp.base.io(e, "could not find image $path") }
+    let bytes = std.sys.Fs.read(full) catch { e => fail sp.base.io(e, "could not open $full") }
     if is_raw_image(path) {
-        let (width, height, metadata) = raw_source(path, bytes)?
+        let (width, height, metadata) = raw_source(full, bytes)?
         return Image { path: full, width, height, format, metadata }
     }
-    let (width, height) = dimensions(bytes) catch { e => fail e.because("could not read $path") }
+    let (width, height) = dimensions(bytes) catch { e => fail e.because("could not read $full") }
     Image { path: full, width, height, format }
+}
+
+/// A path in full, spelled as the Rust version spells it.
+priv fn full_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.sys.Fs.resolve(path)?
+    let b: [u8] = full
+    if b.len() > 2 && b[1] == ':' { "\\\\?\\${full.replace("/", "\\")}" } else { full }
 }
 
 /// Whether Spectrum images can hold this type of file, going by its name.

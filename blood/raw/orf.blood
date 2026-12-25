@@ -5,13 +5,14 @@ namespace sp.raw
 /// The camera, and the maker's directory with the two inside it that matter.
 priv fn orf_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
     let camera = named_camera(root, "")?
-    let exif = root.first_with(MAKER_NOTE) ?? { fail missing(MAKER_NOTE) }
+    let exif = root.first_with(MAKER_NOTE) ?? { fail no_note() }
     let e = exif.need(MAKER_NOTE)?
-    if e.kind != UNDEFINED || e.data.len() < 9 { fail sp.base.Fault.new("the maker's notes are not Olympus's") }
+    if e.kind != UNDEFINED { fail refused("EXIF makernote has unknown type") }
+    if e.data.len() < 9 { fail misfit() }
     let off: u32 = 0
     if has_at(e.data, 0, b"OLYMP") { off = if has_at(e.data, 0, b"OLYMPUS") { 12 } else { 8 } }
     if has_at(e.data, 0, b"OM SYSTEM") {
-        if !has_at(e.data, 12, b"II") { fail sp.base.Fault.new("the maker's notes are not Olympus's") }
+        if !has_at(e.data, 12, b"II") { fail misfit() }
         off = 16
     }
     let notes = Ifd.read(d, e.offset + off, exif.base, exif.corr, exif.big, [0x3000])?
@@ -32,7 +33,7 @@ priv fn orf_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
 
 pub fn orf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let (camera, notes) = orf_open(d, root)?
-    let raw = root.first_with(STRIPS) ?? { fail missing(STRIPS) }
+    let raw = root.first_with(STRIPS) ?? { fail no_directory("StripOffsets") }
     let width = raw.need(0x0100)?.uint(0)
     let height = raw.need(0x0101)?.uint(0)
     let at = raw.need(STRIPS)?.uint(0)
@@ -65,18 +66,23 @@ pub fn orf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let wb: [f32; 4] = [0.0, 256.0, 256.0, 0.0]
     if notes.get(0x1017) is .Some(r) && notes.get(0x1018) is .Some(b) { wb[0] = r.u32(0).to_f32(); wb[3] = b.u32(0).to_f32() }
     else {
-        let i = notes.first_with(0x0600) ?? { fail missing(0x0600) }
-        let e = i.need(0x0100)?
+        let i = notes.first_with(0x0600) ?? { fail refused("ORF: Couldn't find ImgProc IFD") }
+        let e = i.get(0x0100) ?? { fail missing_named("OrfImageProcessing::WB_RBLevels") }
         wb[0] = e.f32(0)
         wb[3] = e.f32(1)
     }
     used.cfa = camera.cfa.clone()
     let out = mosaic(used, canon_balance(wb), move black, .None, move samples, dummy)?
     if notes.first_with(0x0612) is .Some(i) {
-        out.crop = .Some(Rect { x: i.need(0x0612)?.uint(0), y: i.need(0x0613)?.uint(0), w: i.need(0x0614)?.uint(0), h: i.need(0x0615)?.uint(0) })
+        out.crop = .Some(Rect { x: orf_edge(i, 0x0612, "Left")?, y: orf_edge(i, 0x0613, "Top")?, w: orf_edge(i, 0x0614, "Width")?, h: orf_edge(i, 0x0615, "Height")? })
     }
     for i in 0..out.white.len() { out.white[i] = out.white[i] << finer }
     move out
+}
+
+priv fn orf_edge(i: Ifd, tag: u32, name: str) -> u64 fails { sp.base.Fault } {
+    if i.get(tag) is .Some(e) { return e.uint(0) }
+    fail missing_named("OrfImageProcessing::Crop$name")
 }
 
 /// Olympus's compression: each sample as a step from those left and above, its length guessed from

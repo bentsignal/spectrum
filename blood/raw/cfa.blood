@@ -13,11 +13,11 @@ pub fn Cfa.new(pattern: str) -> Cfa fails { sp.base.Fault } {
         36 => (6, 6)
         16 => (2, 8)
         144 => (12, 12)
-        _ => { fail sp.base.Fault.new("the sensor has an unknown color filter") }
+        _ => { fail misfit() }
     }
     let colors: Vec<u8> = []
     for c in p {
-        colors.push(match color_code(c) { .Some(v) => v, .None => { fail sp.base.Fault.new("the sensor has an unknown color filter") } })
+        colors.push(match color_code(c) { .Some(v) => v, .None => { fail misfit() } })
     }
     Cfa { width, height, colors: move colors }
 }

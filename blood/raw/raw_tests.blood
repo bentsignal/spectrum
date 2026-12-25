@@ -72,7 +72,8 @@ priv const XTRANS: [u8; 36] = [1, 2, 1, 1, 0, 1, 0, 1, 0, 2, 1, 2, 1, 2, 1, 1, 0
 
 test "a photo's description needs no samples read" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-        let i = info(small_dng(24, 16, [0, 1, 1, 2], 2))?
+        let d = small_dng(24, 16, [0, 1, 1, 2], 2)
+        let i = info(d, decode(d, true)?)?
         assert i.width == 24 && i.height == 16
         assert i.make == "Acme" && i.model == "One"
         assert i.lens.is_none() && i.iso.is_none() && i.captured.is_none()
@@ -104,8 +105,24 @@ test "a file cut short fails and does not crash" {
         for n in 0..112u64 {
             let part: [u8] = whole[0..n * 7]
             assert (try decode(part, false)).is_err()
-            assert (try info(part)).is_err()
+            assert (try decode(part, true)).is_err()
         }
+    }
+}
+
+/// What reading `d` without its samples fails with.
+priv fn refusal_of(d: [u8]) -> str needs { std.tasks.Tasks } {
+    match move try decode(d, true) { .Ok(_) => "", .Err(e) => e.message.clone() }
+}
+
+test "a refusal has the words rawler gives it" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert refusal_of(b"hello, this is no photo") == "Error: No decoder found, model '', make: '', mode: ''"
+        assert refusal_of(b"qktn\x00\x01\x00\x00") == "Error: Unknown camera, model 'QuickTake 200', make: 'Apple', mode: ''"
+        let whole = small_dng(24, 16, [0, 1, 1, 2], 2)
+        assert refusal_of(whole[0..whole.len() - 1]).contains("is behind EOF")
+        assert hexed(0x4d5249, true) == "4D5249" && hexed(0, false) == "0" && hexed(0x204, false) == "204"
+        assert missing(0x010f).message == "Failed to decode image, possibly corrupt image. Origin error was: Couldn't find tag TiffCommonTag::Make"
     }
 }
 
