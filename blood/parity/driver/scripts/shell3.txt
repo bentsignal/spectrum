@@ -71,7 +71,7 @@ shot palette-down
 key escape
 wait 300
 key ctrl-3
-wait 700
+wait 3500
 shot settings
 wheel 700 500 0 -5
 wait 400

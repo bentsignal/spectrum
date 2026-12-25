@@ -313,7 +313,11 @@ def main():
             case "maximize" | "restore" | "minimize":
                 u.PostMessageW(app.h, 0x112, {"maximize": 0xF030, "restore": 0xF120, "minimize": 0xF020}[a[0]], 0); time.sleep(0.8)
             case "dpi": app.dpi(int(a[1])); time.sleep(0.5)
-            case "dialog": app.dialog(os.path.join(os.path.dirname(folder), "files", line[7:].strip()) if len(a) > 1 else "")
+            case "dialog":
+                to = os.path.join(os.path.dirname(folder), "files", line[7:].strip()) if len(a) > 1 else ""
+                # Left by the last run, Windows would ask whether to replace it.
+                if to and os.path.isfile(to): os.remove(to)
+                app.dialog(to)
             case "clipboard": app.clipboard()
             case "size": app.size(n(1), n(2))
             case "open":

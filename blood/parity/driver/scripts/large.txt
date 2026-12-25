@@ -8,7 +8,7 @@ wheel 600 400 0 -3
 wait 500
 shot assets-down
 key ctrl-3
-wait 600
+wait 3500
 shot settings
 key ctrl-k
 wait 500
