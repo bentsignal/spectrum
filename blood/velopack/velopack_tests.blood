@@ -42,14 +42,27 @@ priv fn archive(name: str, body: str) -> Vec<u8> {
 
 priv fn at_version(version: str) -> str { SQ_VERSION.replace("0.1.7", version) }
 
+priv const MAC: bool = std.os.target() is .MacOs
+
+/// Where an install in `folder` has its app, and what its updater is called there.
+priv fn app_in(folder: str) -> str { if MAC { "$folder/Spectrum.app/Contents/MacOS" } else { "$folder\\current" } }
+priv fn updater_in(folder: str) -> str { if MAC { "${app_in(folder)}/UpdateMac" } else { "$folder\\Update.exe" } }
+
 /// A made-up install of 0.1.7 in `folder`.
 priv fn made_up(folder: str) -> Install needs { std.sys.Fs, std.sys.Clock, Native } fails { sp.base.Fault, std.sys.IoError } {
-    std.sys.Fs.make_dir_all("$folder\\current")?
-    std.sys.Fs.make_dir_all("$folder\\packages")?
-    std.sys.Fs.write("$folder\\Update.exe", bytes_of("old updater"))?
-    std.sys.Fs.write("$folder\\current\\sq.version", bytes_of(SQ_VERSION))?
-    Install.of("$folder\\current\\spectrum-desktop.exe")?
+    let packages = "$folder${SLASH}packages"
+    std.sys.Fs.make_dir_all(app_in(folder))?
+    std.sys.Fs.make_dir_all(packages)?
+    std.sys.Fs.write(updater_in(folder), bytes_of("old updater"))?
+    std.sys.Fs.write("${app_in(folder)}${SLASH}sq.version", bytes_of(SQ_VERSION))?
+    let here = Install.of("${app_in(folder)}${SLASH}spectrum-desktop.exe")?
+    // A Mac keeps them in the person's own caches, which are no place for a test.
+    here.packages = packages
+    here
 }
+
+/// A folder for one in `tmp`, written as the system writes paths.
+priv fn native(path: str) -> str { if MAC { path.clone() } else { path.replace("/", "\\") } }
 
 test "a manifest is read, and one without its essentials is refused" {
     let m = Manifest.parse(SQ_VERSION)?
@@ -64,14 +77,19 @@ test "an install is found from the program inside it" {
     provide { std.sys.Host, Native } {
         let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let root = tmp.join("app")?.replace("/", "\\")
-        let r = try Install.of("$root\\current\\spectrum-desktop.exe")
+        let root = native(tmp.join("app")?)
+        let program = "${app_in(root)}${SLASH}spectrum-desktop.exe"
+        let r = try Install.of(program)
         let .Err(e) = r else { assert false; return }
-        assert "$e" == "This application is not properly installed: Could not auto-locate app manifest"
-        let here = made_up(root)?
-        assert here.root == root && here.updater == "$root\\Update.exe" && here.packages == "$root\\packages"
-        assert here.manifest.version == semver.Version.new(0, 1, 7)
-        assert !exists("$root\\.velopack_dir_test")
+        assert "$e" == "This application is not properly installed: ${if MAC { "UpdateMac does not exist in the expected path" } else { "Could not auto-locate app manifest" }}"
+        let _ = made_up(root)?
+        let here = Install.of(program)?
+        assert here.updater == updater_in(root) && here.manifest.version == semver.Version.new(0, 1, 7)
+        if MAC {
+            assert here.root == "$root/Spectrum.app" && here.packages.ends_with("/Library/Caches/velopack/Spectrum/packages")
+        } else {
+            assert here.root == root && here.packages == "$root\\packages" && !exists("$root\\.velopack_dir_test")
+        }
     }
 }
 
@@ -84,9 +102,9 @@ test "starting up keeps the running version's package and the newest above it" {
     provide { std.sys.Host, Native } {
         let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let here = made_up(tmp.join("app")?.replace("/", "\\"))?
-        for v in ["0.1.5", "0.1.7", "0.1.8-nightly", "0.1.8"] { std.sys.Fs.write("${here.packages}\\Spectrum-$v-full.nupkg", archive("Spectrum.nuspec", at_version(v)))? }
-        std.sys.Fs.write("${here.packages}\\Broken-full.nupkg", bytes_of("nothing"))?
+        let here = made_up(native(tmp.join("app")?))?
+        for v in ["0.1.5", "0.1.7", "0.1.8-nightly", "0.1.8"] { std.sys.Fs.write("${here.packages}${SLASH}Spectrum-$v-full.nupkg", archive("Spectrum.nuspec", at_version(v)))? }
+        std.sys.Fs.write("${here.packages}${SLASH}Broken-full.nupkg", bytes_of("nothing"))?
         clean_up(here)
         let left: Vec<str> = []
         for e in std.sys.Fs.list(here.packages)? { left.push(e.name.clone()) }
@@ -130,9 +148,9 @@ test "a package is fetched, checked and kept, and the older ones go" {
     provide { std.sys.Host, std.tasks.PoolTasks, sp.net.Native, Native } {
         let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let here = made_up(tmp.join("app")?.replace("/", "\\"))?
-        std.sys.Fs.write("${here.packages}\\Spectrum-0.1.7-full.nupkg", archive("Spectrum.nuspec", SQ_VERSION))?
-        std.sys.Fs.write("${here.packages}\\Spectrum-0.1.6-full.partial", [1])?
+        let here = made_up(native(tmp.join("app")?))?
+        std.sys.Fs.write("${here.packages}${SLASH}Spectrum-0.1.7-full.nupkg", archive("Spectrum.nuspec", SQ_VERSION))?
+        std.sys.Fs.write("${here.packages}${SLASH}Spectrum-0.1.6-full.partial", [1])?
         let package = archive("lib/net/Squirrel.exe", "new updater")
         let sum = std.crypto.Sha256.new()
         sum.update(package)
@@ -160,7 +178,7 @@ test "a package is fetched, checked and kept, and the older ones go" {
         for e in std.sys.Fs.list(here.packages)? { left.push(e.name.clone()) }
         left.sort()
         assert left == [".velopack_lock", "Spectrum-0.1.8-full.nupkg"]
-        assert std.sys.Fs.read_text(here.updater)? == "new updater"
+        assert std.sys.Fs.read_text(here.updater)? == if MAC { "old updater" } else { "new updater" }
         // Nothing is asked for again.
         fetch(here, "http://127.0.0.1:1/", asset, []) { _ => () }?
     }
@@ -187,8 +205,8 @@ test "a package that is damaged, cut off, or missing changes nothing in the inst
     provide { std.sys.Host, std.tasks.PoolTasks, sp.net.Native, Native } {
         let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let here = made_up(tmp.join("app")?.replace("/", "\\"))?
-        std.sys.Fs.write("${here.packages}\\Spectrum-0.1.7-full.nupkg", archive("Spectrum.nuspec", SQ_VERSION))?
+        let here = made_up(native(tmp.join("app")?))?
+        std.sys.Fs.write("${here.packages}${SLASH}Spectrum-0.1.7-full.nupkg", archive("Spectrum.nuspec", SQ_VERSION))?
         let package = archive("lib/app/Squirrel.exe", "new updater")
         let sum = std.crypto.Sha256.new()
         sum.update(package)
@@ -206,7 +224,7 @@ test "a package that is damaged, cut off, or missing changes nothing in the inst
                 if (try fetch(here, base, asset, []) { _ => () }) is .Err(e) { said.push("$e") }
                 std.tasks.Task.join_ok(move t)
             }
-            assert exists("${here.packages}\\Spectrum-0.1.7-full.nupkg") && !exists(kept_at(here, asset))
+            assert exists("${here.packages}${SLASH}Spectrum-0.1.7-full.nupkg") && !exists(kept_at(here, asset))
             assert std.sys.Fs.read_text(here.updater)? == "old updater"
             assert (try apply(here, asset)) is .Err(_)
         }
@@ -218,8 +236,8 @@ test "a second update waits for the first, then says that one is under way" {
     provide { std.sys.Host, sp.net.Native, Native } {
         let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let here = made_up(tmp.join("app")?.replace("/", "\\"))?
-        let lock = Lock.take("${here.packages}\\.velopack_lock")?
+        let here = made_up(native(tmp.join("app")?))?
+        let lock = Lock.take("${here.packages}${SLASH}.velopack_lock")?
         let asset = Asset { version: "0.1.8", kind: "Full", file_name: "Spectrum-0.1.8-full.nupkg", sha1: "", sha256: "AB", size: 1 }
         let r = try fetch(here, "http://127.0.0.1:1/", asset, []) { _ => () }
         lock.release()
@@ -238,15 +256,19 @@ test "a started program gets the environment and its folder" {
     provide { std.sys.Host, Native } {
         let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let folder = tmp.path().replace("/", "\\")
-        start("C:\\Windows\\System32\\cmd.exe", ["/c", "set>vars&ren", "vars", "vars.txt"], folder)?
+        let folder = native(tmp.path())
+        if MAC {
+            start("/bin/sh", ["-c", "env > vars && mv vars vars.txt"], folder)?
+        } else {
+            start("C:\\Windows\\System32\\cmd.exe", ["/c", "set>vars&ren", "vars", "vars.txt"], folder)?
+        }
         for _ in 0..100 {
-            if exists("$folder\\vars.txt") { break }
+            if exists("$folder${SLASH}vars.txt") { break }
             std.sys.Clock.sleep(std.time.millis(50))
         }
-        let vars = std.text.from_utf8_lossy(std.sys.Fs.read("$folder\\vars.txt")?)
-        assert vars.lower().contains("systemroot=c:\\windows")
-        let r = try start("$folder\\nothing.exe", [], folder)
+        let vars = std.text.from_utf8_lossy(std.sys.Fs.read("$folder${SLASH}vars.txt")?)
+        assert vars.lower().contains(if MAC { "\npath=/" } else { "systemroot=c:\\windows" }) || MAC && vars.starts_with("PATH=/")
+        let r = try start("$folder${SLASH}nothing.exe", [], folder)
         assert r is .Err(_)
     }
 }

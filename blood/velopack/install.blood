@@ -5,6 +5,13 @@
 /// Spectrum\current\              the app, and sq.version, its manifest
 /// Spectrum\packages\             the packages it was made from
 /// ```
+///
+/// On a Mac the app is a bundle, which may be anywhere:
+///
+/// ```text
+/// Spectrum.app/Contents/MacOS/               the app, UpdateMac, and sq.version
+/// ~/Library/Caches/velopack/Spectrum/packages/
+/// ```
 namespace sp.velopack
 
 pub struct Install {
@@ -24,14 +31,32 @@ pub fn Install.here() -> Install needs { Native, std.sys.Clock, std.sys.Fs } fai
     Install.of(exe)?
 }
 
+/// What stands between the names in a path here.
+pub const SLASH: str = if std.os.target() is .Windows { "\\" } else { "/" }
+
 /// The install the program at `exe` belongs to.
 pub fn Install.of(exe: str) -> Install needs { Native, std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
+    if std.os.target() is .MacOs { return Install.in_bundle(exe)? }
     let beside = before_last(exe, "\\")
     if exists("$beside\\Update.exe") { return Install.at(beside)? }
     // The app may be deeper inside `current`.
     let root = before_last(exe, "\\current\\")
     if root != "" && exists("$root\\Update.exe") { return Install.at(root)? }
     fail not_installed("Could not auto-locate app manifest")
+}
+
+/// The bundle a Mac's program is in.
+priv fn Install.in_bundle(exe: str) -> Install needs { Native, std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
+    let i = exe.find(".app/") ?? exe.len()
+    if i == exe.len() { fail not_installed("Could not locate '.app' in executable path $exe") }
+    let root = exe[..i + 4].clone()
+    let updater = "$root/Contents/MacOS/UpdateMac"
+    if !exists(updater) { fail not_installed("UpdateMac does not exist in the expected path") }
+    // A signed bundle keeps the manifest with its other files that are no programs.
+    let beside = "$root/Contents/MacOS/sq.version"
+    let manifest = read_manifest(if exists(beside) { beside } else { "$root/Contents/Resources/sq.version" })?
+    let .Some(own) = home() else { fail not_installed("Could not locate user home directory via $$HOME or /etc/passwd") }
+    Install { root, updater, packages: "$own/Library/Caches/velopack/${manifest.id}/packages", manifest }
 }
 
 priv fn Install.at(root: str) -> Install needs { Native, std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
@@ -75,7 +100,7 @@ pub fn kept_packages(folder: str) -> Vec<Kept> needs { std.sys.Fs } {
 pub fn files_ending(folder: str, ending: str) -> Vec<str> needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(folder) catch { _ => return [] }
     let out: Vec<str> = []
-    for e in entries { if e.name.ends_with(ending) { out.push("$folder\\${e.name}") } }
+    for e in entries { if e.name.ends_with(ending) { out.push("$folder$SLASH${e.name}") } }
     out
 }
 
