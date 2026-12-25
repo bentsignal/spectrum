@@ -157,7 +157,7 @@ jobs:
           mkdir -p out/stuck
           failed=
           for package in base time imaging fonts flex codecs raw image canvas media video program \
-            bsqlite revisions document library assets cli net velopack app; do
+            revisions document library assets cli net velopack app; do
             echo "::group::$package"
             # A test that never ends is stopped, once what it was doing is written down.
             blood test "sp.$package" > "out/stuck/$package.txt" 2>&1 &

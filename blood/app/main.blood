@@ -1,7 +1,7 @@
 namespace sp.app
 
 /// `spectrum-desktop [--library DIR]`. For checks: `--script FILE` on a window nobody sees, see
-/// `script.blood`; `--benchmark`, see `benchmark/options.blood`.
+/// `script.blood`, or with `--shown` on one everybody does; `--benchmark`, see `benchmark/options.blood`.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process } {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native, sp.program.Wave } {
         if updates_startup() { return 0 }
@@ -28,7 +28,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Ra
         let unseen = script.is_some() || (if bench is .Some(b) { b.options.hidden } else { false })
         let output: sp.program.Output = if unseen { .Silent } else { .Speakers }
         let works = Works.new()
-        let code: u8 = try { begin(root, move script, bench, output, works)?; 0 } catch { e => refuse(e) }
+        let hidden = unseen && !args.contains("--shown")
+        let code: u8 = try { begin(root, move script, bench, output, hidden, works)?; 0 } catch { e => refuse(e) }
         if bench is .Some(b) { clear_benchmark(b.fixtures.folder) }
         works.release()
         code
@@ -66,13 +67,13 @@ priv bundle Program = { Outside, std.sys.Process, sp.program.Wave, sp.program.Fi
 /// The playback engine ends the loop's wait.
 priv layer WindowLoop: sp.program.Loop needs { sp.window.Native } { fn wake() { sp.window.wake() } }
 
-priv fn begin(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Outside, std.sys.Process, sp.program.Wave } fails { sp.base.Fault } {
-    provide { Office(works), sp.assets.LibraryFiles(root, works.images), WindowLoop } { start(root, move script, bench, output, works)? }
+priv fn begin(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, hidden: bool, works: Works) needs { Outside, std.sys.Process, sp.program.Wave } fails { sp.base.Fault } {
+    provide { Office(works), sp.assets.LibraryFiles(root, works.images), WindowLoop } { start(root, move script, bench, output, hidden, works)? }
 }
 
-priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Program } fails { sp.base.Fault } {
+priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, hidden: bool, works: Works) needs { Program } fails { sp.base.Fault } {
     let (w, h) = if script is .Some(s) { s.size() } else { (1280.0f32, 820.0f32) }
-    let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: output is .Silent, lights_x: 18.0, lights_y: 19.0 })?
+    let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: hidden, lights_x: 18.0, lights_y: 19.0 })?
     let ui = Ui { win: move win, text: Lettering { text: sp.window.Text.open() }, tree: sp.flex.Tree.new(), scene: .Some(sp.window.Scene.new()), now: std.sys.Clock.now().to_i64(), wall: std.sys.Clock.wall().ns / 1000000000 }
     let a = App { ui: move ui, root: root.clone() }
     a.ui.caret.active = a.ui.win.active()

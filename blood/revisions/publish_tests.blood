@@ -195,7 +195,8 @@ test "losing power at any moment of saving leaves a whole document" {
     provide { std.sim.SimDisk, std.sys.SimFs, PowerFailure } {
         let swept = std.sim.sim_fs_cut_sweep()?
         assert swept.baseline()
-        assert swept.edges() > 20
+        // Where every save is a clone there is less to interrupt.
+        assert swept.edges() > (if KEEPS_SPARES { 20 } else { 10 })
         assert swept.first_bad() == (0u64, false)
         assert swept.passed()
     }

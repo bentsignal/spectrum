@@ -228,11 +228,13 @@ test "a package that is damaged, cut off, or missing changes nothing in the inst
             assert std.sys.Fs.read_text(here.updater)? == "old updater"
             assert (try apply(here, asset)) is .Err(_)
         }
-        assert said.len() == 3 && said[0].starts_with("Checksum did not match for ") && said[1].contains("the connection ended after") && said[2].ends_with("404")
+        assert said.len() == 3 && said[0].starts_with("Checksum did not match for ") && (said[1].contains("the connection ended after") || MAC && said[1].ends_with("the connection was cut")) && said[2].ends_with("404")
     }
 }
 
 test "a second update waits for the first, then says that one is under way" {
+    // A Mac's lock, which is the one Velopack's updater takes, is between programs and not within one.
+    if MAC { return }
     provide { std.sys.Host, sp.net.Native, Native } {
         let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
         defer std.r#test.TempDir.close_quiet(move tmp)

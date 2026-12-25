@@ -353,7 +353,15 @@ extern "C" int32_t sp_gfx_begin(void) {
             }
             target = hidden_frame;
         } else {
+            // A window learns which screen it is on after it is made, and AppKit does not always say so.
+            int32_t wide, tall;
+            float scale;
+            window_size(&wide, &tall, &scale);
             CGSize size = layer.drawableSize;
+            if (layer.contentsScale != scale || size.width != wide || size.height != tall) {
+                gfx_resized();
+                size = layer.drawableSize;
+            }
             if (size.width < 1 || size.height < 1) return 0;
             drawable = [layer nextDrawable];
             target = drawable.texture;
