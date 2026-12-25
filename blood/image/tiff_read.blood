@@ -46,7 +46,10 @@ priv fn tiff_samples(d: [u8], l: TiffLayout, spare: u64) -> Vec<u8> fails { sp.b
             let k = i + plane * each
             if l.sizes[k] > spare { fail tiff_over() }
             let start = plane * line * l.height + top * line + left * l.bits * used / 8
-            let bytes = unpacked(d, l, k, rows * packed, packed, mut held)?
+            // Rust skips what a tile has past the picture's edge, and does not mind when the last of it
+            // is missing.
+            let spare_end = if kept == used && l.predictor != 3 { packed - width } else { 0 }
+            let bytes = unpacked(d, l, k, rows * packed, rows * packed - spare_end, mut held)?
             // Fractions kept as steps are put back together with all the file's samples, used or not.
             if kept == used || l.predictor == 3 {
                 for y in 0..rows {
@@ -77,14 +80,17 @@ priv fn tiff_samples(d: [u8], l: TiffLayout, spare: u64) -> Vec<u8> fails { sp.b
     move out
 }
 
-/// The first `need` bytes of a strip or tile whose rows are `row` bytes.
-priv fn unpacked(d: [u8], l: TiffLayout, index: u64, need: u64, row: u64, mut held: Vec<u8>) -> [u8] from { d, held } fails { sp.base.Fault } {
+/// The first `need` bytes of a strip or tile, of which `least` must be there. The rest are anything.
+priv fn unpacked(d: [u8], l: TiffLayout, index: u64, need: u64, least: u64, mut held: Vec<u8>) -> [u8] from { d, held } fails { sp.base.Fault } {
     let at = std.num.min(l.places[index], d.len())
     let size = l.sizes[index]
     let own = d[at..at + std.num.min(size, d.len() - at)]
     match l.packing {
         // Rows as they are need no size.
-        1 => { if need > d.len() - at { fail tiff_short() }; return d[at..at + need] }
+        1 => {
+            if need <= d.len() - at { return d[at..at + need] }
+            held = d[at..].to_vec()
+        }
         4 => {
             if l.across > 65535 || l.rows > 65535 { fail tiff_number_over() }
             let stride = (l.across + 7) / 8
@@ -92,23 +98,23 @@ priv fn unpacked(d: [u8], l: TiffLayout, index: u64, need: u64, row: u64, mut he
         }
         5 => {
             if held.len() != need { held = Vec.filled(need, 0u8) }
-            lzw(own, mut held)?
+            lzw(own, least, mut held)?
         }
         7 => { held = tiff_jpeg(own, size, l.tables)? }
         8 | 32946 => {
             held = Vec.with_capacity(need)
-            let _ = std.compress.deflate.inflate_zlib_prefix_into(d[at..], std.compress.deflate.Options { max_out: need, max_blocks: u64.MAX }, mut held) catch {
-                std.compress.deflate.Error.Truncated => fail tiff_short(),
-                _ => fail sp.base.Fault.new("corrupt deflate stream")
-            }
+            let read = try std.compress.deflate.inflate_zlib_prefix_into(d[at..], std.compress.deflate.Options { max_out: need, max_blocks: u64.MAX }, mut held)
+            // Data that ends too early is judged by what came of it.
+            if read is .Err(e) && e != .Truncated { fail sp.base.Fault.new("corrupt deflate stream") }
         }
         32773 => {
             if held.len() != need { held = Vec.filled(need, 0u8) }
-            pack_bits(own, mut held)?
+            pack_bits(own, least, mut held)?
         }
         way => { fail tiff_beyond("compression method ${way_name(way)} is unsupported") }
     }
-    if held.len() < need { fail tiff_short() }
+    if held.len() < least { fail tiff_short() }
+    while held.len() < need { held.push(0) }
     held[0..need]
 }
 
@@ -128,15 +134,16 @@ priv fn tiff_jpeg_samples(d: [u8]) -> Vec<u8> fails { sp.base.Fault } {
 }
 
 /// Runs of bytes, each after a count.
-priv fn pack_bits(src: [u8], mut out: [u8]) fails { sp.base.Fault } {
+priv fn pack_bits(src: [u8], least: u64, mut out: [u8]) fails { sp.base.Fault } {
     let at: u64 = 0
     let to: u64 = 0
     while to < out.len() {
-        if at + 1 >= src.len() { fail tiff_short() }
+        if at >= src.len() { if to < least { fail tiff_short() }; return }
         let n = src[at].to_u64()
         at += 1
         if n == 128 { continue }
         if n > 128 {
+            if at >= src.len() { fail tiff_short() }
             let v = src[at]
             at += 1
             let end = std.num.min(to + 257 - n, out.len())
@@ -151,7 +158,7 @@ priv fn pack_bits(src: [u8], mut out: [u8]) fails { sp.base.Fault } {
 }
 
 /// LZW with the highest bits first. A string of bytes is kept as the place in `out` it first was.
-priv fn lzw(src: [u8], mut out: [u8]) fails { sp.base.Fault } {
+priv fn lzw(src: [u8], least: u64, mut out: [u8]) fails { sp.base.Fault } {
     let starts: [u32; 4096] = [0; 4096]
     let lens: [u32; 4096] = [0; 4096]
     let next: u64 = 258
@@ -173,7 +180,7 @@ priv fn lzw(src: [u8], mut out: [u8]) fails { sp.base.Fault } {
         count -= size
         bits = bits & ((1u64 << count) - 1)
         if code == 256 { next = 258; size = 9; last_len = 0; continue }
-        if code == 257 { fail tiff_short() }
+        if code == 257 { if to < least { fail tiff_short() }; return }
         let start = to
         if code < 256 { out[to] = code.to_u8(); to += 1 }
         else {

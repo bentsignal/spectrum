@@ -94,9 +94,29 @@ priv fn tiff_numbers(d: [u8], t: TiffTags, tag: u32) -> Option<Vec<u64>> fails {
     let out: Vec<u64> = []
     let size = tag_size(e.kind)
     for i in 0..e.count { out.push(number_at(d, e.at + i * size, size, t.big)?) }
-    if e.count > 0 && !(e.kind == 1 || e.kind == 3 || e.kind == 4 || e.kind == 7 || e.kind == 16 || places_kind(e.kind)) { fail tiff_kind() }
+    if e.count == 0 { return .Some(move out) }
+    if e.kind == 2 { return .Some(tiff_text(out, if t.large { 8 } else { 4 })?) }
+    // One fraction is the two numbers it is made of.
+    if e.kind == 5 && e.count == 1 { return .Some([number_at(d, e.at, 4, t.big)?, number_at(d, e.at + 4, 4, t.big)?]) }
+    if !whole_kind(e.kind) { fail tiff_kind() }
     .Some(move out)
 }
+
+/// The letters of a text, up to the zero at its end. A short one, inside its entry, must have that zero.
+priv fn tiff_text(letters: [u64], inside: u64) -> Vec<u64> fails { sp.base.Fault } {
+    let out: Vec<u64> = []
+    if letters.len() == 1 && letters[0] == 0 { return move out }
+    for v in letters {
+        if v > 127 { fail tiff_bad("image contains invalid tag") }
+        if v == 0 && (out.len() > 0 || letters.len() > inside) { break }
+        if v != 0 { out.push(v) }
+    }
+    if letters.len() <= inside && letters[letters.len() - 1] != 0 { fail tiff_bad("image contains invalid tag") }
+    move out
+}
+
+/// Whether a kind of value is one whole number.
+priv fn whole_kind(kind: u32) -> bool { kind == 1 || kind == 3 || kind == 4 || kind == 7 || kind == 16 || places_kind(kind) }
 
 /// Whether a kind of value is for the places of directories.
 priv fn places_kind(kind: u32) -> bool { kind == 13 || kind == 18 }
@@ -105,7 +125,7 @@ priv fn places_kind(kind: u32) -> bool { kind == 13 || kind == 18 }
 priv fn tiff_number(d: [u8], t: TiffTags, tag: u32, most: u64) -> Option<u64> fails { sp.base.Fault } {
     let v = tiff_numbers(d, t, tag)?
     let .Some(v) = move v else { return .None }
-    if v.len() != 1 || (most <= 65535 && tiff_tag(t, tag) is .Some(e) && places_kind(e.kind)) { fail tiff_kind() }
+    if v.len() != 1 || (tiff_tag(t, tag) is .Some(e) && (!whole_kind(e.kind) || (most <= 65535 && places_kind(e.kind)))) { fail tiff_kind() }
     if v[0] > most { fail tiff_number_over() }
     .Some(v[0])
 }
@@ -122,7 +142,7 @@ priv fn tiff_list(d: [u8], t: TiffTags, tag: u32, most: u64, name: str) -> Optio
 priv fn tiff_extras(d: [u8], t: TiffTags) -> Vec<u64> fails { sp.base.Fault } {
     let v = tiff_numbers(d, t, TIFF_EXTRAS)? ?? { return [] }
     let e = tiff_tag(t, TIFF_EXTRAS) ?? { return [] }
-    if v.len() > 0 && (places_kind(e.kind) || (v.len() == 1 && (e.kind == 4 || e.kind == 16))) { fail tiff_kind() }
+    if v.len() > 0 && (!whole_kind(e.kind) || places_kind(e.kind) || (v.len() == 1 && (e.kind == 4 || e.kind == 16))) { fail tiff_kind() }
     for x in v { if x > 65535 { fail tiff_number_over() } }
     move v
 }

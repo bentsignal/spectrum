@@ -120,7 +120,9 @@ test "a refusal has the words rawler gives it" {
         assert refusal_of(b"hello, this is no photo") == "Error: No decoder found, model '', make: '', mode: ''"
         assert refusal_of(b"qktn\x00\x01\x00\x00") == "Error: Unknown camera, model 'QuickTake 200', make: 'Apple', mode: ''"
         let whole = small_dng(24, 16, [0, 1, 1, 2], 2)
-        assert refusal_of(whole[0..whole.len() - 1]).contains("is behind EOF")
+        // The samples' place, the ninth entry, moved past the end.
+        whole[8 + 24 * 16 * 2 + 2 + 8 * 12 + 11] = 0x7f
+        assert refusal_of(whole).contains("is behind EOF")
         assert hexed(0x4d5249, true) == "4D5249" && hexed(0, false) == "0" && hexed(0x204, false) == "204"
         assert missing(0x010f).message == "Failed to decode image, possibly corrupt image. Origin error was: Couldn't find tag TiffCommonTag::Make"
     }
