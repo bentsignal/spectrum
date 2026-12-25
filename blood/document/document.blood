@@ -216,6 +216,21 @@ pub fn follow<M: Model<D, C, O>, D, C, O>(model: M, path: str, person: sp.revisi
     cursor_of(model, path, person)?
 }
 
+/// `follow`, then the document where the person is, opening it once when there is nothing to follow.
+pub fn follow_and_read<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, path: str, person: sp.revisions.Id) -> View<D> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let shown = sp.revisions.read(path) { mut s => try {
+        let info = checked_info(model, mut s, path)?
+        if s.has_followed_work(person)? { Option<View<D>>.None } else {
+            let at = cursor(mut s, info, person)?
+            let found = load(model, mut s, sp.revisions.files_folder(path, info.project_id), at) { mut d, c, fresh => try apply_plainly(model, mut d, c, fresh) }?
+            Option<View<D>>.Some(view(mut s, found.document, at)?)
+        }
+    } }?
+    if shown is .Some(v) { return v }
+    let _ = follow(model, path, person)?
+    read_session(model, path, person)?
+}
+
 /// The agent a person is following on this document, if any.
 pub fn following<M: Model<D, C, O>, D, C, O>(model: M, path: str, person: sp.revisions.Id) -> Option<sp.revisions.Collaboration> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     sp.revisions.read(path) { mut s => try {

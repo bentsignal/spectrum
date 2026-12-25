@@ -1,5 +1,6 @@
-/// What a canvas's images were when it was last drawn. Drawing it again then only looks at whether
-/// their files changed, which is much faster than opening the library and each image's document.
+/// What a canvas's images were when it was last drawn, and what a video's footage and audio were
+/// when it last showed. Asked again, only whether their files changed is looked at, which is much
+/// faster than opening the library and each document.
 namespace sp.assets
 
 /// What tells one state of a file from another. A document's file is replaced by every edit.
@@ -18,19 +19,37 @@ priv fn look_at(path: str) -> FileLook needs { std.sys.Fs } {
 /// An image that is not in the trash, as its document had it, and how its files looked just before.
 priv struct KnownImage { id: sp.revisions.Id, index: (FileLook, FileLook), document: str, look: FileLook, image: sp.image.Image }
 
-priv struct Known { root: str = "", service: Option<Service> = .None, images: Vec<KnownImage> = [] }
+/// Footage or audio that is not in the trash, as its document had it, and how its files looked just
+/// before.
+priv struct KnownMedia { id: sp.revisions.Id, index: (FileLook, FileLook), document: str, look: FileLook, view: MediaView }
+
+/// What a clip of a video shows: footage or audio, or an image or canvas.
+priv enum Looked { Media(MediaView), Picture(sp.library.Asset) }
+
+priv struct Known { root: str = "", service: Option<Service> = .None, images: Vec<KnownImage> = [], media: Vec<KnownMedia> = [] }
 
 /// The library and the images last read from it. Threads share one with `share`, and each lets go
 /// of its own with `release`.
-pub struct KnownImages { kept: std.sync.Shared<std.sync.Mutex<Known>> }
+pub struct KnownImages {
+    kept: std.sync.Shared<std.sync.Mutex<Known>>
+    /// Held while a clip is looked for. The picture and the sound of a video ask for the same files at
+    /// the same moment: the second waits for what the first finds, rather than for the index's lock.
+    turn: std.sync.Shared<std.sync.Mutex<bool>>
+}
 
-pub fn KnownImages.new() -> KnownImages { KnownImages { kept: std.sync.Shared.new_mutex(Known {}) } }
+pub fn KnownImages.new() -> KnownImages { KnownImages { kept: std.sync.Shared.new_mutex(Known {}), turn: std.sync.Shared.new_mutex(false) } }
 
-pub fn KnownImages.share(k: KnownImages) -> KnownImages { KnownImages { kept: k.kept.share() } }
+pub fn KnownImages.share(k: KnownImages) -> KnownImages { KnownImages { kept: k.kept.share(), turn: k.turn.share() } }
 
 pub fn KnownImages.release(move k: KnownImages) {
-    let KnownImages { kept } = move k
+    let KnownImages { kept, turn } = move k
     kept.release_mutex()
+    turn.release_mutex()
+}
+
+/// Uses `s`, which is open, as the library at `root`.
+pub fn KnownImages.keep(k: KnownImages, root: str, s: Service) {
+    std.sync.Shared.with_mutex(k.kept) { mut x => x = Known { root: root.clone(), service: .Some(s.clone()) } }
 }
 
 /// The library at `root`, opened the first time.
@@ -38,8 +57,36 @@ fn KnownImages.library(k: KnownImages, root: str) -> Service needs { std.sys.Fs,
     let open = std.sync.Shared.with_mutex(k.kept) { mut x => if x.root == root { x.service.clone() } else { Option<Service>.None } }
     if open is .Some(s) { return s }
     let s = Service.open(root)?
-    std.sync.Shared.with_mutex(k.kept) { mut x => x = Known { root: root.clone(), service: .Some(s.clone()) } }
+    k.keep(root, s)
     s
+}
+
+/// The library at `root`, and what an asset of it that is not in the trash is now.
+fn KnownImages.look_for(k: KnownImages, root: str, id: sp.revisions.Id) -> (Service, Looked) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    std.sync.Shared.with_mutex(k.turn) { mut _turn => k.look_for_now(root, id)? }
+}
+
+priv fn KnownImages.look_for_now(k: KnownImages, root: str, id: sp.revisions.Id) -> (Service, Looked) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let s = k.library(root)?
+    // Looked at before they are read, so a change meanwhile is seen the next time.
+    let index = s.index.files()
+    let seen = (look_at(index.0), look_at(index.1))
+    let found = std.sync.Shared.with_mutex(k.kept) { mut x =>
+        let found: Option<KnownMedia> = .None
+        for i in x.media { if i.id == id { found = .Some(i.clone()) } }
+        found
+    }
+    if found is .Some(f) && f.index == seen && f.look != NO_FILE && look_at(f.document) == f.look { return (s, .Media(f.view.clone())) }
+    let asset = s.asset(id)?
+    if asset.kind is .Image | .Canvas { return (s, .Picture(asset)) }
+    let document = s.index.path(asset)?
+    let look = look_at(document)
+    let view = if found is .Some(f) && f.look == look && look != NO_FILE { f.view.clone() } else { media_view(s, asset)? }
+    std.sync.Shared.with_mutex(k.kept) { mut x =>
+        x.media.retain({ i => i.id != id })
+        x.media.push(KnownMedia { id, index: seen, document: document.clone(), look, view: view.clone() })
+    }
+    (s, .Media(view))
 }
 
 /// An image as it is now, or nothing if it is in the trash.

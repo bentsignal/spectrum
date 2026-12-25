@@ -56,7 +56,7 @@ pub fn Service.video(s: Service, id: sp.revisions.Id) -> sp.video.Video needs { 
 /// together with.
 pub fn Service.open_video(s: Service, id: sp.revisions.Id) -> VideoView needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     let path = document_path(s, id, .Video)?
-    if is_person(s) { let _ = sp.document.follow(VideoModel {}, path, s.person)? }
+    if is_person(s) { return video_view(sp.document.follow_and_read(VideoModel {}, path, s.person)?) }
     video_view(sp.document.read_session(VideoModel {}, path, reader(s, VideoModel {}, path)?)?)
 }
 
@@ -180,11 +180,14 @@ priv fn Service.find_files(s: Service, mut p: sp.program.Program, video: sp.vide
     // A crossfade shows a clip past its end too, so what shows is asked of the video.
     if only is .Some(time) { for layer in video.layers(time) { sources.push(video.clip(layer.place).source.clone()) } }
     else { for track in video.tracks { for clip in track.clips { sources.push(clip.source.clone()) } } }
+    let known = KnownImages.new()
+    defer KnownImages.release(move known)
+    known.keep(s.root, s)
     for source in sources {
         let asset = source.asset()
         if p.has(asset) { continue }
         try {
-            let found = s.find_file(asset, long)?
+            let found = known.find_file(s.root, asset, long)?
             p.set_file(asset, found.path)
             if copies && found.copy is .Some(copy) { p.set_copy(asset, copy.0, copy.1) }
         } catch { e => p.set_missing(asset, e) }
@@ -202,18 +205,16 @@ priv fn Service.whole_image(s: Service, id: sp.revisions.Id) -> str needs { std.
 }
 
 /// The file an asset in a video is read from, for a frame `long` pixels on its long edge.
-priv fn Service.find_file(s: Service, asset: str, long: u32) -> sp.program.Found needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
-    // The index is opened once: opening it is much of what this takes.
+fn KnownImages.find_file(k: KnownImages, root: str, asset: str, long: u32) -> sp.program.Found needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
     let id = asset_id(asset)?
-    let known = s.asset(id)?
-    let kind = known.kind
-    if kind == .Image || kind == .Canvas {
+    let (s, looked) = k.look_for(root, id)?
+    if looked is .Picture(known) {
         // The sizes pictures are kept at. A larger frame reads all of an image, and as much of a
         // canvas as shows.
         for size in [512u32, 1024, 2048] { if size >= long { return sp.program.Found { path: s.thumbnail_of(known, size)?, copy: .None } } }
-        return sp.program.Found { path: if kind == .Image { s.whole_image(id)? } else { s.thumbnail_of(known, long)? }, copy: .None }
+        return sp.program.Found { path: if known.kind == .Image { s.whole_image(id)? } else { s.thumbnail_of(known, long)? }, copy: .None }
     }
-    let view = media_view(s, known)?
+    let .Media(view) = looked else { fail sp.base.Fault.new("asset $id shows nothing") }
     let copy: Option<(str, u16)> = .None
     if copy_of(s, view.media) is .Some(path) && view.media.info.video is .Some(v) { copy = .Some((path.clone(), v.rotation)) }
     sp.program.Found { path: view.path.clone(), copy }
@@ -222,7 +223,7 @@ priv fn Service.find_file(s: Service, asset: str, long: u32) -> sp.program.Found
 /// A library's files for the playback engine's threads: give it to `sp.program.run`. `known` keeps
 /// the library open between them.
 pub layer LibraryFiles(root: str, known: KnownImages): sp.program.Files needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } {
-    fn find(asset: str, long: u32) -> sp.program.Found fails { sp.base.Fault } { known.library(root)?.find_file(asset, long)? }
+    fn find(asset: str, long: u32) -> sp.program.Found fails { sp.base.Fault } { known.find_file(root, asset, long)? }
     fn copy_to_make(asset: str) -> Option<sp.program.CopyPlan> fails { sp.base.Fault } { Service.open(root)?.copy_plan(asset_id(asset)?)? }
     fn check_export(destination: str) fails { sp.base.Fault } { Service.open(root)?.check_export(destination)? }
 }
