@@ -4,8 +4,8 @@ namespace sp.raw
 
 pub fn lumix_unpack(d: [u8], src: [u8], root: Ifd, kind: u32, bits: u32, width: u64, height: u64, split: bool, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let s = Samples.new(width, height, dummy)?
-    if kind < 3 || kind > 8 { fail unknown_packing() }
-    if kind >= 5 && kind <= 7 && bits != 12 && bits != 14 { fail unknown_packing() }
+    if kind < 3 || kind > 8 { fail misfit() }
+    if kind >= 5 && kind <= 7 && bits != 12 && bits != 14 { fail misfit() }
     if width == 0 || height == 0 { fail misfit() }
     if kind == 8 { return lumix_strips(d, root, move s, dummy)? }
     // How many samples 16 bytes hold.
@@ -157,7 +157,7 @@ priv fn lumix_strips(d: [u8], root: Ifd, move s: Samples, dummy: bool) -> Sample
     let start: [i32; 4] = [0; 4]
     for i in 0..4u64 { start[i] = root.need(0x003c + i.to_u32())?.u16(0).to_i32() }
     let codes = lumix_list(root, 0x0040, 4)?
-    for v in lumix_list(root, 0x0041, 2)? { if v & 0xff != 0 { fail unknown_packing() } }
+    for v in lumix_list(root, 0x0041, 2)? { if v & 0xff != 0 { fail misfit() } }
     let shifts = lumix_list(root, 0x0041, 2)?.len()
     let (many_x, many_y) = (root.need(0x0042)?.u16(0).to_u64(), root.need(0x0043)?.u16(0).to_u64())
     let places = lumix_list(root, 0x0044, 4)?

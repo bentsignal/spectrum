@@ -40,25 +40,28 @@ priv fn signed16(v: u32) -> i32 { v.to_i16().to_i32() }
 
 /// `len` bytes at `at`, or a fault when the file is too short.
 priv fn part(d: [u8], at: u64, len: u64) -> [u8] from { d } fails { sp.base.Fault } {
-    if at > d.len() || len > d.len() - at { fail cut_short() }
+    if at > d.len() || len > d.len() - at { fail behind("subview", "$at+$len") }
     d[at..at + len]
 }
 
 /// Like `part`, with up to 16 bytes more. Decoders may look a little past the end of their data, and
 /// samples there count when a file gives its data's length too short.
 priv fn roomy(d: [u8], at: u64, len: u64) -> [u8] from { d } fails { sp.base.Fault } {
-    let _ = part(d, at, len)?
+    if at > d.len() || len > d.len() - at { fail behind("subview_padded", "$at+$len") }
     d[at..std.num.min(at + len + 16, d.len())]
 }
 
 /// Everything from `at` on.
 priv fn rest(d: [u8], at: u64) -> [u8] from { d } fails { sp.base.Fault } {
-    if at > d.len() { fail cut_short() }
+    if at > d.len() { fail behind("subview_until_eof", "$at") }
     d[at..]
 }
 
-@cold
-priv fn cut_short() -> sp.base.Fault { sp.base.Fault.new("the file is cut short or damaged") }
+/// Like `rest`, where rawler wants at least one byte.
+priv fn some_rest(d: [u8], at: u64) -> [u8] from { d } fails { sp.base.Fault } {
+    if at >= d.len() { fail behind("subview_until_eof_padded", "$at") }
+    d[at..]
+}
 
 /// Whether `d` holds `sign` at `at`.
 priv fn has_at(d: [u8], at: u64, sign: [u8]) -> bool {

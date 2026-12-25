@@ -23,15 +23,12 @@ pub fn Rect.default_crop(ifd: Ifd) -> Option<Rect> {
     .Some(Rect { x: p.uint(0), y: p.uint(1), w: d.uint(0), h: d.uint(1) })
 }
 
-@cold
-priv fn misfit() -> sp.base.Fault { sp.base.Fault.new("the photo's size does not match its data") }
-
 /// Black levels: one, or a tile of them that repeats over the sensor, `cpp` numbers a pixel.
 @derive(std.Eq)
 pub struct Black { pub levels: Vec<f32>, pub width: u64, pub height: u64, pub cpp: u64 }
 
 pub fn Black.new(move levels: Vec<f32>, width: u64, height: u64, cpp: u64) -> Black fails { sp.base.Fault } {
-    if levels.len() != width * height * cpp { fail sp.base.Fault.new("the photo's black level does not match its sensor") }
+    if levels.len() != width * height * cpp { fail misfit() }
     Black { levels: move levels, width, height, cpp }
 }
 
@@ -104,7 +101,7 @@ pub fn RawImage.new(
         else { measured_black(camera, samples, cpp, active)? }
     let top: Vec<u32> = if camera.white is .Some(w) { Vec.filled(cpp, w) }
         else if white is .Some(w) { w.clone() }
-        else { fail sp.base.Fault.new("Spectrum does not know the ${camera.clean_model}'s white level") }
+        else { fail misfit() }
     RawImage {
         camera: camera.clone(), width, height, cpp, wb, white: move top, black: move level, kind
         cfa: move cfa, planes: plane_codes(camera.planes), active, crop
@@ -127,7 +124,7 @@ priv fn measured_black(camera: Camera, s: Samples, cpp: u64, active: Option<Rect
     }
     let cfa = Cfa.new(camera.cfa)?
     if areas.is_empty() || cfa.width == 0 { return Black.flat(0, cpp) }
-    if cfa.width != 2 || cfa.height != 2 { fail sp.base.Fault.new("the photo's black level does not match its sensor") }
+    if cfa.width != 2 || cfa.height != 2 { fail misfit() }
     let sum: [f32; 4] = [0.0; 4]
     let count: [u64; 4] = [0; 4]
     for a in areas {

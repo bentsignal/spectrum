@@ -5,6 +5,7 @@
 This is the `image` package that comes with Blood 0.0.22, named `sp.codecs`. The rest of this file is the package's own.
 
 - **`MAX_RASTER_PIXELS` is 536,870,912, not 67,108,864.** Spectrum's Rust version opens pictures of up to 512 MiB of samples, and canvas images of 16,384x16,384. `sp.image` (`image/limits.blood`) holds the limits themselves.
+- **`png/pieces.blood` is ours.** It packs a photo's PNG file in pieces on every thread; `sp.image` uses it for exports.
 - **The package's own tests and its C interface are left out.**
 
 `image.decode` returns tightly packed **straight** RGBA, left to right and top to bottom.

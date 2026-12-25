@@ -251,8 +251,9 @@ priv fn CrxPlane.numbers(mut p: CrxPlane, src: [u8], steps: Vec<CrxSteps>, width
 
 /// Unpacks a photo: `src` holds the list of its parts and then their data.
 pub fn crx_photo(src: [u8], f: CrxForm) -> Vec<u16> needs { std.tasks.Tasks } fails { sp.base.Fault } {
-    if f.planes != 4 || f.tile_width == 0 || f.tile_height == 0 || f.levels > 3 || f.bits == 0 || f.bits > 16 { fail unknown_packing() }
-    if f.coding != 0 && f.coding != 3 { fail unknown_packing() }
+    if f.planes != 4 { fail refused("Failed to decode raw: General error: Plane configration ${f.planes} is not supported") }
+    if f.tile_width == 0 || f.tile_height == 0 || f.levels > 3 || f.bits == 0 || f.bits > 16 { fail misfit() }
+    if f.coding != 0 && f.coding != 3 { fail refused("Failed to decode raw: General error: Unsupported encoding type ${f.coding}") }
     check_size(f.width, f.height)?
     let head = part(src, 0, f.header)?
     let data = src[f.header..]

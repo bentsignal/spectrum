@@ -17,7 +17,7 @@ pub fn Image.photo(image: Image, for_screen: bool = false) -> Photo needs { std.
     }
     if for_screen { check_screen(image.width.to_u64(), image.height.to_u64(), path)? }
     let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not decode Sony RAW $path") }
-    let raw = sp.raw.decode(bytes, false) catch { e => fail e.because("could not decode Sony RAW $path") }
+    let raw = sp.raw.decode(bytes, false) catch { e => fail raw_fault(e, "could not decode Sony RAW", path) }
     if for_screen { check_screen(raw.width, raw.height, path)? }
     let colors = raw.colors()
     let (swap, _, _) = sp.raw.orientation_flips(raw.orientation)
@@ -46,7 +46,7 @@ pub fn Image.proxy(image: Image, size: u32) -> sp.imaging.Pixels needs { std.sys
     let attempt = "could not decode embedded RAW display proxy $path"
     let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, attempt) }
     let small = try { if size <= THUMBNAIL { sp.raw.thumbnail(bytes)? } else { sp.raw.preview(bytes)? } }
-    let picture = match move small { .Ok(p) => move p, .Err(e) => { fail e.because(attempt) } }
+    let picture = match move small { .Ok(p) => move p, .Err(e) => { fail raw_fault(e, "could not decode embedded RAW display proxy", path) } }
     // Its orientation is not always given, so a photo that should stand is turned.
     if (image.width >= image.height) != (picture.width >= picture.height) { picture = sp.raw.upright(move picture, 6) }
     pixels_of(move picture)
@@ -60,9 +60,16 @@ priv fn check_screen(width: u64, height: u64, path: str) fails { sp.base.Fault }
     }
 }
 
+/// What went wrong with a camera RAW file, which some of the reasons name again at their end.
+priv fn raw_fault(e: sp.base.Fault, attempt: str, path: str) -> sp.base.Fault {
+    let name = if e.message.ends_with(" on file: ") { path } else { "" }
+    sp.base.Fault.new("$attempt $path: ${e.message}$name")
+}
+
 /// A camera RAW file's size and how it was taken.
 priv fn raw_source(path: str, bytes: [u8]) -> (u32, u32, ImageMetadata) needs { std.tasks.Tasks } fails { sp.base.Fault } {
-    let i = sp.raw.info(bytes) catch { e => fail e.because("could not inspect Sony RAW $path") }
+    let raw = sp.raw.decode(bytes, true) catch { e => fail raw_fault(e, "could not inspect Sony RAW", path) }
+    let i = sp.raw.info(bytes, raw) catch { e => fail raw_fault(e, "could not read Sony RAW metadata", path) }
     (i.width.to_u32(), i.height.to_u32(), ImageMetadata {
         camera_make: .Some(i.make.clone()), camera_model: .Some(i.model.clone()), lens: i.lens.clone(), iso: i.iso
         focal_length_mm: i.focal, aperture: i.aperture, shutter_seconds: i.shutter, captured_at: i.captured.clone()

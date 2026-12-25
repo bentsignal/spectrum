@@ -7,8 +7,9 @@ pub fn kdc_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let notes: Option<Ifd> = .None
     if root.first_with(MAKER_NOTE) is .Some(x) { notes = x.maker_note(d, false, [])? }
     if camera.clean_model == "DC120" || camera.clean_model == "DC50" {
-        let raw = root.first_with(CFA_PATTERN) ?? { fail missing(CFA_PATTERN) }
-        let src = rest(d, raw.need(STRIPS)?.uint(0))?
+        let raw = root.first_with(CFA_PATTERN) ?? { fail misfit() }
+        let at = raw.need(STRIPS)?.uint(0)
+        let src = if camera.clean_model == "DC50" { some_rest(d, at)? } else { rest(d, at)? }
         let white = camera.white ?? { fail misfit() }
         let samples = if camera.clean_model == "DC50" {
             let few = raw.get(0x9102) is .Some(e) && e.kind == RATIONAL && e.raw32(0) == 243
@@ -17,12 +18,12 @@ pub fn kdc_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
             match raw.need(0x0103)?.uint(0) {
                 1 => dc120_plain(src, dummy)?
                 7 => { white = 0x1fe; dc120_jpeg(src, dummy)? }
-                _ => { fail unknown_packing() }
+                v => { fail unsupported(camera, "KDC: DC120: Don't know how to handle compression type $v") }
             }
         }
         return mosaic(camera, [1.0, 1.0, 1.0, NO_WB], .None, .Some([white]), move samples, dummy)?
     }
-    let raw = root.first_with(0xfd00) ?? { fail missing(0xfd00) }
+    let raw = root.first_with(0xfd00) ?? { fail no_directory("KdcWidth") }
     let width = raw.need(0xfd00)?.uint(0) + 80
     let height = raw.need(0xfd01)?.uint(0) + 70
     let places = raw.need(0xfd04)?
@@ -33,11 +34,11 @@ pub fn kdc_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let wb: [f32; 4] = [NO_WB; 4]
     if notes is .Some(n) {
         if n.get(0xfa2a) is .Some(e) {
-            if e.count != 3 { fail misfit() }
+            if e.count != 3 { fail refused("KDC: Levels count is off: ${e.count}") }
             for i in 0..3u64 { wb[i] = e.f32(i) }
         } else {
             let e = n.need(0x0f00)?
-            if e.count != 734 && e.count != 1502 && e.count != 1512 && e.count != 2288 { fail misfit() }
+            if e.count != 734 && e.count != 1502 && e.count != 1512 && e.count != 2288 { fail refused("KDC: Levels count is off: ${e.count}") }
             wb = [be16(e.data, 148).to_f32() / 256.0, 1.0, be16(e.data, 150).to_f32() / 256.0, NO_WB]
         }
     }
