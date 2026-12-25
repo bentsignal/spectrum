@@ -3,7 +3,7 @@
 /// ready; nothing it calls waits for a file or a frame.
 ///
 /// ```
-/// provide { sp.assets.LibraryFiles(root), sp.media.Native.Ffi, sp.program.Wave.Ffi } in {
+/// provide { sp.assets.LibraryFiles(root, known), sp.media.Native.Ffi, sp.program.Wave.Ffi } in {
 ///     sp.program.run(sp.program.Options { bgra: true }) { mut engine =>
 ///         engine.player.open_clip(clip)
 ///         while running {

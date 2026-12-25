@@ -64,7 +64,7 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
 priv bundle Program = { Outside, std.sys.Process, sp.program.Wave, sp.program.Files, Desk }
 
 priv fn begin(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Outside, std.sys.Process, sp.program.Wave } fails { sp.base.Fault } {
-    provide { Office(works), sp.assets.LibraryFiles(root) } { start(root, move script, bench, output, works)? }
+    provide { Office(works), sp.assets.LibraryFiles(root, works.images) } { start(root, move script, bench, output, works)? }
 }
 
 priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Program } fails { sp.base.Fault } {

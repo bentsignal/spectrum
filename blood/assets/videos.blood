@@ -203,24 +203,26 @@ priv fn Service.whole_image(s: Service, id: sp.revisions.Id) -> str needs { std.
 
 /// The file an asset in a video is read from, for a frame `long` pixels on its long edge.
 priv fn Service.find_file(s: Service, asset: str, long: u32) -> sp.program.Found needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    // The index is opened once: opening it is much of what this takes.
     let id = asset_id(asset)?
-    let kind = s.asset(id)?.kind
+    let known = s.asset(id)?
+    let kind = known.kind
     if kind == .Image || kind == .Canvas {
         // The sizes pictures are kept at. A larger frame reads all of an image, and as much of a
         // canvas as shows.
-        for size in [512u32, 1024, 2048] { if size >= long { return sp.program.Found { path: s.thumbnail(id, size)?, copy: .None } } }
-        return sp.program.Found { path: if kind == .Image { s.whole_image(id)? } else { s.thumbnail(id, long)? }, copy: .None }
+        for size in [512u32, 1024, 2048] { if size >= long { return sp.program.Found { path: s.thumbnail_of(known, size)?, copy: .None } } }
+        return sp.program.Found { path: if kind == .Image { s.whole_image(id)? } else { s.thumbnail_of(known, long)? }, copy: .None }
     }
-    let view = s.open_media(id)?
+    let view = media_view(s, known)?
     let copy: Option<(str, u16)> = .None
     if copy_of(s, view.media) is .Some(path) && view.media.info.video is .Some(v) { copy = .Some((path.clone(), v.rotation)) }
     sp.program.Found { path: view.path.clone(), copy }
 }
 
-/// A library's files for the playback engine's threads, which each open it for themselves: give it
-/// to `sp.program.run`.
-pub layer LibraryFiles(root: str): sp.program.Files needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } {
-    fn find(asset: str, long: u32) -> sp.program.Found fails { sp.base.Fault } { Service.open(root)?.find_file(asset, long)? }
+/// A library's files for the playback engine's threads: give it to `sp.program.run`. `known` keeps
+/// the library open between them.
+pub layer LibraryFiles(root: str, known: KnownImages): sp.program.Files needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } {
+    fn find(asset: str, long: u32) -> sp.program.Found fails { sp.base.Fault } { known.library(root)?.find_file(asset, long)? }
     fn copy_to_make(asset: str) -> Option<sp.program.CopyPlan> fails { sp.base.Fault } { Service.open(root)?.copy_plan(asset_id(asset)?)? }
     fn check_export(destination: str) fails { sp.base.Fault } { Service.open(root)?.check_export(destination)? }
 }

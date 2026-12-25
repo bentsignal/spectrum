@@ -98,6 +98,9 @@ pub shareable extern service Native {
     priv fn close_input(mut context: u64) = "avformat_close_input"
     priv fn read_packet(context: u64, packet: u64) -> i32 = "av_read_frame"
     priv fn seek_file(context: u64, stream: i32, lowest: i64, wanted: i64, highest: i64, flags: i32) -> i32 = "avformat_seek_file"
+    /// The number of the last keyframe at or before a time that the file's index knows, or less than 0.
+    priv fn index_search(stream: u64, time: i64, flags: i32) -> i32 = "av_index_search_timestamp"
+    priv fn index_entry(stream: u64, number: i32) -> u64 = "avformat_index_get_entry"
     priv fn alloc_output(mut context: u64, format: u64, @ptr name: [u8], @ptr url: [u8]) -> i32 = "avformat_alloc_output_context2"
     priv fn io_open(at: u64, @ptr url: [u8], flags: i32) -> i32 = "avio_open"
     priv fn io_close(at: u64) -> i32 = "avio_closep"
