@@ -77,15 +77,35 @@ jobs:
           echo "FFMPEG_DIR=$at" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$at/lib" >> "$GITHUB_ENV"
 
-      # First, so that a mistake in one package is told apart from one in another. The C and
-      # Objective-C sources are compiled when something is linked: the tests of `window` come first.
-      - name: Check every package
+      # First, so that a mistake in one file or package is told apart from one in another, and one run
+      # tells of them all.
+      - name: Check the C and Objective-C
         run: |
-          for package in sp.app.main sp.cli.main sp.bench.main sp.parity.main; do
-            echo "::group::$package"
-            blood check "$package" --all-errors
+          failed=
+          for file in window/*_mac.mm net/urlsession.m program/speakers_mac.c velopack/mac.c; do
+            case "$file" in
+              *.mm) flags="-std=c++20 -fobjc-arc" ;;
+              *.m) flags="-std=c17 -fobjc-arc" ;;
+              *) flags="-std=c17" ;;
+            esac
+            echo "::group::$file"
+            clang $flags -fsyntax-only -ferror-limit=0 "$file" || failed="$failed $file"
             echo "::endgroup::"
           done
+          [ -z "$failed" ] || { echo "::error::mistakes in:$failed"; exit 1; }
+      - name: Fetch the packages it uses
+        if: always()
+        run: blood pkg fetch
+      - name: Check every package
+        if: always()
+        run: |
+          failed=
+          for package in sp.app.main sp.cli.main sp.bench.main sp.parity.main; do
+            echo "::group::$package"
+            blood check "$package" --all-errors || failed="$failed $package"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::mistakes in:$failed"; exit 1; }
       - name: Test the window layer
         run: blood test sp.window
 

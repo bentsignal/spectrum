@@ -94,6 +94,8 @@ Darwin)
   ;;
 esac
 to="$PWD/$out"
+# Downloads the packages package.lock names, unless they are here already.
+blood pkg fetch
 if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then
   # Blood sets no constant from outside, so Spectrum Dev is built from a copy that says it is.
   copy=out/dev/blood
