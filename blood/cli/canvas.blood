@@ -10,11 +10,11 @@ priv fn on_canvases(s: sp.assets.Service, command: Canvas) -> str needs { std.sy
         .New { name, width, height, background, project } => {
             let document = sp.canvas.Document.new(name, width, height)
             document.background = parse_color(background)?
-            std.json.encode(s.add_canvas(document, optional_id(project)?)?)
+            std.json.encode(s.add_canvas(document, optional_id(project))?)
         }
-        .Place { canvas, image } => done(answer().with("layer", s.place(id_of(canvas)?, id_of(image)?)?))
+        .Place { canvas, image } => done(answer().with("layer", s.place(canvas.id, image.id)?))
         .Command { canvas, json } => {
-            let id = id_of(canvas)?
+            let id = canvas.id
             let results = s.edit_canvas(id, canvas_commands(json)?)?.outputs
             done(answer().with("asset", id).with("results", results))
         }
@@ -25,8 +25,8 @@ priv fn on_canvases(s: sp.assets.Service, command: Canvas) -> str needs { std.sy
 
 /// One command object, or an array applied as one edit.
 priv fn canvas_commands(text: str) -> Vec<sp.canvas.Command> fails { sp.base.Fault } {
-    if text.trim().starts_with("[") { return std.json.decode<Vec<sp.canvas.Command>>(text) catch { e => fail unreadable(e, text, "commands") } }
-    [std.json.decode<sp.canvas.Command>(text) catch { e => fail unreadable(e, text, "command") }]
+    if text.trim().starts_with("[") { return std.json.decode<Vec<sp.canvas.Command>>(text) catch { e => fail unreadable(e, text, "the commands JSON could not be read") } }
+    [std.json.decode<sp.canvas.Command>(text) catch { e => fail unreadable(e, text, "the command JSON could not be read") }]
 }
 
 priv fn on_canvas(s: sp.assets.Service, id: sp.revisions.Id, command: Canvas) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
@@ -71,7 +71,6 @@ priv fn edits_for(command: Canvas, d: sp.canvas.Document) -> Vec<sp.canvas.Comma
         }
         .Paint { command } => paint_edit(command)?
         .VectorMask { id, geometry, invert, clear } => {
-            if clear && geometry.is_some() { fail sp.base.Fault.new("give geometry JSON or --clear, not both") }
             let mask: Option<sp.canvas.VectorMask> = .None
             if !clear {
                 let .Some(path) = geometry else { fail sp.base.Fault.new("vector-mask requires geometry JSON or --clear") }
@@ -156,7 +155,7 @@ priv fn selection_edit(command: SelectionCommand, d: sp.canvas.Document) -> sp.c
         }
         .Lasso { point, mode, no_antialias } => {
             let points: Vec<sp.canvas.LassoPoint> = []
-            for text in point { points.push(lasso_point(text)?) }
+            for corner in point { points.push(corner.at) }
             sp.canvas.Command.LassoSelection { points: sp.canvas.LassoPath.new(points)?, mode: combine_mode(mode), antialias: !no_antialias }
         }
         .Ellipse { x, y, width, height, mode, no_antialias } => .LassoSelection {
@@ -176,14 +175,6 @@ priv fn combine_mode(mode: SelectionMode) -> sp.canvas.SelectionCombineMode {
     match mode { .Replace => .Replace, .Add => .Add, .Subtract => .Subtract, .Intersect => .Intersect }
 }
 
-priv fn lasso_point(text: str) -> sp.canvas.LassoPoint fails { sp.base.Fault } {
-    let parts = std.text.split(text, ",")
-    if parts.len() != 2 { fail sp.base.Fault.new("lasso point must be x,y") }
-    let x = std.num.parse_f32(parts[0].trim()) catch { _ => fail sp.base.Fault.new("invalid lasso x coordinate: ${parts[0]}") }
-    let y = std.num.parse_f32(parts[1].trim()) catch { _ => fail sp.base.Fault.new("invalid lasso y coordinate: ${parts[1]}") }
-    sp.canvas.LassoPoint.from_canvas(x, y)?
-}
-
 /// Turns a shape into pixels. The picture goes into the canvas, so its file is only needed until then.
 priv fn rasterize(s: sp.assets.Service, id: sp.revisions.Id, layer: u64, scale: Option<f32>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let d = s.saved_canvas(id)?
@@ -191,7 +182,7 @@ priv fn rasterize(s: sp.assets.Service, id: sp.revisions.Id, layer: u64, scale: 
     let (pixels, drawn_at) = sp.canvas.rasterized_shape(d, layer, wanted)?
     let path = s.preview_path("${sp.revisions.Id.new()?}.png")
     let bytes = sp.image.encode(pixels, .Png, 100)?
-    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "could not write $path") }
+    std.sys.Fs.write(path, bytes) catch { e => fail unreached(e, "could not write $path") }
     let edited = try s.edit_canvas(id, [.RasterizeShape { id: layer, path: path.clone(), scale: drawn_at }])
     let _ = try std.sys.Fs.remove(path)
     done(answer().with("ok", true).with("results", edited?.outputs))

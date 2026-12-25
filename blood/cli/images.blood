@@ -10,9 +10,9 @@ priv fn is_editor_command(c: Images) -> bool {
 priv fn decode_commands(text: str) -> Vec<sp.image.Command> fails { sp.base.Fault } {
     let commands: Vec<sp.image.Command> = []
     if text.trim().starts_with("[") {
-        commands = std.json.decode<Vec<sp.image.Command>>(text) catch { e => fail unreadable(e, text, "commands") }
+        commands = std.json.decode<Vec<sp.image.Command>>(text) catch { e => fail unreadable(e, text, "the commands JSON could not be read") }
     } else {
-        commands.push(std.json.decode<sp.image.Command>(text) catch { e => fail unreadable(e, text, "command") })
+        commands.push(std.json.decode<sp.image.Command>(text) catch { e => fail unreadable(e, text, "the command JSON could not be read") })
     }
     if commands.is_empty() { fail sp.base.Fault.new("there is nothing to do") }
     commands
@@ -109,9 +109,8 @@ priv fn parse_curve(text: str) -> sp.imaging.ToneCurve fails { sp.base.Fault } {
     let points: Vec<sp.imaging.CurvePoint> = []
     for item in std.text.split(text, ";") {
         if item.trim().is_empty() { continue }
-        let parts = std.text.split(item, ",")
-        if parts.len() != 2 { fail sp.base.Fault.new("invalid curve point '$item'; expected x,y") }
-        points.push(sp.imaging.CurvePoint { x: curve_number(parts[0], "x")?, y: curve_number(parts[1], "y")? })
+        let comma = std.text.find(item, ",") catch { _ => fail sp.base.Fault.new("invalid curve point '$item'; expected x,y") }
+        points.push(sp.imaging.CurvePoint { x: curve_number(item[..comma], "x")?, y: curve_number(item[comma + 1..], "y")? })
     }
     if points.len() < 2 { fail sp.base.Fault.new("a tone curve needs at least two points") }
     let curve = sp.imaging.ToneCurve { points }
@@ -120,7 +119,7 @@ priv fn parse_curve(text: str) -> sp.imaging.ToneCurve fails { sp.base.Fault } {
 }
 
 priv fn curve_number(text: str, axis: str) -> f32 fails { sp.base.Fault } {
-    std.num.parse_f32(text.trim()) catch { _ => fail sp.base.Fault.new("invalid curve $axis '$text'") }
+    std.num.parse_f32(text.trim()) catch { _ => fail sp.base.Fault.new("invalid curve $axis '$text': invalid float literal") }
 }
 
 priv fn image_schema() -> str {

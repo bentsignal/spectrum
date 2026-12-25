@@ -1,22 +1,6 @@
 /// Commands on the library and its assets.
 namespace sp.cli
 
-priv fn id_of(text: str) -> sp.revisions.Id fails { sp.base.Fault } {
-    let .Some(id) = sp.revisions.Id.parse(text) else { fail sp.base.Fault.new("\"$text\" is not an id; ids look like 1b4e28ba-2fa1-41d2-883f-0016d3cca427") }
-    id
-}
-
-priv fn ids_of(texts: Vec<str>) -> Vec<sp.revisions.Id> fails { sp.base.Fault } {
-    if texts.is_empty() { fail sp.base.Fault.new("name at least one asset") }
-    let out: Vec<sp.revisions.Id> = []
-    for t in texts { out.push(id_of(t)?) }
-    out
-}
-
-priv fn optional_id(text: Option<str>) -> Option<sp.revisions.Id> fails { sp.base.Fault } {
-    if text is .Some(t) { .Some(id_of(t)?) } else { .None }
-}
-
 /// Runs a command and returns its answer as JSON text.
 priv fn run(a: Arguments) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
     // What needs no library is answered without opening, and so perhaps creating, one.
@@ -36,7 +20,7 @@ priv fn run(a: Arguments) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         _ => ()
     }
     let root = a.library ?? sp.assets.default_root()?
-    let session = optional_id(a.session)?
+    let session = optional_id(a.session)
     let options = sp.assets.OpenOptions { newer_anyway: a.open_newer_library }
     let s = sp.assets.Service.agent(root, options)?.with_session(session)?
     if s.upgrade_backup() is .Some(backup) { std.sys.Stdio.eprintln("Spectrum upgraded your library to a new format; a backup is at $backup") }
@@ -54,9 +38,9 @@ priv fn run(a: Arguments) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
 }
 
-priv fn target(asset: Option<str>) -> sp.revisions.Id fails { sp.base.Fault } {
+priv fn target(asset: Option<Id>) -> sp.revisions.Id fails { sp.base.Fault } {
     let .Some(id) = asset else { fail sp.base.Fault.new("choose the asset to edit with --asset UUID") }
-    id_of(id)?
+    id.id
 }
 
 priv fn on_library(s: sp.assets.Service, command: Domain, session: Option<sp.revisions.Id>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
@@ -65,13 +49,13 @@ priv fn on_library(s: sp.assets.Service, command: Domain, session: Option<sp.rev
         .Projects { command } => on_projects(s, command)?
         .Import(what) => import(s, what)?
         .Imports => std.json.encode(s.imports()?)
-        .Rename { asset, name } => std.json.encode(s.rename(id_of(asset)?, name)?)
+        .Rename { asset, name } => std.json.encode(s.rename(asset.id, name)?)
         .Delete { asset } => {
-            let d = s.delete(id_of(asset)?)?
+            let d = s.delete(asset.id)?
             done(answer().with("trashed", d.trashed).with("projects", d.usage.projects).with("dependents", d.usage.dependents))
         }
         .Trash { command } => on_trash(s, command)?
-        .Copy { asset } => std.json.encode(s.duplicate(id_of(asset)?)?)
+        .Copy { asset } => std.json.encode(s.duplicate(asset.id)?)
         .Agent { command } => on_agents(s, command, session)?
         .Images { asset, command } => {
             if asset.is_some() { fail sp.base.Fault.new("library commands take asset UUIDs as arguments; --asset belongs to editor commands") }
@@ -89,20 +73,20 @@ priv fn on_projects(s: sp.assets.Service, command: Projects) -> str needs { std.
     match command {
         .List => std.json.encode(s.projects()?)
         .Create { name } => std.json.encode(s.create_project(name)?)
-        .Show { project } => show_project(s, id_of(project)?)?
-        .Rename { project, name } => std.json.encode(s.rename_project(id_of(project)?, name)?)
+        .Show { project } => show_project(s, project.id)?
+        .Rename { project, name } => std.json.encode(s.rename_project(project.id, name)?)
         .Delete { project } => {
-            let id = id_of(project)?
+            let id = project.id
             s.delete_project(id)?
             done(answer().with("deleted", id))
         }
         .Add { project, assets } => {
-            s.add_to_project(id_of(project)?, ids_of(assets)?)?
-            show_project(s, id_of(project)?)?
+            s.add_to_project(project.id, ids_of(assets))?
+            show_project(s, project.id)?
         }
         .Remove { project, assets } => {
-            s.remove_from_project(id_of(project)?, ids_of(assets)?)?
-            show_project(s, id_of(project)?)?
+            s.remove_from_project(project.id, ids_of(assets))?
+            show_project(s, project.id)?
         }
     }
 }
@@ -112,7 +96,7 @@ priv fn show_project(s: sp.assets.Service, id: sp.revisions.Id) -> str needs { s
 }
 
 priv fn import(s: sp.assets.Service, what: ImportArguments) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native } fails { sp.base.Fault } {
-    let project = optional_id(what.project)?
+    let project = optional_id(what.project)
     let created = false
     if what.new_project is .Some(name) {
         project = .Some(s.create_project(name)?.id)
@@ -130,7 +114,7 @@ priv fn import(s: sp.assets.Service, what: ImportArguments) -> str needs { std.s
 priv fn on_trash(s: sp.assets.Service, command: Trash) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
     match command {
         .List => std.json.encode(s.trashed()?)
-        .Restore { asset } => std.json.encode(s.restore(id_of(asset)?)?)
+        .Restore { asset } => std.json.encode(s.restore(asset.id)?)
         .Empty => {
             let purged: Vec<sp.revisions.Id> = []
             for t in s.trashed()? {
@@ -145,12 +129,12 @@ priv fn on_trash(s: sp.assets.Service, command: Trash) -> str needs { std.sys.Fs
 priv fn on_agents(s: sp.assets.Service, command: Agent, session: Option<sp.revisions.Id>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     match command {
         .Start { asset, mode, name } => {
-            let c = s.start_agent(id_of(asset)?, if mode == .Together { .Together } else { .Separate }, name)?
+            let c = s.start_agent(asset.id, if mode == .Together { .Together } else { .Separate }, name)?
             done(answer().with("session", c.agent_session).with("mode", c.mode).with("base_revision", c.base_revision).with("continue", "pass --session with every command for this work"))
         }
         .Status { asset } => {
             let .Some(agent) = session else { fail sp.base.Fault.new("pass the agent's --session") }
-            std.json.encode(s.agent_status(id_of(asset)?, agent)?)
+            std.json.encode(s.agent_status(asset.id, agent)?)
         }
     }
 }
@@ -159,23 +143,23 @@ priv fn on_images(s: sp.assets.Service, command: Images) -> str needs { std.sys.
     match command {
         .List => listed(s, .Image)?
         .Import(what) => {
-            for path in what.paths { if !sp.image.is_supported_image(path) { fail sp.base.Fault.new("$path is not an image") } }
+            for path in what.paths { if !sp.image.is_supported_image(path) { fail sp.base.Fault.new("$path is not an image; `spectrum import` takes footage and audio") } }
             import(s, what)?
         }
         .Adjust { image, patch } => {
-            let id = id_of(image)?
-            let wanted = std.json.decode<sp.imaging.AdjustmentPatch>(patch) catch { e => fail unreadable(e, patch, "adjustments") }
+            let id = image.id
+            let wanted = std.json.decode<sp.imaging.AdjustmentPatch>(patch) catch { e => fail unreadable(e, patch, "the adjustments JSON could not be read") }
             let _ = s.edit_image(id, [.Adjust { patch: wanted }])?
             done(answer().with("asset", id).with("adjustments", s.image(id)?.adjustments))
         }
-        .ApplyEdits { from, to } => {
-            let source = id_of(from)?
-            let targets = ids_of(to)?
-            s.apply_edits(source, targets)?
-            done(answer().with("from", source).with("to", targets))
+        .ApplyEdits { from, targets } => {
+            let source = from.id
+            let to = ids_of(targets)
+            s.apply_edits(source, to)?
+            done(answer().with("from", source).with("to", to))
         }
         .Command { image, json } => {
-            let id = id_of(image)?
+            let id = image.id
             let results = s.edit_image(id, decode_commands(json)?)?.outputs
             done(answer().with("asset", id).with("results", results))
         }
@@ -184,9 +168,8 @@ priv fn on_images(s: sp.assets.Service, command: Images) -> str needs { std.sys.
     }
 }
 
-priv fn export(s: sp.assets.Service, asset: str, path: str, quality: u8, max_size: Option<u32>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
-    if quality < 1 || quality > 100 { fail sp.base.Fault.new("--quality goes from 1 to 100") }
-    s.export(id_of(asset)?, path, sp.assets.ExportOptions { quality, max_size })?
+priv fn export(s: sp.assets.Service, asset: Id, path: str, quality: Quality, max_size: Option<u32>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    s.export(asset.id, path, sp.assets.ExportOptions { quality: quality.percent, max_size })?
     done(answer().with("exported", path))
 }
 

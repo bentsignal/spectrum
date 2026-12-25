@@ -1,0 +1,102 @@
+/// Argument values that are more than text or a number. A wrong one is refused while the command
+/// line is read, in the Rust version's words.
+namespace sp.cli
+
+/// The id of an asset, project, revision, or session.
+@derive(Copy, std.Eq)
+pub struct Id { id: sp.revisions.Id }
+
+impl cli.Value for Id {
+    fn kind() -> cli.Kind { cli.Kind.One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = last_of(texts)
+        let .Some(id) = sp.revisions.Id.parse(hyphenated(text)) else { fail refused(text, id_fault(text)) }
+        Id { id }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+/// An export's quality, from 1 to 100.
+@derive(Copy, std.Eq)
+pub struct Quality { percent: u8 }
+
+impl cli.Value for Quality {
+    fn kind() -> cli.Kind { cli.Kind.One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = last_of(texts)
+        if text.is_empty() { fail refused(text, "cannot parse integer from empty string") }
+        let number = std.num.parse_i64(text) catch { _ => fail refused(text, "invalid digit found in string") }
+        if number < 1 || number > 100 { fail refused(text, "$number is not in 1..=100") }
+        Quality { percent: number.to_u8() }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+/// A corner of a lasso, typed as x,y.
+@derive(Copy)
+pub struct Corner { at: sp.canvas.LassoPoint }
+
+impl cli.Value for Corner {
+    fn kind() -> cli.Kind { cli.Kind.One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = last_of(texts)
+        let comma = std.text.find(text, ",") catch { _ => fail refused(text, "lasso point must be x,y") }
+        let x = std.num.parse_f32(text[..comma].trim()) catch { _ => fail refused(text, "invalid lasso x coordinate: invalid float literal") }
+        let y = std.num.parse_f32(text[comma + 1..].trim()) catch { _ => fail refused(text, "invalid lasso y coordinate: invalid float literal") }
+        Corner { at: sp.canvas.LassoPoint.from_canvas(x, y) catch { e => fail refused(text, e.message) } }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+priv fn last_of(texts: Vec<str>) -> str { if texts.is_empty() { "" } else { texts[texts.len() - 1].clone() } }
+
+priv fn refused(text: str, detail: str) -> cli.ValueError { cli.ValueError { text: text.clone(), expected: "", detail: detail.clone() } }
+
+priv fn ids_of(typed: Vec<Id>) -> Vec<sp.revisions.Id> {
+    let out: Vec<sp.revisions.Id> = []
+    for one in typed { out.push(one.id) }
+    out
+}
+
+priv fn optional_id(typed: Option<Id>) -> Option<sp.revisions.Id> { if typed is .Some(one) { .Some(one.id) } else { .None } }
+
+/// An id without what else may be around it: braces, or `urn:uuid:`.
+priv fn bare_id(text: str) -> str {
+    if text.len() >= 2 && text.starts_with("{") && text.ends_with("}") { return text[1..text.len() - 1].clone() }
+    if text.len() >= 9 && text.lower().starts_with("urn:uuid:") { return text[9..].clone() }
+    text.clone()
+}
+
+/// An id with its hyphens, which may be left out.
+priv fn hyphenated(text: str) -> str {
+    let bare = bare_id(text)
+    if text.len() != 32 { return bare }
+    let letters: [u8] = bare
+    for c in letters { if !std.text.is_ascii_hexdigit(c) { return bare } }
+    "${bare[..8]}-${bare[8..12]}-${bare[12..16]}-${bare[16..20]}-${bare[20..]}"
+}
+
+/// What is wrong with text that is not an id.
+priv fn id_fault(text: str) -> str {
+    if text.is_empty() || text.len() > 45 { return "invalid length: found ${text.len()}" }
+    let bare = bare_id(text)
+    let before: u64 = if bare.len() == text.len() { 0 } else if text.starts_with("{") { 1 } else { 9 }
+    let hyphens: Vec<u64> = []
+    for i in 0..bare.len() {
+        let c = bare.byte(i)
+        if c == '-' { hyphens.push(i) } else if !std.text.is_ascii_hexdigit(c) {
+            let end = i + 1
+            while end < bare.len() && bare.byte(end) & 0xc0 == 0x80 { end += 1 }
+            return "invalid character: found `${bare[i..end]}` at ${i + before}"
+        }
+    }
+    if hyphens.is_empty() && before == 0 && text.len() != 36 { return "invalid length: found ${text.len()}" }
+    if hyphens.len() != 4 { return "invalid group count: expected 5, found ${hyphens.len() + 1}" }
+    let start: u64 = 0
+    let sizes: Vec<u64> = [8, 4, 4, 4]
+    for i in 0..4u64 {
+        if hyphens[i] - start != sizes[i] { return "invalid group length in group $i: expected ${sizes[i]}, found ${hyphens[i] - start}" }
+        start = hyphens[i] + 1
+    }
+    "invalid group length in group 4: expected 12, found ${bare.len() - start}"
+}

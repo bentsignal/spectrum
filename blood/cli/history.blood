@@ -1,24 +1,22 @@
 /// History commands, the same for images and canvases.
 namespace sp.cli
 
-priv fn jump(s: sp.assets.Service, id: sp.revisions.Id, revision: Option<str>, to_session: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
-    if revision.is_some() && to_session.is_some() { fail sp.base.Fault.new("choose a revision or --to-session, not both") }
-    let target = if revision is .Some(r) { id_of(r)? } else if to_session is .Some(session) { s.session_place(id, id_of(session)?)? } else {
+priv fn jump(s: sp.assets.Service, id: sp.revisions.Id, revision: Option<Id>, to_session: Option<Id>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let target = if revision is .Some(r) { r.id } else if to_session is .Some(session) { s.session_place(id, session.id)? } else {
         fail sp.base.Fault.new("choose a revision or --to-session")
     }
     s.move_to(id, target)?
     done(answer().with("ok", true).with("action", "history_jump").with("revision", target))
 }
 
-priv fn name_branch(s: sp.assets.Service, id: sp.revisions.Id, revision: str, name: Option<str>, clear: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
-    if clear && name.is_some() { fail sp.base.Fault.new("give a name or --clear, not both") }
+priv fn name_branch(s: sp.assets.Service, id: sp.revisions.Id, revision: Id, name: Option<str>, clear: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     if !clear && name.is_none() { fail sp.base.Fault.new("give a name, or --clear to remove one") }
-    let start = s.name_branch(id, id_of(revision)?, name)?
+    let start = s.name_branch(id, revision.id, name)?
     done(answer().with("ok", true).with("action", "history_name").with("branch_start", start).with("name", name))
 }
 
-priv fn preview(s: sp.assets.Service, id: sp.revisions.Id, revision: str, size: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
-    let at = id_of(revision)?
+priv fn preview(s: sp.assets.Service, id: sp.revisions.Id, revision: Id, size: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let at = revision.id
     done(answer().with("ok", true).with("revision", at).with("path", s.revision_preview(id, at, size)?))
 }
 

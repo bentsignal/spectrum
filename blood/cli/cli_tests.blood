@@ -4,7 +4,7 @@ namespace sp.cli
 priv fn ask(root: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
     let line: Vec<str> = ["--library", root.clone()]
     for word in words { line.push(word.clone()) }
-    let a = cli.parse<Arguments>(line) catch { _ => fail sp.base.Fault.new("usage") }
+    let a = read_arguments(line) catch { u => fail sp.base.Fault.new(u.message) }
     run(a)?
 }
 

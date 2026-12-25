@@ -2,74 +2,73 @@
 /// arguments, and editor commands work on the one `--asset` names.
 namespace sp.cli
 
-/// Spectrum's shared creative library.
+/// Spectrum's shared creative library
 @derive(cli.Command)
 @cli.Command(name: "spectrum", version: "0.1.0")
 pub struct Arguments {
-    /// The library's folder; without it, this version's own library.
     @cli.Command(env: "SPECTRUM_LIBRARY")
     pub library: Option<str>
-    /// Work in this agent session (from `agent start`) instead of together with the person.
+    /// Work in this agent session (from `agent start`) instead of together with the person
     @cli.Command(env: "SPECTRUM_SESSION")
-    pub session: Option<str>
-    /// Open a library saved by a newer Spectrum anyway. Its format is left as it is, and what this version writes may not read back correctly.
+    pub session: Option<Id>
+    /// Open a library saved by a newer Spectrum anyway. Its format is left as it is, and what this version writes may not read back correctly
     pub open_newer_library: bool
     pub command: Domain
 }
 
 @derive(cli.Command)
 pub enum Domain {
-    /// List all assets and inspect the library location.
+    /// List all assets and inspect the library location
     Library {
-        /// List only assets that belong to no project.
+        /// List only assets that belong to no project
         unassigned: bool
     },
-    /// Create projects and organize library assets into them.
+    /// Create projects and organize library assets into them
     Projects { command: Projects },
-    /// Import images, footage, and audio as one batch, optionally into a project.
+    /// Import images, footage, and audio as one batch, optionally into a project. Footage and audio are copied into the library, so the originals can be deleted afterward
     Import(ImportArguments),
-    /// List import batches, newest first. Each lists the assets imported together.
+    /// List import batches, newest first. Each lists the assets imported together
     Imports,
-    /// Import, edit, and export images.
     Images {
-        /// The library asset an editor command works on.
-        asset: Option<str>
+        /// The library asset an editor command works on
+        @cli.Command(value_name: "target_asset")
+        asset: Option<Id>
         command: Images
     },
-    /// Create, edit, and export canvases.
     Canvas {
-        /// The library asset an editor command works on.
-        asset: Option<str>
+        /// The library asset an editor command works on
+        @cli.Command(value_name: "target_asset")
+        asset: Option<Id>
         command: Canvas
     },
-    /// Inspect and export footage.
+    /// Inspect footage: imported video with its sound
     Footage(Footage),
-    /// Inspect and export audio.
+    /// Inspect imported audio
     Audio(Audio),
-    /// Create, edit, and export videos.
+    /// Make, edit, and export videos: tracks of clips
     Video(Video),
-    /// Rename an asset.
+    /// Rename an asset
     Rename {
         @cli.Command(positional: true)
-        asset: str
+        asset: Id
         @cli.Command(positional: true)
         name: str
     },
-    /// Move an asset to the trash for 30 days. Canvases that use it show a same-sized placeholder until it is restored.
+    /// Move an asset to the trash for 30 days. Canvases that use it show a same-sized placeholder until it is restored
     Delete {
         @cli.Command(positional: true)
-        asset: str
+        asset: Id
     },
-    /// List, restore, or permanently empty the trash.
+    /// List, restore, or permanently empty the trash
     Trash { command: Trash },
-    /// Make an independent copy, including referenced images for a canvas.
+    /// Make an independent copy, including referenced images for a canvas
     Copy {
         @cli.Command(positional: true)
-        asset: str
+        asset: Id
     },
-    /// Start or inspect an agent session on an asset.
+    /// Start or inspect an agent session on an asset
     Agent { command: Agent },
-    /// Show typed JSON command formats for editor automation.
+    /// Show typed JSON command formats for editor automation
     Schema,
 }
 
@@ -77,65 +76,64 @@ pub enum Domain {
 pub struct ImportArguments {
     @cli.Command(positional: true)
     pub paths: Vec<str>
-    /// Add the imported assets to this project.
-    @cli.Command(conflicts: "new_project")
-    pub project: Option<str>
-    /// Create a project with this name and add the imported assets to it.
+    /// Add the imported assets to this project
+    @cli.Command(value_name: "project_id", conflicts: "new_project")
+    pub project: Option<Id>
+    /// Create a project with this name and add the imported assets to it
     pub new_project: Option<str>
 }
 
 @derive(cli.Command)
 pub enum Projects {
-    /// List projects with their asset counts.
+    /// List projects with their asset counts
     List,
-    /// Create an empty project. Names are unique, ignoring case.
+    /// Create an empty project. Names are unique, ignoring case
     Create {
         @cli.Command(positional: true)
         name: str
     },
-    /// Show a project and its assets, most recently added first.
+    /// Show a project and its assets, most recently added first
     Show {
         @cli.Command(positional: true)
-        project: str
+        project: Id
     },
-    /// Rename a project.
     Rename {
         @cli.Command(positional: true)
-        project: str
+        project: Id
         @cli.Command(positional: true)
         name: str
     },
-    /// Delete a project. Its assets stay in the library.
+    /// Delete a project. Its assets stay in the library
     Delete {
         @cli.Command(positional: true)
-        project: str
+        project: Id
     },
-    /// Add existing library assets to a project.
+    /// Add existing library assets to a project
     Add {
         @cli.Command(positional: true)
-        project: str
+        project: Id
         @cli.Command(positional: true)
-        assets: Vec<str>
+        assets: Vec<Id>
     },
-    /// Remove assets from a project. They stay in the library.
+    /// Remove assets from a project. They stay in the library
     Remove {
         @cli.Command(positional: true)
-        project: str
+        project: Id
         @cli.Command(positional: true)
-        assets: Vec<str>
+        assets: Vec<Id>
     },
 }
 
 @derive(cli.Command)
 pub enum Trash {
-    /// List trashed assets, most recently deleted first.
+    /// List trashed assets, most recently deleted first
     List,
-    /// Return an asset to the library, its projects, and its canvases.
+    /// Return an asset to the library, its projects, and its canvases
     Restore {
         @cli.Command(positional: true)
-        asset: str
+        asset: Id
     },
-    /// Permanently delete everything in the trash now.
+    /// Permanently delete everything in the trash now
     Empty,
 }
 
@@ -144,65 +142,40 @@ pub enum Mode { Together, Separate }
 
 @derive(cli.Command)
 pub enum Agent {
-    /// Start a session from where the person is. Together, the person follows your edits until they make their own; separately, they never move. Pass the returned session with --session.
+    /// Start a session from where the person is. Together, the person follows your edits until they make their own; separately, they never move. Pass the returned session with --session
     Start {
         @cli.Command(positional: true)
-        asset: str
+        asset: Id
         @cli.Command(default: "together")
         mode: Mode
-        /// How the session is named in history.
+        /// How the session is named in history
         name: Option<str>
     },
-    /// Show a session's mode, where it started, and whether the person is still following it.
+    /// Show a session's mode, where it started, and whether the person is still following it
     Status {
         @cli.Command(positional: true)
-        asset: str
+        asset: Id
     },
 }
 
 @derive(cli.Command)
 pub enum Images {
-    /// List image assets.
+    /// Inspect the image: its source, size, camera details, and edits
+    Inspect,
+    /// List image assets
     List,
-    /// Import image files as one batch, optionally into a project.
+    /// Set one or more edit values
+    Edit(EditArguments),
+    /// Import image files as one batch, optionally into a project
     Import(ImportArguments),
-    /// Apply an adjustment patch, e.g. '{"exposure":1.0}'.
+    /// Apply an adjustment patch, e.g. '{"exposure":1.0}'
     Adjust {
-        @cli.Command(positional: true)
-        image: str
+        @cli.Command(positional: true, value_name: "ASSET")
+        image: Id
         @cli.Command(positional: true)
         patch: str
     },
-    /// Give images every edit from another image, crop included.
-    ApplyEdits {
-        @cli.Command(positional: true)
-        from: str
-        @cli.Command(positional: true)
-        to: Vec<str>
-    },
-    /// Execute image Command JSON: one object or an array.
-    Command {
-        @cli.Command(positional: true)
-        image: str
-        @cli.Command(positional: true)
-        json: str
-    },
-    /// Export an image outside the library; the extension picks the format.
-    Export {
-        @cli.Command(positional: true)
-        image: str
-        @cli.Command(positional: true)
-        path: str
-        @cli.Command(default: "92")
-        quality: u8
-        /// Longest edge in pixels; full size when omitted.
-        max_size: Option<u32>
-    },
-    /// Inspect the image: its source, size, camera details, and edits.
-    Inspect,
-    /// Set one or more edit values.
-    Edit(EditArguments),
-    /// Set or clear a normalized crop rectangle and straighten angle.
+    /// Set or clear a normalized crop rectangle and straighten angle
     Crop {
         x: Option<f32>
         y: Option<f32>
@@ -211,7 +184,14 @@ pub enum Images {
         straighten: Option<f32>
         clear: bool
     },
-    /// Adjust hue, saturation, and luminance for one color range.
+    /// Give images every edit from another image, crop included
+    ApplyEdits {
+        @cli.Command(positional: true)
+        from: Id
+        @cli.Command(positional: true, value_name: "TO")
+        targets: Vec<Id>
+    },
+    /// Adjust hue, saturation, and luminance for one color range
     Hsl {
         @cli.Command(positional: true)
         color: ColorBand
@@ -220,7 +200,14 @@ pub enum Images {
         luminance: Option<f32>
         reset: bool
     },
-    /// Set a global or per-channel tone curve from normalized x,y points.
+    /// Execute image Command JSON: one object or an array
+    Command {
+        @cli.Command(positional: true, value_name: "ASSET")
+        image: Id
+        @cli.Command(positional: true)
+        json: str
+    },
+    /// Set a global or per-channel tone curve from normalized x,y points
     Curve {
         @cli.Command(positional: true)
         channel: CurveChannel
@@ -228,7 +215,18 @@ pub enum Images {
         points: Option<str>
         reset: bool
     },
-    /// Grade shadows, midtones, or highlights with hue, saturation, and luminance.
+    /// Export an image outside the library; the extension picks the format
+    Export {
+        @cli.Command(positional: true, value_name: "ASSET")
+        image: Id
+        @cli.Command(positional: true)
+        path: str
+        @cli.Command(default: "92")
+        quality: Quality
+        /// Longest edge in pixels; full size when omitted
+        max_size: Option<u32>
+    },
+    /// Grade shadows, midtones, or highlights with hue, saturation, and luminance
     Grade {
         @cli.Command(positional: true)
         range: GradeRange
@@ -238,71 +236,73 @@ pub enum Images {
         balance: Option<f32>
         reset: bool
     },
-    /// Add or clear dust and smudge repair dabs.
+    /// Add or clear dust and smudge repair dabs
     Spot {
         x: Option<f32>
         y: Option<f32>
         @cli.Command(default: "0.025")
         radius: f32
-        @cli.Command(default: "1.0")
+        @cli.Command(default: "1")
         opacity: f32
         clear: bool
     },
-    /// Rotate 90 degrees.
+    /// Rotate 90 degrees
     Rotate { counterclockwise: bool },
-    /// Flip horizontally or vertically.
+    /// Flip horizontally or vertically
     Flip {
         @cli.Command(conflicts: "vertical")
         horizontal: bool
         vertical: bool
     },
-    /// Remove every edit.
+    /// Remove every edit
     Reset,
-    /// Show the image's revisions, their names, and where each session is.
+    /// Show the image's revisions, their names, and where each session is
     History {
-        /// Also list the revisions whose name, description, or author contains this.
+        /// Also list the revisions whose name, description, or author contains this
         search: Option<str>
     },
-    /// Go back one edit.
+    /// Go back one edit
     Undo,
-    /// Go forward one edit.
+    /// Go forward one edit
     Redo,
-    /// Return to a revision from `history`, or go to where another session is, such as an agent's. Editing there branches.
+    /// Return to a revision from `history`, or go to where another session is, such as an agent's. Editing there branches
     HistoryJump {
         @cli.Command(positional: true)
-        revision: Option<str>
-        to_session: Option<str>
+        revision: Option<Id>
+        @cli.Command(conflicts: "revision")
+        to_session: Option<Id>
     },
-    /// Name the branch holding a revision, or clear its name. Not an edit: no one moves.
+    /// Name the branch holding a revision, or clear its name. Not an edit: no one moves
     HistoryName {
         @cli.Command(positional: true)
-        revision: str
+        revision: Id
         @cli.Command(positional: true)
         name: Option<str>
+        @cli.Command(conflicts: "name")
         clear: bool
     },
-    /// Render a small preview of a revision and print where it is.
+    /// Render a small preview of a revision and print where it is
     HistoryPreview {
         @cli.Command(positional: true)
-        revision: str
-        /// Pixels on the long edge.
+        revision: Id
+        /// Pixels on the long edge
         @cli.Command(default: "256")
         size: u32
     },
-    /// Execute image Command JSON: one object or an array.
+    /// Execute image Command JSON: one object or an array
     Run {
         @cli.Command(positional: true)
         json: str
     },
-    /// Run image rendering and editing performance workloads.
+    /// Run image rendering and editing performance workloads
     Benchmark {
-        /// Fail when any performance budget is missed.
+        /// Fail when any performance budget is missed
         strict: bool
-        /// Budget calibration: workstation feel or GitHub's shared Linux runner.
+        /// Budget calibration: workstation feel or GitHub's shared Linux runner
         @cli.Command(default: "interactive")
         profile: Profile
     },
-    /// Print the JSON command protocol and adjustment ranges.
+    /// Print the JSON command protocol and adjustment ranges
     Schema,
 }
 

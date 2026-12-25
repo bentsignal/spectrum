@@ -83,12 +83,21 @@ priv fn widened(text: str) -> str {
     if narrow is .Ok(n) { std.json.encode(n.to_f64()) } else { text.clone() }
 }
 
-/// Why JSON someone typed could not be read, and where in it.
-priv fn unreadable(e: std.json.Bad, text: str, what: str) -> sp.base.Fault {
-    if e.found is .Missing && e.field is .Some(name) { return sp.base.Fault.new("the $what JSON has no \"$name\"") }
+/// Why a file could not be reached, after what was being attempted, which names the file.
+priv fn unreached(e: std.sys.IoError, attempt: str) -> sp.base.Fault { sp.base.Fault.new("$attempt: ${e.kind.message()}") }
+
+/// Why JSON someone typed could not be read, and where in it, after what was being attempted.
+priv fn unreadable(e: std.json.Bad, text: str, attempt: str) -> sp.base.Fault {
+    if e.found is .Missing && e.field is .Some(name) { return sp.base.Fault.new("$attempt: missing field `$name`") }
+    if e.expected == "a known field" && e.field is .Some(name) { return sp.base.Fault.new("$attempt: unknown field `$name`") }
+    // A name that is none of a type's own: the type's name says nothing to the person.
+    if e.found is .Str && !e.expected.is_empty() && e.expected.byte(0) >= 'A' && e.expected.byte(0) <= 'Z' {
+        let rest = std.text.split(text[std.num.min(e.at, text.len())..].clone(), "\"")
+        if rest.len() > 2 { return sp.base.Fault.new("$attempt: unknown variant `${rest[1]}`") }
+    }
     // What a package's own reader refuses comes as a sentence; what the JSON reader expected, in a word or two.
-    if std.text.split(e.expected, " ").len() > 4 { return sp.base.Fault.new("the $what JSON could not be read: ${e.expected}") }
+    if std.text.split(e.expected, " ").len() > 4 { return sp.base.Fault.new("$attempt: ${e.expected}") }
     let near = text[std.num.min(e.at, text.len())..std.num.min(e.at + 24, text.len())].clone()
-    let member = if e.field is .Some(name) { " in \"$name\"" } else { "" }
-    sp.base.Fault.new("the $what JSON could not be read$member: expected ${e.expected} at character ${e.at + 1}, before '$near'")
+    let member = if e.field is .Some(name) { "\"$name\": " } else { "" }
+    sp.base.Fault.new("$attempt: ${member}expected ${e.expected} at character ${e.at + 1}, before '$near'")
 }

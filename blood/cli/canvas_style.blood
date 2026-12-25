@@ -18,28 +18,34 @@ priv fn gradient_kind(kind: GradientShape) -> sp.imaging.GradientKind { match ki
 priv fn parse_stops(texts: Vec<str>) -> Vec<sp.imaging.GradientStop> fails { sp.base.Fault } {
     let out: Vec<sp.imaging.GradientStop> = []
     for text in texts {
-        let parts = std.text.split(text, ":")
-        if parts.len() != 2 { fail sp.base.Fault.new("gradient stop must use POSITION:RRGGBBAA") }
-        let position = std.num.parse_f32(parts[0]) catch { _ => fail sp.base.Fault.new("gradient stop position is not a number") }
-        out.push(sp.imaging.GradientStop { position, color: parse_rgba(parts[1])? })
+        let colon = std.text.find(text, ":") catch { _ => fail sp.base.Fault.new("gradient stop must use POSITION:RRGGBBAA") }
+        let position = std.num.parse_f32(text[..colon]) catch { _ => fail sp.base.Fault.new("gradient stop position is not a number: invalid float literal") }
+        out.push(sp.imaging.GradientStop { position, color: parse_rgba(text[colon + 1..])? })
     }
     out
 }
 
+/// Whether JSON is an object without a member called `name`.
+priv fn lacks_member(json: str, name: str) -> bool {
+    let value = std.json.Value.parse(json) catch { _ => return false }
+    let .Object { keys, .. } = value else { return false }
+    for i in 0..keys.len() { if keys[i] == name { return false } }
+    true
+}
+
 /// What a shape is filled with after `gradient`; none returns it to its own color.
 priv fn gradient_fill(what: GradientArguments) -> Option<sp.canvas.ShapeFill> fails { sp.base.Fault } {
-    let flags = what.angle.is_some() || what.kind.is_some() || what.spread.is_some() || what.center_x.is_some() || what.center_y.is_some()
-        || what.radius.is_some() || what.offset.is_some() || what.extent.is_some() || !what.stop.is_empty() || what.start.is_some() || what.end.is_some()
-    if what.clear && (what.gradient_json.is_some() || flags) { fail sp.base.Fault.new("--clear cannot be combined with gradient values") }
-    if what.gradient_json.is_some() && flags { fail sp.base.Fault.new("--gradient-json cannot be combined with gradient flags") }
     if what.clear { return .None }
     if what.gradient_json is .Some(json) {
         if json.len() > MAX_GRADIENT_BYTES { fail sp.base.Fault.new("structured gradient exceeds the 16 KiB input limit") }
-        let gradient = std.json.decode<sp.imaging.Gradient>(json) catch { e => fail unreadable(e, json, "gradient") }
+        // The gradient's own reader fills in what is left out; typed ones have to say these three.
+        for name in ["kind", "stops", "interpolation"] {
+            if lacks_member(json, name) { fail sp.base.Fault.new("invalid structured gradient JSON: missing field `$name`") }
+        }
+        let gradient = std.json.decode<sp.imaging.Gradient>(json) catch { e => fail unreadable(e, json, "invalid structured gradient JSON") }
         gradient.validate()?
         return .Some(.Gradient(gradient))
     }
-    if !what.stop.is_empty() && (what.start.is_some() || what.end.is_some()) { fail sp.base.Fault.new("--stop cannot be combined with legacy --start or --end") }
     let stops = if what.stop.is_empty() { parse_stops(["0:${what.start ?? "5dd8c7ff"}", "1:${what.end ?? "ae7bffff"}"])? } else { parse_stops(what.stop)? }
     let spread: sp.imaging.GradientSpread = match what.spread ?? GradientEdge.Pad { .Pad => .Pad, .Repeat => .Repeat, .Reflect => .Reflect }
     .Some(.Gradient(sp.imaging.Gradient {

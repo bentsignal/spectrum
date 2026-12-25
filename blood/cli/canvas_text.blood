@@ -31,8 +31,6 @@ priv fn font_usage(d: sp.canvas.Document, font: Option<u64>) -> str needs { std.
 /// A text layer's typography with the changes asked for.
 priv fn changed_typography(d: sp.canvas.Document, what: TypographyArguments) -> sp.canvas.TextTypography fails { sp.base.Fault } {
     let .Text { typography, .. } = d.layers[d.layer_index(what.id)?].kind else { fail sp.base.Fault.new("layer ${what.id} is not a text layer") }
-    if what.bundled && (what.font_id.is_some() || what.family.is_some()) { fail sp.base.Fault.new("--bundled cannot be used with --font-id or --family") }
-    if what.family.is_none() && (what.weight.is_some() || what.style.is_some()) { fail sp.base.Fault.new("--weight and --style need --family") }
     let t = typography.clone()
     if what.bundled { t.font_id = .None } else if what.font_id is .Some(id) {
         let _ = d.font_index(id)?
@@ -75,26 +73,28 @@ priv const MAX_GEOMETRY_BYTES: u64 = 512 * 1024
 priv const MAX_STROKE_BYTES: u64 = 32 * 1024 * 1024
 priv const MAX_TRANSFER_BYTES: u64 = 4 * 1024 * 1024
 
-/// A text file no larger than `most` bytes.
-priv fn read_input(path: str, most: u64, what: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
-    let found = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not read $what $path") }
-    if found.len > most { fail sp.base.Fault.new("$what JSON exceeds $most bytes") }
-    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $what $path") }
-    std.text.from_utf8(bytes) catch { _ => fail sp.base.Fault.new("$path is not text") }
-}
-
 priv fn read_geometry(path: str) -> sp.canvas.PathGeometry needs { std.sys.Fs } fails { sp.base.Fault } {
-    let text = read_input(path, MAX_GEOMETRY_BYTES, "path geometry")?
-    std.json.decode<sp.canvas.PathGeometry>(text) catch { e => fail unreadable(e, text, "path geometry") }
+    let found = std.sys.Fs.stat(path) catch { e => fail unreached(e, "inspect path geometry $path") }
+    if found.kind is .Dir { fail sp.base.Fault.new("path geometry must be a regular file") }
+    if found.len > MAX_GEOMETRY_BYTES { fail sp.base.Fault.new("path geometry JSON exceeds $MAX_GEOMETRY_BYTES bytes") }
+    let bytes = std.sys.Fs.read(path) catch { e => fail unreached(e, "read path geometry $path") }
+    let text = std.text.from_utf8(bytes) catch { _ => fail sp.base.Fault.new("decode path geometry $path: it is not text") }
+    std.json.decode<sp.canvas.PathGeometry>(text) catch { e => fail unreadable(e, text, "decode path geometry $path") }
 }
 
 priv fn read_stroke(path: str) -> sp.canvas.BrushStroke needs { std.sys.Fs } fails { sp.base.Fault } {
-    let text = read_input(path, MAX_STROKE_BYTES, "BrushStroke")?
-    std.json.decode<sp.canvas.BrushStroke>(text) catch { e => fail unreadable(e, text, "brush stroke") }
+    let found = std.sys.Fs.stat(path) catch { e => fail unreached(e, "could not open brush stroke $path") }
+    if found.len > MAX_STROKE_BYTES { fail sp.base.Fault.new("BrushStroke JSON exceeds the 32 MiB input limit") }
+    let bytes = std.sys.Fs.read(path) catch { e => fail unreached(e, "could not read brush stroke $path") }
+    let text = std.text.from_utf8(bytes) catch { _ => fail sp.base.Fault.new("invalid BrushStroke JSON $path: it is not text") }
+    std.json.decode<sp.canvas.BrushStroke>(text) catch { e => fail unreadable(e, text, "invalid BrushStroke JSON $path") }
 }
 
 priv fn read_transfer(path: str) -> sp.canvas.LayerTransfer needs { std.sys.Fs } fails { sp.base.Fault } {
-    sp.canvas.LayerTransfer.from_text(read_input(path, MAX_TRANSFER_BYTES, "layer transfer")?)?
+    let found = std.sys.Fs.stat(path) catch { e => fail unreached(e, "could not inspect $path") }
+    if found.len > MAX_TRANSFER_BYTES { fail sp.base.Fault.new("layer transfer exceeds the 4 MiB metadata limit") }
+    let bytes = std.sys.Fs.read(path) catch { e => fail unreached(e, "could not read $path") }
+    sp.canvas.LayerTransfer.from_text(std.text.from_utf8(bytes) catch { _ => fail sp.base.Fault.new("could not read $path: it is not text") })?
 }
 
 priv fn copy_layer(d: sp.canvas.Document, layer: Option<u64>, output: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
@@ -102,7 +102,7 @@ priv fn copy_layer(d: sp.canvas.Document, layer: Option<u64>, output: str) -> st
     let text: Vec<u8> = []
     text.push_bytes(transfer.to_text()?)
     if sp.revisions.exists(output) { fail sp.base.Fault.new("could not create new transfer file $output: it is there already") }
-    std.sys.Fs.write(output, text) catch { e => fail sp.base.io(e, "could not create new transfer file $output") }
+    std.sys.Fs.write(output, text) catch { e => fail unreached(e, "could not create new transfer file $output") }
     done(answer().with("ok", true).with("action", "layer_copy").with("format", sp.canvas.LAYER_TRANSFER_FORMAT).with("version", transfer.version)
         .with("layer", transfer.layer.name).with("output", output))
 }
@@ -111,7 +111,7 @@ priv fn copy_layer(d: sp.canvas.Document, layer: Option<u64>, output: str) -> st
 priv fn parse_color(text: str) -> sp.imaging.Rgba fails { sp.base.Fault } {
     let digits = text.trim().replace("#", "")
     if digits.len() != 6 && digits.len() != 8 { fail sp.base.Fault.new("colors use RRGGBB or RRGGBBAA hex") }
-    parse_rgba(if digits.len() == 6 { "${digits}ff" } else { digits })?
+    parse_rgba(if digits.len() == 6 { "${digits}ff" } else { digits }) catch { _ => fail sp.base.Fault.new("invalid digit found in string") }
 }
 
 /// A color as RRGGBBAA.
@@ -122,7 +122,7 @@ priv fn parse_rgba(text: str) -> sp.imaging.Rgba fails { sp.base.Fault } {
     for i in 0..8u64 {
         let c = digits.byte(i)
         values.push(if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else {
-            fail sp.base.Fault.new("color contains invalid hexadecimal digits")
+            fail sp.base.Fault.new("color contains invalid hexadecimal digits: invalid digit found in string")
         })
     }
     sp.imaging.Rgba.new(values[0] * 16 + values[1], values[2] * 16 + values[3], values[4] * 16 + values[5], values[6] * 16 + values[7])
