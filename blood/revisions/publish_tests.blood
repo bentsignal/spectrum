@@ -28,6 +28,7 @@ priv fn spares(d: Saved) -> Vec<str> needs { std.sys.Fs } {
 }
 
 test "an edit goes into the file the edit before replaced" {
+    if !KEEPS_SPARES { return }
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -84,6 +85,7 @@ test "a file with another name is never written to" {
         let content = std.sys.Fs.read(backup)?
         for i in 0..4 { d.latest = add(d.f, d.f.session, d.latest, "After $i")? }
         assert std.sys.Fs.read(backup)? == content
+        if !KEEPS_SPARES { return }
         // What a save leaves that stops just before it replaces the document: a spare that still is it.
         let spare = spares(d)[0]
         std.sys.Fs.remove(spare)?
@@ -176,8 +178,8 @@ layer PowerFailure: std.sim.CutSweepTarget needs { std.sys.Fs } {
         for v in 2..6u64 {
             std.sys.Fs.write("/docs/.cache/p/live.sqlite", version(v))?
             let ready = ready_copy("/docs/.cache/p/live.sqlite", "/docs/d", "/docs/new")?
-            // The first save finds no spare; the others must use one.
-            if (v > 2) == (ready == "/docs/new") { fail std.sys.IoError { kind: .NotFound, path: ready } }
+            // The first save finds no spare; the others must use one, where there are any.
+            if (v > 2 && KEEPS_SPARES) == (ready == "/docs/new") { fail std.sys.IoError { kind: .NotFound, path: ready } }
             keep_as_spare("/docs/d", "/docs/.cache/p/live.sqlite", ready)
             std.sys.Fs.rename(ready, "/docs/d")?
         }

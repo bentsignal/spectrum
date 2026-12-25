@@ -6,6 +6,12 @@ Package {
     test_caps: [.Clock]
     ffi: Ffi {
         symbols: ["sp_window_*", "sp_gfx_*", "sp_text_*"]
+        macos: Link {
+            c_sources: ["window_mac.mm", "input_mac.mm", "shell_mac.mm", "gfx_mac.mm", "text_mac.mm"]
+            c_flags: ["-std=c++20", "-O2", "-fobjc-arc"]
+            libs: ["c++"]
+            frameworks: ["AppKit", "Foundation", "QuartzCore", "Metal", "CoreText", "CoreGraphics", "CoreFoundation", "Carbon"]
+        }
         windows: Link {
             c_sources: ["window_win.cpp", "input_win.cpp", "shell_win.cpp", "gfx_win.cpp", "text_win.cpp"]
             c_flags: ["-std=c++20", "-O2"]

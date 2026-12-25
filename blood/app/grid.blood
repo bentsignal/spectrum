@@ -45,12 +45,12 @@ pub fn grid_update(mut a: App, move m: GridMsg, mut ev: Ev) needs { Outside } {
         .PasteEdits(ids) => paste_edits(mut a, .Some(ids))
         .RemoveFrom(ids) => { if a.place is .Project(p) { change(mut a) { mut s => try s.service.remove_from_project(p, ids.view_of()) } } }
         .AskDelete(ids) => confirm_delete(mut a, ids)
-        .StartBox => start_marquee(mut a, ev.x, ev.y, ev.mods.shift || ev.mods.ctrl)
+        .StartBox => start_marquee(mut a, ev.x, ev.y, ev.mods.shift || ev.mods.secondary())
         .MoveBox => { if ev.held == .Some(.Left) { move_marquee(mut a, ev.x, ev.y) } }
         .EndBox => a.marquee = .None
         .Scroll => autoscroll(mut a)
         .AllKinds => a.hidden_kinds.clear()
-        .Kind(k) => { if ev.mods.ctrl || ev.mods.shift { toggle_kind(mut a, k) } else { only_kind(mut a, k) } }
+        .Kind(k) => { if ev.mods.secondary() || ev.mods.shift { toggle_kind(mut a, k) } else { only_kind(mut a, k) } }
         .OnlyKind(k) => only_kind(mut a, k)
         .ToggleKind(k) => toggle_kind(mut a, k)
         .KindMenu(k) => kind_menu(mut a, k)
@@ -130,13 +130,13 @@ pub fn hide_assets(mut a: App, ids: Vec<sp.revisions.Id>) {
 
 /// Click selects one, Shift extends from the anchor, Ctrl toggles.
 priv fn click_asset(mut a: App, id: sp.revisions.Id, ev: Ev) needs { Outside } {
-    if ev.clicks == 2 && !ev.mods.shift && !ev.mods.ctrl { open_asset(mut a, id); return }
+    if ev.clicks == 2 && !ev.mods.shift && !ev.mods.secondary() { open_asset(mut a, id); return }
     if ev.mods.shift && a.anchor.is_some() {
         let order = a.visible_ids()
         if between(order, a.anchor, id) is .Some(range) { a.selection = range }
         return
     }
-    if ev.mods.ctrl { flip(mut a.selection, id) } else { a.selection = [id] }
+    if ev.mods.secondary() { flip(mut a.selection, id) } else { a.selection = [id] }
     a.anchor = .Some(id)
 }
 

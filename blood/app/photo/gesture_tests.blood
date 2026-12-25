@@ -19,6 +19,8 @@ test "a mouse wheel decides at every notch" {
     let g = Gestures {}
     let up = g.read(Ev { lines: .Some((0.0, 3.0)) }, 0)
     assert up is .Some(s) && s.gesture == .Zoom && s.factor > 1.33 && s.factor < 1.332
-    let held = g.read(Ev { lines: .Some((0.0, 3.0)), mods: sp.window.Mods { ctrl: true } }, 10 * MS)
+    let mods = sp.window.Mods {}
+    mods.hold_secondary()
+    let held = g.read(Ev { lines: .Some((0.0, 3.0)), mods }, 10 * MS)
     assert held is .Some(s) && s.gesture == .Pan && s.dy == 120.0
 }

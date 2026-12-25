@@ -16,7 +16,7 @@ pub struct Window {
 priv struct Clicks { button: i32 = -1, ms: u32 = 0, x: i32 = 0, y: i32 = 0, count: u32 = 0 }
 
 pub fn Window.open(o: Options) -> Window needs { Native } fails { sp.base.Fault } {
-    let raw = RawOptions { w: o.w, h: o.h, min_w: o.min_w, min_h: o.min_h, hidden: if o.hidden_run { 1 } else { 0 } }
+    let raw = RawOptions { w: o.w, h: o.h, min_w: o.min_w, min_h: o.min_h, hidden: if o.hidden_run { 1 } else { 0 }, lights_x: o.lights_x, lights_y: o.lights_y }
     let code = Native.open(o.title, o.icon, raw)
     if code != 0 { fail sp.base.Fault.new("The window could not be opened (error $code)") }
     let w = Window {}
@@ -49,6 +49,9 @@ pub fn Window.scale(w: Window) -> f32 { w.now.dpi.to_f32() / 96.0 }
 pub fn Window.maximized(w: Window) -> bool { w.now.maximized != 0 }
 pub fn Window.minimized(w: Window) -> bool { w.now.minimized != 0 }
 pub fn Window.active(w: Window) -> bool { w.now.active != 0 }
+
+/// Whether a Mac is set to keep scroll bars in sight. False elsewhere.
+pub fn Window.keeps_scroll_bars(w: Window) -> bool needs { Native } { if std.os.target() is .MacOs { Native.steady_bars() != 0 } else { false } }
 
 /// The keys held now.
 pub fn Window.mods(w: Window) -> Mods { mods_of(w.now.mods) }
@@ -87,6 +90,9 @@ priv fn Window.gather(mut w: Window, mut out: Vec<Event>) needs { Native } {
     Native.state(mut w.now)
 }
 
+/// What a Mac's wheel turned by, in `SP_WHEEL` of window.h; one more is lines.
+priv const PIXELS: i32 = 2
+
 priv fn button_of(n: i32) -> Button {
     match n {
         0 => .Left
@@ -104,15 +110,27 @@ priv fn Window.event(mut w: Window, r: Raw) -> Option<Event> needs { Native } {
     let y = r.y.to_f32() / k
     let mods = mods_of(r.mods)
     match r.kind {
-        1 => .Some(.Down { button: button_of(r.a), x, y, mods, clicks: w.press(r) })
-        2 => .Some(.Up { button: button_of(r.a), x, y, mods, clicks: if r.b != 0 { 1 } else { w.clicks.count } })
+        1 => .Some(.Down { button: button_of(r.a), x, y, mods, clicks: if r.u != 0 { r.u } else { w.press(r) } })
+        2 => .Some(.Up { button: button_of(r.a), x, y, mods, clicks: if r.b != 0 { 1 } else if r.u != 0 { r.u } else { w.clicks.count } })
         3 => .Some(.Move { x, y, mods, pressed: if r.a >= 0 { .Some(button_of(r.a)) } else { .None } })
         4 => .Some(.Left)
+        5 if r.b >= PIXELS => {
+            let phase: Phase = match r.a {
+                0 => .Started
+                1 => .Moved
+                _ => .Ended
+            }
+            .Some(.Wheel { x, y, dx: std.f32.from_bits(r.u), dy: std.f32.from_bits(r.v), lines: r.b != PIXELS, mods, phase })
+        }
         5 => {
             let notches = r.a.to_f32() / 120.0
             let chars = r.v.to_f32()
             let (dx, dy) = if r.b != 0 { (-notches * chars, 0.0f32) } else if mods.shift { (notches * chars, 0.0f32) } else { (0.0f32, notches * r.u.to_f32()) }
             .Some(.Wheel { x, y, dx, dy, lines: true, mods, phase: .Moved })
+        }
+        6 | 7 if MAC => {
+            let (key, typed) = waiting_key(r.text)
+            if r.kind == 6 { .Some(.Key { key, mods, repeat: r.b != 0, text: typed }) } else { .Some(.KeyUp { key, mods }) }
         }
         6 | 7 => {
             let typed = waiting_text(r.text)
@@ -226,6 +244,10 @@ pub fn Window.minimize(w: Window) needs { Native } { Native.act(1) }
 pub fn Window.toggle_maximized(w: Window) needs { Native } { Native.act(2) }
 /// Moves the window with the mouse until the button is let go.
 pub fn Window.start_move(w: Window) needs { Native } { Native.act(3) }
+/// What a double click on a title bar does on a Mac, where the person chooses it in the system's settings.
+pub fn Window.title_bar_double_click(w: Window) needs { Native } { Native.act(4) }
+/// Opens a Mac's list of emoji and symbols.
+pub fn Window.show_characters(w: Window) needs { Native } { Native.act(5) }
 pub fn Window.set_cursor(w: Window, c: Cursor) needs { Native } { Native.cursor(c.native()) }
 
 /// Where the caret is, for the input method's own window. None when no field has the keyboard, and
@@ -249,10 +271,11 @@ pub fn Window.open_url(w: Window, url: str) needs { Native } { Native.open_url(u
 /// Shows a file in the system's file manager.
 pub fn Window.reveal(w: Window, path: str) needs { Native } { Native.reveal(path) }
 
-/// Asks the person for files, or for folders: Windows cannot ask for both at once. `Picked` follows,
-/// and frames go on meanwhile. False when they are being asked already.
+/// Asks the person for files, folders, or both, which Windows cannot ask for at once: there it is
+/// folders then. `Picked` follows, and frames go on meanwhile. False when they are being asked already.
 pub fn Window.ask_files(w: Window, files: bool, folders: bool, multiple: bool, prompt: str) -> bool needs { Native } {
-    Native.pick(if folders { 1 } else { 0 }, if multiple { 1 } else { 0 }, prompt, "", "") != 0
+    let what = if files && folders && MAC { 3 } else if folders { 1 } else { 0 }
+    Native.pick(what, if multiple { 1 } else { 0 }, prompt, "", "") != 0
 }
 
 /// Asks where to save, starting in `folder` with `name`. `Picked` follows.

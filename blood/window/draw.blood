@@ -199,6 +199,8 @@ priv fn Drawing.add_words(mut d: Drawing, mut text: Text, s: Scene) needs { Nati
         let before = w.line.from
         let size = w.line.size
         let y = (w.top + w.baseline) * k
+        // GPUI moves letters down by quarters of a pixel too, but on Windows only to the right.
+        let down: u32 = if MAC { quarters(y) * 4 } else { 0 }
         let last_font = 0xffffffffu32
         let (box_w, box_h) = (0.0f32, 0.0f32)
         for i in 0..count {
@@ -214,7 +216,7 @@ priv fn Drawing.add_words(mut d: Drawing, mut text: Text, s: Scene) needs { Nati
             // GPUI leaves out letters whose box, set at the top of the row, is cut off entirely.
             if !(Rect { x, y: w.top, w: box_w, h: box_h }.touches(w.clip)) { continue }
             let gx = x * k
-            let shift: u32 = if g.emoji != 0 { 0 } else { std.f32.floor(std.f32.fract(gx) * 4.0).to_u32() }
+            let shift: u32 = if g.emoji != 0 { 0 } else { quarters(gx) + down }
             let stamp = d.stamp(g, size, shift, k)
             if stamp.w == 0 { continue }
             let at = Rect { x: std.f32.floor(gx) + stamp.x.to_f32(), y: std.f32.floor(y) + stamp.y.to_f32(), w: stamp.w.to_f32(), h: stamp.h.to_f32() }
@@ -228,9 +230,12 @@ priv fn Drawing.add_words(mut d: Drawing, mut text: Text, s: Scene) needs { Nati
     }
 }
 
+/// How many quarters of a pixel `at` is past a whole one.
+priv fn quarters(at: f32) -> u32 { std.f32.floor(std.f32.fract(at) * 4.0).to_u32() }
+
 /// The glyph's pixels, drawn the first time it is needed.
 priv fn Drawing.stamp(mut d: Drawing, g: Glyph, size: f32, shift: u32, scale: f32) -> Stamp needs { Native } {
-    let key = (size.to_bits().to_u64() << 32) | ((g.id & 0xffff).to_u64() << 16) | ((g.font & 0x1fff).to_u64() << 3) | (shift.to_u64() << 1) | g.emoji.to_u64()
+    let key = (size.to_bits().to_u64() << 32) | ((g.id & 0xffff).to_u64() << 16) | ((g.font & 0x7ff).to_u64() << 5) | (shift.to_u64() << 1) | g.emoji.to_u64()
     if d.stamps.lookup(key) is .Some(s) { return s }
     let r = Raster {}
     let font = g.font.to_i32()

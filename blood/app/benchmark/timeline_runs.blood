@@ -96,7 +96,7 @@ priv fn order_problems(mut a: App, mut e: sp.program.Engine, w: Works, video: sp
 priv fn keyboard_problems(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.revisions.Id, before: sp.video.Video) -> Vec<str> needs { Outside } {
     let out: Vec<str> = []
     set_focus(mut a, .Workspace)
-    for k in ["ctrl-p", "escape", "ctrl-p"] {
+    for k in ["secondary-p", "escape", "secondary-p"] {
         strike(mut a, k)
         pause(mut a, mut e, w, 50)
     }

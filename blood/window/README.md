@@ -1,8 +1,9 @@
 # sp.window
 
 The app's window: what it shows, what happens in it, its text, and the system's dialogs and
-clipboard. It behaves and draws as GPUI 0.2.2 does on Windows, to the pixel. Only `Native` in
-`native.blood` talks to the system, through `window.h`; a macOS version goes behind the same header.
+clipboard. It behaves and draws as GPUI 0.2.2 does on Windows, to the pixel, and is written to do so
+on a Mac. Only `Native` in `native.blood` talks to the system, through `window.h`; each system has
+its own files behind that header.
 
 | Files | What they do |
 | --- | --- |
@@ -13,9 +14,17 @@ clipboard. It behaves and draws as GPUI 0.2.2 does on Windows, to the pixel. Onl
 | `text.blood` | Shaped lines kept from frame to frame, wrapping, character widths |
 | `window_win.cpp`, `input_win.cpp`, `shell_win.cpp` | The window procedure, input, and dialogs |
 | `gfx_win.cpp`, `text_win.cpp` | Direct3D 11 and DirectWrite |
+| `window_mac.mm`, `input_mac.mm`, `shell_mac.mm`, `inside_mac.h` | AppKit's window, input, and dialogs |
+| `gfx_mac.mm`, `text_mac.mm` | Metal and CoreText |
+| `shaders.metal.inc`, `shader_common.metal.inc` | GPUI's Metal shaders, compiled when a window opens |
 | `*.hlsl`, `shaders.sh`, `shaders_win.h` | The shaders; run `shaders.sh` after changing one |
 
 The Windows files are C++ because DirectWrite and DirectComposition have no C headers.
+
+On a Mac AppKit wants the main thread for itself: dragging an edge or an open menu runs a loop of its
+own that does not return. The app therefore runs on a second stack of that same thread, and
+`sp_window_poll` switches between the two; `window_mac.mm` says how. A hidden window is no window of
+AppKit's at all, only a Metal texture, so scripted checks need no screen.
 
 ## Using it
 

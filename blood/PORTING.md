@@ -18,7 +18,9 @@ one does everything it does. What Spectrum should be is unchanged; see
 - Leave out what only existed to work around Rust or GPUI. Port behavior and
   looks, not structure: Rust types, builders, and trait layers need no counterpart.
 - C is allowed only in FFmpeg and in the small window layer (`window/`, C++ on
-  Windows, whose DirectWrite has no C interface). Everything else is Blood.
+  Windows, whose DirectWrite has no C interface). Everything else is Blood. A Mac
+  adds three small files for what it offers only that way: `net/urlsession.m`,
+  `program/speakers_mac.c`, and `velopack/mac.c`.
 - What is not ported fails with a message saying so. Nothing is quietly wrong.
 
 ## Packages
@@ -47,7 +49,7 @@ Package `sp.<name>` lives in `<name>/`. Dependencies point down this list.
 | `velopack` | the velopack crate | installs, their startup hooks, and applying a release |
 | `cli` | apps/spectrum | the `spectrum` command |
 | `flex` | taffy | the layout GPUI uses |
-| `window` | GPUI's Windows platform | the window, input, text, and drawing; the only C++ |
+| `window` | GPUI's Windows and macOS platforms | the window, input, text, and drawing; the only C++ and Objective-C++ |
 | `app` | apps/spectrum-desktop, gpui-component | the app: [app/README.md](app/README.md) |
 | `parity` | | compares this version's pixels with Rust's, and both apps' pictures (`parity/driver`) |
 
@@ -200,6 +202,81 @@ decode on eight: a scrub decodes up to eight of their frames for each picture, a
 gains nothing past that. swscale working on a picture in bands puts brightness in
 the wrong rows when its output has color at half the height (4:2:0), so those
 pictures go to FFmpeg's own threads as one (`media/convert.blood`).
+
+## On a Mac
+
+Everything is written for Apple silicon and nothing of it has run: there was no
+Mac to compile it on. `.github/workflows/blood-macos.yml` builds, tests, and
+photographs it on one of GitHub's, by hand or when `blood-rewrite` is pushed.
+
+```sh
+brew install nasm ffmpeg     # for FFmpeg's own build, and the command that makes the tests' clips
+bash ffmpeg.sh               # once: static LGPL libraries in out/ffmpeg, as Rust's `static-ffmpeg`
+export FFMPEG_DIR="$PWD/out/ffmpeg" LIBRARY_PATH="$PWD/out/ffmpeg/lib"
+blood test sp.window
+bash build.sh                # out/spectrum, and out/Spectrum.app with its icon and signature
+bash parity/driver/screens.sh out/spectrum/spectrum out/spectrum/spectrum-desktop out/pictures window
+```
+
+`LIBRARY_PATH` is what `LINK` is on Windows. HarfBuzz is compiled in from
+`third_party`, and everything else is a framework of the system's, named in each
+`package.blood` under `macos`. `pack.sh` makes the Velopack release and the disk
+image.
+
+From another system, `blood build sp.app.main --emit ir --target macos-arm64`
+checks all Blood code for a Mac, down to calls that only Windows has. It refuses
+`fonts/harfbuzz.cc`, whose include leaves the package: try it on a copy where that
+file is empty. A foreign call is left out only behind `if std.os.target() is .MacOs`
+itself, not behind a constant with that value.
+
+### Where the Rust app differs on a Mac
+
+| Rust | What a Mac does | Here |
+| --- | --- | --- |
+| `main.rs` | transparent title bar, lights at 18, 19, no menus, comes to the front, ends with its window | `app/main`, `window/window_mac.mm` |
+| `titlebar.rs` | no caption buttons; a press moves the window, a double click does what System Settings says | `app/titlebar`, `sp_window_act` 3 and 4 |
+| `workspace.rs`, `header.rs`, `sidebar.rs` | 86 px kept free for the lights | `TRAFFIC_LIGHTS` in `app/titlebar` |
+| `secondary-` bindings | Command instead of Control | `Mods.secondary` in `window/types`, `app/shortcuts` |
+| `mode_menu.rs`, `tools.rs`, `video_menu.rs` | labels ⌘1, ⌘P, ⌘L, ⌘0, ⌥X | `app/mode_menu`, `canvas/tools`, `video/clip_sidebar`, `video/timeline_menu` |
+| `updates.rs` | the `osx` channel | `app/updates` |
+| `copies.rs` | copies are made at utility priority | `yield_to_others` in `media/copy`, called by `app/copies` |
+| `benchmark.rs` | `sync` before measuring | `app/benchmark/library` |
+| gpui-component `input`, `kbd`, `scroll` | a Mac's text keys and symbols; bars show while the pointer is over a list when the system says always | `gpui/field_input`, `gpui/menu`, `gpui/menu_select_bar` |
+| GPUI `platform/mac` | key names by keyboard layout, input methods, control-click, scrolling by pixels with momentum, held drags repeat, files and folders in one dialog | `window/input_mac.mm`, `shell_mac.mm` |
+| GPUI `text_system`, `metal_renderer`, `shaders.metal` | CoreText glyphs at four places across and four down, Metal | `window/text_mac.mm`, `gfx_mac.mm`, `*.metal.inc`, `quarters` in `window/draw` |
+| `spectrum-library` | `~/Library/Application Support`; originals are cloned, not copied | `library/place`; the standard library's `copy_file` clones by itself |
+| `spectrum-media/hardware.rs` | VideoToolbox, for every format it takes | `media/hardware`, `media/layout` |
+| `spectrum-revisions/live.rs` | documents are saved as clones; cache folders are private | no spares in `revisions/publish`, `keep_private` in `revisions/live` |
+| `no_replace.rs` | a new document's rename fails if a file came there meanwhile | not matched, on Windows neither: `create` looks first whether anything is there |
+| `font_source.rs`, `document_export.rs`, `files.rs` | opens fonts without following links, renames over an export, knows files by inode | the standard library does these alike on every system |
+| the velopack crate | `UpdateMac` in the bundle, packages in `~/Library/Caches/velopack` | `velopack/system`, `velopack/install` |
+| the ureq crate | web requests; here through the system's own client and proxy settings | `net/client`, `net/urlsession.m` |
+
+Not the same, and known:
+
+- **macOS 15 or later.** Blood's programs run on nothing older; the Rust app
+  says 11. `MACOSX_DEPLOYMENT_TARGET=14.0` may do and is untried. No Intel Macs.
+- The pointer's place is rounded to a whole device pixel; GPUI keeps fractions.
+- `ureq` ignores the proxy set in the system; this version uses it.
+- On a device with one channel, Rust plays the average of both sides, and this
+  version what Core Audio makes of them.
+
+### What only a Mac can tell
+
+- Whether the Objective-C++ compiles with Apple's headers. It was checked with
+  clang against headers written by hand from the documentation, every method name
+  against the bindings Rust uses, and every function against `window.h` and the
+  calls Blood makes.
+- Whether AppKit bears its event loop on a second stack of the main thread
+  (`window_mac.mm`). If not, that file is the one to change: the app would run on
+  the second stack, or on a thread of its own.
+- Resizing, full screen, dialogs, and the title bar's drag, which run loops of
+  AppKit's own; input methods, the accent menu, and dead keys; momentum.
+- Letters beside the Rust app's: rounding, smoothing, fallback fonts, and emoji.
+- The pictures the workflow takes off screen come from Metal but not from a
+  window. Only the last step opens a real one.
+- FFmpeg's list of frameworks when linked statically, and VideoToolbox's frames.
+- Sound: how far what is heard is from the picture.
 
 The language source, standard library, and packages are readable in a clone of
 the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the

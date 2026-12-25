@@ -3,7 +3,10 @@ namespace sp.window
 priv const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 priv const ROOM: Rect = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }
 
-priv fn plain(size: u16) -> Font { Font { family: "Segoe UI", weight: size, italic: false } }
+/// A font each system comes with.
+priv const FAMILY: str = if MAC { "Helvetica Neue" } else { "Segoe UI" }
+
+priv fn plain(size: u16) -> Font { Font { family: FAMILY, weight: size, italic: false } }
 
 priv fn box(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
 
@@ -213,11 +216,11 @@ test "text in other scripts finds a font, and emoji are in color" {
         assert glyphs[1].font != glyphs[0].font && glyphs[1].at == 1 && glyphs[2].at == 4 && glyphs[3].at == 8
         assert glyphs[2].emoji != 0 && glyphs[3].emoji == 0
         for g in glyphs { assert g.id != 0 }
-        assert t.families().contains("Segoe UI")
+        assert t.families().contains(FAMILY)
     }
 }
 
-// Messages Windows sends, posted to the test's own window.
+// Messages by Windows' numbers, posted to the test's own window.
 priv const KEY_DOWN: u32 = 0x100
 priv const KEY_UP: u32 = 0x101
 priv const MOUSE_MOVE: u32 = 0x200

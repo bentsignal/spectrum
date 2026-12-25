@@ -1,4 +1,4 @@
-/// What this process uses, from Windows.
+/// What this process uses, from the system.
 namespace sp.bench
 
 @repr(C) @derive(Copy)
@@ -32,15 +32,28 @@ pub extern service Machine {
     priv fn window_close(window: u64) -> i32 = "DestroyWindow"
     @target(os = "windows")
     priv fn times(process: u64, mut created: u64, mut exited: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+    @target(os = "macos")
+    priv fn process_id() -> i32 = "getpid"
+    /// Twelve numbers, for `kind` 0.
+    @target(os = "macos")
+    priv fn usage(process: i32, kind: i32, @ptr mut into: [u64]) -> i32 = "proc_pid_rusage"
+    /// Processor time in microseconds.
+    @target(os = "macos")
+    priv fn clock() -> u64 = "clock"
 }
 
 /// Shows a small window on top, without the focus. Windows gives a program with a window its turn
 /// at a busy processor much sooner than one without, so times taken without one say little about
 /// the app. Returns 0 where there is none.
 priv fn show_window() -> u64 needs { Machine } {
-    if std.os.target_os() != 2 { return 0 }
+    if !(std.os.target() is .Windows) { return 0 }
     // Always on top, no focus; visible, with a title bar.
     Machine.window_new(0x08000008, wide("STATIC"), wide("Spectrum video benchmark"), 0x10C00000, 40, 40, 360, 120, 0, 0, 0, 0)
+}
+
+priv fn close_window(window: u64) needs { Machine } {
+    if !(std.os.target() is .Windows) { return }
+    if window != 0 { let _ = Machine.window_close(window) }
 }
 
 priv fn wide(text: str) -> Vec<u16> {
@@ -53,22 +66,30 @@ priv fn wide(text: str) -> Vec<u16> {
 
 /// Answers Windows, which otherwise takes the window for stuck.
 priv fn mind_window() needs { Machine } {
-    if std.os.target_os() != 2 { return }
+    if !(std.os.target() is .Windows) { return }
     let message: Vec<u64> = Vec.filled(8, 0u64)
     while Machine.window_message(mut message, 0, 0, 0, 1) != 0 { let _ = Machine.window_handle(mut message) }
 }
 
 /// Megabytes only this process holds, and in physical memory.
 priv fn memory_used() -> (u64, u64) needs { Machine } {
+    if std.os.target() is .MacOs {
+        // The process's identity takes two; the memory it holds is the ninth after, and what is in
+        // physical memory the one before.
+        let found: Vec<u64> = Vec.filled(12, 0u64)
+        let _ = Machine.usage(Machine.process_id(), 0, mut found)
+        return (found[9] / 1048576, found[8] / 1048576)
+    }
+    if !(std.os.target() is .Windows) { return (0, 0) }
     let used = MemoryUse {}
-    if std.os.target_os() != 2 { return (0, 0) }
     let _ = Machine.memory(Machine.this_process(), mut used, 80)
     (used.private / 1048576, used.working / 1048576)
 }
 
 /// Milliseconds of processor time used so far, by every thread.
 priv fn processor_ms() -> f64 needs { Machine } {
-    if std.os.target_os() != 2 { return 0.0 }
+    if std.os.target() is .MacOs { return Machine.clock().to_f64() / 1000.0 }
+    if !(std.os.target() is .Windows) { return 0.0 }
     let (created, exited, kernel, user) = (0u64, 0u64, 0u64, 0u64)
     let _ = Machine.times(Machine.this_process(), mut created, mut exited, mut kernel, mut user)
     (kernel + user).to_f64() / 10000.0

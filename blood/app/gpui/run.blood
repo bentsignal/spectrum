@@ -39,10 +39,10 @@ pub fn handle(mut a: App, move e: sp.window.Event) needs { Outside } {
     }
 }
 
-/// Asks for files to open, or for a folder. `then` hears of them in `ev.paths`, unless the person
+/// Asks for files to open, or for a folder; a Mac takes both at once then. `then` hears of them in `ev.paths`, unless the person
 /// changed their mind.
 pub fn Ui.ask_files(mut ui: Ui, folders: bool, multiple: bool, prompt: str, move then: Msg) needs { sp.window.Native } {
-    if ui.win.ask_files(!folders, folders, multiple, prompt) { ui.asked = .Some(then) }
+    if ui.win.ask_files(!folders || std.os.target() is .MacOs, folders, multiple, prompt) { ui.asked = .Some(then) }
 }
 
 /// Asks where to save, starting in `folder` with `name`.

@@ -63,7 +63,7 @@ priv fn canvas_zoom(mut a: App, mut e: sp.program.Engine, w: Works, name: str) -
     let problem: Option<str> = .None
     let before = a.canvas.zoom
     for step in 0..10u32 {
-        strike(mut a, if step < 5 { "ctrl-=" } else { "ctrl--" })
+        strike(mut a, if step < 5 { "secondary-=" } else { "secondary--" })
         pause(mut a, mut e, w, 30)
         match until(mut a, mut e, w, 20000, { a => a.canvas_drawn() }) {
             .Some(took) => settles.push(("settle", took))
@@ -71,7 +71,7 @@ priv fn canvas_zoom(mut a: App, mut e: sp.program.Engine, w: Works, name: str) -
         }
     }
     // Zooming back out returns to the starting zoom, so check it moved at all by zooming in once more.
-    strike(mut a, "ctrl-=")
+    strike(mut a, "secondary-=")
     pause(mut a, mut e, w, 30)
     if a.canvas.zoom == before { problem = .Some("the zoom keys did not zoom") }
     let _ = until(mut a, mut e, w, 20000, { a => a.canvas_idle() })
@@ -139,7 +139,7 @@ priv fn brush_undo(mut a: App, mut e: sp.program.Engine, w: Works, name: str) ->
         drag_along(mut a, mut e, w, 800) { t => along(from, to, t) }
         for undo in [false, true] {
             if undo {
-                strike(mut a, "ctrl-z")
+                strike(mut a, "secondary-z")
                 pause(mut a, mut e, w, 30)
             }
             match until(mut a, mut e, w, 20000, { a => a.canvas_drawn() }) {

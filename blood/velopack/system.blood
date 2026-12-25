@@ -1,4 +1,5 @@
-/// The few things only Windows itself can do.
+/// The few things only the system itself can do: Windows here, with its own calls, and a Mac through
+/// `mac.c`.
 namespace sp.velopack
 
 @repr(C) @derive(Copy)
@@ -26,8 +27,21 @@ priv struct StartupInfo {
 @repr(C) @derive(Copy)
 priv struct ProcessInfo { process: u64 = 0, thread: u64 = 0, process_id: u32 = 0, thread_id: u32 = 0 }
 
-/// Calls into Windows. A program provides it once, at its root.
+/// Calls into the system. A program provides it once, at its root.
 pub shareable extern service Native {
+    @target(os = "macos")
+    priv fn mac_exe(mut out: [u8]) -> i32 = "sp_velopack_exe"
+    @target(os = "macos")
+    priv fn mac_home(mut out: [u8]) -> i32 = "sp_velopack_home"
+    @target(os = "macos")
+    priv fn mac_lock(path: [u8]) -> i32 = "sp_velopack_lock"
+    @target(os = "macos")
+    priv fn mac_unlock(fd: i32) = "sp_velopack_unlock"
+    @target(os = "macos")
+    priv fn mac_forget(name: [u8]) = "sp_velopack_forget"
+    @target(os = "macos")
+    priv fn mac_start(args: [u8], folder: [u8]) -> i32 = "sp_velopack_start"
+
     @target(os = "windows")
     priv fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
     @target(os = "windows")
@@ -54,6 +68,9 @@ priv const CREATE_ALWAYS: u32 = 2
 priv const OPEN_ALWAYS: u32 = 4
 priv const DELETE_ON_CLOSE: u32 = 0x04000000
 priv const IN_USE: u32 = 32
+/// A Mac's EAGAIN and EACCES: someone else has the lock.
+priv const TRY_AGAIN: u32 = 35
+priv const DENIED: u32 = 13
 priv const LOCAL_APP_DATA: i32 = 0x1c
 priv const NO_WINDOW: u32 = 0x08000000
 priv const UNICODE_ENVIRONMENT: u32 = 0x400
@@ -65,13 +82,34 @@ priv fn wide(s: str) -> Vec<u16> {
     units
 }
 
+/// Text as C reads it: with a zero at the end.
+priv fn zeroed(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(s)
+    out.push(0)
+    out
+}
+
 /// The running program's own file.
 pub fn this_exe() -> Option<str> needs { Native } {
+    if std.os.target() is .MacOs {
+        let out: [u8; 1024] = [0; 1024]
+        let n = Native.mac_exe(mut out)
+        return if n > 0 { .Some(std.text.from_utf8_lossy(out[0..n.to_u64()])) } else { .None }
+    }
     if std.os.target_os() != 2 { return .None }
     let out: Vec<u16> = Vec.filled(32768, 0)
     let n = Native.module_path(0, mut out, 32768).to_u64()
     if n == 0 || n >= 32768 { return .None }
     .Some(std.utf16.utf16_to_utf8_lossy(out[0..n]))
+}
+
+/// A Mac's folder of this person.
+pub fn home() -> Option<str> needs { Native } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let out: [u8; 1024] = [0; 1024]
+    let n = Native.mac_home(mut out)
+    if n > 0 { .Some(std.text.from_utf8_lossy(out[0..n.to_u64()])) } else { .None }
 }
 
 /// This person's folder for the data of apps on this computer.
@@ -97,6 +135,15 @@ pub struct Lock { priv handle: u64 }
 
 pub fn Lock.take(path: str) -> Lock needs { Native, std.sys.Clock } fails { sp.base.Fault } {
     let code = 0u32
+    if std.os.target() is .MacOs {
+        for pause in PAUSES {
+            let fd = Native.mac_lock(zeroed(path))
+            if fd >= 0 { return Lock { handle: fd.to_u64() } }
+            code = (0 - fd).to_u32()
+            std.sys.Clock.sleep(std.time.millis(pause))
+        }
+        fail sp.base.Fault.new(if code == TRY_AGAIN || code == DENIED { "another update is already under way" } else { "could not open $path: error $code" })
+    }
     for pause in PAUSES {
         let h = Native.create_file(wide(path), READ_WRITE, 0, 0, OPEN_ALWAYS, 0, 0)
         if h != NO_HANDLE { return Lock { handle: h } }
@@ -106,16 +153,23 @@ pub fn Lock.take(path: str) -> Lock needs { Native, std.sys.Clock } fails { sp.b
     fail sp.base.Fault.new(if code == IN_USE { "another update is already under way" } else { "could not open $path: Windows error $code" })
 }
 
-pub fn Lock.release(l: Lock) needs { Native } { let _ = Native.close(l.handle) }
+pub fn Lock.release(l: Lock) needs { Native } { if std.os.target() is .MacOs { Native.mac_unlock(l.handle.to_i32()) } else { let _ = Native.close(l.handle) } }
 
 /// Forgets an environment variable, so that programs started from here do not get it.
-pub fn forget_variable(name: str) needs { Native } { let _ = Native.set_variable(wide(name), 0) }
+pub fn forget_variable(name: str) needs { Native } { if std.os.target() is .MacOs { Native.mac_forget(zeroed(name)) } else { let _ = Native.set_variable(wide(name), 0) } }
 
-/// Tells Windows which app this is, for its taskbar.
-pub fn set_app_id(id: str) needs { Native } { let _ = Native.app_id(wide(id)) }
+/// Tells Windows which app this is, for its taskbar. A Mac knows it from the bundle.
+pub fn set_app_id(id: str) needs { Native } { if !(std.os.target() is .MacOs) { let _ = Native.app_id(wide(id)) } }
 
 /// Starts `exe` without a window, in `folder`, with this program's environment, and goes on.
 pub fn start(exe: str, args: Vec<str>, folder: str) needs { Native, std.sys.Env } fails { sp.base.Fault } {
+    if std.os.target() is .MacOs {
+        let all = zeroed(exe)
+        for a in args { all.push_bytes(zeroed(a)) }
+        let code = Native.mac_start(all, zeroed(folder))
+        if code != 0 { fail sp.base.Fault.new("could not start $exe: error $code") }
+        return
+    }
     let command = wide(command_line(exe, args))
     let startup = StartupInfo {}
     let made = ProcessInfo {}

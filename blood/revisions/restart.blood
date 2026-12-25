@@ -1,12 +1,13 @@
 /// Working copies are not flushed to disk, only the document is, as in the Rust version. When a
-/// program is stopped nothing is lost, as Windows still has what it wrote. When the computer is, a
+/// program is stopped nothing is lost, as the system still has what it wrote. When the computer is, a
 /// working copy may be left with only some of its last changes, and is checked before it is used.
 namespace sp.revisions
 
 /// Wall time is corrected now and then, by a little.
 priv const CORRECTION_NS: i64 = 10_000_000_000
 
-/// Whether a working copy was last written before the computer started.
+/// Whether a working copy was last written before the computer started. A Mac's clock stands still
+/// while it sleeps, so there older copies count too, which only costs a check.
 priv fn from_before_restart(working: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let started = std.sys.Clock.wall().ns - std.sys.Clock.now().to_i64() + CORRECTION_NS
     let .Ok(st) = try std.sys.Fs.stat(working) else { return false }

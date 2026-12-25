@@ -1,6 +1,6 @@
 /// The sidebar's mode switcher: a dropdown naming the current mode. Its list opens beside the
-/// sidebar, so the mode's content stays in view, and shows each mode's shortcut. Holding Ctrl for a
-/// moment opens it.
+/// sidebar, so the mode's content stays in view, and shows each mode's shortcut. Holding Ctrl, or
+/// Command on a Mac, for a moment opens it.
 namespace sp.app
 
 /// How long Ctrl is held before the list opens, in milliseconds.
@@ -38,7 +38,7 @@ priv fn mode_row(mode: Mode, i: u64, on: bool) -> El {
     // Pointing at it shows the mode at once; a click keeps it.
     e.on_hover(.Shell(.PointAtMode(mode))).on_click(.Shell(.PickMode(mode)))
         .child(icon_small(mode.icon())).child(div().flex_1().say(mode.label()))
-        .child(div().text_xs().text_color(rgb(FAINT)).say("Ctrl+${i + 1}"))
+        .child(div().text_xs().text_color(rgb(FAINT)).say(if std.os.target() is .MacOs { "⌘${i + 1}" } else { "Ctrl+${i + 1}" }))
 }
 
 /// Ctrl+Up and Ctrl+Down, or the arrows with the list open: the mode before or after, shown at
@@ -47,7 +47,7 @@ pub fn step_mode(mut a: App, by: i32) needs { Outside } {
     let modes = a.modes()
     let .Some(at) = modes.find_index({ m => m == a.mode }) else { return }
     let next = if by > 0 { std.num.min(at + 1, modes.len() - 1) } else if at == 0 { 0 } else { at - 1 }
-    if !a.mode_menu && a.ui.mods.ctrl {
+    if !a.mode_menu && a.ui.mods.secondary() {
         a.mode_menu = true
         a.mode_menu_held = true
     }
@@ -58,12 +58,12 @@ pub fn step_mode(mut a: App, by: i32) needs { Outside } {
 pub fn mods_changed(mut a: App, mods: sp.window.Mods) {
     a.ui.mods = mods
     a.hold += 1
-    if !mods.ctrl && a.mode_menu_held {
+    if !mods.secondary() && a.mode_menu_held {
         a.mode_menu = false
         a.mode_menu_held = false
         a.ui.stale = true
     }
-    if !mods.ctrl || mods.shift || mods.alt || a.modes().is_empty() { return }
+    if !mods.secondary() || mods.shift || mods.alt || a.modes().is_empty() { return }
     let token = a.hold
     let _ = a.ui.after(HOLD, .Shell(.Held(token)))
 }

@@ -1,0 +1,148 @@
+# Builds the Blood version of Spectrum on a Mac, tests it, and keeps the app, pictures of every part
+# of it, and one of its real window. Runs by hand, or when the blood-rewrite branch is pushed; the
+# Rust version's own checks are in ci.yml.
+name: Blood on macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      benchmark:
+        description: Also run the interaction benchmark (every feature works, saves, and undoes)
+        type: boolean
+        default: true
+  push:
+    branches: [blood-rewrite]
+    paths:
+      - blood/**
+      - third_party/**
+      - packaging/**
+      - .github/workflows/blood-macos.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.22
+  # The oldest macOS Blood's programs run on.
+  MACOSX_DEPLOYMENT_TARGET: "15.0"
+
+jobs:
+  mac:
+    name: Build and test
+    # Apple silicon. Blood 0.0.22 has no compiler for older Macs.
+    runs-on: macos-15
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The bundle's build number is the count of commits.
+          fetch-depth: 0
+
+      # The tests and pictures make their clips with the `ffmpeg` command, and nasm is what FFmpeg's
+      # own build asks for. The app gets the FFmpeg built below, never Homebrew's.
+      - name: Install the ffmpeg command
+        run: brew install ffmpeg nasm
+
+      - name: Install Blood
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o install-blood.sh "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh install-blood.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: What this Mac has
+        run: |
+          sw_vers
+          xcodebuild -version
+          clang --version
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+
+      - name: Keep FFmpeg between runs
+        uses: actions/cache@v5
+        with:
+          path: blood/out/ffmpeg
+          key: blood-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('blood/ffmpeg.sh') }}
+      - name: Build FFmpeg
+        run: |
+          at="$(bash ffmpeg.sh)"
+          echo "FFMPEG_DIR=$at" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$at/lib" >> "$GITHUB_ENV"
+
+      # First, so that a mistake in one package is told apart from one in another. The C and
+      # Objective-C sources are compiled when something is linked: the tests of `window` come first.
+      - name: Check every package
+        run: |
+          for package in sp.app.main sp.cli.main sp.bench.main sp.parity.main; do
+            echo "::group::$package"
+            blood check "$package" --all-errors
+            echo "::endgroup::"
+          done
+      - name: Test the window layer
+        run: blood test sp.window
+
+      - name: Build the app and the command line
+        id: build
+        run: bash build.sh
+      - name: Keep the app
+        if: steps.build.outcome == 'success'
+        # As one file, which keeps what may be run and what is a link.
+        run: ditto -c -k --keepParent out/Spectrum.app out/Spectrum-macOS.zip
+
+      - name: Test the packages
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          failed=
+          for package in base time imaging fonts flex codecs raw image canvas media video program \
+            bsqlite revisions document library assets cli net velopack bench app; do
+            echo "::group::$package"
+            blood test "sp.$package" 2>&1 || failed="$failed $package"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::tests failed in:$failed"; exit 1; }
+
+      - name: Take pictures of the app off screen
+        id: pictures
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          app=out/Spectrum.app/Contents/MacOS
+          bash parity/driver/screens.sh "$app/spectrum" "$app/spectrum-desktop" out/pictures
+
+      # A runner has a screen, but not always the right to photograph it or a graphics card for Metal.
+      - name: Open the real window
+        if: always() && steps.pictures.outcome == 'success'
+        continue-on-error: true
+        run: |
+          app=out/Spectrum.app/Contents/MacOS
+          bash parity/driver/screens.sh "$app/spectrum" "$app/spectrum-desktop" out/pictures-window window
+
+      # Shared machines are too uneven for time budgets: --gate fails only on what is the same anywhere.
+      - name: Every feature works, saves, undoes, and shows no error
+        if: always() && steps.build.outcome == 'success' && (github.event_name == 'push' || inputs.benchmark)
+        run: out/spectrum/spectrum-desktop --benchmark --hidden --profile ci --gate --report out/interaction-report.json
+
+      - name: Keep what a crash left
+        if: failure()
+        run: |
+          mkdir -p out/crashes
+          cp "$HOME"/Library/Logs/DiagnosticReports/*.ips out/crashes/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: blood-macos
+          path: |
+            blood/out/Spectrum-macOS.zip
+            blood/out/pictures/
+            blood/out/pictures-window/
+            blood/out/interaction-report.json
+            blood/out/crashes/
+          if-no-files-found: ignore

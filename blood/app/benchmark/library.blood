@@ -104,6 +104,9 @@ priv fn fill_benchmark(folder: str, o: BenchOptions) -> Fixtures needs { Making 
     let _ = s.make_playback_copy(footage) { _ => true }?
     let song = s.import_files([make_song(folder)?], .Some(motion))?.assets[0].id
     let video = benchmark_edit(s, motion, footage, photo, song)?
+    // Hundreds of megabytes were just written; flushing them now keeps that out of the first saves
+    // measured. Windows has no such command.
+    if !(std.os.target() is .Windows) { let _ = try std.sys.Process.run_status(std.sys.command("sync")) }
     Fixtures {
         folder: folder.clone(), root, project, photo, edited_photo, canvas, photo_layer, text_layer, heavy_canvas, heavy_layer, blend_canvas
         poster_canvas, poster_layer, feature_canvas, feature_layer, history, motion, footage, song, video

@@ -1,5 +1,5 @@
-/// Hardware decoding: Direct3D 11 on Windows. FFmpeg asks which format to decode to and takes the
-/// hardware's when the decoder has a device that offers it, and a software one otherwise, so
+/// Hardware decoding: Direct3D 11 on Windows, VideoToolbox on a Mac. FFmpeg asks which format to
+/// decode to and takes the hardware's when the decoder has a device that offers it, and a software one otherwise, so
 /// footage the hardware cannot decode (or a computer without it) still plays. Frames stay on the
 /// graphics card until one is shown, then are copied out once.
 namespace sp.media
@@ -30,7 +30,7 @@ pub fn Hardware.close(mut hardware: Hardware) needs { Native } {
 priv fn hardware_device(mut hardware: Hardware) -> u64 needs { Native } {
     if !hardware.tried && hardware_allowed() {
         Native.log_level(LOG_QUIET)
-        if Native.hardware_open(mut hardware.device, DEVICE_D3D11, 0, 0, 0) < 0 { hardware.device = 0 }
+        if Native.hardware_open(mut hardware.device, if std.os.target() is .MacOs { DEVICE_VIDEOTOOLBOX } else { DEVICE_D3D11 }, 0, 0, 0) < 0 { hardware.device = 0 }
         Native.log_level(LOG_ERRORS)
     }
     hardware.tried = true
@@ -49,8 +49,10 @@ priv fn light(parameters: u64) -> bool needs { Native } {
 
 /// Whether a stream may gain from hardware. MPEG-1 and -2 (playback copies among them) decode
 /// faster in software than they download from the graphics card, and Direct3D 11 decodes only 4:2:0.
+/// VideoToolbox takes more, ProRes among it.
 priv fn wants_hardware(parameters: u64) -> bool needs { Native } {
     if light(parameters) { return false }
+    if std.os.target() is .MacOs { return true }
     halves_color_rows(peek_i32(parameters + PARAMETERS_FORMAT))
 }
 

@@ -1,5 +1,7 @@
 namespace sp.window
 
+priv const MAC: bool = std.os.target() is .MacOs
+
 /// A place on the window in logical pixels.
 @derive(Copy, std.Eq)
 pub struct Rect { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
@@ -119,7 +121,10 @@ pub struct ImageId { pub n: u32 }
 pub struct Mods { pub ctrl: bool = false, pub shift: bool = false, pub alt: bool = false, pub meta: bool = false }
 
 /// The key for commands: ctrl on Windows, command on a Mac.
-pub fn Mods.secondary(m: Mods) -> bool { if std.os.target() is .MacOs { m.meta } else { m.ctrl } }
+pub fn Mods.secondary(m: Mods) -> bool { if MAC { m.meta } else { m.ctrl } }
+
+/// Adds the key shortcuts use on this system.
+pub fn Mods.hold_secondary(mut m: Mods) { if MAC { m.meta = true } else { m.ctrl = true } }
 
 priv fn mods_of(bits: u32) -> Mods { Mods { ctrl: bits & 1 != 0, shift: bits & 2 != 0, alt: bits & 4 != 0, meta: bits & 8 != 0 } }
 
@@ -142,9 +147,12 @@ pub enum Cursor {
     None
 }
 
-/// The system's own pointers, in the order window.h numbers them. GPUI has none for a grab on Windows.
+/// The system's own pointers, in the order window.h numbers them. GPUI has none for a grab on Windows,
+/// and a Mac has its hands.
 pub fn Cursor.native(c: Cursor) -> i32 {
     match c {
+        .Grab if MAC => 8
+        .Grabbing if MAC => 9
         .Arrow | .Grab | .Grabbing => 0
         .Pointer => 1
         .Text => 2
@@ -166,6 +174,9 @@ pub struct Options {
     pub icon: Vec<u8> = []
     /// Off the screen, never the active window, and not in the taskbar: for scripted checks.
     pub hidden_run: bool = false
+    /// Where a Mac's three round buttons start, in a title bar the app draws. 0, 0 leaves them alone.
+    pub lights_x: f32 = 0.0
+    pub lights_y: f32 = 0.0
 }
 
 /// The wheel turned by a finger or by a wheel.

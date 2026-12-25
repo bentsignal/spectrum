@@ -3,7 +3,7 @@ namespace sp.window
 
 @derive(Copy)
 @repr(C)
-priv struct RawOptions { w: f32, h: f32, min_w: f32, min_h: f32, hidden: i32 }
+priv struct RawOptions { w: f32, h: f32, min_w: f32, min_h: f32, hidden: i32, lights_x: f32, lights_y: f32 }
 
 @derive(Copy)
 @repr(C)
@@ -33,82 +33,85 @@ priv struct Raster { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
 
 /// Calls into the operating system. A program provides it once, at its root.
 pub shareable extern service Native {
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn open(title: [u8], icon: [u8], o: RawOptions) -> i32 = "sp_window_open"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn close() = "sp_window_close"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn full_speed() = "sp_window_full_speed"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn state(mut out: State) = "sp_window_state"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn poll(wait_ms: u32, drawing: i32) -> i32 = "sp_window_poll"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn may_draw() -> i32 = "sp_window_may_draw"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn next(mut out: Raw) -> i32 = "sp_window_next"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn text(mut out: [u8]) -> i32 = "sp_window_text"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn wake() = "sp_window_wake"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn double_click(mut out: [i32]) = "sp_window_double_click"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn caption(rects: [i32]) = "sp_window_caption"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn act(what: i32) = "sp_window_act"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn cursor(kind: i32) = "sp_window_cursor"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn post(message: u32, a: u64, b: i64) = "sp_window_post"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn ime(on: i32, x: i32, y: i32, h: i32) = "sp_window_ime"
 
-    @target(os = "windows")
+    @target(os = "macos")
+    priv fn steady_bars() -> i32 = "sp_window_steady_bars"
+
+    @target(os = "macos", os = "windows")
     priv fn clipboard() -> i32 = "sp_window_clipboard"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn set_clipboard(text: [u8]) -> i32 = "sp_window_set_clipboard"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn open_url(url: [u8]) = "sp_window_open_url"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn reveal(path: [u8]) = "sp_window_reveal"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn pick(what: i32, many: i32, prompt: [u8], folder: [u8], name: [u8]) -> i32 = "sp_window_pick"
 
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn warm() = "sp_gfx_warm"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn texture(kind: i32, w: i32, h: i32) -> i32 = "sp_gfx_texture"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn upload(texture: i32, x: i32, y: i32, w: i32, h: i32, pixels: [u8]) = "sp_gfx_upload"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn free(texture: i32) = "sp_gfx_free"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn begin() -> i32 = "sp_gfx_begin"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn draw(what: i32, texture: i32, stride: u32, data: [f32]) = "sp_gfx_draw"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn paths(points: [Point], stride: u32, styles: [f32], boxes: [f32]) = "sp_gfx_paths"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn present() -> i32 = "sp_gfx_present"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn picture(mut out: [u8]) -> u64 = "sp_gfx_picture"
 
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn font(family: [u8], weight: i32, italic: i32) -> i32 = "sp_text_font"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn font_box(font: i32, mut out: [f32]) = "sp_text_font_box"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn shape(text: [u8], font: i32, size: f32, mut out: RawLine) -> i32 = "sp_text_shape"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn glyphs(mut out: [Glyph]) = "sp_text_glyphs"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn bounds(font: i32, glyph: u32, size: f32, shift: i32, scale: f32, mut out: Raster) -> i32 = "sp_text_bounds"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn raster(font: i32, glyph: u32, size: f32, shift: i32, scale: f32, emoji: i32, at: Raster, mut out: [u8]) -> i32 = "sp_text_raster"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn add_font(data: [u8]) -> i32 = "sp_text_add_font"
-    @target(os = "windows")
+    @target(os = "macos", os = "windows")
     priv fn families() -> i32 = "sp_text_families"
 }
 
@@ -117,6 +120,16 @@ priv fn waiting_text(len: u32) -> str needs { Native } {
     let bytes: Vec<u8> = Vec.filled(len.to_u64(), 0u8)
     let _ = Native.text(mut bytes)
     std.text.from_utf8_lossy(bytes)
+}
+
+/// The name of a key and what it types, as a Mac says them.
+priv fn waiting_key(len: u32) -> (str, str) needs { Native } {
+    let bytes: Vec<u8> = Vec.filled(len.to_u64(), 0u8)
+    let _ = Native.text(mut bytes)
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    let typed = if end < bytes.len() { std.text.from_utf8_lossy(bytes[end + 1..bytes.len()]) } else { "" }
+    (std.text.from_utf8_lossy(bytes[0..end]), typed)
 }
 
 /// Text that holds names one after another, each ended by a zero.

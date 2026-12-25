@@ -10,17 +10,17 @@ pub fn check(here: Install, base: str, channel: str, headers: Vec<sp.net.Header>
 priv fn folder_url(base: str) -> str { if base.ends_with("/") { base.clone() } else { "$base/" } }
 
 /// Where `asset` is once it is downloaded.
-pub fn kept_at(here: Install, asset: Asset) -> str { "${here.packages}\\${safe_name(asset.file_name)}" }
+pub fn kept_at(here: Install, asset: Asset) -> str { "${here.packages}$SLASH${safe_name(asset.file_name)}" }
 
 /// Downloads `asset` into the install's packages and checks it. `progress` hears each twentieth of
 /// the way, from 5 to 100. Older packages go once the new one is there.
 pub fn fetch(here: Install, base: str, asset: Asset, headers: Vec<sp.net.Header>, progress: i32 -> ()) needs { Native, sp.net.Native, std.sys.Clock, std.sys.Fs } fails { sp.base.Fault } {
     std.sys.Fs.make_dir_all(here.packages) catch { e => fail sp.base.io(e, "could not create ${here.packages}") }
-    let lock = Lock.take("${here.packages}\\.velopack_lock")?
+    let lock = Lock.take("${here.packages}${SLASH}.velopack_lock")?
     defer lock.release()
     let path = kept_at(here, asset)
     if exists(path) { return }
-    let partial = "${here.packages}\\${before_last(safe_name(asset.file_name), ".")}.partial"
+    let partial = "${here.packages}$SLASH${before_last(safe_name(asset.file_name), ".")}.partial"
     let old = files_ending(here.packages, ".nupkg")
     for p in files_ending(here.packages, ".partial") { old.push(p.clone()) }
     let heard = 0i32
@@ -35,8 +35,9 @@ pub fn fetch(here: Install, base: str, asset: Asset, headers: Vec<sp.net.Header>
     }?
     verify(partial, asset)?
     std.sys.Fs.rename(partial, path) catch { e => fail sp.base.io(e, "could not keep the download") }
-    // The package brings the updater that knows how to install it. Without it, the one here does.
-    let _ = try renew_updater(here, path)
+    // The package brings the updater that knows how to install it. Without it, the one here does. A
+    // Mac's is in the app's signed bundle, where nothing may change.
+    if std.os.target() is .Windows { let _ = try renew_updater(here, path) }
     for p in old { let _ = try std.sys.Fs.remove(p) }
 }
 
@@ -91,7 +92,7 @@ priv fn renew_updater(here: Install, package: str) needs { std.sys.Fs } fails { 
 pub fn apply(here: Install, asset: Asset) needs { Native, std.sys.Env, std.sys.Fs } fails { sp.base.Fault } {
     let path = kept_at(here, asset)
     if !exists(path) { fail sp.base.Fault.new("File does not exist: $path") }
-    start(here.updater, apply_args(here, path, std.os.current_pid()), before_last(here.updater, "\\"))?
+    start(here.updater, apply_args(here, path, std.os.current_pid()), before_last(here.updater, SLASH))?
 }
 
 pub fn apply_args(here: Install, package: str, pid: u32) -> Vec<str> {

@@ -1,6 +1,6 @@
 // The small part of the window layer that talks to the operating system. Everything here is plain C
-// so that Blood can call it and a macOS version can stand behind the same names. Lengths and places
-// are device pixels. Text is UTF-8 and its length is passed beside it.
+// so that Blood can call it, and the Windows and macOS versions stand behind the same names. Lengths
+// and places are device pixels. Text is UTF-8 and its length is passed beside it.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -14,6 +14,7 @@ extern "C" {
 typedef struct SpOptions {
     float w, h, min_w, min_h;  // logical pixels
     int32_t hidden;            // off screen, never active, not in the taskbar
+    float lights_x, lights_y;  // the top left of a Mac's three round buttons; 0, 0 leaves them alone
 } SpOptions;
 
 /// 0, or the system's error number.
@@ -30,12 +31,16 @@ void sp_window_state(SpState *out);
 
 // What an event is. `a`, `b`, `u`, and `v` by kind; `x`, `y` is the pointer where there is one.
 enum {
-    SP_DOWN = 1,   // a: button
-    SP_UP,         // a: button, b: 1 when it was over the maximize button
+    SP_DOWN = 1,   // a: button, u: which click in a row, or 0 where the app has to count
+    SP_UP,         // a: button, b: 1 when it was over the maximize button, u: as above
     SP_MOVE,       // a: held button or -1
     SP_LEFT,
-    SP_WHEEL,      // a: turn (120 a notch), b: 1 sideways, u: lines a notch, v: characters a notch
-    SP_KEY,        // a: key code, b: 1 when repeating, u: its plain character, v: its shifted one; text: what it types
+    // Windows: a: turn (120 a notch), b: 1 sideways, u: lines a notch, v: characters a notch.
+    // A Mac: a: 0 begins, 1 goes on, 2 ends; b: 2 pixels or 3 lines; u, v: how far, as floats' bits.
+    SP_WHEEL,
+    // a: key code, b: 1 when repeating, u: its plain character, v: its shifted one; text: what it types.
+    // A Mac says GPUI's name for the key in the text too, ended by a zero, before what it types.
+    SP_KEY,
     SP_KEY_UP,     // a, u, v as above
     SP_MODS,
     SP_COMPOSING,  // text, a: caret in it, or -1
@@ -84,14 +89,19 @@ void sp_window_wake(void);
 void sp_window_double_click(int32_t *out, size_t room);
 /// Where the three caption buttons are: left, top, right, bottom of minimize, maximize, and close.
 void sp_window_caption(const int32_t *rects, size_t count);
-/// 1 minimize, 2 maximize or restore, 3 move with the held mouse button.
+/// 1 minimize, 2 maximize or restore, 3 move with the held mouse button. Only on a Mac: 4 what a double
+/// click on a title bar does there, 5 the system's list of emoji and symbols.
 void sp_window_act(int32_t what);
 /// The numbers are those of Cursor in types.blood.
 void sp_window_cursor(int32_t kind);
-/// Puts a message in the window's own queue, as if the system had sent it. For checks.
+/// Puts a message in the window's own queue, as if the system had sent it. For checks. The numbers are
+/// Windows' own on every system.
 void sp_window_post(uint32_t message, uint64_t a, int64_t b);
 /// The caret, for the input method's own window. `on` is 0 when no field has the keyboard.
 void sp_window_ime(int32_t on, int32_t x, int32_t y, int32_t h);
+
+/// 1 when scroll bars are to stay in sight, as people with a mouse have them. Only on a Mac.
+int32_t sp_window_steady_bars(void);
 
 // ---- Other programs ----
 
@@ -101,8 +111,9 @@ int32_t sp_window_set_clipboard(const char *text, size_t len);
 void sp_window_open_url(const char *url, size_t len);
 void sp_window_reveal(const char *path, size_t len);
 
-enum { SP_PICK_FILES, SP_PICK_FOLDERS, SP_PICK_SAVE };
-/// Opens a file dialog on its own thread; SP_PICKED follows. 0 when one is open already.
+// SP_PICK_BOTH, files and folders at once, is for a Mac only.
+enum { SP_PICK_FILES, SP_PICK_FOLDERS, SP_PICK_SAVE, SP_PICK_BOTH };
+/// Opens a file dialog without holding up the window; SP_PICKED follows. 0 when one is open already.
 int32_t sp_window_pick(int32_t what, int32_t many, const char *prompt, size_t prompt_len, const char *folder,
                        size_t folder_len, const char *name, size_t name_len);
 
@@ -144,7 +155,8 @@ void sp_text_font_box(int32_t font, float *out, size_t room);
 int32_t sp_text_shape(const char *text, size_t len, int32_t font, float size, SpLine *out);
 void sp_text_glyphs(SpGlyph *out, size_t room);
 typedef struct SpRaster { int32_t x, y, w, h; } SpRaster;
-/// Where a glyph's pixels lie around its origin; `shift` is 0 to 3 quarters of a pixel.
+/// Where a glyph's pixels lie around its origin; `shift` is 0 to 3 quarters of a pixel it stands to the
+/// right of a whole one. On a Mac, 4 times as many are added for how far it stands below one.
 int32_t sp_text_bounds(int32_t font, uint32_t glyph, float size, int32_t shift, float scale, SpRaster *out);
 /// Its pixels: one byte of cover each, or straight RGBA for an emoji. 0 when it could not be drawn.
 int32_t sp_text_raster(int32_t font, uint32_t glyph, float size, int32_t shift, float scale, int32_t emoji,
