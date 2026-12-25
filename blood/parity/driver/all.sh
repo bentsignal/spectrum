@@ -14,7 +14,7 @@ for name in "$@"; do
   demo=$(sed -n 's/^#.*DEMO=out\/\([a-z]*\).*/\1/p' "$script" | head -1)
   beside=$(sed -n 's/^#.*BESIDE=\([a-z_.]*\).*/\1/p' "$script" | head -1)
   only=blood
-  { [ "${REDO:-}" = 1 ] || [ ! -d "$BASE/rust/$name" ] || [ "$script" -nt "$BASE/rust/$name/script.txt" ]; } && only=
+  { [ "${REDO:-}" = 1 ] || [ ! -d "$BASE/rust/$name" ] || [ "$script" -nt "$BASE/rust/$name/log.txt" ]; } && only=
   ONLY=$only DEMO="$libraries/${demo:-demo}" BESIDE=$beside "$here/compare.sh" "$name" > "$BASE/$name.txt" 2>&1
   awk -v name="$name" -v some="${SOME:-400}" '
     /px differ/ { n++; if ($2 > some) { bad++; line = line "\n    " $0 } next } { other = other "\n    " $0 }

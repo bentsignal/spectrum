@@ -162,12 +162,44 @@ pub fn ShapeSampler.pixel(s: ShapeSampler, x: u32, y: u32) -> [u8; 4] {
 pub fn ShapeSampler.region(s: ShapeSampler, r: sp.imaging.PixelRegion) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
     let out = sp.imaging.Pixels.new(r.width, r.height)
     std.tasks.par_for_chunks_mut(mut out.data, r.width.to_u64() * 4) { row, mut line =>
-        for x in 0..r.width.to_u64() {
-            let p = s.pixel(r.x + x.to_u32(), r.y + row.to_u32())
-            for c in 0..4u64 { line[x * 4 + c] = p[c] }
+        let y = r.y + row.to_u32()
+        if s.uniform is .Some(color) { fill_pixels(mut line, 0, r.width.to_u64(), color); return }
+        s.put_row(r.x, y, mut line)
+        if s.mask is .Some(mask) {
+            for x in 0..r.width.to_u64() { line[x * 4 + 3] = multiply_alpha(line[x * 4 + 3], s.mask_alpha(mask, r.x + x.to_u32(), y)) }
         }
     }
     out
+}
+
+/// Row `y` of the shape from column `first` on, without its mask.
+priv fn ShapeSampler.put_row(s: ShapeSampler, first: u32, y: u32, mut line: [u8]) {
+    let n = line.len() / 4
+    let from: u64 = 0
+    // A row of a shape has no gaps, so between two pixels wholly inside it every pixel has its color.
+    // Only a gradient has to be worked out for each.
+    let flat = s.fill is .None
+    while from < n && !(flat && s.is_inside(first + from.to_u32(), y)) {
+        put_pixel(mut line, from, s.unmasked(first + from.to_u32(), y))
+        from += 1
+    }
+    if from == n { return }
+    let to = n
+    while !s.is_inside(first + to.to_u32() - 1, y) {
+        to -= 1
+        put_pixel(mut line, to, s.unmasked(first + to.to_u32(), y))
+    }
+    fill_pixels(mut line, from, to, s.unmasked(first + from.to_u32(), y))
+}
+
+priv fn fill_pixels(mut line: [u8], from: u64, to: u64, color: [u8; 4]) { for x in from..to { put_pixel(mut line, x, color) } }
+
+/// Whether a scaled pixel is wholly inside the shape, and not in its stroke.
+priv fn ShapeSampler.is_inside(s: ShapeSampler, x: u32, y: u32) -> bool {
+    for (dx, dy) in SUBPIXELS {
+        if !(s.place((x.to_f32() + dx) / s.scale.0, (y.to_f32() + dy) / s.scale.1) is .Fill) { return false }
+    }
+    true
 }
 
 pub fn ShapeSampler.unmasked(s: ShapeSampler, x: u32, y: u32) -> [u8; 4] {
@@ -177,7 +209,7 @@ pub fn ShapeSampler.unmasked(s: ShapeSampler, x: u32, y: u32) -> [u8; 4] {
     // Edges are smoothed by reading four points of the pixel.
     let alpha: u32 = 0
     let sums: [u32; 3] = [0, 0, 0]
-    for (dx, dy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+    for (dx, dy) in SUBPIXELS {
         let .Some(color) = s.point((x.to_f32() + dx) / s.scale.0, (y.to_f32() + dy) / s.scale.1) else { continue }
         let a = color[3].to_u32()
         alpha += a
@@ -189,21 +221,36 @@ pub fn ShapeSampler.unmasked(s: ShapeSampler, x: u32, y: u32) -> [u8; 4] {
 
 /// The color at a point in unscaled units; nothing outside the shape.
 pub fn ShapeSampler.point(s: ShapeSampler, x: f32, y: f32) -> Option<[u8; 4]> {
-    let in_stroke = if s.ellipse {
+    match s.place(x, y) {
+        .Outside => .None
+        .Stroke => .Some(s.stroke.color.bytes())
+        .Fill => .Some(s.fill_color(x, y))
+    }
+}
+
+/// Which part of a shape a point is in.
+@derive(Copy)
+priv enum ShapePlace { Outside, Stroke, Fill }
+
+/// The points of a pixel that are read where a shape has an edge.
+priv const SUBPIXELS: [(f32, f32); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+
+priv fn ShapeSampler.place(s: ShapeSampler, x: f32, y: f32) -> ShapePlace {
+    let in_fill = if s.ellipse {
         let center_x = s.box_width * 0.5
         let center_y = s.box_height * 0.5
         let radius_x = std.f32.max(center_x, 0.5)
         let radius_y = std.f32.max(center_y, 0.5)
-        if !in_ellipse(x - center_x, y - center_y, radius_x, radius_y) { return .None }
+        if !in_ellipse(x - center_x, y - center_y, radius_x, radius_y) { return .Outside }
         let inner_x = std.f32.max(radius_x - s.stroke.width, 0.0)
         let inner_y = std.f32.max(radius_y - s.stroke.width, 0.0)
-        !(inner_x > 0.0 && inner_y > 0.0 && in_ellipse(x - center_x, y - center_y, inner_x, inner_y))
+        !s.stroke.enabled || inner_x > 0.0 && inner_y > 0.0 && in_ellipse(x - center_x, y - center_y, inner_x, inner_y)
     } else {
-        if !rounded_rect_contains(x, y, s.box_width, s.box_height, s.corner_radius, 0.0) { return .None }
+        if !rounded_rect_contains(x, y, s.box_width, s.box_height, s.corner_radius, 0.0) { return .Outside }
         let inset = std.f32.min(s.stroke.width, std.f32.min(s.box_width, s.box_height) * 0.5)
-        s.stroke.enabled && !rounded_rect_contains(x, y, s.box_width, s.box_height, s.corner_radius, inset)
+        !s.stroke.enabled || rounded_rect_contains(x, y, s.box_width, s.box_height, s.corner_radius, inset)
     }
-    .Some(if s.stroke.enabled && in_stroke { s.stroke.color.bytes() } else { s.fill_color(x, y) })
+    if in_fill { .Fill } else { .Stroke }
 }
 
 pub fn ShapeSampler.fill_color(s: ShapeSampler, x: f32, y: f32) -> [u8; 4] {

@@ -181,3 +181,23 @@ test "hiding a selection follows the layer when it turns" {
         assert whole(d)?.pixel(15, 30)[3] == 255 && whole(d)?.pixel(45, 30)[3] == 0
     }
 }
+
+test "a shape drawn a row at a time has every pixel read by itself" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let box: LayerKind = .Rectangle { width: 40, height: 24, color: sp.imaging.Rgba.new(200, 90, 30, 180), corner_radius: 7.5 }
+        let round: LayerKind = .Ellipse { width: 33, height: 21, color: sp.imaging.Rgba.new(20, 90, 230, 255) }
+        for kind in [box, round] {
+            for width in [0.0f32, 3.5, 30.0] {
+                let stroke = ShapeStroke { enabled: width > 0.0, width, color: sp.imaging.Rgba.new(250, 250, 0, 120) }
+                for scale in [(1.0f32, 1.0f32), (2.7, 1.3)] {
+                    let s = ShapeSampler.new(Layer { id: 1, kind: kind.clone(), stroke }, scale)?
+                    let area = sp.imaging.PixelRegion { x: 2, y: 1, width: s.width - 3, height: s.height - 1 }
+                    let drawn = s.region(area)
+                    for y in 0..area.height {
+                        for x in 0..area.width { assert drawn.pixel(x, y) == s.pixel(area.x + x, area.y + y) }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -251,3 +251,31 @@ test "media files are known by their extension" {
         assert !is_media_file("mp4")
     }
 }
+
+test "a large picture converts for encoding as it is, to its last row" {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemEnv } {
+        find_ffmpeg()
+        ready()?
+        // Darker toward the bottom, so a row out of place shows.
+        let picture = sp.imaging.Pixels.new(1920, 1080)
+        for i in 0..picture.data.len() { picture.data[i] = if i % 4 == 3 { 255 } else { (255 - i / 7680 / 5).to_u8() } }
+        let source = picture_frame(FORMAT_RGBA, 1920, 1080)?
+        defer Native.frame_free(mut source)
+        let stride = peek_i32(source + FRAME_STRIDES).to_u64()
+        for y in 0..1080u64 { Native.store_bytes(peek_address(source + FRAME_DATA) + y * stride, picture.data[y * 7680..(y + 1) * 7680], 7680) }
+        for output in [FORMAT_YUV420P, FORMAT_YUV422P10] {
+            let kept: Option<Scaler> = .None
+            let key = ScalerKey { format: FORMAT_RGBA, width: 1920, height: 1080, out_width: 1920, out_height: 1080, space: 0, range: RANGE_FULL, output }
+            let made = scale(mut kept, key, source)?
+            let across = peek_i32(made + FRAME_STRIDES).to_u64()
+            let row = Vec.filled(2u64, 0u8)
+            for y in 0..1080u64 {
+                Native.copy_bytes(mut row, peek_address(made + FRAME_DATA) + y * across, 2)
+                let shown = if output == FORMAT_YUV420P { row[0].to_f64() } else { (row[0].to_f64() + row[1].to_f64() * 256.0) / 4.0 }
+                assert std.f64.abs(shown - (16.0 + (255 - y / 5).to_f64() * 219.0 / 255.0)) < 2.0
+            }
+            Native.frame_free(mut made)
+            free_scaler(mut kept)
+        }
+    }
+}

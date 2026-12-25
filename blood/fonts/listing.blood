@@ -23,34 +23,41 @@ pub fn is_bundled_family(family: str) -> bool {
 /// Whether every word of `query` is in the font's family, style, weight, or slant, in any case.
 pub fn font_matches(family: str, style: str, weight: u16, slant: Slant, query: str) -> bool {
     let slant_name = match slant { .Normal => "normal", .Italic => "italic", .Oblique => "oblique" }
-    let fields = [std.text.ascii_lower_str(family.clone()), std.text.ascii_lower_str(style.clone()), "$weight", slant_name]
-    for word in words(query) {
-        let lower = std.text.ascii_lower_str(word.clone())
-        let found = false
-        for f in fields { if std.text.contains(f, lower) { found = true } }
-        if !found { return false }
+    // Words are parted by white space of any script.
+    let bytes = std.bytes.of_str(query)
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = if bytes[at] < 128 { bytes[at].to_u32() } else { std.text.scalar_at(query, at) }
+        let next = at + scalar_bytes(c)
+        if is_white(c) {
+            if !names_font(family, style, weight, slant_name, bytes[start..at]) { return false }
+            start = next
+        }
+        at = next
     }
-    true
+    names_font(family, style, weight, slant_name, bytes[start..bytes.len()])
 }
 
-/// The parts of `query` between white space of any script.
-priv fn words(query: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let word = ""
-    let at: u64 = 0
-    while at < query.len() {
-        let c = std.text.scalar_at(query, at)
-        at += scalar_bytes(c)
-        if is_white(c) {
-            if word != "" { out.push(word.clone()) }
-            word = ""
-        } else {
-            std.text.push_scalar(mut word, c)
-        }
-    }
-    if word != "" { out.push(move word) }
-    out
+/// Whether one word is in any of these, as an empty one is.
+priv fn names_font(family: str, style: str, weight: u16, slant: str, word: [u8]) -> bool {
+    has_word(family, word) || has_word(style, word) || has_word(slant, word) || has_word("$weight", word)
 }
+
+/// Whether `word` is in `text`, not telling the cases of A to Z apart.
+priv fn has_word(text: str, word: [u8]) -> bool {
+    let bytes = std.bytes.of_str(text)
+    if word.len > bytes.len() { return false }
+    for from in 0..bytes.len() - word.len + 1 {
+        let same: u64 = 0
+        while same < word.len && small(bytes[from + same]) == small(word[same]) { same += 1 }
+        if same == word.len { return true }
+    }
+    false
+}
+
+@inline
+priv fn small(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
 
 priv fn is_white(c: u32) -> bool {
     (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029

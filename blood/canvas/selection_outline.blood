@@ -145,9 +145,37 @@ priv fn is_selected(alpha: [u8], width: u32, x: u32, y: u32) -> bool {
     alpha[y.to_u64() * width.to_u64() + x.to_u64()] >= SELECTED_FROM
 }
 
+/// How many sides `mask_edges` finds, or some number over the limit.
+priv fn count_edges(width: u32, height: u32, view: sp.imaging.PixelRegion, alpha: [u8]) -> u64 {
+    let w = width.to_u64()
+    let (left, right) = (view.x.to_u64(), (view.x + view.width).to_u64())
+    let count: u64 = 0
+    for y in view.y.to_u64()..(view.y + view.height).to_u64() {
+        let line = alpha[y * w..(y + 1) * w]
+        let row = line[left..right]
+        count += if y == 0 { selected_in(row) } else { selected_beside(row, alpha[(y - 1) * w + left..(y - 1) * w + right]) }
+        count += if y + 1 == height.to_u64() { selected_in(row) } else { selected_beside(row, alpha[(y + 1) * w + left..(y + 1) * w + right]) }
+        count += selected_beside(row[1..row.len], row[0..row.len - 1]) + selected_beside(row[0..row.len - 1], row[1..row.len])
+        if row[0] >= SELECTED_FROM && (left == 0 || line[left - 1] < SELECTED_FROM) { count += 1 }
+        if row[row.len - 1] >= SELECTED_FROM && (right == w || line[right] < SELECTED_FROM) { count += 1 }
+        if count > MAX_SELECTION_OUTLINE_EDGES { break }
+    }
+    count
+}
+
+/// How many pixels are selected where the one next to them, in `beside`, is not.
+@overflow(wrap)
+priv fn selected_beside(row: [u8], beside: [u8]) -> u64 {
+    let count: u32 = 0
+    for i in 0..std.num.min(row.len, beside.len) { count += ((row[i] & (255 - beside[i])) / SELECTED_FROM).to_u32() }
+    count.to_u64()
+}
+
 /// The sides between selected pixels and the rest, or `None` when there are too many.
 priv fn mask_edges(width: u32, height: u32, view: sp.imaging.PixelRegion, alpha: [u8]) -> Option<Vec<MaskEdge>> {
-    let edges: Vec<MaskEdge> = []
+    let count = count_edges(width, height, view, alpha)
+    if count > MAX_SELECTION_OUTLINE_EDGES { return .None }
+    let edges: Vec<MaskEdge> = Vec.with_capacity(count)
     let w = width.to_u64()
     for y in view.y..view.y + view.height {
         let row = alpha[y.to_u64() * w..(y.to_u64() + 1) * w]
@@ -165,7 +193,6 @@ priv fn mask_edges(width: u32, height: u32, view: sp.imaging.PixelRegion, alpha:
             if x == 0 || !is_selected(alpha, width, x - 1, y) {
                 edges.push(MaskEdge { start: (x, y + 1), end: (x, y), direction: 3 })
             }
-            if edges.len() > MAX_SELECTION_OUTLINE_EDGES { return .None }
         }
     }
     .Some(move edges)

@@ -75,13 +75,10 @@ pub fn Flag.at(f: Flag) -> u64 {
 pub shareable service Desk {
     fn flag(f: Flag) -> u64
     fn tell(move d: Done)
-    /// What drawing keeps of the canvas opened as `token`, to let go of with `release`. A canvas closed
-    /// since gets nothing kept, and what it draws is not kept either.
-    fn pictures(token: u64) -> sp.canvas.Pictures
-    /// What is known of the images the open canvas shows, to let go of with `release`.
+    /// What drawing canvases keeps for the next time, up to a limit, to let go of with `release`.
+    fn pictures() -> sp.canvas.Pictures
+    /// What is known of the images canvases show, to let go of with `release`.
     fn images() -> sp.assets.KnownImages
-    /// The canvas opened as `token` is open now, or about to be: what others kept goes.
-    fn turn_to(token: u64)
 }
 
 /// What work needs from outside. It never touches the window.
