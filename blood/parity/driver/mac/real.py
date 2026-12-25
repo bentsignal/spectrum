@@ -119,15 +119,28 @@ class App:
         self.post(e)
         if mods: self.hold(before)
 
-    def size(self, width, height):
+    def set(self, what, value):
         app = ax.AXUIElementCreateApplication(self.child.pid)
         wrong, all_ = ax.AXUIElementCopyAttributeValue(app, "AXWindows", None)
-        if wrong or not all_: self.say(f"no window to size: {wrong}"); return
-        ax.AXUIElementSetAttributeValue(all_[0], "AXSize", ax.AXValueCreate(ax.kAXValueCGSizeType, (width, height)))
+        if wrong or not all_: self.say(f"no window for {what}: {wrong}"); return
+        wrong = ax.AXUIElementSetAttributeValue(all_[0], what, value)
+        if wrong: self.say(f"{what} was refused: {wrong}")
+
+    def size(self, width, height):
+        self.set("AXSize", ax.AXValueCreate(ax.kAXValueCGSizeType, (width, height)))
         time.sleep(0.5); self.find()
+
+    def state(self, name):
+        """Minimized, full screen, and neither. A person zooms with a double click at the top."""
+        if name == "minimize": self.set("AXMinimized", True)
+        elif name == "maximize": self.set("AXFullScreen", True)
+        else: self.set("AXMinimized", False); self.set("AXFullScreen", False)
+        time.sleep(2)
+        if name != "minimize": self.find()
 
     def shot(self, name):
         time.sleep(0.25)
+        self.say("shot " + name)
         path = os.path.join(self.folder, name + ".png")
         # The window alone, without its shadow.
         subprocess.run(["screencapture", "-x", "-o", f"-l{self.id}", path], check=False)
@@ -207,6 +220,7 @@ def main():
                 app.dialog(to)
             case "clipboard": app.clipboard()
             case "size": app.size(n(1), n(2))
+            case "maximize" | "minimize" | "restore": app.state(a[0])
             case "open": time.sleep(max(begun + opens.pop(0) - time.monotonic(), 0) + 3.5)
             case _: print("not a command here:", line)
         # A frame for each, as from a hand.

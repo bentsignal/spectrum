@@ -78,6 +78,10 @@ static void answer(NSArray<NSURL *> *urls) {
     }
     asking = false;
     if (!window_open()) return;
+    // The keyboard goes back to the window once the dialog is gone. AppKit does not always see to it.
+    window_soon(^{
+        if (window_open() && NSApp.active && !NSApp.keyWindow) [sp_window makeKeyWindow];
+    });
     SpEvent e = {SP_PICKED};
     tell_event(&e, paths.data, paths.len);
     // The answer may come outside of any event.

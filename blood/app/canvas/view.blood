@@ -114,8 +114,8 @@ priv fn paint_pictures(a: App, at: sp.window.Rect, mut pen: Pen) {
     let b = a.board(at)
     if stackable(c.doc) {
         let layers = a.stack(b.scale, b.pixel)
-        pen.within(b.rect()) { mut p =>
-            p.fill(b.rect(), seen(c.doc.background))
+        pen.within(b.settled(b.rect())) { mut p =>
+            p.fill(b.settled(b.rect()), seen(c.doc.background))
             paint_stack(c, b, layers, mut p)
         }
         return
@@ -126,7 +126,7 @@ priv fn paint_pictures(a: App, at: sp.window.Rect, mut pen: Pen) {
         let to = place_split_layer(alone, now, b.scale, b.pixel)
         pen.image(whole_place(whole, b), NO_CORNERS, sides[0])
         // Cut to the canvas, as the finished picture will be.
-        pen.within(b.rect()) { mut p => paint_stack(c, b, [Placed { layer: s.layer, image: alone.image, at: to }], mut p) }
+        pen.within(b.settled(b.rect())) { mut p => paint_stack(c, b, [Placed { layer: s.layer, image: alone.image, at: to }], mut p) }
         pen.image(whole_place(whole, b), NO_CORNERS, sides[1])
         return
     }
@@ -135,16 +135,16 @@ priv fn paint_pictures(a: App, at: sp.window.Rect, mut pen: Pen) {
     // Over it, the sharp part on screen.
     if c.art.part is .Some(part) {
         let to = place_picture(part, c.area(), b.scale, b.pixel)
-        pen.image(rect(b.x + to.x, b.y + to.y, to.w, to.h), NO_CORNERS, part.image)
+        pen.image(b.settled(b.moved(to)), NO_CORNERS, part.image)
     }
-    if c.art.patch is .Some(p) && p.fresh { pen.within(b.rect()) { mut p => paint_stack(c, b, [], mut p) } }
+    if c.art.patch is .Some(p) && p.fresh { pen.within(b.settled(b.rect())) { mut p => paint_stack(c, b, [], mut p) } }
 }
 
 /// Where a picture of the whole canvas goes: pixel for pixel when it is drawn at the size on screen, or
 /// else stretched until one for that size is there.
 priv fn whole_place(s: Hung, b: Board) -> sp.window.Rect {
     let wide = s.wide / b.pixel
-    if std.f32.abs(wide - b.w) <= 2.0 / b.pixel { rect(b.x, b.y, wide, s.tall / b.pixel) } else { b.rect() }
+    if std.f32.abs(wide - b.w) <= 2.0 / b.pixel { rect(b.x, b.y, wide, s.tall / b.pixel) } else { b.settled(b.rect()) }
 }
 
 /// The layers' pictures. The one being painted on shows everywhere but in the stroke's patch, and the
@@ -154,7 +154,7 @@ priv fn paint_stack(c: CanvasState, b: Board, layers: [Placed], mut pen: Pen) {
     let of = 0u64
     if c.art.patch is .Some(p) {
         of = p.layer
-        if c.place_patch(p, b.scale) is .Some((whole, part)) { patch = .Some((b.moved(whole), b.moved(part))) }
+        if c.place_patch(p, b.scale) is .Some((whole, part)) { patch = .Some((b.settled(b.moved(whole)), b.settled(b.moved(part)))) }
     }
     let image: Option<sp.window.ImageId> = if c.art.patch is .Some(p) { .Some(p.image) } else { .None }
     // Pictures of a layer come one after another; the patch goes over the last of them.
@@ -162,19 +162,20 @@ priv fn paint_stack(c: CanvasState, b: Board, layers: [Placed], mut pen: Pen) {
     for i in 0..layers.len() { if layers[i].layer == of { last = i } }
     for i in 0..layers.len() {
         let l = layers[i]
-        let to = b.moved(l.at)
+        let to = b.settled(b.moved(l.at))
         if l.layer == of && patch is .Some((_, part)) {
             let right = part.x + part.w
             let bottom = part.y + part.h
+            let all = b.settled(b.rect())
             let around = [
-                rect(b.x, b.y, b.w, part.y - b.y)
-                rect(b.x, bottom, b.w, b.y + b.h - bottom)
-                rect(b.x, part.y, part.x - b.x, part.h)
-                rect(right, part.y, b.x + b.w - right, part.h)
+                rect(all.x, all.y, all.w, part.y - all.y)
+                rect(all.x, bottom, all.w, all.y + all.h - bottom)
+                rect(all.x, part.y, part.x - all.x, part.h)
+                rect(right, part.y, all.x + all.w - right, part.h)
             ]
             for strip in around { if strip.w > 0.0 && strip.h > 0.0 { pen.within(strip) { mut p => p.image(to, NO_CORNERS, l.image) } } }
         } else if l.clip is .Some(cut) {
-            pen.within(b.moved(cut)) { mut p => p.image(to, NO_CORNERS, l.image) }
+            pen.within(b.settled(b.moved(cut))) { mut p => p.image(to, NO_CORNERS, l.image) }
         } else {
             pen.image(to, NO_CORNERS, l.image)
         }

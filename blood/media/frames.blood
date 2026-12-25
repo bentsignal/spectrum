@@ -144,7 +144,7 @@ pub fn FrameReader.rotation(r: FrameReader) -> u16 { r.rotation }
 
 /// The hardware that decoded this file's frames so far, such as "Direct3D 11", or nothing for
 /// software.
-pub fn FrameReader.hardware(r: FrameReader) -> Option<str> { if r.used_hardware { .Some("Direct3D 11") } else { .None } }
+pub fn FrameReader.hardware(r: FrameReader) -> Option<str> { if r.used_hardware { .Some(hardware_name()) } else { .None } }
 
 /// Turns frames by `degrees` instead of the file's own rotation, as a playback copy of turned
 /// footage needs.

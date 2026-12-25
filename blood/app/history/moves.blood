@@ -95,6 +95,16 @@ priv fn move_in_history(mut a: App, id: sp.revisions.Id) needs { Outside } {
     // A name typed but not entered is this branch's, and must not end up on the next one.
     if a.ui.is_focused(.HistoryName) { name_current_branch(mut a) }
     // Shown at once; the move is saved on another thread.
+    show_person_at(mut a, id)
+    request_large_preview(mut a)
+    a.ui.stale = true
+    // One at a time, a move along with an agent included, so that the last one is where they stay.
+    if a.history.moving.is_some() || a.history.watch_busy { a.history.next = .Some((asset, id)); return }
+    save_move(mut a, asset, id)
+}
+
+/// Shows the person at `id`, with the name of its branch.
+priv fn show_person_at(mut a: App, id: sp.revisions.Id) {
     a.history.selected = .Some(id)
     let held = std.mem.take(mut a.history.shown)
     if move held is .Some(s) {
@@ -103,11 +113,14 @@ priv fn move_in_history(mut a: App, id: sp.revisions.Id) needs { Outside } {
     }
     let name = a.history_branch()
     a.ui.set_value(.HistoryName, name)
-    request_large_preview(mut a)
-    a.ui.stale = true
-    // One at a time, a move along with an agent included, so that the last one is where they stay.
-    if a.history.moving.is_some() || a.history.watch_busy { a.history.next = .Some((asset, id)); return }
-    save_move(mut a, asset, id)
+}
+
+/// Shows the person where they were taken along with an agent, unless the history on screen is older
+/// than that, or they are typing a name.
+pub fn show_taken_along(mut a: App, id: sp.revisions.Id) {
+    if a.ui.is_focused(.HistoryName) { return }
+    let known = if a.history.shown is .Some(s) { s.layout.branch_at(id).is_some() } else { false }
+    if known { show_person_at(mut a, id) }
 }
 
 /// Saves the move the person asked for while another was being saved, if they did.

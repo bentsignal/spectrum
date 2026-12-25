@@ -70,7 +70,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: blood
-          path: blood/out/spectrum/spectrum-desktop
+          path: |
+            blood/out/spectrum/spectrum-desktop
+            blood/out/spectrum/spectrum
 
   compare:
     name: Compare ${{ matrix.part }}
@@ -91,7 +93,7 @@ jobs:
           brew install ffmpeg
           python3 -m venv venv
           venv/bin/pip -q install pyobjc-framework-Quartz pyobjc-framework-ApplicationServices Pillow numpy
-          chmod +x apps/rust/spectrum-rust apps/blood/spectrum-desktop
+          chmod +x apps/rust/spectrum-rust apps/blood/spectrum-desktop apps/blood/spectrum
           mkdir libraries && tar -xJf compare/libraries.tar.xz -C libraries
       - name: Put up a screen
         run: |
@@ -106,6 +108,7 @@ jobs:
         env:
           RUST: ${{ github.workspace }}/apps/rust/spectrum-rust
           EXE: ${{ github.workspace }}/apps/blood/spectrum-desktop
+          SPECTRUM: ${{ github.workspace }}/apps/blood/spectrum
           PYTHON: ${{ github.workspace }}/venv/bin/python
           PART: ${{ matrix.part }}
         run: |

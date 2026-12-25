@@ -111,7 +111,7 @@ test "a server's refusal and a closed door say so" {
             let got = try get("http://127.0.0.1:$port/", [])
             let _ = std.tasks.Task.join_ok(move t)
             let .Err(e) = got else { fail sp.base.Fault.new("it was let through") }
-            assert e.message == "could not reach http://127.0.0.1:$port/: the server answered with status 403"
+            assert e.message == "could not reach http://127.0.0.1:$port/: http status: 403"
         }
         let .Err(e) = try get("http://127.0.0.1:1/", []) else { fail sp.base.Fault.new("nobody was there") }
         assert e.message == "could not reach http://127.0.0.1:1/: could not connect to 127.0.0.1"

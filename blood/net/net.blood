@@ -41,7 +41,7 @@ priv fn receive(url: str, headers: Vec<Header>, take: ([u8], Option<u64>) -> () 
     let call = Call.open(to, headers) catch { e => fail e.because(trouble) }
     defer Call.close(call)
     let status = call.status() catch { e => fail e.because(trouble) }
-    if status >= 400 { fail sp.base.Fault.new("$trouble: the server answered with status $status") }
+    if status >= 400 { fail sp.base.Fault.new("$trouble: http status: $status") }
     let total = call.length()
     let part: Vec<u8> = Vec.filled(PART, 0)
     let done = 0u64

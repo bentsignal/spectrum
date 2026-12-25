@@ -37,6 +37,9 @@ priv fn hardware_device(mut hardware: Hardware) -> u64 needs { Native } {
     hardware.device
 }
 
+/// What decodes on this computer.
+pub fn hardware_name() -> str { if std.os.target() is .MacOs { "VideoToolbox" } else { "Direct3D 11" } }
+
 priv fn hardware_allowed() -> bool needs { Native } {
     (text_at(Native.environment(zero_ended("SPECTRUM_HARDWARE_DECODING"))) ?? "") != "off"
 }

@@ -25,6 +25,13 @@ pub fn Board.at(b: Board, p: (f32, f32)) -> (f32, f32) { (b.x + p.0 * b.scale, b
 
 pub fn Board.rect(b: Board) -> sp.window.Rect { rect(b.x, b.y, b.w, b.h) }
 
+/// Where a box on screen is drawn: from whole pixel to whole pixel, as everything laid out is.
+pub fn Board.settled(b: Board, r: sp.window.Rect) -> sp.window.Rect {
+    let x = std.f32.round(r.x * b.pixel)
+    let y = std.f32.round(r.y * b.pixel)
+    rect(x / b.pixel, y / b.pixel, (std.f32.round((r.x + r.w) * b.pixel) - x) / b.pixel, (std.f32.round((r.y + r.h) * b.pixel) - y) / b.pixel)
+}
+
 /// A box on the canvas as one on screen.
 pub fn Board.box(b: Board, c: sp.canvas.Box) -> sp.window.Rect {
     rect(b.x + c.min.x * b.scale, b.y + c.min.y * b.scale, box_width(c) * b.scale, box_height(c) * b.scale)

@@ -32,7 +32,7 @@ static struct {
     bool catching, caught;
 } in;
 static Key last, lent, catching;
-static NSEvent *press;
+static NSEvent *press, *asked;
 static NSTimer *repeat_move;
 static SpEvent held_move;
 // The text an input method works on, and what was typed right before: the menu of accents that opens
@@ -251,7 +251,11 @@ static uint32_t bits_of(CGFloat v) {
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
-    if (e.type == NSEventTypeKeyDown) [self take:e asCommand:YES];
+    // Nobody having taken it, AppKit asks again with other spellings of the same press: + for =.
+    NSEvent *now = NSApp.currentEvent;
+    bool again = now && now == asked;
+    asked = now;
+    if (e.type == NSEventTypeKeyDown && !again) [self take:e asCommand:YES];
     // The app has not answered yet, so this never says that it took the key. AppKit then sends it
     // again as an ordinary one, which `take` passes over.
     return NO;

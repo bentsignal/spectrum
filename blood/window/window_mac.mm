@@ -612,6 +612,8 @@ extern "C" int32_t sp_window_open(const char *title, size_t title_len, const uin
         [win makeKeyAndOrderFront:nil];
         [win setFrameTopLeftPoint:corner];
         window_move_lights();
+        // Where the pointer already is: AppKit says nothing until it moves.
+        tell(SP_MOVE, -1, 0, win.mouseLocationOutsideOfEventStream);
     }
     return 0;
 }

@@ -75,7 +75,10 @@ pub fn watch_done(mut a: App, asset: sp.revisions.Id, found: WatchStep, wrong: s
         }
         .With { place, moved } => {
             a.history.watched.placed = .Some(place)
-            if moved { show_moved_asset(mut a, asset, .Some(place)) }
+            if moved {
+                show_moved_asset(mut a, asset, .Some(place))
+                show_taken_along(mut a, place)
+            }
         }
     }
     if a.mode == .History { load_history(mut a) }
