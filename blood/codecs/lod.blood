@@ -133,7 +133,7 @@ priv fn lod_push_tail(mut c: LodCache, idx: u64) {
 /// `caps` bounds the source header before any pixel is allocated, and a LOD larger
 /// than the whole budget fails `PixelLimit` before decoding. A hit becomes most
 /// recent; a miss decodes, downscales and evicts least recent entries until it fits.
-pub fn LodCache.load(mut c: LodCache, bytes: [u8], target_w: u32, target_h: u32, caps: Caps) -> LodKey fails { Error } {
+pub fn LodCache.load(mut c: LodCache, bytes: [u8], target_w: u32, target_h: u32, caps: Caps) -> LodKey needs { std.tasks.Tasks } fails { Error } {
     let header = inspect(bytes, caps)?
     let lod = lod_for(header.w, header.h, target_w, target_h)
     let key = LodKey { content: ContentDigest.of(bytes), lod }

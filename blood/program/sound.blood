@@ -6,9 +6,9 @@ priv const RATE: u32 = sp.video.SAMPLE_RATE
 /// one window after another. A clip whose file is missing or unreadable is silent, and `problem`
 /// says why.
 pub fn Program.sound(mut p: Program, v: sp.video.Video, time: sp.time.Time, mut out: [f32]) needs { sp.media.Native } fails { sp.base.Fault } {
-    p.problem = .None
+    p.problems.clear()
     sp.video.sound(v, time, mut out) { clip, from, gain, mut window =>
-        try { mix(mut p, clip, from, gain, mut window)? } catch { e => note(mut p, e) }
+        try { mix(mut p, clip, from, gain, mut window)? } catch { e => note(mut p, clip, e) }
     }
 }
 

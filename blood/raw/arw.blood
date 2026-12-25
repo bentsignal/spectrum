@@ -6,10 +6,9 @@ namespace sp.raw
 priv struct SonyLevels { wb: [f32; 4], black: Option<[u32; 4]>, white: Option<u32> }
 
 priv fn arw_note(d: [u8], root: Ifd) -> Ifd fails { sp.base.Fault } {
-    let missing_note = sp.base.Fault.new("the photo lacks the camera's own notes")
-    let exif = root.first_with(MAKER_NOTE) ?? { fail move missing_note }
+    let exif = root.first_with(MAKER_NOTE) ?? { fail no_note() }
     let note = exif.maker_note(d, false, [])?
-    match move note { .Some(n) => move n, .None => { fail move missing_note } }
+    match move note { .Some(n) => move n, .None => { fail no_note() } }
 }
 
 pub fn arw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
@@ -32,7 +31,7 @@ pub fn arw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
         1 => if camera.model == "DSC-R1" { unpack(src, .Be14Low, width, height, width * 2, dummy)? } else { unpack16(src, false, width, height, dummy)? }
         7 => {
             cpp = raw.need(0x0115)?.uint(0)
-            arw_tiles(d, raw, cpp, dummy)?
+            arw_tiles(d, camera, raw, cpp, dummy)?
         }
         32767 => {
             if width * height * bits.to_u64() != count * 8 {
@@ -45,9 +44,9 @@ pub fn arw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
                 if levels.white is .Some(w) { levels.white = .Some(w >> 2) }
                 if levels.black is .Some(b) { levels.black = .Some([b[0] >> 2, b[1] >> 2, b[2] >> 2, b[3] >> 2]) }
                 unpack12(src, false, width, height, dummy)?
-            } else { fail unknown_packing() }
+            } else { fail refused("ARW2: Don't know how to decode images with $bits bps") }
         }
-        _ => { fail unknown_packing() }
+        _ => { fail refused("ARW: Don't know how to decode type $packing") }
     }
     let black: Option<Black> = .None
     if levels.black is .Some(b) {
@@ -68,7 +67,8 @@ pub fn arw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
 /// Unscrambles `len` bytes at `at`.
 @overflow(wrap)
 priv fn sony_unscramble(d: [u8], at: u64, len: u64, key: u32) -> Vec<u8> fails { sp.base.Fault } {
-    let src = part(d, at, len / 4 * 4)?
+    if at + len / 4 * 4 > d.len() { fail refused("sony_decrypt() failed: buffer to short") }
+    let src = d[at..at + len / 4 * 4]
     let pad: [u32; 128] = [0; 128]
     let k = key
     for p in 0..4u64 { k = k * 48828125 + 1; pad[p] = k }
@@ -95,7 +95,7 @@ priv fn sony_levels(d: [u8], root: Ifd) -> SonyLevels fails { sp.base.Fault } {
     let sr2 = Ifd.read(clear, 0, 0, (0 - offset.to_i64()).to_i32(), false, [])?
     let wb: [f32; 4] = if sr2.get(0x7303) is .Some(e) { sony_balance([e.u32(1), e.u32(0), e.u32(3), e.u32(2)]) }
         else if sr2.get(0x7313) is .Some(e) { sony_balance([e.u32(0), e.u32(1), e.u32(2), e.u32(3)]) }
-        else { fail sp.base.Fault.new("the photo does not say its white balance") }
+        else { fail refused("ARW: Couldn't find GRGB or RGGB levels") }
     let black: Option<[u32; 4]> = if four_levels(sr2, 0x7310) is .Some(b) { .Some(b) } else { four_levels(sr2, 0x7300) }
     let white: Option<u32> = if four_levels(sr2, 0x787f) is .Some(w) { .Some(w[0]) } else { .None }
     SonyLevels { wb, black, white }
@@ -218,20 +218,22 @@ priv fn bits_at(src: [u8], bit: u64) -> u64 {
 }
 
 /// Lossless tiles: of the filter's four colors side by side, or already of light and color.
-priv fn arw_tiles(d: [u8], raw: Ifd, cpp: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
-    let places = raw.need(0x0144)?
+priv fn arw_tiles(d: [u8], camera: Camera, raw: Ifd, cpp: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let places = raw.get(0x0144) ?? { fail refused("Unable to find TileOffsets") }
     let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
     let (tile, rows) = (raw.need(0x0142)?.uint(0), raw.need(0x0143)?.uint(0))
-    if width == 0 || height == 0 || tile == 0 || rows == 0 || (cpp != 1 && cpp != 3) { fail misfit() }
+    if width == 0 || height == 0 || tile == 0 || rows == 0 { fail misfit() }
     let across = (width - 1) / tile + 1
-    if across * ((height - 1) / rows + 1) != places.count { fail misfit() }
+    let count = across * ((height - 1) / rows + 1)
+    if count != places.count { fail unsupported(camera, "ARW LJPEG: trying to decode $count tiles from ${places.count} offsets") }
+    if cpp != 1 && cpp != 3 { fail unsupported(camera, "NRW files with LJPEG compression and unsupported cpp: $cpp") }
     let s = Samples.new(width * cpp, height, dummy)?
     if dummy { return move s }
-    let wanted: Vec<u64> = []
-    for i in 0..places.count { wanted.push(places.uint(i)) }
+    let wanted: Vec<(u64, u64)> = []
+    for i in 0..places.count { wanted.push((places.uint(i), i)) }
     // Every tile is 512 by 512 pixels, and the last ones may not reach past the picture.
     if (across - 1) * tile + 512 > width || height % rows != 0 || rows < 512 { fail misfit() }
-    let done = std.tasks.par_map_dynamic(wanted, 1) { at => try arw_tile(d, at, cpp) }
+    let done = std.tasks.par_map_dynamic(wanted, 1) { w => try arw_tile(d, w.0, cpp, w.1 / across, w.1 % across) }
     let tiles: Vec<Vec<u16>> = []
     for t in move done { tiles.push(t?) }
     let line = width * cpp
@@ -256,9 +258,9 @@ priv fn arw_tiles(d: [u8], raw: Ifd, cpp: u64, dummy: bool) -> Samples needs { s
     move s
 }
 
-priv fn arw_tile(d: [u8], at: u64, cpp: u64) -> Vec<u16> fails { sp.base.Fault } {
+priv fn arw_tile(d: [u8], at: u64, cpp: u64, row: u64, col: u64) -> Vec<u16> fails { sp.base.Fault } {
     let src = rest(d, at)?
-    let j = LJpeg.open(src, false, false)?
+    let j = LJpeg.open(src, false, false) catch { e => fail refused("Creating LJPEG decompressor for ARW LJPEG tile ($row,$col) failed: ${reason(e)}") }
     let line: u64 = if cpp == 3 { 1536 } else { 1024 }
     let rows: u64 = if cpp == 3 { 512 } else { 256 }
     let out: Vec<u16> = Vec.filled(line * rows, 0u16)
@@ -271,11 +273,11 @@ priv fn arw_tile(d: [u8], at: u64, cpp: u64) -> Vec<u16> fails { sp.base.Fault }
 
 /// The A100, whose file says little of its data.
 priv fn arw_first(d: [u8], root: Ifd, camera: Camera, dummy: bool) -> RawImage fails { sp.base.Fault } {
-    let holder = root.first_with(SUB_IFDS) ?? { fail missing(SUB_IFDS) }
+    let holder = root.first_with(SUB_IFDS) ?? { fail refused("ARW: Couldn't find the data IFD!") }
     let samples = arw_columns(rest(d, holder.need(SUB_IFDS)?.uint(0))?, 3880, 2608, dummy)?
     let hidden = root.root_get(0xc634) ?? { fail missing(0xc634) }
     let own = rest(d, le32(hidden.data, 0).to_u64())?
-    if hidden.kind != BYTE || be32(own, 0) != 0x4d5249 { fail sp.base.Fault.new("the photo does not say its white balance") }
+    if hidden.kind != BYTE || be32(own, 0) != 0x4d5249 { fail refused("Invalid DNGPRIVATEDATA tag: 0x${hexed(be32(own, 0), true)}, expected 0x4D5249 ") }
     let wb: [f32; 4] = [1.0, 1.0, 1.0, NO_WB]
     let at: u64 = 8
     while at + 20 < own.len() {
@@ -291,11 +293,13 @@ priv fn arw_first(d: [u8], root: Ifd, camera: Camera, dummy: bool) -> RawImage f
 
 /// The F828, whose file is scrambled whole.
 priv fn arw_scrambled(d: [u8], root: Ifd, camera: Camera, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
-    let raw = root.first_with(0x0100) ?? { fail missing(0x0100) }
+    let raw = root.first_with(0x0100) ?? { fail refused("ARW: Couldn't find the data IFD!") }
     let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
     let samples = Samples.new(width, height, true)?
     if !dummy {
-        let first = be32(d, 200896 + byte(d, 200896).to_u64() * 4)
+        let place = 200896 + byte(d, 200896).to_u64() * 4
+        if place + 4 > d.len() { fail cut_short() }
+        let first = be32(d, place)
         let head = sony_unscramble(d, 164600, 40, first)?
         let clear = sony_unscramble(d, 862144, width * height * 2, le32(head, 22))?
         samples = unpack16(clear, true, width, height, false)?

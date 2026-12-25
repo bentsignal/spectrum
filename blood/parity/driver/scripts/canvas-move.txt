@@ -29,9 +29,13 @@ key ctrl-z
 wait 800
 key ctrl-z
 wait 800
+move 800 600
+wait 300
 shot undone
 key ctrl-shift-z
 wait 800
+move 810 610
+wait 300
 shot redone
 key right
 key shift-down

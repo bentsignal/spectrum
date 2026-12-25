@@ -52,12 +52,12 @@ priv fn write_all(mut p: Program, v: sp.video.Video, mut writer: sp.media.Writer
     for index in 0..frames {
         let time = settings.rate.time_of(first + index)
         writer.push_frame(p.frame(v, time, settings.width, settings.height, .Final)?)?
-        if p.problem is .Some(e) { fail e.clone() }
+        if p.problem() is .Some(e) { fail e.clone() }
         if settings.sound {
             let count = settings.rate.time_of(first + index + 1).samples(RATE) - time.samples(RATE)
             let window: Vec<f32> = Vec.filled(count.to_u64() * 2, 0.0f32)
             p.sound(v, time, mut window)?
-            if p.problem is .Some(e) { fail e.clone() }
+            if p.problem() is .Some(e) { fail e.clone() }
             writer.push_sound(window)?
         }
         if index % 15 == 0 && !progress(index.to_f32() / frames.to_f32()) { fail sp.base.Fault.new("the export was stopped") }

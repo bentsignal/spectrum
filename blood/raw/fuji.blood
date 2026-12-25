@@ -94,7 +94,7 @@ pub fn fuji_unpack(src: [u8], width: u64, height: u64, cfa: Cfa, dummy: bool) ->
     let count = byte(src, 13).to_u64()
     let blocks = be16(src, 14).to_u64()
     let rounded = be16(src, 7).to_u64()
-    if be16(src, 0) != 0x4953 || be16(src, 11) != 768 || (kind != 16 && kind != 0) || (bits != 12 && bits != 14 && bits != 16) { fail unknown_packing() }
+    if be16(src, 0) != 0x4953 || be16(src, 11) != 768 || (kind != 16 && kind != 0) || (bits != 12 && bits != 14 && bits != 16) { fail refused("Fuji header is not valid") }
     if be16(src, 5).to_u64() != height || be16(src, 9).to_u64() != width || height % 6 != 0 || height > 0x3000 || blocks != height / 6 || blocks == 0 { fail misfit() }
     if width < 768 || width > 0x3000 || width % 24 != 0 || count != (width + 767) / 768 || rounded != count * 768 || cfa.width == 0 { fail misfit() }
     let most = (1i32 << bits.to_i32()) - 1

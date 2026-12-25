@@ -13,7 +13,7 @@ priv fn dng_sensor(root: view Ifd) -> view Ifd fails { sp.base.Fault } {
         if !small && (packing == 7 || packing == 8 || packing == 1 || packing == 34892 || packing == 52546) { return ifd }
         n += 1
     }
-    fail unknown_packing()
+    fail refused("TODO: Unsupported DNG compression")
 }
 
 /// The camera a TIFF root names, in `mode`.
@@ -29,7 +29,7 @@ pub fn dng_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let cpp = raw.need(0x0115)?.uint(0)
     let bits = raw.need(0x0102)?.u32(0)
     let meaning = raw.need(0x0106)?.u32(0)
-    let kind: Kind = match meaning { 1 => .Gray, 32803 => .Mosaic, 34892 => .Linear, _ => { fail unknown_packing() } }
+    let kind: Kind = match meaning { 1 => .Gray, 32803 => .Mosaic, 34892 => .Linear, _ => { fail misfit() } }
     let active: Option<Rect> = if raw.get(0xc68d) is .Some(a) { .Some(Rect.between(a.uint(0), a.uint(1), a.uint(2), a.uint(3))?) } else { .None }
     let cfa = Cfa.new("")?
     if kind != .Linear {
@@ -116,7 +116,7 @@ priv fn dng_balance(root: Ifd, camera: Camera) -> [f32; 4] {
 
 priv fn dng_black(raw: Ifd, cpp: u64) -> Option<Black> fails { sp.base.Fault } {
     let .Some(e) = raw.get(0xc61a) else { return .None }
-    if e.kind != SHORT && e.kind != LONG && e.kind != RATIONAL { fail sp.base.Fault.new("the photo's black level is not in a form this can read") }
+    if e.kind != SHORT && e.kind != LONG && e.kind != RATIONAL { fail refused("Unsupported BlackLevel type: ${kind_name(e.kind)}") }
     let levels: Vec<f32> = []
     for i in 0..e.count { levels.push(e.f32(i)) }
     let (down, across): (u64, u64) = (1, 1)

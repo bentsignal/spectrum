@@ -6,7 +6,7 @@ namespace sp.raw
 priv fn rw2_raw(root: view Ifd) -> (view Ifd, bool) fails { sp.base.Fault } {
     if root.first_with(0x0118) is .Some(r) { return (r, true) }
     if root.first_with(STRIPS) is .Some(r) { return (r, false) }
-    fail missing(STRIPS)
+    fail no_directory("StripOffsets")
 }
 
 priv fn rw2_camera(root: Ifd) -> Camera fails { sp.base.Fault } {
@@ -27,37 +27,36 @@ pub fn rw2_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let width = raw.need(0x0002)?.uint(0)
     let height = raw.need(0x0003)?.uint(0)
     let at = raw.need(if split { 0x0118 } else { STRIPS })?.uint(0)
-    if at >= d.len() { fail cut_short() }
-    let src = d[at..]
+    let src = some_rest(d, at)?
     let samples = if !split && src.len() + 16 >= width * height * 2 { unpack(src, .Le12High, width, height, width * 2, dummy)? }
         else if !split && src.len() + 16 >= width * height * 3 / 2 { unpack12_control(src, false, width, height, dummy)? }
         else { lumix_unpack(d, src, root, kind, bits, width, height, split, dummy)? }
     let black: Option<Black> = .None
     if root.root_get(0x001c) is .Some(r) {
-        let g = root.root_get(0x001d) ?? { fail missing(0x001d) }
-        let b = root.root_get(0x001e) ?? { fail missing(0x001e) }
+        let g = root.root_get(0x001d) ?? { fail missing_named("PanasonicTag::BlackLevelGreen") }
+        let b = root.root_get(0x001e) ?? { fail missing_named("PanasonicTag::BlackLevelBlue") }
         black = .Some(cfa_black(camera, [r.u16(0), g.u16(0), g.u16(0), b.u16(0)])?)
     }
     if root.root_get(0x0009) is .Some(e) {
-        camera.cfa = match e.u16(0) { 1 => "RGGB", 2 => "GRBG", 3 => "GBRG", 4 => "BGGR", _ => { fail sp.base.Fault.new("the sensor has an unknown color filter") } }
+        camera.cfa = match e.u16(0) { 1 => "RGGB", 2 => "GRBG", 3 => "GBRG", 4 => "BGGR", v => { fail refused("RW2: Unknown CFA pattern: $v") } }
     }
     let wb: [f32; 4] = [0.0; 4]
     if root.root_get(0x0011) is .Some(r) && root.root_get(0x0012) is .Some(b) { wb = [r.u32(0).to_f32(), 256.0, 256.0, b.u32(0).to_f32()] }
     else if root.root_get(0x0024) is .Some(r) && root.root_get(0x0025) is .Some(g) && root.root_get(0x0026) is .Some(b) {
         wb = [r.u32(0).to_f32(), g.u32(0).to_f32(), g.u32(0).to_f32(), b.u32(0).to_f32()]
-    } else { fail sp.base.Fault.new("the photo does not say its white balance") }
+    } else { fail refused("RW2: Couldn't find WB") }
     let out = mosaic(camera, canon_balance(wb), move black, .None, move samples, dummy)?
-    if rw2_rect(root, 0x0004, 0x0005, 0x0006, 0x0007)? is .Some(r) { out.active = .Some(r); out.crop = .Some(r) }
-    else if rw2_rect(root, 0x002f, 0x0030, 0x0031, 0x0032)? is .Some(r) { out.crop = .Some(r) }
+    if rw2_rect(root, 0x0004, 0x0005, 0x0006, 0x0007, "Sensor", "Border")? is .Some(r) { out.active = .Some(r); out.crop = .Some(r) }
+    else if rw2_rect(root, 0x002f, 0x0030, 0x0031, 0x0032, "Crop", "")? is .Some(r) { out.crop = .Some(r) }
     move out
 }
 
 /// The rectangle four values give; none without the left one.
-priv fn rw2_rect(root: Ifd, top: u32, left: u32, bottom: u32, right: u32) -> Option<Rect> fails { sp.base.Fault } {
+priv fn rw2_rect(root: Ifd, top: u32, left: u32, bottom: u32, right: u32, first: str, last: str) -> Option<Rect> fails { sp.base.Fault } {
     let .Some(x) = root.root_get(left) else { return .None }
-    let .Some(y) = root.root_get(top) else { fail missing(top) }
-    let .Some(b) = root.root_get(bottom) else { fail missing(bottom) }
-    let .Some(r) = root.root_get(right) else { fail missing(right) }
+    let .Some(y) = root.root_get(top) else { fail missing_named("PanasonicTag::${first}Top$last") }
+    let .Some(b) = root.root_get(bottom) else { fail missing_named("PanasonicTag::${first}Bottom$last") }
+    let .Some(r) = root.root_get(right) else { fail missing_named("PanasonicTag::${first}Right$last") }
     .Some(Rect.between(y.uint(0), x.uint(0), b.uint(0), r.uint(0))?)
 }
 

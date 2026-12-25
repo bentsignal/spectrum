@@ -137,6 +137,8 @@ class App:
                 for unit in memoryview(c.encode("utf-16-le")).cast("H"): u.PostMessageW(self.h, 0x102, unit, 1)
                 self.settle()
             else: self.key(c)
+            # As fast as a quick hand: Rust's fields put letters in the wrong order when they come faster than it draws.
+            time.sleep(0.03)
 
     def mouse(self, what, x, y, words):
         mods = [m for m in HELD if m in words]

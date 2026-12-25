@@ -4,7 +4,7 @@ namespace sp.raw
 
 pub fn tfr_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let camera = named_camera(root, "")?
-    let raw = root.first_with(0xc61d) ?? { fail missing(0xc61d) }
+    let raw = root.first_with(0xc61d) ?? { fail no_directory("WhilteLevel") }
     let white = raw.need(0xc61d)?.u16(0)
     let black: Option<Black> = if raw.get(0xc61a) is .Some(e) { .Some(Black.flat(e.u16(0), 1)) } else { .None }
     let width = raw.need(0x0100)?.uint(0)
@@ -18,7 +18,7 @@ pub fn tfr_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let crop = Rect.default_crop(raw)
     if crop is .None && camera.crop is .Some(b) { crop = .Some(Rect.inside(width, height, b)?) }
     let neutral = root.root_get(0xc628) ?? { fail missing(0xc628) }
-    if neutral.count != 3 { fail sp.base.Fault.new("the photo does not say its white balance") }
+    if neutral.count != 3 { fail misfit() }
     let wb: [f32; 4] = [1.0 / neutral.f32(0), 1.0 / neutral.f32(1), 1.0 / neutral.f32(2), NO_WB]
     let out = mosaic(camera, wb, move black, .Some([white]), move samples, dummy)?
     out.crop = crop
@@ -53,7 +53,7 @@ pub fn tfr_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> fails { sp
 
 pub fn mef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let camera = named_camera(root, "")?
-    let raw = root.first_with(CFA_PATTERN) ?? { fail missing(CFA_PATTERN) }
+    let raw = root.first_with(CFA_PATTERN) ?? { fail no_directory("CFAPattern") }
     let samples = unpack12(rest(d, raw.need(STRIPS)?.uint(0))?, true, raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0), dummy)?
     mosaic(camera, [NO_WB; 4], .None, .None, move samples, dummy)?
 }
@@ -65,12 +65,12 @@ priv fn erf_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } { 
 
 pub fn erf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let (camera, notes) = erf_open(d, root)?
-    let raw = root.first_with(CFA_PATTERN) ?? { fail missing(CFA_PATTERN) }
+    let raw = root.first_with(CFA_PATTERN) ?? { fail no_directory("CFAPattern") }
     let samples = unpack12_control(rest(d, raw.need(STRIPS)?.uint(0))?, true, raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0), dummy)?
     let black: Option<Black> = .None
     if notes.get(0x0401) is .Some(e) { black = .Some(cfa_black(camera, [e.u16(0), e.u16(1), e.u16(2), e.u16(3)])?) }
     let levels = notes.need(0x0e80)?
-    if levels.count != 256 { fail sp.base.Fault.new("the photo does not say its white balance") }
+    if levels.count != 256 { fail refused("ERF: Levels count is off") }
     let r = be16(levels.data, 48).to_f32()
     let b = be16(levels.data, 50).to_f32()
     let wb: [f32; 4] = [r * 508.0 * 1.078 / 65536.0, 1.0, b * 382.0 * 1.173 / 65536.0, NO_WB]

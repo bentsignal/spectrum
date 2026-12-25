@@ -30,7 +30,7 @@ pub fn qtk_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fai
     let (height, width) = (be16(head, 0).to_u64(), be16(head, 2).to_u64())
     let at: u64 = if be16(head, 8) == 30 { 738 } else { 736 }
     let turned = height > width
-    let src = rest(d, at)?
+    let src = some_rest(d, at)?
     let (w, h) = if turned { (height, width) } else { (width, height) }
     let samples = if has_at(d, 0, b"qktk") { qtk_unpack(src, w, h, dummy)? } else { radc_unpack(src, w, h, 3, dummy)? }
     let raw = plain_mosaic(camera, [NO_WB; 4], move samples, dummy)?

@@ -12,6 +12,13 @@ pub struct Found {
 /// A playback copy to make, and where to put it.
 pub struct CopyPlan { pub source: str, pub destination: str }
 
+/// How the engine's threads tell the app's loop that a paused frame is ready, so it shows at once
+/// rather than at the loop's next pass.
+pub shareable service Loop { fn wake() }
+
+/// For a loop that comes back by itself.
+pub layer Polled: Loop { fn wake() {} }
+
 pub shareable service Files {
     /// Footage or audio's file, or a picture file of an image or canvas for a frame `long` pixels
     /// on its long edge.

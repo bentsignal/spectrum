@@ -22,6 +22,8 @@ priv const STREAM_METADATA: u64 = 80
 priv const STREAM_AVERAGE_RATE: u64 = 88
 priv const STREAM_RATE: u64 = 204
 
+priv const INDEX_TIME: u64 = 8
+
 priv const PARAMETERS_KIND: u64 = 0
 priv const PARAMETERS_CODEC: u64 = 4
 priv const PARAMETERS_SIDE_DATA: u64 = 32

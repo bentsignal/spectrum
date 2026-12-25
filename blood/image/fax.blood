@@ -39,6 +39,9 @@ const FAX_WHITE: [(u32, u32, u32); 104] = [
 
 priv struct FaxBits { at: u64 = 0 }
 
+@cold
+priv fn fax_damaged() -> sp.base.Fault { sp.base.Fault.new("Decode Error") }
+
 /// The next 13 bits, with zeros after the end.
 priv fn FaxBits.look(b: FaxBits, src: [u8]) -> u32 {
     let v: u32 = 0
@@ -66,10 +69,10 @@ priv fn FaxBits.run(mut b: FaxBits, src: [u8], table: [u32]) -> u64 fails { sp.b
     let sum: u64 = 0
     loop {
         let e = table[b.look(src).to_u64()]
-        if e == 0 || !b.holds(src, (e >> 8) & 255) { fail damaged_tiff() }
+        if e == 0 || !b.holds(src, (e >> 8) & 255) { fail fax_damaged() }
         b.at += (e & 255).to_u64()
         sum += (e >> 16).to_u64()
-        if sum > 65535 { fail damaged_tiff() }
+        if sum > 65535 { fail fax_damaged() }
         if e >> 16 < 64 { return sum }
     }
 }
@@ -98,7 +101,7 @@ priv fn FaxEdges.back(mut e: FaxEdges, from: u64) {
     while e.at > 0 && from < e.edges[e.at - 1] { e.at -= 1 }
 }
 
-/// `count` rows of `width` pixels, eight to a byte, black as 1.
+/// `count` rows of `width` pixels, eight to a byte, black as 1, or fewer when the page ends before.
 pub fn fax_rows(src: [u8], width: u64, count: u64) -> Vec<u8> fails { sp.base.Fault } {
     let black = fax_table(FAX_BLACK, 5, [(0, 8), (1, 7), (2, 1)])
     let white = fax_table(FAX_WHITE, 4, [(0, 8), (1, 4), (2, 4), (3, 4), (4, 5), (5, 4), (6, 5), (9, 1), (10, 2), (13, 2)])
@@ -108,7 +111,8 @@ pub fn fax_rows(src: [u8], width: u64, count: u64) -> Vec<u8> fails { sp.base.Fa
     let above = FaxEdges { edges: [] }
     for row in 0..count {
         let edges = fax_row(src, mut b, mut above, black, white, width)?
-                let last: u64 = 0
+        let .Some(edges) = move edges else { return out[0..row * stride].to_vec() }
+        let last: u64 = 0
         let x: u64 = 0
         let dark = false
         for e in edges {
@@ -128,14 +132,14 @@ priv fn blacken(mut line: [u8], from: u64, to: u64) {
     for x in from..to { line[x / 8] = line[x / 8] | (128u8 >> (x % 8).to_u8()) }
 }
 
-/// The places where a row changes color.
-priv fn fax_row(src: [u8], mut b: FaxBits, mut above: FaxEdges, black: [u32], white: [u32], width: u64) -> Vec<u64> fails { sp.base.Fault } {
+/// The places where a row changes color, or `.None` at the mark that ends the page.
+priv fn fax_row(src: [u8], mut b: FaxBits, mut above: FaxEdges, black: [u32], white: [u32], width: u64) -> Option<Vec<u64>> fails { sp.base.Fault } {
     let out: Vec<u64> = []
     let here: u64 = 0
     let dark = false
     let first = true
     loop {
-        if !b.holds(src, 7) { fail damaged_tiff() }
+        if !b.holds(src, 7) { fail fax_damaged() }
         let v = b.look(src) >> 6
         // Vertical codes: how far from the change above this one is.
         let (n, off): (u64, i64) = if v >= 64 { (1, 0) } else if v >= 48 { (3, 1) } else if v >= 32 { (3, -1) }
@@ -143,7 +147,7 @@ priv fn fax_row(src: [u8], mut b: FaxBits, mut above: FaxEdges, black: [u32], wh
         if n != 0 {
             b.at += n
             let to = (above.next(here, !dark, first) ?? width).to_i64() + off
-            if to < 0 || to > width.to_i64() { return move out }
+            if to < 0 || to > width.to_i64() { return .Some(move out) }
             here = to.to_u64()
             if here < width { out.push(here) }
             dark = !dark
@@ -152,17 +156,18 @@ priv fn fax_row(src: [u8], mut b: FaxBits, mut above: FaxEdges, black: [u32], wh
             b.at += 3
             let one = here + b.run(src, if dark { black } else { white })?
             let two = one + b.run(src, if dark { white } else { black })?
-            if two > 65535 { fail damaged_tiff() }
+            if two > 65535 { fail fax_damaged() }
             if one < width { out.push(one) }
-            if two >= width { return move out }
+            if two >= width { return .Some(move out) }
             out.push(two)
             here = two
         } else if v >= 8 {
             b.at += 4
-            if first { above.at += 1 } else if above.next(here, !dark, false) is .None { fail damaged_tiff() }
+            if first { above.at += 1 } else if above.next(here, !dark, false) is .None { fail fax_damaged() }
             if above.any() is .Some(e) { here = e }
-        } else { fail damaged_tiff() }
+        } else if v == 0 { return .None } // Rust reads seven zeros as the mark that ends the page.
+        else { fail fax_damaged() }
         first = false
-        if here >= width { return move out }
+        if here >= width { return .Some(move out) }
     }
 }

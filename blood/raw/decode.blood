@@ -27,7 +27,7 @@ priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
         let (at, _) = exif_segment(d)?
         if maker(read_exif(d, at)?) == "Konica Minolta Photo Imaging, Inc." { return File.bare(.Mrw) }
     }
-    if has_at(d, 0, b"FOVb") { fail sp.base.Fault.new("Spectrum cannot read Sigma's X3F files") }
+    if has_at(d, 0, b"FOVb") { fail x3f_refusal(d) }
     if is_cr3(d) { return File { form: .Cr3, root: cr3_root(d)? } }
     let root = try { read_tiff(d, [])? } catch { _ => { return File.bare(.Naked) } }
     if root.root_get(0xc612) is .Some(_) { return File { form: .Dng, root: move root } }
@@ -52,7 +52,7 @@ priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
         "KODAK" => .Dcs
         "Kodak" => .Dcr
         "Phase One" | "Phase One A/S" | "Leaf" => .Iiq
-        _ => { fail sp.base.Fault.new("Spectrum does not know RAW files of this kind (make \"$make\")") }
+        _ => { fail unsupported_by("Couldn't find a decoder for make \"$make\"", make, if root.root_get(0x0110) is .Some(e) { e.text() ?? "" } else { "" }, "") }
     }
     // Some makers keep more directories under a tag of their own.
     if form == .Cr2 { root = read_tiff(d, [33424])? }
@@ -157,12 +157,11 @@ priv fn smallest_from(d: [u8], from: Size) -> Picture needs { std.tasks.Tasks } 
     if move p is .Some(p) { return move p }
     let p = made_picture(d, f, .Full)?
     if move p is .Some(p) { return move p }
-    fail sp.base.Fault.new("the photo holds no small picture to show")
+    fail refused("Unable to extract ${if from == .Thumbnail { "thumbnail" } else { "preview" }} image from RAW")
 }
 
-/// Size, camera, and how the photo was taken.
-pub fn info(d: [u8]) -> Info needs { std.tasks.Tasks } fails { sp.base.Fault } {
-    let raw = decode(d, true)?
+/// Size, camera, and how the photo was taken. `raw` is the file as `decode` describes it.
+pub fn info(d: [u8], raw: RawImage) -> Info needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let notes = notes_of(d)?
     let (w, h) = (raw.width, raw.height)
     if raw.crop is .Some(r) { w = r.w; h = r.h } else if raw.active is .Some(r) { w = r.w; h = r.h }

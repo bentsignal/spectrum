@@ -3,7 +3,7 @@
 /// ready; nothing it calls waits for a file or a frame.
 ///
 /// ```
-/// provide { sp.assets.LibraryFiles(root), sp.media.Native.Ffi, sp.program.Wave.Ffi } in {
+/// provide { sp.assets.LibraryFiles(root, known), sp.media.Native.Ffi, sp.program.Wave.Ffi, sp.program.Polled } in {
 ///     sp.program.run(sp.program.Options { bgra: true }) { mut engine =>
 ///         engine.player.open_clip(clip)
 ///         while running {
@@ -33,7 +33,7 @@ pub linear struct Engine {
 
 /// Runs the engine's threads while `body`, the app's loop, runs.
 @inline
-pub fn run<R>(options: Options, body: (mut Engine) -> R fails E) -> R needs { sp.media.Native, Wave, Files, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails E {
+pub fn run<R>(options: Options, body: (mut Engine) -> R fails E) -> R needs { sp.media.Native, Wave, Files, Loop, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails E {
     let (bgra, output) = (options.bgra, options.output)
     let store = std.sync.Shared.new_mutex(PreviewStore { frames: std.Map.new(), bytes: 0 })
     defer std.sync.Shared.release_mutex(move store)

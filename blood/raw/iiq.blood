@@ -47,18 +47,20 @@ priv fn iiq_number(n: IiqNotes, tag: u32) -> Option<u32> { if iiq_note(n, tag) i
 
 /// The part of the file `tag` tells of.
 priv fn iiq_part(n: IiqNotes, d: [u8], tag: u32) -> [u8] from { d } fails { sp.base.Fault } {
-    let e = iiq_note(n, tag) ?? { fail missing(tag) }
-    part(d, IIQ_BASE + e.value.to_u64(), e.size)?
+    let e = iiq_note(n, tag) ?? { fail refused("Unable to find ${if tag == 0x21c { "strip" } else { "data" }} offset in IIQ makernotes") }
+    let at = IIQ_BASE + e.value.to_u64()
+    if at > d.len() || e.size > d.len() - at { fail behind_in("load IIQ ${if tag == 0x21c { "strips" } else { "data" }}", at, e.size) }
+    d[at..at + e.size]
 }
 
 pub fn iiq_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let (camera, notes) = iiq_open(d, root)?
-    let way = iiq_number(notes, 0x10e) ?? { fail missing(0x10e) }
-    if way != 0 && way != 3 && way != 5 && way != 6 && way != 8 { fail unknown_packing() }
-    let wb_at = iiq_number(notes, 0x107) ?? { fail missing(0x107) }
-    let width = (iiq_number(notes, 0x108) ?? { fail missing(0x108) }).to_u64()
-    let height = (iiq_number(notes, 0x109) ?? { fail missing(0x109) }).to_u64()
-    if width == 0 || height == 0 { fail misfit() }
+    let way = iiq_number(notes, 0x10e) ?? { fail refused("Unable to find compression mode in IIQ makernotes") }
+    if way != 0 && way != 3 && way != 5 && way != 6 && way != 8 { fail misfit() }
+    let wb_at = iiq_number(notes, 0x107) ?? { fail refused("Unable to find whitebalance offset in IIQ makernotes") }
+    let width = (iiq_number(notes, 0x108) ?? { fail refused("Unable to find width/height in IIQ makernotes") }).to_u64()
+    let height = (iiq_number(notes, 0x109) ?? { fail refused("Unable to find width/height in IIQ makernotes") }).to_u64()
+    if width == 0 || height == 0 { fail refused("IIQ: couldn't find width and height") }
     let data = iiq_part(notes, d, 0x10f)?
     let rows = if way == 0 { d[0..0] } else { iiq_part(notes, d, 0x21c)? }
     let s = Samples.new(width, height, dummy)?

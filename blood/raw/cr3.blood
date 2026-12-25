@@ -21,8 +21,10 @@ priv fn box_at(d: [u8], s: Span, name: [u8], n: u64) -> Option<Span> {
             size = (be32(d, at + 8).to_u64() << 32) | be32(d, at + 12).to_u64()
             from += 8
         }
-        if size < from - at || size > s.end - at { return .None }
         let named = has_at(d, at + 4, name)
+        // A file cut short in its samples still says what it is.
+        if size > s.end - at && named && has_at(name, 0, b"mdat") { size = s.end - at }
+        if size < from - at || size > s.end - at { return .None }
         if has_at(d, at + 4, b"uuid") {
             named = named && has_at(d, from, CANON_BOX)
             from += 16
@@ -52,7 +54,7 @@ pub fn is_cr3(d: [u8]) -> bool {
 
 priv fn need_box(b: Option<Span>) -> Span fails { sp.base.Fault } {
     if b is .Some(s) { return s }
-    fail sp.base.Fault.new("the photo lacks a part every CR3 file has")
+    fail misfit()
 }
 
 priv fn cr3_own(d: [u8]) -> Span fails { sp.base.Fault } { need_box(box_in(d, Span { at: 0, end: d.len() }, [b"moov", b"uuid"]))? }
@@ -71,14 +73,16 @@ priv fn cr3_track(d: [u8], n: u64) -> Option<Span> {
 }
 
 /// A track's first sample.
-priv fn cr3_sample(d: [u8], table: Span) -> [u8] from { d } fails { sp.base.Fault } {
+priv fn cr3_sample(d: [u8], table: Span, what: str) -> [u8] from { d } fails { sp.base.Fault } {
     let sizes = need_box(box_at(d, table, b"stsz", 0))?
     let places = need_box(box_at(d, table, b"co64", 0))?
     if sizes.end < sizes.at + 12 || places.end < places.at + 16 || be32(d, places.at + 4) == 0 { fail cut_short() }
     let size = be32(d, sizes.at + 4)
     if size == 0 { size = be32(d, sizes.at + 12) }
     if be32(d, places.at + 8) != 0 { fail cut_short() }
-    part(d, be32(d, places.at + 12).to_u64(), size.to_u64())?
+    let at = be32(d, places.at + 12).to_u64()
+    if at > d.len() || size.to_u64() > d.len() - at { fail behind_in("CR3: failed to read $what", at, size.to_u64()) }
+    d[at..at + size.to_u64()]
 }
 
 /// A box a track's description holds, past its own first 8 bytes.
@@ -107,7 +111,7 @@ priv fn cr3_colors(d: [u8]) -> Option<CanonColors> fails { sp.base.Fault } {
         track += 1
     }
     let .Some(t) = cr3_track(d, track) else { return .None }
-    let s = cr3_sample(d, t)?
+    let s = cr3_sample(d, t, "CTMD")?
     let at: u64 = 0
     let found: Option<CanonColors> = .None
     while at + 12 <= s.len() {
@@ -156,7 +160,7 @@ pub fn cr3_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let camera = cr3_camera(root, notes)?
     let colors = cr3_colors(d)?
     let table = need_box(cr3_track(d, cr3_track_of(d, 0)?))?
-    let src = cr3_sample(d, table)?
+    let src = cr3_sample(d, table, "raw data")?
     let about = need_box(cr3_described(d, table, b"CRAW"))?
     let inner = Span { at: about.at + 82, end: about.end }
     let packed = need_box(box_at(d, inner, b"CMP1", 0))?
@@ -221,5 +225,6 @@ pub fn cr3_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
 pub fn cr3_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> fails { sp.base.Fault } {
     let _ = cr3_camera(root, cr3_tiff(d, b"CMT3")?)?
     if size != .Full { return .None }
-    .Some(jpeg_picture(cr3_sample(d, need_box(cr3_track(d, 0))?)?)?)
+    let src = cr3_sample(d, need_box(cr3_track(d, 0))?, "full image data")?
+    .Some(jpeg_picture(src) catch { _ => fail refused("Unable to extract preview image from CR3 HDR-PQ file. Please see 'https://github.com/dnglab/dnglab/issues/7'") })
 }

@@ -107,7 +107,7 @@ pub linear struct Player {
     /// A playback copy finished while this footage was open.
     priv arrived: Option<Clip>
     priv fresh: Option<Frame>
-    priv problem: Option<sp.base.Fault>
+    priv problems: Vec<sp.base.Fault>
     /// When recent stills were asked for, by generation.
     priv asked: Vec<(u64, u64)>
     /// Plays over and over, from In to Out where they are set.
@@ -125,7 +125,7 @@ pub fn Player.new(move pictures: Desk<PictureDesk>, move originals: Desk<Picture
         asset: "", timing: Timing { rate: sp.time.FrameRate.new(30, 1), frames: 0, duration: sp.time.Time.zero(), picture: false }
         anchor: sp.time.Time.zero(), speed: 0, started_ns: 0, generation: 0, shown: .None, shown_generation: 0
         sharp: false, sharp_due: .None, sharpening: .None, copied: false, refines: false, sounds: false, track: 0, muted: false, volume: 1.0
-        size: 1280, hardware: .None, arrived: .None, fresh: .None, problem: .None, asked: []
+        size: 1280, hardware: .None, arrived: .None, fresh: .None, problems: [], asked: []
         looping: false, in_point: .None, out_point: .None, measure: false, events: []
     }
 }
@@ -222,6 +222,8 @@ priv fn Player.begin(mut p: Player, asset: str, timing: Timing) needs { std.sys.
     p.timing = timing
     p.anchor = sp.time.Time.zero()
     p.shown = .None
+    // Frames still being made of what was open are not of this.
+    p.shown_generation = p.generation
     p.sharp = false
     p.sharp_due = .None
     p.copied = false
@@ -231,7 +233,7 @@ priv fn Player.begin(mut p: Player, asset: str, timing: Timing) needs { std.sys.
     p.hardware = .None
     p.arrived = .None
     p.fresh = .None
-    p.problem = .None
+    p.problems.clear()
     p.in_point = .None
     p.out_point = .None
     p.asked.clear()
@@ -243,9 +245,13 @@ priv fn Player.set_scene(p: Player, scene: Scene, edited: bool) {
         let opening = d.scene is .Some(_) && !d.edited
         d.scene = std.mem.take(mut held)
         d.edited = edited && !opening
-        clear_frames(mut d)
+        if d.edited { clear_playing(mut d) } else { clear_frames(mut d) }
     }
 }
+
+/// Drops what was made ahead to play. A paused frame that waits still shows, so the picture follows
+/// a drag even when the next move comes before the app's loop does.
+priv fn clear_playing(mut d: PictureDesk) { if d.frames.len() > 0 && !d.frames[0].still { clear_frames(mut d) } }
 
 priv fn clear_frames(mut d: PictureDesk) { while d.frames.try_pop() is .Some(old) { d.spent.push(old) } }
 
@@ -275,11 +281,12 @@ pub fn Player.settled(p: Player) -> bool { p.speed == 0 && p.shown_generation ==
 /// Whether the app's loop should come back soon rather than wait for input: it plays, or a frame
 /// is on its way.
 pub fn Player.busy(p: Player) -> bool {
-    p.speed != 0 || p.sharp_due is .Some(_) || p.sharpening == .Some(p.generation) || p.fresh is .Some(_) || (p.timing.picture && p.shown_generation != p.generation && p.problem is .None)
+    p.speed != 0 || p.sharp_due is .Some(_) || p.sharpening == .Some(p.generation) || p.fresh is .Some(_) || p.problems.len() > 0 || (p.timing.picture && p.shown_generation != p.generation)
 }
 
-/// Why the picture is missing something, said once.
-pub fn Player.take_problem(mut p: Player) -> Option<sp.base.Fault> { std.mem.take(mut p.problem) }
+/// Why the picture is missing something: once for each asset of what is open, though every frame
+/// may lack it.
+pub fn Player.take_problem(mut p: Player) -> Option<sp.base.Fault> { p.problems.try_remove(0) }
 
 /// The last frame's start, where playback stops.
 pub fn Player.end(p: Player) -> sp.time.Time {
@@ -357,7 +364,7 @@ priv fn Player.request(mut p: Player, ask: Ask) {
     if !p.timing.picture { return }
     let generation = p.generation
     Desk.ask(p.pictures) { mut d =>
-        clear_frames(mut d)
+        if ask.step == 0 { clear_playing(mut d) } else { clear_frames(mut d) }
         d.ask = .Some(Ask { from: ask.from, step: ask.step, size: ask.size, generation, fine: ask.fine })
     }
 }
@@ -446,11 +453,14 @@ pub fn Player.size(p: Player) -> u32 { p.size }
 pub fn Player.step(mut p: Player) -> bool needs { std.sys.Clock } {
     if p.arrived is .Some(_) && p.speed == 0 {
         let clip = std.mem.take(mut p.arrived)
-        let at = p.anchor
-        // The same footage in another file: its sound stays on the track chosen.
-        let track = p.track
-        if clip is .Some(c) { p.open_clip_at(c, at) }
-        p.track = track
+        let (at, track, start, end) = (p.anchor, p.track, p.in_point, p.out_point)
+        if clip is .Some(c) {
+            p.open_clip_at(c, at)
+            // Only the file changed.
+            p.track = track
+            p.in_point = start
+            p.out_point = end
+        }
     }
     let before = p.shown_generation
     p.take_stills()
@@ -478,16 +488,16 @@ priv fn Player.waited(p: Player, generation: u64) -> Option<f64> needs { std.sys
 /// Takes finished paused frames. During a scrub each shows as it comes unless a newer one already
 /// has, so the picture follows the drag.
 priv fn Player.take_stills(mut p: Player) needs { std.sys.Clock } {
-    let (made, problem) = Desk.look(p.pictures) { mut d =>
+    let (made, problems, gave_up) = Desk.look(p.pictures) { mut d =>
         let made: Option<Made> = .None
         if d.frames.len() > 0 && d.frames[d.frames.len() - 1].still { made = d.frames.try_pop() }
-        (made, std.mem.take(mut d.problem))
+        (made, std.mem.replace(mut d.problems, []), std.mem.take(mut d.gave_up))
     }
-    if problem is .Some(e) {
-        p.problem = .Some(e.clone())
+    for e in problems { p.problems.push(e.clone()) }
+    // Nothing more comes for it.
+    if gave_up == .Some(p.generation) && p.speed == 0 {
         p.sharpening = .None
-        // Nothing more comes for it.
-        if made is .None && p.speed == 0 { p.shown_generation = p.generation }
+        p.shown_generation = p.generation
     }
     let .Some(still) = move made else { return }
     if still.fine && p.refines {
@@ -496,7 +506,7 @@ priv fn Player.take_stills(mut p: Player) needs { std.sys.Clock } {
         if still.generation == p.generation && p.speed == 0 { p.replace(move still, true) }
         return
     }
-    if still.generation <= p.shown_generation && p.shown is .Some(_) { return }
+    if still.generation <= p.shown_generation { return }
     let generation = still.generation
     if p.measure && p.waited(generation) is .Some(ms) { p.events.push(.FrameToScreen(ms)) }
     p.shown_generation = generation
@@ -509,11 +519,9 @@ priv fn Player.take_stills(mut p: Player) needs { std.sys.Clock } {
 /// Takes a paused frame drawn again from the original.
 priv fn Player.take_original(mut p: Player) needs { std.sys.Clock } {
     if !p.copied { return }
-    let (made, problem) = Desk.look(p.originals) { mut d => (d.frames.try_pop(), std.mem.take(mut d.problem)) }
-    if problem is .Some(e) {
-        p.problem = .Some(e.clone())
-        p.sharpening = .None
-    }
+    let (made, problems, gave_up) = Desk.look(p.originals) { mut d => (d.frames.try_pop(), std.mem.replace(mut d.problems, []), std.mem.take(mut d.gave_up)) }
+    for e in problems { p.problems.push(e.clone()) }
+    if gave_up == .Some(p.generation) { p.sharpening = .None }
     let .Some(still) = move made else { return }
     if still.generation != p.generation || p.speed != 0 { return }
     if p.measure && p.waited(still.generation) is .Some(ms) { p.events.push(.Sharp(ms)) }

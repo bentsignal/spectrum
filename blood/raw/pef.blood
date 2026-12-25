@@ -4,15 +4,15 @@ namespace sp.raw
 
 priv fn pef_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
     let camera = named_camera(root, "")?
-    let exif = root.first_with(MAKER_NOTE) ?? { fail missing(MAKER_NOTE) }
+    let exif = root.first_with(MAKER_NOTE) ?? { fail no_note() }
     let read = exif.maker_note(d, false, [])?
-    let .Some(notes) = move read else { fail missing(MAKER_NOTE) }
+    let .Some(notes) = move read else { fail no_note() }
     (move camera, move notes)
 }
 
 pub fn pef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let (camera, notes) = pef_open(d, root)?
-    let raw = root.first_with(STRIPS) ?? { fail missing(STRIPS) }
+    let raw = root.first_with(STRIPS) ?? { fail unsupported(camera, "Unable to find IFD") }
     let width = raw.need(0x0100)?.uint(0)
     let height = raw.need(0x0101)?.uint(0)
     let src = rest(d, raw.need(STRIPS)?.uint(0))?
@@ -21,11 +21,11 @@ pub fn pef_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
         32773 => unpack12(src, true, width, height, dummy)?
         65535 => {
             if notes.get(0x0220) is .Some(e) {
-                if e.kind != UNDEFINED { fail unknown_packing() }
+                if e.kind != UNDEFINED { fail misfit() }
                 pentax_unpack(src, pentax_codes(e.data, root.big)?, width, height, dummy)?
             } else { pentax_unpack(src, pentax_usual()?, width, height, dummy)? }
         }
-        _ => { fail unknown_packing() }
+        v => { fail unsupported(camera, "PEF: Don't know how to read compression $v") }
     }
     let wb: [f32; 4] = [NO_WB; 4]
     if notes.get(0x0201) is .Some(e) { wb = canon_balance([e.u16(0).to_f32(), e.u16(1).to_f32(), e.u16(2).to_f32(), e.u16(3).to_f32()]) }
@@ -118,10 +118,10 @@ pub fn pef_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
 pub fn pef_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> fails { sp.base.Fault } {
     let (_, notes) = pef_open(d, root)?
     if size != .Full { return .None }
-    let _ = notes.need(0x0002)?
+    if !notes.has(0x0002) || !notes.has(0x0003) || !notes.has(0x0004) { fail misfit() }
     let len = notes.need(0x0003)?.u32(0).to_u64()
     let at = notes.need(0x0004)?.u32(0).to_u64()
-    if len == 0 || at == 0 { fail missing(0x0004) }
+    if len == 0 || at == 0 { return .None }
     let start = if root.first_with(MAKER_NOTE) is .Some(x) && x.get(MAKER_NOTE) is .Some(e) { e.offset.to_u64() } else { 0 }
     // The place counts from the notes, or in some files from the start.
     let read = try jpeg_picture(part(d, start + at, len)?)

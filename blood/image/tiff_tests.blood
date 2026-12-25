@@ -157,3 +157,40 @@ test "damaged files fail and do not crash" {
         }
     }
 }
+
+priv fn refusal(d: [u8]) -> str needs { std.tasks.Tasks } {
+    let p = try decode(d)
+    match move p { .Ok(_) => "none", .Err(e) => e.message.clone() }
+}
+
+test "a refusal has the words Spectrum's Rust version has" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert refusal(one_strip(1, 1, 8, 1, 3, 1, [7])) == "The decoder for Tiff does not support the format features Photometric interpretation RGBPalette with bits per sample [8] is unsupported"
+        assert refusal(one_strip(1, 1, 16, 1, 1, 1, [7, 7], false, 2)) == "The decoder for Tiff does not support the format features Unhandled TIFF sample format 2 for 16 bits"
+        assert refusal(one_strip(4, 1, 4, 1, 1, 1, [7, 7])) == "The encoder or decoder for Tiff does not support the color type `Unknown(4)`"
+        assert refusal(one_strip(0, 1, 8, 1, 1, 1, [7])) == "Format error decoding Tiff: format error: invalid dimensions: 0x1: format error: invalid dimensions: 0x1: invalid dimensions: 0x1"
+        assert refusal(one_strip(9, 1, 8, 1, 1, 5, [7])) == "no lzw end code found"
+        assert refusal(one_strip(1, 1, 8, 1, 1, 2, [7])) == "The decoder for Tiff does not support the format features compression method Huffman is unsupported"
+    }
+}
+
+test "a large noisy photo comes back from its PNG file as it was" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        // More than two pieces of the compressed data, with the last one short.
+        let (w, h) = (1500u32, 1000u32)
+        let data: Vec<u8> = Vec.with_capacity(6000000)
+        let seed: u32 = 7
+        for _ in 0..w * h {
+            for c in 0..3u32 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+                data.push((60 + c * 40 + (seed >> 27)).to_u8())
+            }
+            data.push(255)
+        }
+        let png = Photo { width: w, height: h, channels: 4, depth: .Eight, data: data.clone() }.encode(.Png, 92)?
+        let chunks: u64 = 0
+        for i in 0..png.len() - 4 { if png[i] == 'I' && png[i + 1] == 'D' && png[i + 2] == 'A' && png[i + 3] == 'T' { chunks += 1 } }
+        assert chunks > 3
+        assert decode(png)?.data == data
+    }
+}

@@ -227,7 +227,7 @@ pub fn jxl_samples(src: [u8], bits: u32, width: u64, rows: u64) -> Vec<u16> need
     let p = read_jxl(jxl_unwrapped(src)?)?
     let h = p.header
     if h.depth.bits != 8 && h.depth.bits != 16 { fail sp.base.Fault.new("JPEG XL with ${h.depth.bits} bits is not supported") }
-    if bits < 8 || bits > 16 { fail unknown_packing() }
+    if bits < 8 || bits > 16 { fail misfit() }
     let (w, high) = (p.grids[0].wide, p.grids[0].high)
     let n = w * high * p.colors
     if n < width * rows { fail cut_short() }

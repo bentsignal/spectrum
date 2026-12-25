@@ -104,11 +104,11 @@ pub fn CrwNote.number(n: CrwNote, d: [u8], i: u64) -> u32 fails { sp.base.Fault 
 
 priv fn crw_open(d: [u8]) -> (Camera, Vec<CrwNote>) fails { sp.base.Fault } {
     let notes = crw_read(d, le32(part(d, 2, 4)?, 0).to_u64(), d.len(), 1)?
-    let n = crw_note(notes, CRW_NAME) ?? { fail missing(CRW_NAME) }
+    let n = crw_note(notes, CRW_NAME) ?? { fail missing_named("CiffTag::MakeModel") }
     let name = part(d, n.at, n.size)?
-    let end = place_of(name, b"\x00") ?? { fail missing(CRW_NAME) }
+    let end = place_of(name, b"\x00") ?? { fail refused("CRW: MakeModel tag needs to have 2 strings") }
     let model = name[end + 1..]
-    if model.len() == 0 { fail missing(CRW_NAME) }
+    if model.len() == 0 { fail refused("CRW: MakeModel tag needs to have 2 strings") }
     let camera = find_camera(text_of(name[0..end]), text_of(model[0..place_of(model, b"\x00") ?? model.len()]), "")?
     (move camera, move notes)
 }
@@ -149,10 +149,10 @@ priv fn crw_balance(d: [u8], camera: Camera, notes: [CrwNote]) -> [f32; 4] fails
 pub fn crw_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let (camera, notes) = crw_open(d)?
     let samples = if camera.model == "Canon PowerShot Pro70" { unpack(rest(d, 26)?, .Be10InWords16, 1552, 1024, 1940, dummy)? } else {
-        let size = crw_note(notes, CRW_SENSOR) ?? { fail missing(CRW_SENSOR) }
-        let table = crw_note(notes, CRW_TABLE) ?? { fail missing(CRW_TABLE) }
+        let size = crw_note(notes, CRW_SENSOR) ?? { fail missing_named("CiffTag::SensorInfo") }
+        let table = crw_note(notes, CRW_TABLE) ?? { fail missing_named("CiffTag::DecoderTable") }
         let which = table.number(d, 0)?
-        if which > 2 { fail unknown_packing() }
+        if which > 2 { fail refused("CRW: Unknown decoder table $which") }
         crw_unpack(d, !camera.hint("nolowbits"), which.to_u64(), size.number(d, 1)?.to_u64(), size.number(d, 2)?.to_u64(), dummy)?
     }
     let wb = crw_balance(d, camera, notes)?

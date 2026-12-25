@@ -16,11 +16,11 @@ priv fn cr2_open(d: [u8], root: Ifd) -> Canon fails { sp.base.Fault } {
     if exif.get(MAKER_NOTE) is .Some(e) { notes = .Some(Ifd.read(d, e.offset, 0, 0, exif.big, [])?) }
     let mode = ""
     if notes is .Some(n) && n.get(CANON_SETTINGS) is .Some(e) {
-        if e.kind != SHORT { fail unknown_packing() }
-        if e.count > 46 { match e.u32(46) { 0 => {}, 1 => { mode = "sRaw1" }, 2 => { mode = "sRaw2" }, _ => { fail unknown_packing() } } }
+        if e.kind != SHORT { fail refused("Unknown sraw quality value") }
+        if e.count > 46 { match e.u32(46) { 0 => {}, 1 => { mode = "sRaw1" }, 2 => { mode = "sRaw2" }, v => { fail refused("Unknown sraw quality value found: $v") } } }
     }
     let camera = named_camera(root, mode)?
-    if root.get(0x02bc) is .Some(e) && e.kind != BYTE { fail unknown_packing() }
+    if root.get(0x02bc) is .Some(e) && e.kind != BYTE { fail refused("Image has XMP data but invalid tag type!") }
     Canon { camera: move camera, notes: move notes }
 }
 
@@ -28,12 +28,14 @@ priv fn cr2_open(d: [u8], root: Ifd) -> Canon fails { sp.base.Fault } {
 pub struct CanonColors { pub wb: [f32; 4], pub black: Option<[u32; 4]>, pub white: Option<u32> }
 
 pub fn canon_colors(e: Entry) -> CanonColors fails { sp.base.Fault } {
-    let unknown = sp.base.Fault.new("the photo's color table is of a version Spectrum does not know")
-    if e.kind != SHORT && e.kind != UNDEFINED { fail move unknown }
+    if e.kind != SHORT && e.kind != UNDEFINED { fail refused("Invalid COLORDATA tag: type ${kind_name(e.kind)}") }
     let many = if e.kind == SHORT { e.count } else { e.data.len() / 2 }
     let places: (u64, u64, u64) = if e.kind == UNDEFINED { canon_places(canon_value(e, 0), 0) } else { canon_places(canon_value(e, 0), many) }
     let (wb, black, white) = places
-    if wb == 0 || wb + 4 > many || (black > 0 && black + 4 > many) || white >= many { fail move unknown }
+    if wb == 0 {
+        fail refused(if e.kind == SHORT { "Unknown COLORDATA version: ${e.u32(0)}" } else { "Unknown2 COLORDATA version: ${byte(e.data, 0)}" })
+    }
+    if wb + 4 > many || (black > 0 && black + 4 > many) || white >= many { fail misfit() }
     let out = CanonColors { wb: [0.0; 4], black: .None, white: .None }
     for i in 0..4u64 { out.wb[i] = canon_value(e, wb + i).to_f32() }
     if black > 0 { out.black = .Some([canon_value(e, black), canon_value(e, black + 1), canon_value(e, black + 2), canon_value(e, black + 3)]) }
@@ -88,7 +90,7 @@ pub fn cr2_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let start: u64 = 0
     if root.first_with(0xc5d8) is .Some(_) || root.first_with(0x828e) is .Some(_) { start = holder.need(STRIPS)?.uint(0) }
     else if c.notes is .Some(n) && n.get(0x0081) is .Some(e) { start = e.uint(0) }
-    else { fail unknown_packing() }
+    else { fail refused("CR2: Couldn't find raw info") }
     let src = rest(d, start)?
     let j = LJpeg.open(src, false, false)?
     let line = j.width()

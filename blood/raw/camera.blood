@@ -51,8 +51,7 @@ pub fn Camera.param_int(c: Camera, name: str) -> Option<i64> {
 priv fn find_camera(make: str, model: str, mode: str) -> Camera fails { sp.base.Fault } {
     if search(CAMERAS_1, make, model, mode, 0) is .Some(c) { return c.clone() }
     if search(CAMERAS_2, make, model, mode, 0) is .Some(c) { return c.clone() }
-    let of = if mode.is_empty() { "" } else { " in $mode mode" }
-    fail sp.base.Fault.new("Spectrum does not know the camera $make $model$of")
+    fail unsupported_by("Unknown camera", make, model, mode)
 }
 
 /// The camera a file with no header at all comes from, by the file's size.
