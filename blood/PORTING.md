@@ -178,6 +178,10 @@ Results equal rawler's to the last bit. rawler's own threads race on X-Trans
 photos and lossy 16-bit Phase One files, so it can give two answers for one
 file; ours is the one it gives on a single thread.
 
+A file that cannot be opened is refused in the words Rust's command line uses,
+kept in `raw/refusals.blood` and `image/tiff_refusals.blood`. Where Rust panics,
+ours refuses the file or opens it.
+
 ## Playing, previewing, and exporting video
 
 `sp.program.run` starts the engine's threads and lends the app's loop an

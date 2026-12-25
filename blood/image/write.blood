@@ -3,7 +3,10 @@ namespace sp.image
 // Writing pictures: TIFF as Spectrum's Rust version writes it, byte for byte, and PNG files of the
 // kinds the image package does not write.
 
-priv fn kind_refused(what: str) -> sp.base.Fault { sp.base.Fault.new("$what files cannot hold a picture of this kind") }
+/// What the image crate calls the samples of a photo.
+priv fn color_name(p: Photo) -> str {
+    "${match p.channels { 1 => "L", 2 => "La", 3 => "Rgb", _ => "Rgba" }}${match p.depth { .Eight => "8", .Sixteen => "16", .Float => "32F" }}"
+}
 
 /// Encodes a photo for export with its samples as deep as the format can hold them.
 pub fn Photo.encode(p: Photo, format: sp.imaging.ExportFormat, quality: u32) -> Vec<u8> needs { std.tasks.Tasks } fails { sp.base.Fault } {
@@ -16,7 +19,7 @@ pub fn Photo.encode(p: Photo, format: sp.imaging.ExportFormat, quality: u32) -> 
 
 /// An uncompressed little-endian TIFF file, in strips of about a million bytes.
 priv fn tiff_write(p: Photo) -> Vec<u8> fails { sp.base.Fault } {
-    if p.channels == 2 { fail kind_refused("TIFF") }
+    if p.channels == 2 { fail no_color("Tiff", color_name(p)) }
     let bits = p.depth.size().to_u32() * 8
     let line = p.width.to_u64() * p.channels * p.depth.size()
     let rows = (1000000 + line - 1) / line
@@ -88,7 +91,7 @@ priv fn entry(mut out: Vec<u8>, tag: u32, kind: u32, count: u32, value: u32) {
 /// A PNG file of samples with 8 or 16 bits. Each row is kept as differences, from the left or from
 /// above, whichever are smaller.
 priv fn png_write(p: Photo) -> Vec<u8> needs { std.tasks.Tasks } fails { sp.base.Fault } {
-    if p.depth == .Float { fail kind_refused("PNG") }
+    if p.depth == .Float { fail no_color("Png", color_name(p)) }
     let deep = p.depth.size()
     let line = p.width.to_u64() * p.channels * deep
     let raw: Vec<u8> = Vec.filled((line + 1) * p.height.to_u64(), 0u8)
