@@ -51,7 +51,12 @@ priv fn light(parameters: u64) -> bool needs { Native } {
 /// faster in software than they download from the graphics card, and Direct3D 11 decodes only 4:2:0.
 priv fn wants_hardware(parameters: u64) -> bool needs { Native } {
     if light(parameters) { return false }
-    let details = Native.pixel_format_details(peek_i32(parameters + PARAMETERS_FORMAT))
+    halves_color_rows(peek_i32(parameters + PARAMETERS_FORMAT))
+}
+
+/// Whether pictures in this format have half as many rows of color as of brightness.
+priv fn halves_color_rows(format: i32) -> bool needs { Native } {
+    let details = Native.pixel_format_details(format)
     let rows = [0u8]
     if details != 0 { Native.copy_bytes(mut rows, details + PIXEL_COLOR_ROWS, 1) }
     rows[0] == 1

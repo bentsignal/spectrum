@@ -17,7 +17,9 @@ priv struct ScalerKey {
 /// Converts decoded pictures to RGBA (for the screen) or YUV (for encoding) at a chosen size, with
 /// the colors other players show. Each band of rows has a converter of its own, made when first
 /// used, and Spectrum's threads share the bands: FFmpeg's own threads start one after another,
-/// which on a busy machine takes longer than many conversions. Whoever holds one frees it.
+/// which on a busy machine takes longer than many conversions. Pictures with fewer rows of color than
+/// of brightness are made whole on FFmpeg's threads all the same: asked for a part of one, it puts
+/// the brightness where that part's color goes. Whoever holds one frees it.
 priv struct Scaler { key: ScalerKey, rows: u32, bands: Vec<Band> }
 
 /// A converter, 0 until it is made, and how its last band went.
@@ -30,17 +32,19 @@ priv const SCALE_ACCURATE: i64 = 262144
 priv const MATRIX_BT709: i32 = 1
 priv const MATRIX_BT601: i32 = 5
 
-/// Rows of a band are a multiple of this, as FFmpeg needs for pictures with fewer color rows.
+/// Rows of a band are a multiple of this, so no processor waits for another's row.
 priv const BAND_ROWS: u32 = 16
 
 priv fn new_scaler(key: ScalerKey) -> Scaler needs { Native } {
     // One for each quarter million pixels: sharing out less costs more than converting it.
     let pixels = std.num.max(key.width.to_i64() * key.height.to_i64(), key.out_width.to_i64() * key.out_height.to_i64())
-    let shares = std.num.clamp((pixels / 250000).to_i32(), 1, std.num.clamp(Native.processors(), 1, 16)).to_u32()
+    let shares = if halves_color_rows(key.output) { 1u32 } else { std.num.clamp((pixels / 250000).to_i32(), 1, threads()).to_u32() }
     let high = std.num.max(key.out_height, 1).to_u32()
     let rows = ((high - 1) / shares / BAND_ROWS + 1) * BAND_ROWS
     Scaler { key, rows, bands: Vec.filled(((high - 1) / rows + 1).to_u64(), Band {}) }
 }
+
+priv fn threads() -> i32 needs { Native } { std.num.clamp(Native.processors(), 1, 16) }
 
 /// Frees what `kept` holds, if anything.
 priv fn free_scaler(mut kept: Option<Scaler>) needs { Native } {
@@ -64,7 +68,7 @@ priv fn set_up(context: u64, key: ScalerKey) needs { Native } fails { sp.base.Fa
     let options: Vec<(str, i64)> = [
         ("srcw", key.width.to_i64()), ("srch", key.height.to_i64()), ("src_format", key.format.to_i64())
         ("dstw", key.out_width.to_i64()), ("dsth", key.out_height.to_i64()), ("dst_format", key.output.to_i64())
-        ("sws_flags", SCALE_BILINEAR | SCALE_ACCURATE | SCALE_FULL_CHROMA)
+        ("sws_flags", SCALE_BILINEAR | SCALE_ACCURATE | SCALE_FULL_CHROMA), ("threads", if halves_color_rows(key.output) { threads().to_i64() } else { 1 })
     ]
     for (name, value) in options {
         check(Native.set_int(context, zero_ended(name), value, 0), "could not set up color conversion ($name)")?
