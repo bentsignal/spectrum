@@ -93,7 +93,7 @@ pub fn draw_alone(root: str, move s: CanvasScene, clip: Option<sp.canvas.Box>, k
     let density = s.density
     let doc = move s.doc
     doc.background = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 }
-    let pending = sp.assets.Service.open(root)?.resolve_for_display(mut doc, density)?
+    let pending = find_images(root, mut doc, density)?
     let resolve = ms_since(from)
     if doc.layers.is_empty() { fail sp.base.Fault.new("the layer is gone") }
     let bounds = sp.canvas.layer_geometry(doc, doc.layers[0])?.bounds
@@ -114,13 +114,20 @@ pub fn draw_alone(root: str, move s: CanvasScene, clip: Option<sp.canvas.Box>, k
     LayerPicture { pixels, x, y, w, h, density, bounds, members, pending, ms: ms_since(from), resolve }
 }
 
+/// Points the layers that show library images at pictures of them, and says which are only stand-ins.
+priv fn find_images(root: str, mut d: sp.canvas.Document, density: f32) -> Vec<sp.revisions.Id> needs { Away } fails { sp.base.Fault } {
+    let known = Desk.images()
+    defer known.release()
+    sp.assets.show_known_images(root, mut d, density, known)?
+}
+
 /// Draws all of `s`.
 pub fn draw_whole(root: str, move s: CanvasScene, kept: sp.canvas.Pictures) -> WholePicture needs { Away } fails { sp.base.Fault } {
     let from = std.sys.Clock.now().to_i64()
     settle_scene(mut s)?
     let density = s.density
     let doc = move s.doc
-    let pending = sp.assets.Service.open(root)?.resolve_for_display(mut doc, density)?
+    let pending = find_images(root, mut doc, density)?
     let resolve = ms_since(from)
     let bounds: Vec<(u64, sp.canvas.Box)> = []
     for l in doc.layers { if (try sp.canvas.layer_geometry(doc, l)).ok() is .Some(g) { bounds.push((l.id, g.bounds)) } }

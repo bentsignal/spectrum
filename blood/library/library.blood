@@ -78,6 +78,12 @@ priv fn prepare(mut x: Index) needs { std.sys.Fs } fails { sp.base.Fault } {
 
 priv fn Library.index_path(l: Library) -> str { sp.revisions.join(l.root, "library.sqlite") }
 
+/// The index's file and its log. While neither changes, nor does anything the index says.
+pub fn Library.files(l: Library) -> (str, str) {
+    let path = l.index_path()
+    (path, "$path-wal")
+}
+
 /// Reads the index. `body` may run again when another program changes the index meanwhile.
 priv fn reading<T>(l: Library, body: |mut Index| -> Result<T, sp.base.Fault> from {}) -> T needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { opened(l, false, body)? }
 

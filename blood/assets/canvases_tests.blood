@@ -122,3 +122,39 @@ test "an agent's canvas edits reach a person who works with it" {
         assert person.open_canvas(id)?.canvas.layers.len() == 1
     }
 }
+
+/// Checks that what is known of the images in `view` gives the same as reading everything again.
+priv fn check_known(s: Service, root: str, view: sp.canvas.Document, known: KnownImages) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let shown = view.clone()
+    let anew = view.clone()
+    let pending = show_known_images(root, mut shown, 2.0, known)?
+    assert pending == s.resolve_for_display(mut anew, 2.0)?
+    assert shown == anew
+}
+
+test "what is known of a canvas's images follows every change to them" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = library_in(tmp.path())
+        let s = Service.open(root)?
+        let image = s.import_files([photo(tmp.path(), "photo.png", 8, 8)?])?.assets[0].id
+        let id = s.create_canvas("A", 8, 8)?.id
+        let _ = s.place(id, image)?
+        let view = s.canvas_view(id)?.canvas
+        let known = KnownImages.new()
+        defer known.release()
+        check_known(s, root, view, known)?
+        check_known(s, root, view, known)?
+        let _ = s.edit_image(image, [exposure(1.0)])?
+        check_known(s, root, view, known)?
+        let _ = s.preview(image)?
+        check_known(s, root, view, known)?
+        let _ = s.delete(image)?
+        check_known(s, root, view, known)?
+        let _ = s.restore(image)?
+        check_known(s, root, view, known)?
+        s.move_to(image, s.history(image)?.root)?
+        check_known(s, root, view, known)?
+    }
+}

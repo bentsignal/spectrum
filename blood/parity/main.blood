@@ -42,7 +42,7 @@ priv fn render(source: str, edits: str, out: str, max_size: u32) needs { std.sys
     write(out, last)?
 }
 
-priv fn differ(a: str, b: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { sp.base.Fault } {
+priv fn differ(a: str, b: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { sp.base.Fault } {
     let x = load(a)?
     let y = load(b)?
     if x.width != y.width || x.height != y.height {

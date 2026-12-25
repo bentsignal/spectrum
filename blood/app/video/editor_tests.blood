@@ -5,6 +5,7 @@ priv layer TestDesk(): Desk {
     fn flag(f: Flag) -> u64 { 0 }
     fn tell(move d: Done) {}
     fn pictures(token: u64) -> sp.canvas.Pictures { sp.canvas.Pictures.new() }
+    fn images() -> sp.assets.KnownImages { sp.assets.KnownImages.new() }
     fn turn_to(token: u64) {}
 }
 

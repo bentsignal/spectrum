@@ -206,12 +206,25 @@ priv fn show_stand_in(s: Service, mut layer: sp.canvas.Layer, id: sp.revisions.I
     let edits = "[${std.json.encode(image.path)},${std.json.encode(image.adjustments)},$size]"
     let path = s.preview_path("$id-${hex_digest(edits)[0..24]}-stand-in.png")
     if !sp.revisions.exists(path) { save_picture(render_small(image, size)?, path)? }
-    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
-    let (width, height) = sp.image.dimensions(bytes)?
+    let (width, height) = picture_size(path)?
     let full = image_size(image)
     layer.kind = .Raster { path }
     layer.transform.scale_x *= full.0.to_f32() / std.num.max(width, 1).to_f32()
     layer.transform.scale_y *= full.1.to_f32() / std.num.max(height, 1).to_f32()
+}
+
+/// The size of a picture in the library, which its first bytes say.
+priv fn picture_size(path: str) -> (u32, u32) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let start = try file_start(path, 1024)
+    if start is .Ok(bytes) && (try sp.image.dimensions(bytes)) is .Ok(size) { return size }
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
+    sp.image.dimensions(bytes)?
+}
+
+priv fn file_start(path: str, most: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.read_exact_at(file, 0, std.num.min(std.sys.Fs.size(file)?, most))?
 }
 
 /// Long edge of a picture that stands in for a full one still to draw.
@@ -227,11 +240,17 @@ pub fn Service.resolve_canvas(s: Service, mut d: sp.canvas.Document) needs { std
 /// Layers with masks, which are measured in full-size pixels, wait for the full one. Returns the
 /// images shown larger than their stand-ins, whose full pictures are still to draw with `preview`.
 pub fn Service.resolve_for_display(s: Service, mut d: sp.canvas.Document, density: f32) -> Vec<sp.revisions.Id> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let known = KnownImages.new()
+    defer known.release()
+    resolve_known(s, mut d, density, known)?
+}
+
+priv fn resolve_known(s: Service, mut d: sp.canvas.Document, density: f32, known: KnownImages) -> Vec<sp.revisions.Id> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
     let pending: Vec<sp.revisions.Id> = []
     for i in 0..d.layers.len() {
         let .Some(id) = linked(d.layers[i])? else { continue }
         if !(d.layers[i].kind is .Raster { .. }) { fail sp.base.Fault.new("image reference on non-raster layer") }
-        match find_preview(s, id)? {
+        match find_preview(s, id, known)? {
             .Ready(path) => { d.layers[i].kind = .Raster { path } }
             .Missing(path, image) => {
                 let l = d.layers[i]
@@ -254,9 +273,11 @@ pub fn Service.resolve_for_display(s: Service, mut d: sp.canvas.Document, densit
 /// An image's full-size picture: drawn, or where it goes and the image to draw it from.
 priv enum Preview { Ready(str), Missing(str, sp.image.Image) }
 
-priv fn find_preview(s: Service, id: sp.revisions.Id) -> Preview needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
-    if s.index.removed(id)? is .Some(r) { return .Ready(placeholder(s, r.size)?) }
-    let image = s.image(id)?
+priv fn find_preview(s: Service, id: sp.revisions.Id, known: KnownImages) -> Preview needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let .Some(image) = known.look_up(s, id)? else {
+        let size = if s.index.removed(id)? is .Some(r) { r.size } else { fail sp.base.Fault.new("an image was moved out of the trash while it was drawn") }
+        return .Ready(placeholder(s, size)?)
+    }
     // A photo without edits is its own picture.
     if image.adjustments.is_identity() && !sp.image.is_raw_image(image.path) { return .Ready(image.path) }
     let edits = "[${std.json.encode(image.path)},${std.json.encode(image.adjustments)}]"
@@ -271,7 +292,9 @@ priv fn draw_preview(image: sp.image.Image, path: str) needs { std.sys.Fs, std.s
 /// The full-size picture a canvas draws for an image, as a file. One in the trash, or gone, gives a
 /// placeholder of the same size.
 pub fn Service.preview(s: Service, id: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
-    match find_preview(s, id)? {
+    let known = KnownImages.new()
+    defer known.release()
+    match find_preview(s, id, known)? {
         .Ready(path) => path
         .Missing(path, image) => {
             draw_preview(image, path)?

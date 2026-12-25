@@ -115,18 +115,20 @@ pub struct Works {
     priv done: std.sync.Channel<Done>
     priv flags: Flags
     priv pictures: sp.canvas.Pictures
+    priv images: sp.assets.KnownImages
     priv token: std.sync.Atomic<u64>
 }
 
 priv fn Works.new() -> Works {
     let lanes: Vec<std.sync.Channel<Work>> = Vec.new_linear<std.sync.Channel<Work>>()
     for _ in WORKERS { lanes.push_linear(std.sync.Channel.unbounded<Work>()) }
-    Works { lanes: move lanes, done: std.sync.Channel.unbounded<Done>(), flags: Flags {}, pictures: sp.canvas.Pictures.interactive(), token: std.sync.Atomic.new(0u64) }
+    Works { lanes: move lanes, done: std.sync.Channel.unbounded<Done>(), flags: Flags {}, pictures: sp.canvas.Pictures.interactive(), images: sp.assets.KnownImages.new(), token: std.sync.Atomic.new(0u64) }
 }
 
 priv fn Works.release(move w: Works) {
-    let Works { lanes, done, pictures, .. } = move w
+    let Works { lanes, done, pictures, images, .. } = move w
     pictures.release()
+    images.release()
     Vec.drain_with(move lanes) { move c => c.release() }
     done.release()
 }
@@ -139,6 +141,7 @@ priv layer Office(works: Works): Desk needs { sp.window.Native } {
         sp.window.wake()
     }
     fn pictures(token: u64) -> sp.canvas.Pictures { if works.token.load(.Acquire) == token { works.pictures.share() } else { sp.canvas.Pictures.new() } }
+    fn images() -> sp.assets.KnownImages { works.images.share() }
     fn turn_to(token: u64) {
         works.token.store(token, .Release)
         works.pictures.clear()
