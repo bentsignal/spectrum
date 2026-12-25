@@ -98,10 +98,12 @@ fn source_info(path: &Path) -> Result<(u32, u32, ImageMetadata)> {
         .raw_metadata(&source, &params)
         .with_context(|| format!("could not read Sony RAW metadata {}", path.display()))?;
     let transpose = raw.orientation.to_flips().0;
-    let (width, height) = raw.crop_area.or(raw.active_area).map_or_else(
-        || (raw.width as u32, raw.height as u32),
-        |area| (area.d.w as u32, area.d.h as u32),
-    );
+    let (width, height) = raw
+        .crop_area
+        .or(raw.active_area)
+        .map_or((raw.width as u32, raw.height as u32), |area| {
+            (area.d.w as u32, area.d.h as u32)
+        });
     let exif = raw_metadata.exif;
     let lens = exif.lens_model.clone().or_else(|| {
         raw_metadata

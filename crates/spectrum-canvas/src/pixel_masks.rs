@@ -495,12 +495,10 @@ fn raster_source_sample_ranges(
     {
         return None;
     }
-    let scaled_coordinate = direction.map_or_else(
-        || Some((output_x as u32, output_y as u32)),
-        |direction| {
+    let scaled_coordinate =
+        direction.map_or(Some((output_x as u32, output_y as u32)), |direction| {
             inverse_center_rotation(output_x as u32, output_y as u32, output, scaled, direction)
-        },
-    )?;
+        })?;
     Some((
         source_sample_range(source.0, scaled.0, scaled_coordinate.0),
         source_sample_range(source.1, scaled.1, scaled_coordinate.1),
