@@ -156,8 +156,9 @@ pub const LIST_MOST: f32 = 20.0 * REM
 /// Around the choices in the list.
 pub const LIST_PAD: f32 = 4.0
 
-/// How high one choice is: a line of small text and its padding.
-pub fn choice_height() -> f32 { Type { size: 0.875 * REM }.line_height() + u(2.0) }
+/// How high one choice is: a line of small text and its padding, in whole pixels of the screen, as
+/// the list measures one alone and gives all the same.
+pub fn Ui.choice_height(ui: Ui) -> f32 { ((Type { size: 0.875 * REM }.line_height() + u(2.0)) * ui.scale).round() / ui.scale }
 
 priv fn choice_list(ui: Ui, id: u64, c: Choices, shown: Vec<str>) -> El {
     let search = div().px(u(2.0)).border_b(1.0).border_color(rgb(KIT_BORDER)).child(search_field(ui, id, c.is_searching(ui.now)))
@@ -165,10 +166,10 @@ priv fn choice_list(ui: Ui, id: u64, c: Choices, shown: Vec<str>) -> El {
     if shown.is_empty() {
         rows = rows.child(h_flex().justify_center().py(u(6.0)).text_color(faded(rgb(KIT_MUTED), 0.6)).child(icon(.Inbox).size(28.0)))
     } else {
-        let all = LIST_PAD * 2.0 + choice_height() * shown.len().to_f32()
+        let all = LIST_PAD * 2.0 + ui.choice_height() * shown.len().to_f32()
         let list = div().id("choices").w_full().h(std.f32.min(all, LIST_MOST)).p(LIST_PAD).overflow_y_scroll()
         list.n[0].scroll = mixed(id, 1)
-        for i in 0..shown.len() { list = list.child(choice_row(id, i, shown[i], c.at == .Some(i))) }
+        for i in 0..shown.len() { list = list.child(choice_row(id, i, shown[i], c.at == .Some(i)).h(ui.choice_height())) }
         rows = rows.child(list).maybe(scroll_bar(ui, id, c.bar, all, LIST_MOST))
     }
     div().id("list").size_full()
@@ -200,11 +201,11 @@ pub fn Ui.settle_choices(mut ui: Ui, id: u64) {
     if c.is_searching(ui.now) { ui.moving = true }
     let key = mixed(id, 1)
     let count = c.matches().len()
-    let all = LIST_PAD * 2.0 + choice_height() * count.to_f32()
+    let all = LIST_PAD * 2.0 + ui.choice_height() * count.to_f32()
     let s = ui.scrolls.remove(key) ?? Scroll {}
     let deepest = std.f32.max(all - LIST_MOST, 0.0)
     s.y = std.f32.max(std.f32.min(s.y, 0.0), -deepest)
-    if c.reveal && c.at is .Some(i) { s.y = revealed(s.y, i, std.f32.min(all, LIST_MOST)) }
+    if c.reveal && c.at is .Some(i) { s.y = revealed(s.y, i, std.f32.min(all, LIST_MOST), ui.choice_height()) }
     c.reveal = false
     c.bar.follow(mut ui, id, s.y)
     ui.scrolls.insert(key, s)
@@ -213,9 +214,9 @@ pub fn Ui.settle_choices(mut ui: Ui, id: u64) {
 
 /// Where the list scrolls to for choice `i` to be whole inside its padding, moving no more than
 /// it takes.
-priv fn revealed(y: f32, i: u64, room: f32) -> f32 {
-    let top = LIST_PAD + choice_height() * i.to_f32()
+priv fn revealed(y: f32, i: u64, room: f32, each: f32) -> f32 {
+    let top = LIST_PAD + each * i.to_f32()
     if top + y < LIST_PAD { return LIST_PAD - top }
-    let end = top + choice_height()
+    let end = top + each
     if end + y > room - LIST_PAD { room - LIST_PAD - end } else { y }
 }

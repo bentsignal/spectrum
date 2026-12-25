@@ -132,7 +132,18 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
         "bring" => { handle(mut a, .FilesOver { x, y, count: 1 }); 0 }
         "drop" => { handle(mut a, .Dropped { paths: [line[line.find(w[3]) ?? 0..].clone()], x, y }); 0 }
         "hold" => { handle(mut a, .Mods(mods)); 0 }
-        "key" => { handle(mut a, stroke(w[1])); 60 }
+        "key" => {
+            let press = stroke(w[1])
+            // As from a keyboard, the modifiers go down before the key and up after it.
+            let none = sp.window.Mods {}
+            let held = match press { .Key { mods: m, .. } => m, _ => none }
+            if held != none {
+                handle(mut a, .Mods(held))
+                s.coming.push((a.ui.now + 30 * MS, .Mods(none)))
+            }
+            handle(mut a, press)
+            60
+        }
         "text" => {
             for c in line[5..].chars() {
                 let t = std.text.from_scalar(c)
