@@ -6,7 +6,7 @@ namespace sp.fonts
 /// One layout and what Rust draws for it.
 priv struct Drawn { text: str, font: str = "", style: TextStyle, color: [u8; 4] = [255, 255, 255, 255], size: (u32, u32), ink: (f32, f32, f32, f32), hash: str }
 
-priv fn check_drawn(d: Drawn) needs { std.sys.Fs, Native } fails { sp.base.Fault } {
+priv fn check_drawn(d: Drawn) needs { std.sys.Fs, std.tasks.Tasks, Native } fails { sp.base.Fault } {
     let chosen: Option<Face> = .None
     if d.font != "" {
         let bytes = std.sys.Fs.read("fonts/fixtures/${d.font}") catch { e => fail sp.base.io(e, "no fixture ${d.font}") }
@@ -45,7 +45,7 @@ priv fn check_drawn(d: Drawn) needs { std.sys.Fs, Native } fails { sp.base.Fault
 }
 
 test "the built-in font draws as Rust draws it" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Native } {
         check_drawn(Drawn {
             text: "Office AVAST fi ffl To. Wave", style: TextStyle { size: 72.0 }, size: (878, 104), ink: (3.0, 10.0, 872.0, 60.0)
             hash: "90c402be0488edcf372bf75ca9ec3fa29738f223b927b9f9ee1d7ca618db9efb"
@@ -62,7 +62,7 @@ test "the built-in font draws as Rust draws it" {
 }
 
 test "chosen fonts draw as Rust draws them, in either outline format and by language" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Native } {
         check_drawn(Drawn {
             text: "Office AVA éä To Ta ffi fl & @ § Ж", font: "noto-sans-cff.otf", style: TextStyle { size: 64.0 }, size: (959, 109), ink: (2.0, 18.0, 957.0, 57.0)
             hash: "3c6e0de371a330e2ede13182478058a26389898b6989bf306c218ec231c8a5b4"
@@ -83,7 +83,7 @@ test "chosen fonts draw as Rust draws them, in either outline format and by lang
 }
 
 test "wrapping, alignment, tracking, outlines, and shadows match Rust" {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, Native } {
         check_drawn(Drawn {
             text: "The quick brown fox jumps over the lazy dog, again-and-again: state-of-the-art (really) $$12.50!"
             style: TextStyle { size: 28.0, box_width: .Some(300.0) }, size: (303, 205), ink: (0.0, 3.0, 284.0, 191.0)

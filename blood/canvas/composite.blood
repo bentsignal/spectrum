@@ -1,14 +1,16 @@
 namespace sp.canvas
 
-/// `source` blended onto `under` at strength `alpha`.
+/// `source` blended onto `under` at strength `alpha`. `table` is the mode's from `blend_table`, or empty.
 @inline
-priv fn blend_pixel(under: [u8; 4], source: [u8; 4], mode: BlendMode, alpha: f32) -> [u8; 4] {
+priv fn blend_pixel(under: [u8; 4], source: [u8; 4], mode: BlendMode, alpha: f32, table: [u8]) -> [u8; 4] {
     let plain = mode is .Normal || mode is .Dissolve
     if plain && alpha >= 1.0 { return [source[0], source[1], source[2], 255] }
     let over = lanes(source)
     let blended = over
     if !plain {
-        let b = blend_rgb(source, under, mode)
+        let b = if table.len == 65536 { mixed_by(table, source, under) } else { blend_rgb(source, under, mode) }
+        // Nothing of either color is left then.
+        if alpha >= 1.0 && under[3] == 255 { return [b[0], b[1], b[2], 255] }
         blended = lanes([b[0], b[1], b[2], 0])
     }
     let under_alpha = under[3].to_f32() / 255.0
@@ -22,6 +24,13 @@ priv fn blend_pixel(under: [u8; 4], source: [u8; 4], mode: BlendMode, alpha: f32
     let out = std.simd.f32x4.clamp(mixed, 0.0, 255.0) + std.simd.f32x4.splat(0.5)
     let c = std.simd.f32x4.to_array(out)
     [c[0].to_u8(), c[1].to_u8(), c[2].to_u8(), round_byte(total * 255.0)]
+}
+
+@inline
+priv fn mixed_by(table: [u8], source: [u8; 4], under: [u8; 4]) -> [u8; 3] {
+    let at: [u64; 3] = [0, 0, 0]
+    for c in 0..3u64 { at[c] = source[c].to_u64() * 256 + under[c].to_u64() }
+    [table[at[0]], table[at[1]], table[at[2]]]
 }
 
 @inline
@@ -89,11 +98,12 @@ priv fn draw_pixels(
     let lx = area.x.to_i64() + first.to_i64() - p.left
     let hx = (lx - part.x.to_i64()).to_u64()
     let held = part.width.to_u64() * 4
+    let table: Vec<u8> = if count * (o.y1 - o.y0) >= 65536 { blend_table(layer.blend_mode) } else { [] }
     let plain = layer.blend_mode is .Normal && !layer.clip_to_below && !layer.mask.enabled
     std.tasks.par_for_chunks_mut(mut canvas.data[o.y0 * w * 4..o.y1 * w * 4], w * 4) { index, mut line =>
         let row = o.y0 + index
         let y = (area.y.to_i64() + row.to_i64() - p.top).to_u32()
-        let start = (y - part.y).to_u64() * held + hx * 4
+        let start = (if p.repeats { 0 } else { (y - part.y).to_u64() }) * held + hx * 4
         let from = p.image.data[start..start + count * 4]
         if plain {
             plain_row(mut line[first * 4..(first + count) * 4], from, strengths)
@@ -103,7 +113,7 @@ priv fn draw_pixels(
                 if source[3] == 0 || !layer.mask.shows(lx.to_u32() + x.to_u32(), y, p.size) { continue }
                 let alpha = shown_strength(layer, source[3], strengths, chances, below, row * w + first + x, area, first + x, row)
                 if alpha <= 0.0 { continue }
-                put_pixel(mut line, first + x, blend_pixel(pixel_in(line, first + x), source, layer.blend_mode, alpha))
+                put_pixel(mut line, first + x, blend_pixel(pixel_in(line, first + x), source, layer.blend_mode, alpha, table))
             }
         }
     }
@@ -111,7 +121,7 @@ priv fn draw_pixels(
     std.tasks.par_for_chunks_mut(mut coverage[o.y0 * w..o.y1 * w], w) { index, mut line =>
         let row = o.y0 + index
         let y = (area.y.to_i64() + row.to_i64() - p.top).to_u32()
-        let start = (y - part.y).to_u64() * held + hx * 4
+        let start = (if p.repeats { 0 } else { (y - part.y).to_u64() }) * held + hx * 4
         let from = p.image.data[start..start + count * 4]
         for x in 0..count {
             let a = from[x * 4 + 3]
@@ -150,7 +160,7 @@ priv fn plain_row(mut line: [u8], from: [u8], strengths: [f32]) {
         if alpha >= 1.0 {
             put_pixel(mut line, x, [source[0], source[1], source[2], 255])
         } else {
-            put_pixel(mut line, x, blend_pixel(pixel_in(line, x), source, .Normal, alpha))
+            put_pixel(mut line, x, blend_pixel(pixel_in(line, x), source, .Normal, alpha, []))
         }
     }
 }
@@ -200,7 +210,7 @@ priv fn draw_shadow(
             if a == 0 { continue }
             let strength = strengths[a.to_u64()] * clip_at(layer.clip_to_below, below, row * rw + x)
             if strength <= 0.0 { continue }
-            put_pixel(mut line, x, blend_pixel(pixel_in(line, x), color, .Normal, strength))
+            put_pixel(mut line, x, blend_pixel(pixel_in(line, x), color, .Normal, strength, []))
         }
     }
 }
@@ -273,7 +283,7 @@ priv fn draw_passes(
                 let clip = clip_at(layer.clip_to_below, below, row * w + x)
                 let alpha = strengths[i].to_f32() / 255.0 * color[3].to_f32() / 255.0 * layer.opacity * clip
                 if alpha <= 0.0 { continue }
-                put_pixel(mut line, x, blend_pixel(pixel_in(line, x), [color[0], color[1], color[2], 255], pass.mode, alpha))
+                put_pixel(mut line, x, blend_pixel(pixel_in(line, x), [color[0], color[1], color[2], 255], pass.mode, alpha, []))
             }
         }
     }

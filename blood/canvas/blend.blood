@@ -133,6 +133,24 @@ pub fn blend_rgb(source: [u8; 4], destination: [u8; 4], mode: BlendMode) -> [u8;
     [round_byte(out.r * 255.0), round_byte(out.g * 255.0), round_byte(out.b * 255.0)]
 }
 
+/// What a mode that takes each channel by itself makes of every value (256 of the source, and in each
+/// 256 of what is below). Empty for a mode that does not.
+priv fn blend_table(mode: BlendMode) -> Vec<u8> needs { std.tasks.Tasks } {
+    match mode {
+        .Normal | .Dissolve | .DarkerColor | .LighterColor | .Hue | .Saturation | .Color | .Luminosity => { return [] }
+        _ => ()
+    }
+    let table: Vec<u8> = Vec.filled(65536, 0u8)
+    std.tasks.par_for_chunks_mut(mut table, 256) { over, mut line =>
+        let s = over.to_u8()
+        for under in 0..256u64 {
+            let d = under.to_u8()
+            line[under] = blend_rgb([s, s, s, 255], [d, d, d, 255], mode)[0]
+        }
+    }
+    table
+}
+
 priv fn to_unit(c: [u8; 4]) -> Rgb {
     Rgb { r: c[0].to_f32() / 255.0, g: c[1].to_f32() / 255.0, b: c[2].to_f32() / 255.0 }
 }

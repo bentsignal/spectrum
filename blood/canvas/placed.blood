@@ -8,6 +8,8 @@ pub struct Placed {
     size: (u32, u32)
     part: sp.imaging.PixelRegion
     image: sp.imaging.Pixels
+    /// Every row is the image's first, which is all it holds.
+    repeats: bool
     /// Whether a drop shadow's blur may spread past the box, as it does for text.
     spills: bool
 }
@@ -32,12 +34,14 @@ priv fn place_layer(
         placed_source(d, layer, scale, mut drawing)?
     }
     let .Some(part) = needed_part(place, style, area) else { return .None }
+    let repeats = false
     let image = if source.plain_color(layer) is .Some(color) {
-        turned_color(place, part, color)
+        repeats = !place.turned && style.drop_shadow is .None && !style.has_effects()
+        if repeats { sp.imaging.Pixels.filled(part.width, 1, color) } else { turned_color(place, part, color) }
     } else {
         placed_pixels(d, layer, source, place, part, mut drawing)?
     }
-    .Some(Placed { left: place.left, top: place.top, size: place.output, part, image: move image, spills: layer.kind is .Text { .. } })
+    .Some(Placed { left: place.left, top: place.top, size: place.output, part, image: move image, repeats, spills: layer.kind is .Text { .. } })
 }
 
 /// How many canvas pixels at `scale` one pixel of what a layer is drawn from becomes, across and down.
@@ -109,6 +113,7 @@ priv fn resized_source(
 ) -> Part needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let from = resize_support(source.size, place.scaled, wanted)
     if source.size == place.scaled { return source.part(layer, from, d.sampled_sources, mut drawing)? }
+    if source.bare_file(layer) is .Some(at) && drawing.resized(at, from, place.scaled, wanted) is .Some(p) { return p }
     // Only adjustments make keeping what is resized worth its room.
     let .Some(k) = key else { return resized_part(source.part(layer, from, d.sampled_sources, mut drawing)?, place.scaled, wanted) }
     if layer.adjustments.is_identity() {

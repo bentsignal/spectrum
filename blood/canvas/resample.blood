@@ -43,24 +43,31 @@ priv fn resize_support(from: (u32, u32), to: (u32, u32), area: sp.imaging.PixelR
 /// `area` of the source resized to `to`. Colors weigh by their alpha, so the color of clear pixels
 /// never bleeds into an edge.
 priv fn resized_part(source: Part, to: (u32, u32), area: sp.imaging.PixelRegion) -> Part needs { std.tasks.Tasks } {
-    let held = source.part
+    resized_from(source.image.data, source.part.width, source.part, source.size, is_opaque_row(source.image.data), to, area)
+}
+
+/// `resized_part` of an image that is only looked at: `pixels` starts at the first pixel of region
+/// `held` of an image `size` large, and has its rows `stride` pixels apart. `solid` says that every
+/// pixel is opaque, which is only faster.
+priv fn resized_from(
+    pixels: [u8], stride: u32, held: sp.imaging.PixelRegion, size: (u32, u32), solid: bool, to: (u32, u32),
+    area: sp.imaging.PixelRegion,
+) -> Part needs { std.tasks.Tasks } {
     let out = sp.imaging.Pixels.new(area.width, area.height)
     let columns: Vec<Window> = []
-    for x in 0..area.width { columns.push(window(source.size.0, to.0, area.x + x)) }
+    for x in 0..area.width { columns.push(window(size.0, to.0, area.x + x)) }
     let weights: Vec<f32> = []
     for w in columns {
         for s in w.span.start..w.span.end { weights.push(w.reach(s) / w.sum) }
     }
-    let solid = is_opaque(source.image)
-    let pixels = source.image.data
     let row_bytes = held.width.to_u64() * 4
     std.tasks.par_for_chunks_mut(mut out.data, area.width.to_u64() * 4) { row, mut line =>
-        let down = window(source.size.1, to.1, area.y + row.to_u32())
+        let down = window(size.1, to.1, area.y + row.to_u32())
         let lanes: u64 = if solid { 4 } else { 8 }
         let sums: Vec<f32> = Vec.filled(held.width.to_u64() * lanes, 0.0f32)
         for sy in down.span.start..down.span.end {
             let weight = down.reach(sy) / down.sum
-            let from = (sy - held.y).to_u64() * row_bytes
+            let from = (sy - held.y).to_u64() * stride.to_u64() * 4
             if solid {
                 add_solid_row(mut sums, pixels[from..from + row_bytes], weight)
             } else {
@@ -108,15 +115,6 @@ priv fn clear_columns(sums: [f32], columns: [Window], weights: [f32], left: u32,
         let p = unweighed(colors.to_array(), rest.to_array())
         for c in 0..4u64 { line[x * 4 + c] = p[c] }
     }
-}
-
-priv fn is_opaque(image: sp.imaging.Pixels) -> bool {
-    let i: u64 = 3
-    while i < image.data.len() {
-        if image.data[i] != 255 { return false }
-        i += 4
-    }
-    true
 }
 
 // Each pixel keeps its colors weighed by coverage and its alpha, then the coverage, the plain

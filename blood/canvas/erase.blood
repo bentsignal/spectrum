@@ -141,7 +141,7 @@ priv fn shows_under(d: Document, id: u64, selection: Selection) -> bool needs { 
 /// Erases a stroke drawn in canvas coordinates from layer `id`, inside the selection if there is one.
 priv fn erase_stroke(
     mut d: Document, id: u64, stroke: BrushStroke,
-) -> CommandOutput needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+) -> CommandOutput needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
     if d.layers[d.layer_index(id)?].locked { fail fault("layer $id is locked") }
     let space = MaskSpace.new(d, id)?
     let samples: Vec<BrushSample> = []
@@ -196,11 +196,9 @@ priv fn take_away(
         .None => Vec.filled(size, 255u8)
     }
     for row in 0..area.height.to_u64() {
-        for column in 0..area.width.to_u64() {
-            let taken = coverage[row * area.width.to_u64() + column]
-            let i = (area.y.to_u64() + row) * space.width.to_u64() + area.x.to_u64() + column
-            alpha[i] = multiply_alpha(alpha[i], 255 - taken)
-        }
+        let taken = coverage[row * area.width.to_u64()..(row + 1) * area.width.to_u64()]
+        let first = (area.y.to_u64() + row) * space.width.to_u64() + area.x.to_u64()
+        for i in 0..taken.len { if taken[i] != 0 { alpha[first + i] = multiply_alpha(alpha[first + i], 255 - taken[i]) } }
     }
     d.validate_mask_budget(d.selection, added)?
     mask.alpha = .Some(PixelMask.new(space.width, space.height, move alpha))

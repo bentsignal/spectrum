@@ -95,7 +95,16 @@ pub fn marching_ants(
 
 priv fn remainder(v: f32, by: f32) -> f32 {
     if v >= 0.0 && v < by { return v }
-    let r = v % by
+    // The same as `%`, without a call to the C library: these are all exact where the quotient is small.
+    let r = if v > 0.0 && v / by < 16777216.0 {
+        let (whole, part) = (v.to_f64(), by.to_f64())
+        let left = whole - part * (whole / part).to_u64().to_f64()
+        if left < 0.0 { left += part }
+        if left >= part { left -= part }
+        left.to_f32()
+    } else {
+        v % by
+    }
     if r < 0.0 { r + by } else { r }
 }
 
@@ -242,7 +251,7 @@ priv fn coarse_outline(bounds: sp.imaging.PixelRegion, alpha: [u8], view: sp.ima
             let count: u64 = 0
             for y in b.y..b.y + b.height {
                 let start = y.to_u64() * bounds.width.to_u64() + b.x.to_u64()
-                for a in alpha[start..start + b.width.to_u64()] { if a >= SELECTED_FROM { count += 1 } }
+                count += selected_in(alpha[start..start + b.width.to_u64()])
             }
             let every = b.width.to_u64() * b.height.to_u64()
             cells.push(if count == 0 { BlockFill.Empty } else if count == every { BlockFill.Full } else { BlockFill.Mixed })
@@ -269,6 +278,13 @@ priv fn coarse_outline(bounds: sp.imaging.PixelRegion, alpha: [u8], view: sp.ima
         }
     }
     paths
+}
+
+@overflow(wrap)
+priv fn selected_in(alpha: [u8]) -> u64 {
+    let count: u32 = 0
+    for a in alpha { count += (a / SELECTED_FROM).to_u32() }
+    count.to_u64()
 }
 
 priv fn blocks(length: u32, span: u32) -> u32 { (length + span - 1) / span }

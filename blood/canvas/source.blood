@@ -66,6 +66,12 @@ pub fn Source.plain_color(s: Source, layer: Layer) -> Option<[u8; 4]> {
     .None
 }
 
+/// The file an image layer shows just as it is, among those in hand.
+pub fn Source.bare_file(s: Source, layer: Layer) -> Option<u64> {
+    if layer.pixel_mask is .Some(_) || layer.vector_mask is .Some(_) || !layer.adjustments.is_identity() { return .None }
+    if s.content is .File(at) { .Some(at) } else { .None }
+}
+
 /// What `from` of an image layer, resized to `scaled`, is kept under; nothing for other layers.
 pub fn Source.key(
     s: Source, layer: Layer, from: sp.imaging.PixelRegion, scaled: (u32, u32), drawing: Drawing,

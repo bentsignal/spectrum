@@ -37,23 +37,38 @@ priv fn apply_painted_part(
     let step_y = painted.height.to_f32() / std.num.max(full.1, 1).to_f32()
     let last_x = (painted.width - 1).to_f32()
     let last_y = (painted.height - 1).to_f32()
-    std.tasks.par_for_chunks_mut(mut image.data, std.num.max(area.width.to_u64() * 4, 1)) { row, mut line =>
+    if area.width == 0 { return }
+    // The two painted pixels each column lies between, and how far along.
+    let columns: Vec<(u64, u64, f32)> = []
+    for column in 0..area.width {
+        let fx = ((area.x + column).to_f32() + 0.5) * step_x - 0.5
+        let x0 = sp.imaging.clamp(std.f32.floor(fx), 0.0, last_x).to_u32()
+        columns.push((x0.to_u64(), std.num.min(x0 + 1, painted.width - 1).to_u64(), sp.imaging.clamp(fx - x0.to_f32(), 0.0, 1.0)))
+    }
+    let w = painted.width.to_u64()
+    let (first, last) = (columns[0].0, columns[columns.len() - 1].1)
+    std.tasks.par_for_chunks_mut(mut image.data, area.width.to_u64() * 4) { row, mut line =>
         let fy = ((area.y.to_u64() + row).to_f32() + 0.5) * step_y - 0.5
         let y0 = sp.imaging.clamp(std.f32.floor(fy), 0.0, last_y).to_u32()
         let y1 = std.num.min(y0 + 1, painted.height - 1)
         let ty = sp.imaging.clamp(fy - y0.to_f32(), 0.0, 1.0)
-        for column in 0..area.width {
-            let fx = ((area.x + column).to_f32() + 0.5) * step_x - 0.5
-            let x0 = sp.imaging.clamp(std.f32.floor(fx), 0.0, last_x).to_u32()
-            let x1 = std.num.min(x0 + 1, painted.width - 1)
-            let tx = sp.imaging.clamp(fx - x0.to_f32(), 0.0, 1.0)
-            let top = between(painted.at(x0, y0), painted.at(x1, y0), tx)
-            let bottom = between(painted.at(x0, y1), painted.at(x1, y1), tx)
-            let kept = std.f32.round(top + (bottom - top) * ty).to_u8()
-            let i = column.to_u64() * 4 + 3
-            line[i] = multiply_alpha(line[i], kept)
+        let above = painted.alpha.bytes[y0.to_u64() * w..(y0.to_u64() + 1) * w]
+        let under = painted.alpha.bytes[y1.to_u64() * w..(y1.to_u64() + 1) * w]
+        if nothing_hidden(above[first..last + 1]) && nothing_hidden(under[first..last + 1]) { return }
+        for n in 0..columns.len() {
+            let (x0, x1, tx) = columns[n]
+            let top = between(above[x0], above[x1], tx)
+            let bottom = between(under[x0], under[x1], tx)
+            let i = n * 4 + 3
+            line[i] = multiply_alpha(line[i], nearest_whole(top + (bottom - top) * ty).to_u8())
         }
     }
+}
+
+priv fn nothing_hidden(alpha: [u8]) -> bool {
+    let least: u8 = 255
+    for a in alpha { least &= a }
+    least == 255
 }
 
 @inline

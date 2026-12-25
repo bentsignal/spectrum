@@ -24,7 +24,11 @@ priv fn file_stamp(path: str) -> FileStamp needs { std.sys.Fs } fails { sp.base.
 }
 
 /// A decoded image file.
-pub struct Picture { photo: sp.image.Photo }
+pub struct Picture {
+    photo: sp.image.Photo
+    /// Four bytes a pixel, all of them opaque.
+    solid: bool
+}
 
 /// Where a file's picture goes once it is decoded. Whoever wants it first decodes it with this
 /// locked, and the others wait here, which holds up nobody who wants another file.
@@ -246,6 +250,25 @@ pub fn Drawing.pixels(d: Drawing, at: u64, area: sp.imaging.PixelRegion) -> sp.i
     std.sync.Shared.with(d.files[at].picture) { p => p.photo.part(area) }
 }
 
+/// Region `area` of a file in hand resized to `to`, from its region `from`. Nothing when its pixels
+/// have to be made from the file's samples first.
+pub fn Drawing.resized(
+    mut d: Drawing, at: u64, from: sp.imaging.PixelRegion, to: (u32, u32), area: sp.imaging.PixelRegion,
+) -> Option<Part> needs { std.tasks.Tasks } {
+    d.largest.source = std.num.max(d.largest.source, from.width.to_u64() * from.height.to_u64())
+    std.sync.Shared.with(d.files[at].picture) { p =>
+        if is_plain(p.photo) {
+            let first = (from.y.to_u64() * p.photo.width.to_u64() + from.x.to_u64()) * 4
+            Option<Part>.Some(resized_from(p.photo.data[first..], p.photo.width, from, (p.photo.width, p.photo.height), p.solid, to, area))
+        } else {
+            Option<Part>.None
+        }
+    }
+}
+
+/// Whether a photo's samples are already the pixels Spectrum works on.
+priv fn is_plain(p: sp.image.Photo) -> bool { p.channels == 4 && p.depth == .Eight }
+
 /// Takes a file in hand, reading it unless it is kept, and returns its place in `files`. With
 /// `hashed`, a file that is read has its hash worked out from the same bytes.
 pub fn Drawing.open(mut d: Drawing, path: str, hashed: bool = false) -> u64 needs { std.sys.Fs } fails { sp.base.Fault } {
@@ -312,7 +335,8 @@ priv fn read_picture(path: str, hashed: bool) -> (Picture, str) needs { std.sys.
     let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
     let photo = sp.image.decode_canvas(bytes) catch { e => fail e.because("could not decode $path") }
     let hash = if hashed { std.enc.hex_str(std.crypto.sha256(bytes)) } else { "" }
-    (Picture { photo: move photo }, move hash)
+    let solid = is_plain(photo) && is_opaque_row(photo.data)
+    (Picture { photo: move photo, solid }, move hash)
 }
 
 /// Takes the file of a Clone Stamp source in hand like `open`, making sure once that it is still

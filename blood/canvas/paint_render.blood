@@ -75,8 +75,9 @@ priv fn paint_stroke(
         }
         let coverage = dab_coverage(dabs, stroke.style, band)
         for y in 0..rows {
+            let covered = coverage[y.to_u64() * band.width.to_u64()..(y.to_u64() + 1) * band.width.to_u64()]
             for x in 0..band.width {
-                let alpha = coverage[y.to_u64() * band.width.to_u64() + x.to_u64()].to_u32()
+                let alpha = covered[x.to_u64()].to_u32()
                 if alpha == 0 { continue }
                 let px = band.x + x
                 let py = band.y + y
@@ -104,6 +105,8 @@ priv const STROKE_BAND: u64 = 64
 @inline
 priv fn painted(under: [u8; 4], color: [u8; 4], alpha: u32) -> [u8; 4] {
     let kept = (under[3].to_u32() * (255 - alpha) + 127) / 255
+    // Dividing gives just the color then.
+    if kept == 0 { return [color[0], color[1], color[2], alpha.to_u8()] }
     let total = alpha + kept
     let out: [u8; 4] = [0, 0, 0, std.num.min(total, 255).to_u8()]
     for c in 0..3u64 { out[c] = ((color[c].to_u32() * alpha + under[c].to_u32() * kept + total / 2) / total).to_u8() }
@@ -189,39 +192,60 @@ priv fn stroke_area(stroke: BrushStroke, area: sp.imaging.PixelRegion) -> sp.ima
 
 /// How much the dabs cover each pixel of `area`: where they overlap the strongest one counts.
 priv fn dab_coverage(dabs: Vec<Dab>, style: BrushStyle, area: sp.imaging.PixelRegion) -> Vec<u8> {
-    let out: Vec<u8> = Vec.filled(area.width.to_u64() * area.height.to_u64(), 0u8)
+    let width = area.width.to_u64()
+    // The strongest cover of each pixel, not rounded yet, with room for eight at a time in each row.
+    let row_room = width + 8
+    let most: Vec<f32> = Vec.filled(row_room * area.height.to_u64(), 0.0f32)
+    let steps = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    let half = std.simd.f32x8.splat(0.5)
+    let whole = std.simd.f32x8.splat(255.0)
     for dab in dabs {
         let b = dab_box(dab, style.size, area)
         let radius = style.size * dab.pressure * 0.5
         let hard = radius * style.hardness
         let edge = radius + 0.5
-        let fade = std.f32.max(edge - hard, 0.0001)
-        let solid = std.f32.round(dab.pressure * 255.0).to_u8()
+        // Within `hard` of its middle a dab is solid, which the fade gives by itself.
+        let fade = std.simd.f32x8.splat(std.f32.max(edge - hard, 0.0001))
+        let rim = std.simd.f32x8.splat(edge)
+        let middle = std.simd.f32x8.splat(dab.x)
+        let pressure = std.simd.f32x8.splat(dab.pressure)
         for y in b.y..b.y + b.height {
             let dy = y.to_f32() + 0.5 - dab.y
-            let row = (y - area.y).to_u64() * area.width.to_u64()
-            for x in b.x..b.x + b.width {
-                let i = row + (x - area.x).to_u64()
-                if out[i] >= solid { continue }
-                let dx = x.to_f32() + 0.5 - dab.x
-                let distance = std.f32.sqrt(dx * dx + dy * dy)
-                let value = if distance <= hard {
-                    solid
-                } else {
-                    std.f32.round(sp.imaging.clamp((edge - distance) / fade, 0.0, 1.0) * dab.pressure * 255.0).to_u8()
-                }
-                if value > out[i] { out[i] = value }
+            let down = std.simd.f32x8.splat(dy * dy)
+            let first = (y - area.y).to_u64() * row_room + (b.x - area.x).to_u64()
+            let x: u64 = 0
+            while x < b.width.to_u64() {
+                let across = std.simd.f32x8.splat((b.x.to_u64() + x).to_f32()) + steps + half - middle
+                let distance = std.simd.f32x8.sqrt(across * across + down)
+                let value = std.simd.f32x8.clamp((rim - distance) / fade, 0.0, 1.0) * pressure * whole
+                let held = std.simd.f32x8.load_slice(most, first + x)
+                std.simd.f32x8.store_slice(std.simd.f32x8.max(value, held), mut most, first + x)
+                x += 8
             }
         }
+    }
+    let out: Vec<u8> = Vec.filled(width * area.height.to_u64(), 0u8)
+    for row in 0..area.height.to_u64() {
+        let from = most[row * row_room..row * row_room + width]
+        for x in 0..width { out[row * width + x] = nearest_whole(from[x]).to_u8() }
     }
     out
 }
 
 /// How much a stroke covers each pixel of `region`, with its opacity.
-priv fn stroke_coverage(stroke: BrushStroke, area: sp.imaging.PixelRegion) -> Vec<u8> {
-    let out = dab_coverage(stroke_dabs(stroke, area), stroke.style, area)
+priv fn stroke_coverage(stroke: BrushStroke, area: sp.imaging.PixelRegion) -> Vec<u8> needs { std.tasks.Tasks } {
+    let dabs = stroke_dabs(stroke, area)
     let opacity = std.f32.round(stroke.style.opacity * 255.0).to_u32()
-    for i in 0..out.len() { out[i] = ((out[i].to_u32() * opacity + 127) / 255).to_u8() }
+    let width = area.width.to_u64()
+    let out: Vec<u8> = Vec.filled(width * area.height.to_u64(), 0u8)
+    if out.is_empty() { return out }
+    std.tasks.par_for_chunks_mut(mut out, width * STROKE_BAND) { index, mut rows =>
+        let band = sp.imaging.PixelRegion {
+            x: area.x, y: area.y + (index * STROKE_BAND).to_u32(), width: area.width, height: (rows.len() / width).to_u32()
+        }
+        let covered = dab_coverage(dabs, stroke.style, band)
+        for i in 0..rows.len() { rows[i] = ((covered[i].to_u32() * opacity + 127) / 255).to_u8() }
+    }
     out
 }
 

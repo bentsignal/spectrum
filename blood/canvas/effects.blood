@@ -266,26 +266,98 @@ priv fn blur_reach(radius: f32) -> i64 {
 priv fn blur_alpha(mut alpha: Vec<u8>, width: u64, height: u64, radius: f32) needs { std.tasks.Tasks } {
     let halves = blur_halves(radius)
     if halves == [0, 0, 0] || width == 0 || height == 0 { return }
-    let values: Vec<u64> = Vec.filled(alpha.len(), 0u64)
-    for i in 0..alpha.len() { values[i] = alpha[i].to_u64() }
-    std.tasks.par_for_chunks_mut(mut values, width) { _, mut line => box_sums(mut line, halves) }
-    let columns: Vec<u64> = Vec.filled(values.len(), 0u64)
-    transpose(values, mut columns, width, height)
-    std.tasks.par_for_chunks_mut(mut columns, height) { _, mut line => box_sums(mut line, halves) }
-    transpose(columns, mut values, height, width)
-    let total: u64 = 1
-    for half in halves { total *= (2 * half + 1) * (2 * half + 1) }
-    std.tasks.par_for_chunks_mut(mut alpha, width) { row, mut line =>
-        for x in 0..line.len() { line[x] = std.num.min((values[row * width + x] + total / 2) / total, 255).to_u8() }
+    let sums: Vec<u64> = Vec.filled(alpha.len(), 0u64)
+    std.tasks.par_for_chunks_mut(mut sums, width) { row, mut line =>
+        let from = alpha[row * width..(row + 1) * width]
+        let any: u8 = 0
+        for a in from { any |= a }
+        if any == 0 { return }
+        for x in 0..width { line[x] = from[x].to_u64() }
+        box_sums(mut line, halves)
+    }
+    let across: u64 = 1
+    for half in halves { across *= 2 * half + 1 }
+    let reach = halves[0] + halves[1] + halves[2]
+    let band = std.num.max(2 * reach, 64)
+    std.tasks.par_for_chunks_mut(mut alpha, band * width) { index, mut rows =>
+        let y0 = index * band
+        let y1 = y0 + rows.len() / width
+        // The rows these are made from, of which some may be past the edge.
+        let first = if y0 > reach { y0 - reach } else { 0 }
+        let last = std.num.min(y1 + reach, height)
+        let inside = y0 >= reach && y1 + reach <= height
+        let held: Vec<u64> = Vec.filled((last - first) * BLUR_COLUMNS, 0u64)
+        let before = held.clone()
+        let running: Vec<u64> = Vec.filled(BLUR_COLUMNS, 0u64)
+        let x0: u64 = 0
+        while x0 < width {
+            let count = std.num.min(BLUR_COLUMNS, width - x0)
+            let least = u64.MAX
+            let most: u64 = 0
+            for y in first..last {
+                let from = sums[y * width + x0..y * width + x0 + count]
+                let to = (y - first) * BLUR_COLUMNS
+                for x in 0..count {
+                    held[to + x] = from[x]
+                    least = std.num.min(least, from[x])
+                    most = std.num.max(most, from[x])
+                }
+            }
+            if most == 0 || (inside && least == most) {
+                // The same everywhere, before and after.
+                let same = averaged(most * across, across * across)
+                for y in y0..y1 { for x in 0..count { rows[(y - y0) * width + x0 + x] = same } }
+            } else {
+                for half in halves { add_up_columns(mut held, mut before, mut running, half) }
+                for y in y0..y1 {
+                    let from = held[(y - first) * BLUR_COLUMNS..(y - first) * BLUR_COLUMNS + count]
+                    let to = (y - y0) * width + x0
+                    for x in 0..count { rows[to + x] = averaged(from[x], across * across) }
+                }
+            }
+            x0 += count
+        }
+    }
+}
+
+/// Columns blurred at once, few enough that all they read stays in the processor's cache.
+priv const BLUR_COLUMNS: u64 = 32
+
+@inline
+priv fn averaged(sum: u64, of: u64) -> u8 { std.num.min((sum + of / 2) / of, 255).to_u8() }
+
+// Each value becomes the sum of those within `half` of it, above and below, with nothing past the ends.
+// The sums of a blur are far from the most a number holds.
+@overflow(wrap)
+priv fn add_up_columns(mut held: [u64], mut before: [u64], mut running: [u64], half: u64) {
+    let _ = std.slice.copy_from(mut before, held)
+    let rows = held.len() / BLUR_COLUMNS
+    for x in 0..BLUR_COLUMNS { running[x] = 0 }
+    for y in 0..std.num.min(half, rows) {
+        let next = before[y * BLUR_COLUMNS..(y + 1) * BLUR_COLUMNS]
+        for x in 0..BLUR_COLUMNS { running[x] += next[x] }
+    }
+    for y in 0..rows {
+        if y + half < rows {
+            let next = before[(y + half) * BLUR_COLUMNS..(y + half + 1) * BLUR_COLUMNS]
+            for x in 0..BLUR_COLUMNS { running[x] += next[x] }
+        }
+        if y > half {
+            let gone = before[(y - half - 1) * BLUR_COLUMNS..(y - half) * BLUR_COLUMNS]
+            for x in 0..BLUR_COLUMNS { running[x] -= gone[x] }
+        }
+        let at = y * BLUR_COLUMNS
+        for x in 0..BLUR_COLUMNS { held[at + x] = running[x] }
     }
 }
 
 // Each value becomes the sum of those within `half` of it, three times over.
+@overflow(wrap)
 priv fn box_sums(mut line: [u64], halves: [u64; 3]) {
     let n = line.len()
     let input: Vec<u64> = Vec.filled(n, 0u64)
     for half in halves {
-        for i in 0..n { input[i] = line[i] }
+        let _ = std.slice.copy_from(mut input, line)
         let sum: u64 = 0
         for i in 0..std.num.min(half + 1, n) { sum += input[i] }
         for i in 0..n {
