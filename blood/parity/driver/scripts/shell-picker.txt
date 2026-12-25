@@ -56,4 +56,4 @@ wait 500
 shot pressed-outside
 key ctrl-z
 wait 900
-shot undone
+shot nothing-to-undo
