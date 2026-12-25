@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Builds the app and the command line into out/spectrum, ready to run: `bash blood/build.sh`.
 # Needs `blood` and its LLVM on PATH, and FFMPEG_DIR at a shared FFmpeg 9 build.
+# On a Mac it makes out/Spectrum.app as well, as scripts/package-spectrum.sh does. That needs Xcode,
+# and ffmpeg.sh builds the FFmpeg if FFMPEG_DIR names none. SPECTRUM_VERSION, SPECTRUM_BUNDLE_ID, and
+# SPECTRUM_CODESIGN_IDENTITY with SPECTRUM_APPLE_TEAM_ID set what the bundle says and who signs it.
 # SPECTRUM_FLAVOR=dev builds Spectrum Dev: its icon, name, library, and releases are its own.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -9,9 +12,8 @@ mkdir -p "$out"
 
 # The program's icon, and the name and version Windows shows for it, as a file the linker takes.
 resource() {
-  local name=Spectrum title=Spectrum version
+  local name=Spectrum title=Spectrum
   if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then name=SpectrumDev title="Spectrum Dev"; fi
-  version="$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' app/main.blood)"
   cat > out/app.rc <<R
 1 ICON "../../assets/branding/windows/$name.ico"
 1 VERSIONINFO
@@ -30,6 +32,43 @@ R
   llvm-rc -fo out/app.res out/app.rc
 }
 
+# The app as macOS wants it: one folder with the program, its icon, and what it says about itself.
+bundle() {
+  local icon=Spectrum title=Spectrum id=com.bentsignal.spectrum app plist
+  if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then icon=SpectrumDev title="Spectrum Dev" id=com.bentsignal.spectrum.dev; fi
+  id="${SPECTRUM_BUNDLE_ID:-$id}"
+  app="$root/out/$title.app" plist="$root/out/$title.app/Contents/Info.plist"
+  rm -rf -- "$app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  install -m 0755 "$to/spectrum-desktop" "$app/Contents/MacOS/spectrum-desktop"
+  # The app is also its command line when started as `spectrum`.
+  ln -s spectrum-desktop "$app/Contents/MacOS/spectrum"
+  install -m 0644 "$root/../packaging/macos/Info.plist" "$plist"
+  plutil -replace CFBundleIdentifier -string "$id" "$plist"
+  plutil -replace CFBundleName -string "$title" "$plist"
+  plutil -replace CFBundleDisplayName -string "$title" "$plist"
+  plutil -replace CFBundleIconFile -string "$icon.icns" "$plist"
+  plutil -replace CFBundleIconName -string "$icon" "$plist"
+  plutil -replace CFBundleShortVersionString -string "${SPECTRUM_VERSION:-$version}" "$plist"
+  # Blood's programs need a newer macOS than Rust's do.
+  plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$plist"
+  bash "$root/../scripts/stamp-macos-bundle.sh" "$plist"
+  bash "$root/../scripts/package-macos-icon.sh" "$root/../assets/branding/$icon.icon" "$app/Contents/Resources/$icon.icns"
+  install -m 0644 "$root/../LICENSE" "$root/../THIRD_PARTY.md" "$root/../packaging/licenses/UBUNTU-FONT-LICENCE-1.0.txt" "$app/Contents/Resources/"
+  if [ -f "$FFMPEG_DIR/LICENSE.txt" ]; then install -m 0644 "$FFMPEG_DIR/LICENSE.txt" "$app/Contents/Resources/FFMPEG-LICENSE.txt"; fi
+  if [ -n "${SPECTRUM_CODESIGN_IDENTITY:-}" ]; then
+    codesign --force --options runtime --timestamp --sign "$SPECTRUM_CODESIGN_IDENTITY" "$app"
+    codesign -dv --verbose=4 "$app" 2>&1 | grep -x "TeamIdentifier=${SPECTRUM_APPLE_TEAM_ID:?missing signing team}"
+  else
+    codesign --force --sign - "$app"
+  fi
+  codesign --verify --deep --strict "$app"
+  "$app/Contents/MacOS/spectrum-desktop" --version
+  "$app/Contents/MacOS/spectrum" --version
+}
+
+root="$PWD"
+version="$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' app/main.blood)"
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*)
   ext=.exe
@@ -39,6 +78,14 @@ MINGW* | MSYS* | CYGWIN*)
   # A windowed program, so opening it brings no console along. Blood adds a name and version of its own
   # to every program: of two, the linker keeps the first, which is ours.
   app="/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /FORCE:MULTIPLERES $(cygpath -w "$PWD/out/app.res")"
+  ;;
+Darwin)
+  ext=
+  libraries=
+  app=
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+  if [ -z "${FFMPEG_DIR:-}" ]; then FFMPEG_DIR="$(bash ffmpeg.sh)"; fi
+  export LIBRARY_PATH="$FFMPEG_DIR/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
   ;;
 *)
   ext=
@@ -55,9 +102,11 @@ if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then
   git ls-files -z . | tar --null -T - -cf - | tar -xf - -C "$copy"
   (cd .. && git ls-files -z third_party | tar --null -T - -cf -) | tar -xf - -C out/dev
   [ ! -d .blood/pkgs ] || cp -r .blood/pkgs "$copy/.blood/"
-  sed -i 's/^const DEV: bool = false$/const DEV: bool = true/' "$copy/library/place.blood"
+  # A Mac's sed has no way to say -i that the others take too.
+  sed 's/^const DEV: bool = false$/const DEV: bool = true/' library/place.blood > "$copy/library/place.blood"
   grep -q '^const DEV: bool = true$' "$copy/library/place.blood"
   cd "$copy"
 fi
 LINK="$libraries" blood build sp.cli.main --release -o "$to/spectrum$ext" --db .blood/cli
 LINK="$libraries $app" blood build sp.app.main --release -o "$to/spectrum-desktop$ext" --db .blood/desktop
+if [ "$(uname -s)" = Darwin ]; then bundle; fi
