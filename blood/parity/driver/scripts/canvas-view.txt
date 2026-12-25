@@ -30,11 +30,19 @@ click 783 319
 wait 700
 shot selected-actual
 size 900 620
+wait 200
+move 700 5
+wait 100
+move 702 5
 wait 1200
 shot small
 key ctrl-0
 wait 900
 shot small-fitted
 size 1600 1000
+wait 200
+move 700 5
+wait 100
+move 702 5
 wait 1200
 shot large

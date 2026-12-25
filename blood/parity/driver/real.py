@@ -4,7 +4,12 @@ The app is started as a person starts it and hears what Windows sends for a mous
 through its own message loop, instead of its script driver's shortcuts. Its window is shown off the
 screen, is active for its own thread only, and is copied with PrintWindow; nothing goes to any other
 window. `project`, `open`, and `size` are left to the app's own driver; every other command is sent
-from here. Works for both apps, so `diff.py` can compare the pictures."""
+from here. Works for both apps, so `diff.py` can compare the pictures.
+
+Beside the drivers' commands a script may have: `maximize`, `restore`, and `minimize` (what the
+system menu does), `dpi N` (the window came to a monitor of N dots an inch), `dialog PATH` (waits for
+the app's file dialog, gives it PATH in the folder `files` beside the pictures' own, and accepts;
+without PATH it cancels), and `clipboard`. What dialogs and the clipboard held goes to said.txt."""
 import ctypes, os, subprocess, sys, tempfile, time
 from ctypes import wintypes as w
 from PIL import Image
@@ -18,7 +23,13 @@ for f, a, r in [
     (u.SetWindowPos, [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT], w.BOOL),
     (u.PrintWindow, [w.HWND, w.HDC, w.UINT], w.BOOL), (u.GetDC, [w.HWND], w.HDC), (u.ReleaseDC, [w.HWND, w.HDC], ctypes.c_int),
     (u.SetActiveWindow, [w.HWND], w.HWND), (u.SetFocus, [w.HWND], w.HWND), (u.ShowWindow, [w.HWND, ctypes.c_int], w.BOOL),
-    (u.IsWindow, [w.HWND], w.BOOL), (u.VkKeyScanW, [w.WCHAR], ctypes.c_short),
+    (u.IsWindow, [w.HWND], w.BOOL), (u.SendMessageW, [w.HWND, w.UINT, w.WPARAM, w.LPARAM], ctypes.c_ssize_t),
+    (u.GetWindow, [w.HWND, w.UINT], w.HWND), (u.GetClassNameW, [w.HWND, w.LPWSTR, ctypes.c_int], ctypes.c_int),
+    (u.GetDlgItem, [w.HWND, ctypes.c_int], w.HWND), (u.GetClipboardData, [w.UINT], w.HANDLE), (u.GetParent, [w.HWND], w.HWND),
+    (k.GlobalLock, [w.HANDLE], ctypes.c_void_p), (k.GlobalUnlock, [w.HANDLE], w.BOOL),
+    (k.OpenProcess, [w.DWORD, w.BOOL, w.DWORD], w.HANDLE), (k.CloseHandle, [w.HANDLE], w.BOOL),
+    (k.VirtualAllocEx, [w.HANDLE, ctypes.c_void_p, ctypes.c_size_t, w.DWORD, w.DWORD], ctypes.c_void_p),
+    (k.WriteProcessMemory, [w.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p], w.BOOL), (u.VkKeyScanW, [w.WCHAR], ctypes.c_short),
     (g.CreateCompatibleDC, [w.HDC], w.HDC), (g.CreateCompatibleBitmap, [w.HDC, ctypes.c_int, ctypes.c_int], w.HBITMAP),
     (g.SelectObject, [w.HDC, w.HGDIOBJ], w.HGDIOBJ), (g.DeleteObject, [w.HGDIOBJ], w.BOOL), (g.DeleteDC, [w.HDC], w.BOOL),
     (g.GetDIBits, [w.HDC, w.HBITMAP, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT], ctypes.c_int),
@@ -43,7 +54,7 @@ class App:
                                       env=dict(os.environ, SPECTRUM_LIBRARY=library))
         self.h = self.find()
         self.thread = u.GetWindowThreadProcessId(self.h, None)
-        self.last, self.held = (None, 0, 0), []
+        self.last, self.held, self.dots, self.folder = (None, 0, 0), [], None, folder
 
     def find(self):
         found = []
@@ -61,6 +72,8 @@ class App:
         sys.exit("no window")
 
     def show(self):
+        # An ordinary window, not the tool window of a hidden run: Windows maximizes those over the taskbar.
+        u.SetWindowLongW(self.h, -20, u.GetWindowLongW(self.h, -20) & ~0x08000080 | 0x40000)
         # Beside every monitor: drawn by Windows, seen by nobody.
         far = u.GetSystemMetrics(76) + u.GetSystemMetrics(78) + 200
         u.SetWindowPos(self.h, None, far, 0, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0040)
@@ -78,7 +91,7 @@ class App:
     def settle(self):
         u.SendMessageTimeoutW(self.h, 0, 0, 0, 2, 5000, None)
 
-    def scale(self): return (u.GetDpiForWindow(self.h) or 96) / 96
+    def scale(self): return (self.dots or u.GetDpiForWindow(self.h) or 96) / 96
 
     def place(self, x, y):
         s = self.scale()
@@ -132,6 +145,14 @@ class App:
         flags = sum(HELD[m][2] for m in set(mods + self.held))
         if mods: self.hold(mods)
         at = self.place(x, y)
+        # The window's own buttons are outside its inside, as Windows asks it for each message.
+        p = w.POINT(int(x * self.scale()), int(y * self.scale())); u.ClientToScreen(self.h, ctypes.byref(p))
+        on = ctypes.c_ssize_t((p.y & 0xffff) << 16 | p.x & 0xffff).value
+        hit = u.SendMessageW(self.h, 0x84, 0, on)
+        if hit in (8, 9, 20) and what != "drag" and name == "left":
+            u.PostMessageW(self.h, {"move": 0xA0, "down": 0xA1, "up": 0xA2}[what], hit, on)
+            self.settle()
+            return
         if what in ("move", "drag"): u.PostMessageW(self.h, 0x200, flags | (bit if what == "drag" else 0), at)
         elif what == "down":
             now = time.monotonic()
@@ -170,6 +191,62 @@ class App:
         g.GetDIBits(dc, bitmap, 0, height, data, head, 0)
         g.DeleteObject(bitmap); g.DeleteDC(dc); u.ReleaseDC(None, screen)
         Image.frombuffer("RGB", (width, height), bytes(data), "raw", "BGRX", 0, 1).save(path)
+
+    def dpi(self, dots):
+        out = w.RECT(); u.GetWindowRect(self.h, ctypes.byref(out))
+        k_ = dots / (self.dots or u.GetDpiForWindow(self.h))
+        to = w.RECT(out.left, out.top, out.left + round((out.right - out.left) * k_), out.top + round((out.bottom - out.top) * k_))
+        there = k.OpenProcess(0x0008 | 0x0020, False, self.child.pid)
+        place = k.VirtualAllocEx(there, None, 16, 0x3000, 4)
+        k.WriteProcessMemory(there, place, ctypes.byref(to), 16, None); k.CloseHandle(there)
+        self.dots = dots
+        u.SendMessageW(self.h, 0x02E0, dots << 16 | dots, place)
+
+    def say(self, words):
+        with open(os.path.join(self.folder, "said.txt"), "a", encoding="utf-8") as f: f.write(words + "\n")
+
+    def dialog(self, path):
+        """Answers the file dialog the app has open."""
+        kind, found = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM), []
+        def one(h, _):
+            pid = w.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            name = ctypes.create_unicode_buffer(64); u.GetClassNameW(h, name, 64)
+            if pid.value == self.child.pid and name.value == "#32770" and u.IsWindowVisible(h): found.append(h)
+            return True
+        for _ in range(100):
+            u.EnumWindows(kind(one), 0)
+            if found: break
+            time.sleep(0.1)
+        if not found: self.say("no dialog"); return
+        h = found[0]; time.sleep(1)
+        title = ctypes.create_unicode_buffer(256); u.GetWindowTextW(w.HWND(h), title, 256)
+        edits = []
+        def edit(c, _):
+            name = ctypes.create_unicode_buffer(64); u.GetClassNameW(c, name, 64)
+            box = ctypes.create_unicode_buffer(64); u.GetClassNameW(u.GetParent(c), box, 64)
+            if name.value == "Edit" and u.IsWindowVisible(c) and box.value in ("ComboBox", "#32770"): edits.append(c)
+            return True
+        u.EnumChildWindows(w.HWND(h), kind(edit), 0)
+        now = ctypes.create_unicode_buffer(1024)
+        if edits: u.SendMessageW(edits[0], 0x0D, 1024, ctypes.addressof(now))
+        self.say(f"dialog {title.value!r} with {now.value!r}")
+        if path and edits:
+            text = ctypes.create_unicode_buffer(path)
+            u.SendMessageW(edits[0], 0x0C, 0, ctypes.addressof(text)); time.sleep(0.3)
+        u.PostMessageW(h, 0x111, 1 if path else 2, 0)
+        for _ in range(50):
+            if not u.IsWindow(h): return
+            time.sleep(0.1)
+        self.say("the dialog stayed"); u.PostMessageW(h, 0x111, 2, 0)
+
+    def clipboard(self):
+        for _ in range(20):
+            if u.OpenClipboard(None): break
+            time.sleep(0.05)
+        data = u.GetClipboardData(13)
+        self.say("clipboard " + repr(ctypes.wstring_at(k.GlobalLock(data))) if data else "clipboard has no text")
+        if data: k.GlobalUnlock(data)
+        u.CloseClipboard()
 
     def close(self):
         """As the window's close button has it, so the app ends itself."""
@@ -226,6 +303,11 @@ def main():
                     app.mouse("down", n(1), n(2), a[3:]); time.sleep(0.06); app.mouse("up", n(1), n(2), a[3:]); time.sleep(0.06)
                 time.sleep(0.55)
             case "move" | "drag" | "down" | "up": app.mouse(a[0], n(1), n(2), a[3:])
+            case "maximize" | "restore" | "minimize":
+                u.PostMessageW(app.h, 0x112, {"maximize": 0xF030, "restore": 0xF120, "minimize": 0xF020}[a[0]], 0); time.sleep(0.8)
+            case "dpi": app.dpi(int(a[1])); time.sleep(0.5)
+            case "dialog": app.dialog(os.path.join(os.path.dirname(folder), "files", line[7:].strip()) if len(a) > 1 else "")
+            case "clipboard": app.clipboard()
             case "size": app.size(n(1), n(2))
             case "open":
                 left = begun + opens.pop(0) - time.monotonic()
@@ -236,4 +318,4 @@ def main():
     app.close()
 
 
-main()
+if __name__ == "__main__": main()
