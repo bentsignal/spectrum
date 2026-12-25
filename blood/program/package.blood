@@ -8,7 +8,8 @@ Package {
         Dep { name: "sp.media", allow_ffi: true, caps: [.Clock, .Fs] }, Dep { name: "sp.time" }, Dep { name: "sp.video" }
     ]
     ffi: Ffi {
-        symbols: ["waveOut*", "GlobalAlloc", "GlobalFree", "memcpy"]
+        symbols: ["waveOut*", "GlobalAlloc", "GlobalFree", "sp_speakers_*", "memcpy"]
+        macos: Link { c_sources: ["speakers_mac.c"], c_flags: ["-O2"], frameworks: ["AudioToolbox", "CoreAudio"] }
         windows: Link { libs: ["kernel32", "winmm"] }
     }
 }

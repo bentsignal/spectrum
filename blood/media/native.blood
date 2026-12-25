@@ -19,6 +19,8 @@ priv struct ChannelLayout { order: i32, channels: i32, mask: u64, opaque: u64 }
 
 /// Calls into FFmpeg. A program provides it once, at its root.
 pub shareable extern service Native {
+    @target(os = "macos")
+    priv fn set_priority(class: u32, relative: i32) -> i32 = "pthread_set_qos_class_self_np"
     // Memory FFmpeg owns.
     priv fn copy_bytes(@ptr mut to: [u8], from: u64, count: u64) = "memcpy"
     priv fn copy_samples(@ptr mut to: [f32], from: u64, count: u64) = "memcpy"

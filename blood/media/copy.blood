@@ -4,6 +4,16 @@
 /// the same times; the original still shows whenever the picture is paused.
 namespace sp.media
 
+/// Lets work on this thread, and on the decoder's threads it starts, wait behind everything a person
+/// waits for, on a Mac: its scheduler is told what work is for.
+pub fn yield_to_others(on: bool) needs { Native } {
+    if std.os.target() is .MacOs { let _ = Native.set_priority(if on { UTILITY } else { ORDINARY }, 0) }
+}
+
+/// QOS_CLASS_UTILITY and QOS_CLASS_DEFAULT.
+priv const UTILITY: u32 = 0x11
+priv const ORDINARY: u32 = 0x15
+
 /// The long edge of a playback copy.
 pub const COPY_LONG_EDGE: u32 = 1920
 

@@ -1,5 +1,5 @@
-/// Sound out: the system's default output through Windows' waveform audio, or one that only keeps
-/// time, for tests and computers with none.
+/// Sound out: the system's default output through Windows' waveform audio or a Mac's Core Audio
+/// (speakers_mac.c), or one that only keeps time, for tests and computers with none.
 namespace sp.program
 
 @repr(C) @derive(Copy)
@@ -18,7 +18,7 @@ priv struct WaveFormat {
 @repr(C) @derive(Copy)
 priv struct WaveTime { kind: u32 = 2, value: u32 = 0, more: u32 = 0 }
 
-/// Windows' sound output. A program provides it once, at its root.
+/// The system's sound output. A program provides it once, at its root.
 pub shareable extern service Wave {
     @target(os = "windows")
     priv fn open(mut device: u64, id: u32, format: WaveFormat, callback: u64, instance: u64, flags: u32) -> u32 = "waveOutOpen"
@@ -38,6 +38,18 @@ pub shareable extern service Wave {
     priv fn alloc(flags: u32, size: u64) -> u64 = "GlobalAlloc"
     @target(os = "windows")
     priv fn free(memory: u64) -> u64 = "GlobalFree"
+    @target(os = "macos")
+    priv fn mac_open(room: u64) -> u64 = "sp_speakers_open"
+    @target(os = "macos")
+    priv fn mac_free(device: u64) -> u64 = "sp_speakers_free"
+    @target(os = "macos")
+    priv fn mac_write(device: u64, @ptr from: [f32], frames: u64) = "sp_speakers_write"
+    @target(os = "macos")
+    priv fn mac_heard(device: u64) -> i64 = "sp_speakers_heard"
+    @target(os = "macos")
+    priv fn mac_reset(device: u64) = "sp_speakers_reset"
+    @target(os = "macos")
+    priv fn mac_close(device: u64) = "sp_speakers_close"
     priv fn store_samples(to: u64, @ptr from: [f32], count: u64) = "memcpy"
     priv fn store_u64(to: u64, mut from: u64, count: u64) = "memcpy"
     priv fn load_u32(mut to: u32, from: u64, count: u64) = "memcpy"
@@ -66,7 +78,8 @@ priv const BLOCKS: u64 = 8
 priv linear struct Speaker {
     output: Output
     device: u64
-    /// Headers in the system's memory, each followed by its samples, and whether it waits.
+    /// Headers in the system's memory, each followed by its samples, and whether it waits. A Mac
+    /// has none: its blocks wait in a ring beside the device.
     blocks: Vec<(u64, bool)>
     /// Frames handed over since playing began.
     written: u64
@@ -81,29 +94,36 @@ priv linear struct Speaker {
 /// Opens the output. Without one, it is not `ready`.
 priv fn Speaker.open(output: Output) -> Speaker needs { Wave } {
     let s = Speaker { output, device: 0, blocks: [], written: 0, began_ns: 0, last: 0, lost: false }
-    if output == .Silent || std.os.target_os() != 2 { return s }
-    if Wave.open(mut s.device, ANY_DEVICE, WaveFormat {}, 0, 0, 0) != 0 {
-        s.device = 0
-        return s
-    }
-    for _ in 0..BLOCKS {
-        let at = Wave.alloc(ZEROED, HEADER_SIZE.to_u64() + BLOCK_FRAMES * 8)
-        if at == 0 { continue }
-        let samples = at + HEADER_SIZE.to_u64()
-        let bytes = BLOCK_FRAMES * 8
-        Wave.store_u64(at, mut samples, 8)
-        Wave.store_u64(at + 8, mut bytes, 8)
-        let _ = Wave.prepare(s.device, at, HEADER_SIZE)
-        s.blocks.push((at, false))
+    if output == .Silent { return s }
+    if std.os.target() is .MacOs { s.device = Wave.mac_open(BLOCKS * BLOCK_FRAMES) }
+    if std.os.target() is .Windows {
+        if Wave.open(mut s.device, ANY_DEVICE, WaveFormat {}, 0, 0, 0) != 0 {
+            s.device = 0
+            return s
+        }
+        for _ in 0..BLOCKS {
+            let at = Wave.alloc(ZEROED, HEADER_SIZE.to_u64() + BLOCK_FRAMES * 8)
+            if at == 0 { continue }
+            let samples = at + HEADER_SIZE.to_u64()
+            let bytes = BLOCK_FRAMES * 8
+            Wave.store_u64(at, mut samples, 8)
+            Wave.store_u64(at + 8, mut bytes, 8)
+            let _ = Wave.prepare(s.device, at, HEADER_SIZE)
+            s.blocks.push((at, false))
+        }
     }
     s
 }
 
-priv fn Speaker.ready(s: Speaker) -> bool { s.output == .Silent || s.blocks.len() > 0 }
+priv fn Speaker.ready(s: Speaker) -> bool {
+    if s.output == .Silent { return true }
+    if std.os.target() is .MacOs { s.device != 0 } else { s.blocks.len() > 0 }
+}
 
 /// A block free to fill, or none while all wait to be heard.
 priv fn Speaker.free_block(mut s: Speaker) -> Option<u64> needs { Wave, std.sys.Clock } {
     if s.output == .Silent { return if s.written < s.heard() + BLOCKS * BLOCK_FRAMES { .Some(0) } else { .None } }
+    if std.os.target() is .MacOs { return if Wave.mac_free(s.device) >= BLOCK_FRAMES { .Some(0) } else { .None } }
     for i in 0..s.blocks.len() {
         let (at, waiting) = s.blocks[i]
         let flags = 0u32
@@ -120,7 +140,9 @@ priv fn Speaker.free_block(mut s: Speaker) -> Option<u64> needs { Wave, std.sys.
 priv fn Speaker.play(mut s: Speaker, i: u64, samples: [f32]) needs { Wave, std.sys.Clock } {
     if s.output == .Silent {
         if s.written == 0 { s.began_ns = std.sys.Clock.now() }
-    } else {
+    } else if std.os.target() is .MacOs {
+        Wave.mac_write(s.device, samples, BLOCK_FRAMES)
+    } else if std.os.target() is .Windows {
         let (at, _) = s.blocks[i]
         Wave.store_samples(at + HEADER_SIZE.to_u64(), samples, BLOCK_FRAMES * 8)
         if Wave.write(s.device, at, HEADER_SIZE) != 0 { s.lost = true; return }
@@ -135,16 +157,23 @@ priv fn Speaker.heard(mut s: Speaker) -> u64 needs { Wave, std.sys.Clock } {
         if s.written == 0 { return 0 }
         return std.num.min((std.sys.Clock.now() - s.began_ns) * 48 / 1000000, s.written)
     }
-    let t = WaveTime {}
-    if s.device == 0 || Wave.position(s.device, mut t, 12) != 0 { s.lost = true; return s.last }
-    // Some drivers answer in bytes.
-    s.last = std.num.max(if t.kind == 4 { t.value.to_u64() / 8 } else { t.value.to_u64() }, s.last)
+    if std.os.target() is .MacOs {
+        let heard = Wave.mac_heard(s.device)
+        if heard < 0 { s.lost = true } else { s.last = std.num.max(heard.to_u64(), s.last) }
+    }
+    if std.os.target() is .Windows {
+        let t = WaveTime {}
+        if s.device == 0 || Wave.position(s.device, mut t, 12) != 0 { s.lost = true; return s.last }
+        // Some drivers answer in bytes.
+        s.last = std.num.max(if t.kind == 4 { t.value.to_u64() / 8 } else { t.value.to_u64() }, s.last)
+    }
     s.last
 }
 
 /// Stops at once, dropping what waits.
 priv fn Speaker.stop(mut s: Speaker) needs { Wave } {
-    if s.device != 0 { let _ = Wave.reset(s.device) }
+    if std.os.target() is .MacOs && s.device != 0 { Wave.mac_reset(s.device) }
+    if std.os.target() is .Windows && s.device != 0 { let _ = Wave.reset(s.device) }
     for i in 0..s.blocks.len() { s.blocks[i] = (s.blocks[i].0, false) }
     s.written = 0
     s.last = 0
@@ -153,11 +182,14 @@ priv fn Speaker.stop(mut s: Speaker) needs { Wave } {
 priv fn Speaker.close(move s: Speaker) needs { Wave } {
     s.stop()
     let Speaker { device, blocks, .. } = move s
-    for (at, _) in blocks {
-        let _ = Wave.unprepare(device, at, HEADER_SIZE)
-        let _ = Wave.free(at)
+    if std.os.target() is .MacOs { Wave.mac_close(device) }
+    if std.os.target() is .Windows {
+        for (at, _) in blocks {
+            let _ = Wave.unprepare(device, at, HEADER_SIZE)
+            let _ = Wave.free(at)
+        }
+        if device != 0 { let _ = Wave.close(device) }
     }
-    if device != 0 { let _ = Wave.close(device) }
 }
 
 /// Keeps the output fed until nobody will ring `bell` again.

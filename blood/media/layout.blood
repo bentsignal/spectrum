@@ -82,14 +82,17 @@ priv const FORMAT_NV12: i32 = 23
 priv const FORMAT_RGBA: i32 = 26
 priv const FORMAT_BGRA: i32 = 28
 priv const FORMAT_YUV422P10: i32 = 64
+/// Direct3D 11 on Windows, and VideoToolbox on a Mac.
 priv const DEVICE_D3D11: i32 = 7
+priv const DEVICE_VIDEOTOOLBOX: i32 = 6
 priv const LOG_QUIET: i32 = -8
 priv const LOG_ERRORS: i32 = 16
 priv const SAMPLES_FLOAT: i32 = 3
 priv const SAMPLES_FLOAT_PLANAR: i32 = 8
 priv const NO_TIME: i64 = std.i64.MIN
 priv const ERROR_END: i32 = -541478725
-priv const ERROR_AGAIN: i32 = -11
+/// EAGAIN, which each system numbers its own way.
+priv const ERROR_AGAIN: i32 = if std.os.target() is .MacOs { -35 } else { -11 }
 priv const ERROR_DATA: i32 = -1094995529
 priv const DISPLAY_MATRIX: i32 = 5
 priv const ATTACHED_PICTURE: i32 = 1024
