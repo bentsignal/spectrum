@@ -69,10 +69,9 @@ wait 2500
 shot $shots/video.png
 click 322 471
 wait 1500
-click 322 471
-wait 500
 state
 shot $shots/video-played.png
+click 322 471
 S
 "$app" --library "$library" --script "$(own "$work")/script.txt" 2>&1 | tee "$out/app.txt"
 # Every picture was taken, and nothing else was said about any.
