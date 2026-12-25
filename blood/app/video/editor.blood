@@ -231,6 +231,7 @@ pub fn step_video_history(mut a: App, forward: bool) needs { Outside } { video_c
 /// Saves queued edits one batch at a time, after a pause in editing.
 pub fn save_video(mut a: App) needs { Outside } {
     let now = a.ui.now
+    let service = if a.store is .Some(s) { s.service.clone() } else { return }
     let .Some(v) = std.mem.take(mut a.video) else { return }
     if !v.saving && !v.queue.is_empty() {
         let quiet = now - v.changed_at
@@ -240,7 +241,7 @@ pub fn save_video(mut a: App) needs { Outside } {
         } else {
             v.saving = true
             let commands = std.mem.replace(mut v.queue, [])
-            a.send(.Now, .Video(.Save { id: v.id, from: v.revision, commands, reload: v.reload }))
+            a.send(.Now, .Video(.Save { service, id: v.id, from: v.revision, commands, reload: v.reload }))
             v.reload = false
         }
     }
@@ -254,9 +255,9 @@ priv fn end_pause(mut a: App) needs { Outside } {
 }
 
 /// Saves a batch as one revision. Gives back its revision and, after undo or redo, the edit.
-priv fn save_batch(root: str, id: sp.revisions.Id, from: sp.revisions.Id, commands: Vec<sp.video.Command>, reload: bool) -> VideoSaved needs { Away } fails { sp.base.Fault } {
+priv fn save_batch(service: sp.assets.Service, id: sp.revisions.Id, from: sp.revisions.Id, commands: Vec<sp.video.Command>, reload: bool) -> VideoSaved needs { Away } fails { sp.base.Fault } {
     let started = std.sys.Clock.now()
-    let view = sp.assets.Service.open(root)?.edit_video(id, commands, .Some(from))?.view
+    let view = service.edit_video(id, commands, .Some(from))?.view
     let took = (std.sys.Clock.now() - started).to_f64() / 1000000.0
     VideoSaved { revision: view.revision, doc: if reload { .Some(view.video.clone()) } else { .None }, took }
 }
@@ -297,10 +298,11 @@ priv fn show_under_waiting(mut a: App, doc: sp.video.Video) {
 /// it was one.
 priv fn save_rest(mut a: App, id: sp.revisions.Id, saved: Option<VideoSaved>) -> bool {
     let .Some(i) = a.parting.find_index({ p => p.id == id }) else { return false }
+    let service = if a.store is .Some(s) { s.service.clone() } else { return true }
     let rest = std.mem.replace(mut a.parting[i].queue, [])
     if saved is .Some(s) && !rest.is_empty() {
         a.parting[i].revision = s.revision
-        a.send(.Now, .Video(.Save { id, from: s.revision, commands: rest, reload: false }))
+        a.send(.Now, .Video(.Save { service, id, from: s.revision, commands: rest, reload: false }))
     } else { let _ = a.parting.try_remove(i) }
     true
 }

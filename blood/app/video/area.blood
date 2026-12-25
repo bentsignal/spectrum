@@ -28,7 +28,8 @@ pub enum VideoMsg {
 }
 
 pub enum VideoWork {
-    Save { id: sp.revisions.Id, from: sp.revisions.Id, commands: Vec<sp.video.Command>, reload: bool }
+    /// The library comes open, as opening it takes a good part of a save.
+    Save { service: sp.assets.Service, id: sp.revisions.Id, from: sp.revisions.Id, commands: Vec<sp.video.Command>, reload: bool }
 }
 
 pub enum VideoDone {
@@ -66,7 +67,7 @@ pub fn video_update(mut a: App, move m: VideoMsg, mut ev: Ev) needs { Outside } 
 
 pub fn video_work(root: str, move w: VideoWork) -> VideoDone needs { Away } {
     match w {
-        .Save { id, from, commands, reload } => match try save_batch(root, id, from, commands, reload) {
+        .Save { service, id, from, commands, reload } => match try save_batch(service, id, from, commands, reload) {
             .Ok(saved) => .Saved { id, saved: .Some(saved.clone()), wrong: "" }
             .Err(e) => .Saved { id, saved: .None, wrong: e.message.clone() }
         }
