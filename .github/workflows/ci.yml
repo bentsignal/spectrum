@@ -101,7 +101,7 @@ jobs:
 
   dev-build:
     name: Dev build
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'blood-rewrite'
     uses: ./.github/workflows/packages.yml
     with:
       track: dev
@@ -110,9 +110,21 @@ jobs:
       flavor: dev
     secrets: inherit
 
+  # The pull request that brings in the Blood version gets a dev build of that.
+  blood-dev-build:
+    name: Dev build in Blood
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'blood-rewrite'
+    uses: ./.github/workflows/blood-packages.yml
+    with:
+      track: dev
+      version: 0.0.${{ github.run_number }}
+      flavor: dev
+    secrets: inherit
+
   publish-dev-build:
     name: Publish the dev build
-    needs: dev-build
+    needs: [dev-build, blood-dev-build]
+    if: ${{ !cancelled() && (needs.dev-build.result == 'success' || needs.blood-dev-build.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
