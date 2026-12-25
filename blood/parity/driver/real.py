@@ -314,6 +314,8 @@ def main():
                 if left < 1: print("too late for:", line)
                 time.sleep(max(left, 0) + 3.5)
             case _: print("not a command here:", line)
+        # A frame for each, as from a hand: GPUI hears a drag only once it has drawn the press.
+        time.sleep(0.016)
         if not u.IsWindow(app.h): sys.exit(f"the window is gone after: {line}")
     app.close()
 
