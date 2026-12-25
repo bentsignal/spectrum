@@ -57,7 +57,7 @@ test "a scrub ends on the frame last asked for, and playing goes on from there b
         defer std.r#test.TempDir.close_quiet(move folder)
         counting_clip(folder.join("$CLIP.mp4")?)?
         let clip = clip_in(folder.path())?
-        provide { FolderFiles(folder.path()) } {
+        provide { FolderFiles(folder.path()), Polled } {
             run(QUIET) { mut e =>
                 e.player.open_clip(clip)
                 assert e.player.timing().frames == 60
@@ -99,7 +99,7 @@ test "looping stays between In and Out, and without it playing stops at the end"
         let folder = std.r#test.TempDir.with_prefix("sp_engine_loop")?
         defer std.r#test.TempDir.close_quiet(move folder)
         counting_clip(folder.join("$CLIP.mp4")?)?
-        provide { FolderFiles(folder.path()) } {
+        provide { FolderFiles(folder.path()), Polled } {
             let v = sp.video.Video.new("Edit", 64, 48, NTSC)
             let _ = counting_video(mut v, CLIP, 60)?
             run(QUIET) { mut e =>
@@ -156,7 +156,7 @@ test "previews, playback copies, exports, and waveforms are made beside the loop
         counting_clip(folder.join("$CLIP.mp4")?)?
         let clip = clip_in(folder.path())?
         let out = folder.join("out.mov")?
-        provide { FolderFiles(folder.path()) } {
+        provide { FolderFiles(folder.path()), Polled } {
             let v = sp.video.Video.new("Edit", 64, 48, NTSC)
             let _ = counting_video(mut v, CLIP, 40)?
             run(QUIET) { mut e =>
@@ -201,6 +201,39 @@ test "previews, playback copies, exports, and waveforms are made beside the loop
                 }
                 let .Some(levels) = wave else { return }
                 assert levels.levels.len() == 20 && levels.levels[10] > 0.05
+            }
+        }
+    }
+}
+
+test "a clip whose file is gone is said once, and the others still show" {
+    provide { sp.media.Native, Wave, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_engine_gone")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        provide { FolderFiles(folder.path()), Polled } {
+            let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+            let _ = counting_video(mut v, LOST, 60)?
+            v.background = sp.video.Color { red: 200 }
+            run(QUIET) { mut e =>
+                // Said again when the video is opened again, but not for each frame.
+                for time in 0..2u64 {
+                    e.player.open_video("an edit", v)
+                    let said = 0u64
+                    for frame in 1..6i64 {
+                        e.player.seek(at(frame * 7))
+                        let shown: Option<Frame> = .None
+                        let until = std.sys.Clock.now() + 20000000000
+                        while (!e.player.settled() || e.player.busy()) && std.sys.Clock.now() < until {
+                            let _ = e.step()
+                            if e.player.take_frame() is .Some(f) { shown = .Some(move f) }
+                            if e.player.take_problem() is .Some(_) { said += 1 }
+                            std.sys.Clock.sleep(std.time.millis(2))
+                        }
+                        let .Some(last) = move shown else { assert false; return }
+                        assert last.index == frame * 7 && last.picture.pixel(3, 3) == [200, 0, 0, 255]
+                    }
+                    assert said == 1
+                }
             }
         }
     }

@@ -28,7 +28,7 @@ pub linear struct Program {
     /// Why assets have no file, for those where it is known.
     priv missing: Vec<Missing>
     /// Why the last frame or sound is missing something. Exports stop on it.
-    priv problem: Option<sp.base.Fault>
+    priv problems: Vec<Problem>
 }
 
 priv struct File {
@@ -65,6 +65,9 @@ priv struct Size { width: u32, height: u32 }
 /// An asset whose sound, or whose picture, would not open.
 priv struct Broken { asset: str, sound: bool }
 
+/// What a clip's asset lacks, or what is wrong with its file.
+pub struct Problem { pub asset: str, pub why: sp.base.Fault }
+
 priv struct Missing { asset: str, why: sp.base.Fault }
 
 /// An image or canvas, fitted.
@@ -77,7 +80,7 @@ priv struct Motion { asset: str, index: i64, fit: Size, pair: sp.imaging.MotionP
 pub fn Program.new() -> Program {
     Program {
         hardware: sp.media.Hardware.new(), bgra: false, motion: .None
-        files: [], readers: Vec.new_linear(), sounds: Vec.new_linear(), windows: [], stills: [], recent: [], recent_bytes: MOST_RECENT, broken: [], missing: [], problem: .None
+        files: [], readers: Vec.new_linear(), sounds: Vec.new_linear(), windows: [], stills: [], recent: [], recent_bytes: MOST_RECENT, broken: [], missing: [], problems: []
     }
 }
 
@@ -155,7 +158,13 @@ pub fn Program.forget_file(mut p: Program, asset: str) needs { sp.media.Native }
 }
 
 /// Why the last frame or sound is missing something, if it is.
-pub fn Program.problem(p: Program) -> Option<sp.base.Fault> { p.problem.clone() }
+pub fn Program.problem(p: Program) -> Option<sp.base.Fault> {
+    for one in p.problems { return .Some(one.why.clone()) }
+    .None
+}
+
+/// Everything the last frame or sound is missing, each asset once.
+pub fn Program.problems(p: Program) -> Vec<Problem> { p.problems.clone() }
 
 pub fn Program.close(move p: Program) needs { sp.media.Native } {
     let Program { readers, sounds, hardware, .. } = move p
@@ -207,20 +216,23 @@ priv fn file_of(p: Program, asset: str, sound: bool) -> File fails { sp.base.Fau
 /// unreadable draws nothing, and `problem` says why.
 pub fn Program.frame(mut p: Program, v: sp.video.Video, time: sp.time.Time, width: u32, height: u32, quality: sp.video.Quality) -> sp.imaging.Pixels needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     if width == 0 || height == 0 { fail sp.base.Fault.new("a frame needs a width and height") }
-    p.problem = .None
+    p.problems.clear()
     let fit = Size { width, height }
     sp.video.frame(v, time, width, height, p.bgra) { clip, seconds =>
         try { picture(mut p, clip, seconds, fit, quality)? } catch {
             e => {
-                note(mut p, e)
+                note(mut p, clip, e)
                 Option<sp.imaging.Pixels>.None
             }
         }
     }
 }
 
-/// Remembers the first thing that went wrong.
-priv fn note(mut p: Program, e: sp.base.Fault) { if p.problem is .None { p.problem = .Some(e.clone()) } }
+/// Remembers what went wrong first with each asset.
+priv fn note(mut p: Program, clip: sp.video.Clip, e: sp.base.Fault) {
+    let asset = clip.source.asset()
+    if !p.problems.any({ one => one.asset == asset }) { p.problems.push(Problem { asset: move asset, why: e.clone() }) }
+}
 
 /// Remembers that an asset's file would not open.
 priv fn give_up(mut p: Program, asset: str, sound: bool) { p.broken.push(Broken { asset: asset.clone(), sound }) }

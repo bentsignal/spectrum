@@ -133,7 +133,7 @@ priv fn measure(folder: str, made: Made, only: Vec<str>) -> bool needs { std.sys
     let video = s.video(made.video)?
     let known = sp.assets.KnownImages.new()
     defer sp.assets.KnownImages.release(move known)
-    provide { sp.assets.LibraryFiles(folder, known) } {
+    provide { sp.assets.LibraryFiles(folder, known), sp.program.Polled } {
         sp.program.run(sp.program.Options { bgra: true, output: .Silent }) { mut e =>
             e.player.set_size(SIZE)
             // The app has been running for a while when something opens.
