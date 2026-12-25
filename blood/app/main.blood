@@ -61,10 +61,13 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 /// What the app's own loop needs beside `Outside`: the playback engine's files and sound.
-priv bundle Program = { Outside, std.sys.Process, sp.program.Wave, sp.program.Files, Desk }
+priv bundle Program = { Outside, std.sys.Process, sp.program.Wave, sp.program.Files, sp.program.Loop, Desk }
+
+/// The playback engine ends the loop's wait.
+priv layer WindowLoop: sp.program.Loop needs { sp.window.Native } { fn wake() { sp.window.wake() } }
 
 priv fn begin(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Outside, std.sys.Process, sp.program.Wave } fails { sp.base.Fault } {
-    provide { Office(works), sp.assets.LibraryFiles(root) } { start(root, move script, bench, output, works)? }
+    provide { Office(works), sp.assets.LibraryFiles(root, works.images), WindowLoop } { start(root, move script, bench, output, works)? }
 }
 
 priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Program } fails { sp.base.Fault } {
@@ -149,6 +152,7 @@ priv fn worker(root: str, jobs: std.sync.Channel<Work>) needs { Away } {
 
 priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Script>, bench: Option<Bench>, works: Works) needs { Outside, std.sys.Process, Desk } {
     let root = a.root.clone()
+    if a.store is .Some(s) { works.images.keep(root, s.service) }
     scope {
         let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for i in 0..WORKERS.len() {

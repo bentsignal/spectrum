@@ -72,6 +72,11 @@ pub fn lay(mut out: sp.imaging.Pixels, picture: sp.imaging.Pixels, opacity: f32)
 }
 
 priv fn lay_row(mut out: [u8], picture: [u8], share: u32) {
+    // Footage and most photos: opaque throughout, so the row is theirs.
+    if share == 255 && opaque(picture) {
+        let _ = std.slice.copy_bytes(mut out, picture)
+        return
+    }
     for x in 0..out.len() / 4 {
         let i = x * 4
         let alpha = picture[i + 3].to_u32() * share / 255
@@ -79,6 +84,12 @@ priv fn lay_row(mut out: [u8], picture: [u8], share: u32) {
             out[c] = ((picture[c].to_u32() * alpha + out[c].to_u32() * (255 - alpha)) / 255).to_u8()
         }
     }
+}
+
+priv fn opaque(pixels: [u8]) -> bool {
+    let all = 255u8
+    for x in 0..pixels.len() / 4 { all = all & pixels[x * 4 + 3] }
+    all == 255
 }
 
 priv fn gain_of(c: Clip) -> f32 { std.f32.pow(10.0, c.gain_db / 20.0) }

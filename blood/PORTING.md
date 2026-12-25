@@ -186,17 +186,20 @@ ours refuses the file or opens it.
 
 `sp.program.run` starts the engine's threads and lends the app's loop an
 `Engine`: `player`, `previews`, `copies`, `exports`, and `waveforms`. Nothing
-called on it waits. `program/engine.blood` shows the loop; `sp.assets.LibraryFiles(root)`
-gives the engine a library's files, and `Service.clip_to_play` what the player
+called on it waits. `program/engine.blood` shows the loop; `sp.assets.LibraryFiles`
+gives the engine a library's files, `sp.program.Loop` wakes the app when a paused
+frame is ready, and `Service.clip_to_play` what the player
 opens. `bench/` times it without a window or sound, against the Rust app's
 budgets: `bench [--window] <new folder> <footage> <photo> <song> [scenario...]`.
 Give `--window` on a busy machine: Windows gives a program without a window its
 processor turns several times later, so timings without one say little.
 
 Direct3D decoders get one thread: every further one adds a full-size surface to
-the pool (4K: about 1 GB in all) and decodes nothing faster. Threads
-are also slow to start on a busy machine, so give a decoder or scaler as many as
-its frames need, not one per processor.
+the pool (4K: about 1 GB in all) and decodes nothing faster. Playback copies (MPEG-2)
+decode on eight: a scrub decodes up to eight of their frames for each picture, and
+gains nothing past that. swscale working on a picture in bands puts brightness in
+the wrong rows when its output has color at half the height (4:2:0), so those
+pictures go to FFmpeg's own threads as one (`media/convert.blood`).
 
 The language source, standard library, and packages are readable in a clone of
 the Blood repository (`std/`, `pkg/`); its `skills/blood` folder explains the

@@ -73,6 +73,15 @@ test "footage and audio are stored once and go with their last asset" {
         assert (try s.footage_frame(sound.id, at_frame(0))) is .Err(_)
         assert !(s.make_playback_copy(first.id) { _ => true }?).is_some()
 
+        // Found again from what is known, until it goes to the trash.
+        let known = KnownImages.new()
+        defer KnownImages.release(move known)
+        for _ in 0..2u64 { assert known.find_file(s.root, "${first.id}", 64)?.path == view.path }
+        assert known.find_file(s.root, "${sound.id}", 64)?.path != view.path
+        let _ = s.delete(first.id)?
+        assert (try known.find_file(s.root, "${first.id}", 64)) is .Err(_)
+        let _ = s.restore(first.id)?
+        assert known.find_file(s.root, "${first.id}", 64)?.path == view.path
         let _ = s.delete(first.id)?
         s.purge(first.id)?
         assert sp.revisions.exists(view.path)

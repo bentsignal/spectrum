@@ -6,7 +6,12 @@ namespace sp.assets
 /// is drawn once for each set of edits. A purged asset gives a placeholder.
 pub fn Service.thumbnail(s: Service, id: sp.revisions.Id, max: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
     if s.index.removed(id)? is .Some(r) && r.purged { return placeholder(s, r.size)? }
-    let asset = s.index.lookup(id)?
+    s.thumbnail_of(s.index.lookup(id)?, max)?
+}
+
+/// `thumbnail` of an asset the index was just asked for, which is not purged.
+fn Service.thumbnail_of(s: Service, asset: sp.library.Asset, max: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let id = asset.id
     let document = s.index.path(asset)?
     match asset.kind {
         .Image => {
