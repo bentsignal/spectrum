@@ -65,7 +65,7 @@ pub fn sidebar(a: App) -> El {
         .tooltip(if a.sidebar_right { "Move sidebar left" } else { "Move sidebar right" })
         .on_click(.Shell(.FlipSidebar)).el()
     e.border_color(rgb(BORDER))
-        .child(drag_area(.Sidebar).pl(if a.sidebar_right { 16.0 } else { 0.0 })
+        .child(drag_area(.Sidebar).pl(if a.sidebar_right { 16.0 } else { TRAFFIC_LIGHTS })
             .pr(12.0 + if a.sidebar_right { CONTROLS_WIDTH } else { 0.0 }).justify_end().child(flip))
         .child(strip(a))
         .child(div().id("sidebar-${a.mode.label()}").flex_1().min_h(0.0).overflow_y_scroll().track_scroll("sidebar")

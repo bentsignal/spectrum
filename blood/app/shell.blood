@@ -45,14 +45,14 @@ pub fn shell_update(mut a: App, move m: ShellMsg, mut ev: Ev) needs { Outside } 
             a.mode_menu_held = false
         }
         .Held(token) => {
-            if a.hold == token && a.ui.mods.ctrl && !a.mode_menu {
+            if a.hold == token && a.ui.mods.secondary() && !a.mode_menu {
                 a.mode_menu = true
                 a.mode_menu_held = true
             }
         }
         .Back => back(mut a)
         .FlipSidebar => a.sidebar_right = !a.sidebar_right
-        .PressStrip(which) => { if ev.clicks >= 2 { a.ui.win.toggle_maximized() } else { a.dragging = .Some(which) } }
+        .PressStrip(which) => press_strip(mut a, which, ev.clicks)
         .LeaveStrip(which) => { if a.dragging == .Some(which) { a.dragging = .None } }
         .FreeStrips => a.dragging = .None
         .PullStrip(which) => {
@@ -196,7 +196,7 @@ pub fn screen(a: App) -> El needs { std.sys.Fs, std.sys.Clock } {
     let e = div().relative().size_full().flex().bg(rgb(BACKGROUND)).text_color(rgb(TEXT)).track_focus(.Workspace)
         .on_drop(.Layer, .Shell(.DropLayer))
     e = if a.sidebar_right { e.child(main).child(side) } else { e.child(side).child(main) }
-    e = e.child(window_controls(a.ui))
+    e = e.maybe(window_controls(a.ui))
     if a.palette.open { e = e.child(palette(a)) }
     if a.picker.open { e = e.child(picker(a)) }
     e.maybe(dialog_layer(a)).maybe(notice_layer(a)).maybe(menu_layer(a))

@@ -7,7 +7,8 @@
 /// Here only, for what the Rust app's driver cannot do: `export PATH` exports the open video as the
 /// Export tab says, and `state` prints where playing is.
 /// `bring X Y` and `drop X Y PATH` carry a file from another program, in this app only.
-/// Pointer commands take `ctrl`, `shift`, `alt`, `right`, and `middle` after the numbers.
+/// Pointer commands take `ctrl`, `shift`, `alt`, `cmd`, `secondary`, `right`, and `middle` after the
+/// numbers. `cmd` is a Mac's key of that name, and `secondary` the one shortcuts use on this system.
 namespace sp.app
 
 priv const NEVER_PRESSED: (i64, f32, f32) = (-1000000000000, 0.0, 0.0)
@@ -53,7 +54,11 @@ priv fn words_of(line: str) -> Vec<str> {
 
 priv fn amount(words: Vec<str>, i: u64) -> f32 { if i < words.len() { std.num.parse_f32(words[i]) catch { _ => 0.0f32 } } else { 0.0 } }
 
-priv fn mods_in(w: Vec<str>) -> sp.window.Mods { sp.window.Mods { ctrl: w.contains("ctrl"), shift: w.contains("shift"), alt: w.contains("alt") } }
+priv fn mods_in(w: Vec<str>) -> sp.window.Mods {
+    let mods = sp.window.Mods { ctrl: w.contains("ctrl"), shift: w.contains("shift"), alt: w.contains("alt"), meta: w.contains("cmd") }
+    if w.contains("secondary") { mods.hold_secondary() }
+    mods
+}
 
 priv fn button_in(w: Vec<str>) -> sp.window.Button { if w.contains("right") { .Right } else if w.contains("middle") { .Middle } else { .Left } }
 
@@ -164,7 +169,10 @@ priv fn stroke(s: str) -> sp.window.Event {
     let mods = sp.window.Mods {}
     let rest = s.clone()
     while rest.len() > 1 {
-        if rest.starts_with("ctrl-") { mods.ctrl = true; rest = rest[5..].clone() } else if rest.starts_with("shift-") { mods.shift = true; rest = rest[6..].clone() } else if rest.starts_with("alt-") { mods.alt = true; rest = rest[4..].clone() } else { break }
+        if rest.starts_with("ctrl-") { mods.ctrl = true; rest = rest[5..].clone() } else if rest.starts_with("shift-") { mods.shift = true; rest = rest[6..].clone() } else if rest.starts_with("alt-") { mods.alt = true; rest = rest[4..].clone() } else if rest.starts_with("cmd-") { mods.meta = true; rest = rest[4..].clone() } else if rest.starts_with("secondary-") {
+            mods.hold_secondary()
+            rest = rest[10..].clone()
+        } else { break }
     }
     .Key { key: rest, mods, repeat: false, text: "" }
 }

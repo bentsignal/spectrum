@@ -189,6 +189,12 @@ pub fn Input.delete_word_before(mut i: Input, now: i64) { i.erase(word_before(i.
 /// Deletes the selection or on to the end of the word.
 pub fn Input.delete_word_after(mut i: Input, now: i64) { i.erase(word_after(i.value, i.caret()), now) }
 
+/// Command and Backspace on a Mac.
+pub fn Input.delete_line_before(mut i: Input, now: i64) { i.erase(0, now) }
+
+/// Command and Delete on a Mac.
+pub fn Input.delete_line_after(mut i: Input, now: i64) { i.erase(i.value.len(), now) }
+
 /// Sets the text as the app does: the caret goes to the end, and it cannot be undone. It counts as
 /// a change even when the text is the same.
 pub fn Input.set(mut i: Input, new: str, now: i64) {

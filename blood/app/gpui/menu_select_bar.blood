@@ -31,8 +31,9 @@ priv fn Bar.age(b: Bar, now: i64) -> Option<f32> {
     if b.since is .Some(t) { .Some((now - t).to_f32() / 1000000000.0) } else { .None }
 }
 
-priv fn Bar.shows(b: Bar, now: i64) -> bool {
-    if b.held.is_some() { return true }
+/// `steady` is for a Mac set to keep scroll bars in sight: pointing at one then shows it at any time.
+priv fn Bar.shows(b: Bar, now: i64, steady: bool) -> bool {
+    if steady || b.held.is_some() { return true }
     if b.age(now) is .Some(s) { s < BAR_GONE } else { false }
 }
 
@@ -55,16 +56,17 @@ pub fn Bar.follow(mut b: Bar, mut ui: Ui, id: u64, y: f32) {
 pub fn scroll_bar(ui: Ui, id: u64, b: Bar, all: f32, most: f32) -> Option<El> {
     if all <= most { return .None }
     let (top, high) = bar_thumb(b.y, all, most)
-    let shows = b.shows(ui.now)
+    let shows = b.shows(ui.now, ui.steady_bars)
+    let thin: f32 = if ui.steady_bars { 8.0 } else { 6.0 }
     let look: (sp.window.Color, f32) = if b.held.is_some() || shows && b.over && b.over_thumb {
         (rgb(0x555555), 8.0)
     } else if shows && b.over {
         (rgb(0x3a3a3a), 8.0)
     } else if b.age(ui.now) is .Some(s) && s < BAR_GONE {
         let late = std.f32.max(s - BAR_STAYS, 0.0)
-        (rgba(0x3a3a3a, 1.0 - std.f32.pow(late, 10.0)), 6.0)
+        (rgba(0x3a3a3a, 1.0 - std.f32.pow(late, 10.0)), thin)
     } else {
-        (UNSEEN, 6.0)
+        (UNSEEN, thin)
     }
     let room = div().absolute().top(0.0).right(0.0).w(BAR_WIDTH).h(most).cursor(.Arrow)
         .on(.AnyMove, .Ui(.BarMove { id, all })).on(.AnyUp, .Ui(.BarUp(id)))
@@ -92,7 +94,7 @@ pub fn move_bar(mut ui: Ui, id: u64, all: f32, mut ev: Ev) {
     let .Some(c) = ui.selects.remove(id) else { return }
     let (top, high) = bar_thumb(c.bar.y, all, ev.at.h)
     let y = ev.y - ev.at.y
-    let over = c.bar.shows(ui.now) && contains(ev.at, ev.x, ev.y)
+    let over = c.bar.shows(ui.now, ui.steady_bars) && contains(ev.at, ev.x, ev.y)
     let right = ev.at.x + BAR_WIDTH - BAR_INSET
     let thumb = ev.x >= right - BAR_WIDTH && ev.x < right && y >= top && y < top + high
     if over != c.bar.over || thumb != c.bar.over_thumb { ui.stale = true }

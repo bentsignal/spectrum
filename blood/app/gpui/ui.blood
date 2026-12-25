@@ -21,6 +21,8 @@ pub struct Ui {
     pub stale: bool = true
     /// Something is moving: the frame after the next differs again.
     pub moving: bool = false
+    /// The system is set to keep scroll bars in sight.
+    pub steady_bars: bool = false
 
     pub mouse: (f32, f32) = ORIGIN
     pub inside: bool = false

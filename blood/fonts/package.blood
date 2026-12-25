@@ -8,5 +8,6 @@ Package {
             c_sources: ["harfbuzz.cc"]
             c_flags: ["-std=c++14", "-O2", "-w"]
         }
+        macos: Link { libs: ["c++"] }
     }
 }

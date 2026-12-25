@@ -69,10 +69,11 @@ priv fn begin(root: str, move script: Option<Script>, bench: Option<Bench>, outp
 
 priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, works: Works) needs { Program } fails { sp.base.Fault } {
     let (w, h) = if script is .Some(s) { s.size() } else { (1280.0f32, 820.0f32) }
-    let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: output is .Silent })?
+    let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: output is .Silent, lights_x: 18.0, lights_y: 19.0 })?
     let ui = Ui { win: move win, text: Lettering { text: sp.window.Text.open() }, tree: sp.flex.Tree.new(), scene: .Some(sp.window.Scene.new()), now: std.sys.Clock.now().to_i64(), wall: std.sys.Clock.wall().ns / 1000000000 }
     let a = App { ui: move ui, root: root.clone() }
     a.ui.caret.active = a.ui.win.active()
+    a.ui.steady_bars = a.ui.win.keeps_scroll_bars()
     add_fields(mut a)
     a.updates.track = a.saved_track()
     a.updates.current = current_version()

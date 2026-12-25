@@ -4,8 +4,10 @@ namespace sp.app
 priv const BUTTON_WIDTH: f32 = 46.0
 priv const BUTTON_HEIGHT: f32 = 32.0
 /// Room the caption buttons take at the window's top right corner; title rows there end this much
-/// earlier.
-pub const CONTROLS_WIDTH: f32 = 3.0 * BUTTON_WIDTH
+/// earlier. A Mac's own three buttons are at the left.
+pub const CONTROLS_WIDTH: f32 = if std.os.target() is .Windows { 3.0 * BUTTON_WIDTH } else { 0.0 }
+/// Room a Mac's own three buttons take at the top left corner.
+pub const TRAFFIC_LIGHTS: f32 = if std.os.target() is .MacOs { 86.0 } else { 0.0 }
 
 /// The rows at the top that move the window.
 @derive(Copy, std.Eq)
@@ -24,13 +26,24 @@ pub fn drag_area(which: DragStrip) -> El {
         .on_mouse_move(.Shell(.PullStrip(which)))
 }
 
-/// Minimize, maximize, and close, floating at the window's top right corner.
-pub fn window_controls(ui: Ui) -> El {
+/// A press in a drag area. On a Mac it moves the window at once, and a double click there does what the
+/// person chose in the system's settings. Elsewhere the window waits for the pointer to move.
+pub fn press_strip(mut a: App, which: DragStrip, clicks: u32) needs { sp.window.Native } {
+    let mac = std.os.target() is .MacOs
+    if clicks >= 2 {
+        if mac { a.ui.win.title_bar_double_click() } else { a.ui.win.toggle_maximized() }
+    } else if mac { a.ui.win.start_move() } else { a.dragging = .Some(which) }
+}
+
+/// Minimize, maximize, and close, floating at the window's top right corner on Windows, where nothing
+/// else draws them.
+pub fn window_controls(ui: Ui) -> Option<El> {
+    if !(std.os.target() is .Windows) { return .None }
     let zoom = if ui.win.maximized() { Icon.WindowRestore } else { Icon.WindowMaximize }
-    div().absolute().top(0.0).right(0.0).flex()
+    .Some(div().absolute().top(0.0).right(0.0).flex()
         .child(caption("minimize", .WindowMinimize, HOVER, .Minimize))
         .child(caption("maximize", zoom, HOVER, .Zoom))
-        .child(caption("close", .WindowClose, 0xc42b1c, .Close))
+        .child(caption("close", .WindowClose, 0xc42b1c, .Close)))
 }
 
 priv fn caption(name: str, i: Icon, over: u32, move m: ShellMsg) -> El {
@@ -42,6 +55,7 @@ priv fn caption(name: str, i: Icon, over: u32, move m: ShellMsg) -> El {
 
 /// Tells Windows where the buttons are, so resting on maximize offers its layouts.
 pub fn tell_captions(mut ui: Ui) needs { sp.window.Native } {
+    if !(std.os.target() is .Windows) { return }
     let (low, high, shut) = (ui.at("minimize"), ui.at("maximize"), ui.at("close"))
     ui.win.set_caption(low, high, shut)
 }

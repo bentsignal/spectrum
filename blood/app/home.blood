@@ -77,10 +77,10 @@ priv fn project_card(a: App, s: Store, p: sp.library.Project) -> El {
 /// Click selects, Shift extends from the last click, Ctrl toggles, and a double click opens the
 /// project, matching asset grids.
 priv fn click_project(mut a: App, id: sp.revisions.Id, ev: Ev) needs { Outside } {
-    if ev.clicks == 2 && !ev.mods.shift && !ev.mods.ctrl { enter_project(mut a, id); return }
+    if ev.clicks == 2 && !ev.mods.shift && !ev.mods.secondary() { enter_project(mut a, id); return }
     let order = a.matching_projects()
     if ev.mods.shift && between(order, a.project_anchor, id) is .Some(range) { a.project_selection = range; return }
-    if ev.mods.ctrl { flip(mut a.project_selection, id) } else { a.project_selection = [id] }
+    if ev.mods.secondary() { flip(mut a.project_selection, id) } else { a.project_selection = [id] }
     a.project_anchor = .Some(id)
 }
 

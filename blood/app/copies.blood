@@ -42,6 +42,8 @@ priv fn Store.next_copy(mut s: Store, wanted: Vec<sp.revisions.Id>) -> Option<sp
 pub fn make_copy(root: str, id: sp.revisions.Id) -> bool needs { Away } fails { sp.base.Fault } {
     let service = sp.assets.Service.open(root)?
     if !service.needs_playback_copy(id)? { return false }
+    sp.media.yield_to_others(true)
+    defer sp.media.yield_to_others(false)
     let told = std.sys.Clock.now()
     let _ = service.make_playback_copy(id) { share =>
         let now = std.sys.Clock.now()
