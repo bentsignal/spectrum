@@ -12,11 +12,16 @@
 /// - nobody reads it. Reading a document takes a shared lock on `READING`. Programs that take no
 ///   such lock, the Rust version among them, do not let others replace the file they have open on
 ///   Windows, so what they read never becomes a spare.
+///
+/// A Mac has no such protection from them and no need of spares: its disks copy a file at once by
+/// sharing its content, so there every edit makes a new copy, as the Rust version does.
 namespace sp.revisions
 
 /// Where spares are kept, in the folder of the working copy. The rename empties one name while the
 /// other takes the document it replaces.
 const SPARES: [str; 2] = ["spare-1.sqlite", "spare-2.sqlite"]
+
+const KEEPS_SPARES: bool = !(std.os.target() is .MacOs)
 
 /// A byte no file reaches and SQLite does not lock.
 const READING: u64 = 1u64 << 62
@@ -57,9 +62,11 @@ priv fn copy_newest(mut s: Store, working: str, path: str, temporary: str) -> st
 
 /// Copies the working file into a spare, or to `temporary`, and brings it to disk.
 priv fn ready_copy(working: str, path: str, temporary: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    for name in SPARES {
-        let spare = join(folder_of(working), name)
-        if (try renew(spare, working, path)) is .Ok(true) { return spare }
+    if KEEPS_SPARES {
+        for name in SPARES {
+            let spare = join(folder_of(working), name)
+            if (try renew(spare, working, path)) is .Ok(true) { return spare }
+        }
     }
     copy_whole(working, temporary)?
     temporary.clone()
@@ -143,6 +150,7 @@ priv fn write_whole(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fa
 /// Gives the document a second name, so that replacing it leaves it as a spare. Without one, as on
 /// disks that cannot do this, the next edit writes a whole file.
 priv fn keep_as_spare(path: str, working: str, ready: str) needs { std.sys.Fs } {
+    if !KEEPS_SPARES { return }
     let taken = false
     for name in SPARES {
         let spare = join(folder_of(working), name)

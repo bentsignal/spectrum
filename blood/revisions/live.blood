@@ -14,6 +14,18 @@ pub fn cache_root(path: str) -> str { join(folder_of(path), ".cache") }
 /// The folder that holds a document's working copy.
 priv fn working_folder(path: str, project: Id) -> str { join(cache_root(path), "$project") }
 
+/// rwx------
+priv const OWNER_ONLY: u32 = 448
+
+/// Closes a folder of working copies to the computer's other users on a Mac, as the Rust version
+/// does. Windows' folders in a person's own are closed already.
+priv fn keep_private(folder: str) needs { std.sys.Fs } {
+    if !(std.os.target() is .MacOs) { return }
+    let .Ok(fd) = move try std.sys.Fs.open(folder, .Read) else { return }
+    let _ = try std.sys.set_file_mode(fd, OWNER_ONLY)
+    std.sys.Fs.close_quiet(move fd)
+}
+
 /// Where the files inside a document are unpacked for programs to read.
 pub fn files_folder(path: str, project: Id) -> str { join(join(cache_root(path), "files"), "$project") }
 
@@ -161,6 +173,7 @@ priv fn edit_locked<T>(path: str, project: Id, lock: Lock, body: |mut Store| -> 
     // Read again now that no one can be part-way through saving.
     let before = document_state(path)?
     if before.info.project_id != project { fail corrupt("the document changed to another project while it opened") }
+    for folder in [cache_root(path), working_folder(path, project)] { keep_private(folder) }
     let working = join(working_folder(path, project), WORKING)
     let s = match move try open_working(path, working, before) {
         .Ok(s) => s
@@ -232,6 +245,8 @@ pub fn create(path: str, project: NewProject) -> ProjectInfo needs { std.sys.Fs,
     if exists(path) { fail sp.base.Fault.new("refusing to replace $path") }
     let staging = join(cache_root(path), "staging-${Id.new()?}")
     std.sys.Fs.make_dir_all(staging) catch { e => fail sp.base.io(e, "could not make $staging") }
+    keep_private(cache_root(path))
+    keep_private(staging)
     let info = create_store(join(staging, WORKING), project) catch {
         e => {
             let _ = try std.sys.Fs.remove_tree(staging)
