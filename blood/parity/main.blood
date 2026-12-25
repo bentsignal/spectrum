@@ -1,6 +1,6 @@
 namespace sp.parity
 
-priv fn load(path: str) -> sp.imaging.Pixels needs { std.sys.Fs } fails { sp.base.Fault } {
+priv fn load(path: str) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $path") }
     sp.image.decode(bytes)?
 }

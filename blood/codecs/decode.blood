@@ -27,7 +27,7 @@ priv fn image_try_write_out_u8(need: u64, mut out: Vec<u8>, f: (mut [u8]) -> Res
 }
 
 
-priv fn decode_raster_verified(bytes: [u8], header: Header, move raster: Raster, caps: Caps, rendering: Vp8Rendering) -> Image fails { Error } {
+priv fn decode_raster_verified(bytes: [u8], header: Header, move raster: Raster, caps: Caps, rendering: Vp8Rendering) -> Image needs { std.tasks.Tasks } fails { Error } {
     match move raster {
         .Png(frame) => png_decode_frame(bytes, header, frame, caps, .Libpng)?,
         .Jpeg(frame) => jpeg.decode_frame(bytes, header, move frame, caps, JpegOptions {})?,
@@ -40,7 +40,7 @@ priv fn decode_raster_verified(bytes: [u8], header: Header, move raster: Raster,
     }
 }
 
-priv fn decode_raster_into(bytes: [u8], header: Header, move raster: Raster, caps: Caps, rendering: Vp8Rendering, mut out: Vec<u8>) fails { Error } {
+priv fn decode_raster_into(bytes: [u8], header: Header, move raster: Raster, caps: Caps, rendering: Vp8Rendering, mut out: Vec<u8>) needs { std.tasks.Tasks } fails { Error } {
     match move raster {
         .Jpeg(frame) => {
             let _ = jpeg.decode_frame_into(bytes, header, move frame, caps, JpegOptions {}, mut out)?
@@ -55,7 +55,7 @@ priv fn decode_raster_into(bytes: [u8], header: Header, move raster: Raster, cap
     }
 }
 
-pub fn decode(bytes: [u8], caps: Caps) -> Image fails { Error } {
+pub fn decode(bytes: [u8], caps: Caps) -> Image needs { std.tasks.Tasks } fails { Error } {
     let source = image_source(bytes, caps)?
     let header = source.header
     let _ = pixel_bytes(header.w, header.h, caps.max_pixels)?
@@ -64,7 +64,7 @@ pub fn decode(bytes: [u8], caps: Caps) -> Image fails { Error } {
 
 /// Decodes `bytes` as tightly packed RGBA8 pixels appended onto `out` and returns the image
 /// header. Clear `out` first to reuse its capacity across calls; on failure `out` is unchanged.
-pub fn decode_into(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error } {
+pub fn decode_into(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header needs { std.tasks.Tasks } fails { Error } {
     let source = image_source(bytes, caps)?
     let header = source.header
     let _ = pixel_bytes(header.w, header.h, caps.max_pixels)?
@@ -74,7 +74,7 @@ pub fn decode_into(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { 
 
 /// Decodes a JPEG frame with `options` appended onto `out` as RGBA8 pixels and returns `(w, h)`.
 /// Clear `out` first to reuse its capacity across calls; on failure `out` is unchanged.
-pub fn decode_jpeg_into(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u8>) -> (u32, u32) fails { Error } {
+pub fn decode_jpeg_into(bytes: [u8], caps: Caps, options: JpegOptions, mut out: Vec<u8>) -> (u32, u32) needs { std.tasks.Tasks } fails { Error } {
     let source = image_source(bytes, caps)?
     let header = source.header
     let .Jpeg(frame) = move source.raster else { fail Error.Unsupported }
@@ -147,14 +147,14 @@ priv fn verify_source_raster(bytes: [u8], move source: Source, caps: Caps) -> (H
     (header, move raster)
 }
 
-pub fn decode_source(bytes: [u8], move source: Source, caps: Caps, rendering: Vp8Rendering) -> Image fails { Error } {
+pub fn decode_source(bytes: [u8], move source: Source, caps: Caps, rendering: Vp8Rendering) -> Image needs { std.tasks.Tasks } fails { Error } {
     let (header, raster) = verify_source_raster(bytes, move source, caps)?
     decode_raster_verified(bytes, header, move raster, caps, rendering)?
 }
 
 /// Decodes a probed `source` as tightly packed RGBA8 pixels appended onto `out` and returns its
 /// header. On failure `out` is left unchanged.
-pub fn decode_source_into(bytes: [u8], move source: Source, caps: Caps, rendering: Vp8Rendering, mut out: Vec<u8>) -> Header fails { Error } {
+pub fn decode_source_into(bytes: [u8], move source: Source, caps: Caps, rendering: Vp8Rendering, mut out: Vec<u8>) -> Header needs { std.tasks.Tasks } fails { Error } {
     let (header, raster) = verify_source_raster(bytes, move source, caps)?
     decode_raster_into(bytes, header, move raster, caps, rendering, mut out)?
     header

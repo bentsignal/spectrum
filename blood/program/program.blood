@@ -263,7 +263,7 @@ priv fn swap_red_and_blue(mut picture: sp.imaging.Pixels) needs { std.tasks.Task
     }
 }
 
-priv fn open_still(path: str) -> sp.imaging.Pixels needs { std.sys.Fs } fails { sp.base.Fault } {
+priv fn open_still(path: str) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
     sp.image.decode(bytes) catch { e => fail e.because("could not read $path") }
 }

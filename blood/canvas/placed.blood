@@ -60,7 +60,7 @@ pub fn source_scale(d: Document, layer: Layer, scale: f32) -> (f32, f32) fails {
 /// What a layer other than text draws from, and where that goes.
 priv fn placed_source(
     d: Document, layer: Layer, scale: f32, mut drawing: Drawing,
-) -> (Source, Placement) needs { std.sys.Fs } fails { sp.base.Fault } {
+) -> (Source, Placement) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let shape_scale: (f32, f32) = if layer.kind.is_shape() {
         let wanted = (
             std.f32.max(std.f32.abs(layer.transform.scale_x) * scale, 1.0),

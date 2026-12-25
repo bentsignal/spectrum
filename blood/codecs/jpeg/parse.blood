@@ -362,7 +362,7 @@ priv fn latch_table(mut component: Component, quants: [[u16; 64]], present: [boo
     component.quant_latched = true
 }
 
-pub fn decode_frame(data: [u8], header: sp.codecs.Header, move frame: Frame, caps: sp.codecs.Caps, options: sp.codecs.JpegOptions) -> sp.codecs.Image fails { sp.codecs.Error } {
+pub fn decode_frame(data: [u8], header: sp.codecs.Header, move frame: Frame, caps: sp.codecs.Caps, options: sp.codecs.JpegOptions) -> sp.codecs.Image needs { std.tasks.Tasks } fails { sp.codecs.Error } {
     let pixels: Vec<u8> = []
     let (w, h) = decode_frame_mode(data, header, move frame, caps, options, .Fresh, mut pixels)?
     sp.codecs.Image { w, h, pixels: move pixels }
@@ -370,7 +370,7 @@ pub fn decode_frame(data: [u8], header: sp.codecs.Header, move frame: Frame, cap
 
 /// Decodes a probed JPEG frame as RGBA8 pixels appended onto `out`, returning `(w, h)`.
 /// On failure `out` is left unchanged.
-pub fn decode_frame_into(data: [u8], header: sp.codecs.Header, move frame: Frame, caps: sp.codecs.Caps, options: sp.codecs.JpegOptions, mut out: Vec<u8>) -> (u32, u32) fails { sp.codecs.Error } {
+pub fn decode_frame_into(data: [u8], header: sp.codecs.Header, move frame: Frame, caps: sp.codecs.Caps, options: sp.codecs.JpegOptions, mut out: Vec<u8>) -> (u32, u32) needs { std.tasks.Tasks } fails { sp.codecs.Error } {
     decode_frame_mode(data, header, move frame, caps, options, .Append, mut out)?
 }
 
@@ -404,22 +404,45 @@ priv fn decode_baseline_ycc_kind(
     dc_t: [Huffman], ac_t: [Huffman],
     sc0: ScanComponent, sc1: ScanComponent, sc2: ScanComponent,
     c0: Component, c1: Component, c2: Component,
-    conv: sp.codecs.JpegConversion, mut dst: [u8],
+    conv: sp.codecs.JpegConversion, mut dst: [u8], from: Mark, rows: (u32, u32),
 ) fails { sp.codecs.Error } {
     match kind {
         .Y420 => decode_baseline_420_stream(data, seg0, meta,
             dc_t[sc0.dc], ac_t[sc0.ac], dc_t[sc1.dc], ac_t[sc1.ac], dc_t[sc2.dc], ac_t[sc2.ac],
-            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst)?,
+            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst, from, rows)?,
         .Y422 => decode_baseline_422_stream(data, seg0, meta,
             dc_t[sc0.dc], ac_t[sc0.ac], dc_t[sc1.dc], ac_t[sc1.ac], dc_t[sc2.dc], ac_t[sc2.ac],
-            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst)?,
+            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst, from, rows)?,
         .Y444 => decode_baseline_444_stream(data, seg0, meta,
             dc_t[sc0.dc], ac_t[sc0.ac], dc_t[sc1.dc], ac_t[sc1.ac], dc_t[sc2.dc], ac_t[sc2.ac],
-            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst)?,
+            c0.quant, c1.quant, c2.quant, c0.alloc_x, c1.alloc_x, c2.alloc_x, conv, mut dst, from, rows)?,
     }
 }
 
-priv fn decode_frame_mode(data: [u8], header: sp.codecs.Header, move frame: Frame, caps: sp.codecs.Caps, options: sp.codecs.JpegOptions, mode: OutMode, mut out: Vec<u8>) -> (u32, u32) fails { sp.codecs.Error } {
+/// Decodes the rows of MCUs on every thread. Says whether it could; if not, `dst` may be written in part.
+priv fn decode_ycc_on_threads(
+    kind: StreamKind, data: [u8], seg0: Segment, meta: Metadata, dc_t: [Huffman], ac_t: [Huffman],
+    sc0: ScanComponent, sc1: ScanComponent, sc2: ScanComponent, c0: Component, c1: Component, c2: Component,
+    conv: sp.codecs.JpegConversion, mut dst: [u8],
+) -> bool needs { std.tasks.Tasks } {
+    let tall = if kind == .Y420 { 16u32 } else { 8 }
+    let rows = ceil_div(meta.h, tall)
+    let l = Layout { y: sc0, cb: sc1, cr: sc2, luma: if kind == .Y420 { 4 } else if kind == .Y422 { 2 } else { 1 } }
+    let starts = find_rows(data, seg0, dc_t, ac_t, l, ceil_div(meta.w, if kind == .Y444 { 8 } else { 16 }), rows)
+    if starts.is_empty() { return false }
+    let together = rows_together(rows)
+    let failed = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut(mut dst, meta.w.to_u64() * 4 * (together * tall).to_u64()) { i, mut part =>
+        let first = i.to_u32() * together
+        // Where the color goes on across rows, a band reads from the row before it.
+        let from = starts[if kind == .Y420 && first > 0 { first - 1 } else { first }]
+        let made = try decode_baseline_ycc_kind(kind, data, seg0, meta, dc_t, ac_t, sc0, sc1, sc2, c0, c1, c2, conv, mut part, from, (first, std.num.min(first + together, rows)))
+        if made is .Err(_) { failed.store(true, .Release) }
+    }
+    !failed.load(.Acquire)
+}
+
+priv fn decode_frame_mode(data: [u8], header: sp.codecs.Header, move frame: Frame, caps: sp.codecs.Caps, options: sp.codecs.JpegOptions, mode: OutMode, mut out: Vec<u8>) -> (u32, u32) needs { std.tasks.Tasks } fails { sp.codecs.Error } {
     let scale = options.scale
     if scale != 1 && scale != 2 && scale != 4 && scale != 8 { fail sp.codecs.Error.Unsupported }
     if header.w != frame.meta.w || header.h != frame.meta.h || header.channels.to_u64() != frame.components.len() {
@@ -498,8 +521,17 @@ priv fn decode_frame_mode(data: [u8], header: sp.codecs.Header, move frame: Fram
                     let seg0 = segments[0]
                     let dc_t = frame.tables.dc.view_of()
                     let ac_t = frame.tables.ac.view_of()
+                    let whole = (0u32, ceil_div(meta.h, if is_420 { 16 } else { 8 }))
+                    let begin = Mark { at: seg0.start << 6, y: 0, cb: 0, cr: 0 }
+                    if mode == .Fresh && out.len() == 0 {
+                        let fresh = Vec.filled<u8>(out_bytes, 0u8)
+                        let done = decode_ycc_on_threads(kind, data, seg0, meta, dc_t, ac_t, sc0, sc1, sc2, c0, c1, c2, options.conversion, mut fresh)
+                        if !done { decode_baseline_ycc_kind(kind, data, seg0, meta, dc_t, ac_t, sc0, sc1, sc2, c0, c1, c2, options.conversion, mut fresh, begin, whole)? }
+                        out = move fresh
+                        return (meta.w, meta.h)
+                    }
                     jpeg_try_write_out_u8(mode, out_bytes, mut out, { mut dst: [u8] =>
-                        try { decode_baseline_ycc_kind(kind, data, seg0, meta, dc_t, ac_t, sc0, sc1, sc2, c0, c1, c2, options.conversion, mut dst)?; .Ok(()) } catch { e => .Err(e) }
+                        try { decode_baseline_ycc_kind(kind, data, seg0, meta, dc_t, ac_t, sc0, sc1, sc2, c0, c1, c2, options.conversion, mut dst, begin, whole)?; .Ok(()) } catch { e => .Err(e) }
                     })?
                     return (meta.w, meta.h)
                 }

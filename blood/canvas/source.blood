@@ -29,7 +29,7 @@ pub fn Source.new(base: (u32, u32), a: sp.imaging.Adjustments, move content: Con
 }
 
 /// Reads an image layer's file.
-priv fn raster_source(layer: Layer, path: str, mut drawing: Drawing) -> Source needs { std.sys.Fs } fails { sp.base.Fault } {
+priv fn raster_source(layer: Layer, path: str, mut drawing: Drawing) -> Source needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let at = drawing.open(path)?
     let size = drawing.size(at)
     if layer.pixel_mask is .Some(mask) && (mask.width != size.0 || mask.height != size.1) {
@@ -39,7 +39,7 @@ priv fn raster_source(layer: Layer, path: str, mut drawing: Drawing) -> Source n
 }
 
 /// What a layer other than text draws from, with shapes drawn at `scale`.
-priv fn layer_source(layer: Layer, scale: (f32, f32), mut drawing: Drawing) -> Source needs { std.sys.Fs } fails { sp.base.Fault } {
+priv fn layer_source(layer: Layer, scale: (f32, f32), mut drawing: Drawing) -> Source needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     match layer.kind {
         .Raster { path } => raster_source(layer, path, mut drawing)?
         .Rectangle { .. } => shape_source(layer, scale)?

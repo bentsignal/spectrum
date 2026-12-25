@@ -136,24 +136,21 @@ pub fn chroma_h16_steps(width: u32, down_w: u32, c_stride: u64) -> u64 {
     (i_limit >> 3u64) + 1u64
 }
 
-/// Seed the interleaved 4-vector-per-strip horizontal chroma cache with duplicated top chroma rows.
+/// Seed the interleaved 4-vector-per-strip horizontal chroma cache with the chroma rows above and at a place, which
+/// are the same one at the top of the image.
 @overflow(wrap)
-pub fn seed_chroma_h16(cb0: [u8], cr0: [u8], steps: u64, mut hbuf: [i16]) {
+pub fn seed_chroma_h16(cb0: [u8], cb1: [u8], cr0: [u8], cr1: [u8], steps: u64, mut hbuf: [i16]) {
     if steps == 0u64 || steps > 67_108_864u64 { return }
     let c_need = ((steps - 1u64) << 3u64) + 16u64
     let h_need = steps << 6u64
-    if c_need > cb0.len() || c_need > cr0.len() || h_need > hbuf.len() { return }
-    let cbs = cb0[0u64..c_need]
-    let crs = cr0[0u64..c_need]
+    if c_need > cb0.len() || c_need > cb1.len() || c_need > cr0.len() || c_need > cr1.len() || h_need > hbuf.len() { return }
     for s in 0..steps {
         let i = s << 3u64
         let hb = s << 6u64
-        let cbh = horizontal16_fast(cbs, i)
-        let crh = horizontal16_fast(crs, i)
-        std.simd.i16x16.store_slice(cbh, mut hbuf, hb)
-        std.simd.i16x16.store_slice(cbh, mut hbuf, hb + 16u64)
-        std.simd.i16x16.store_slice(crh, mut hbuf, hb + 32u64)
-        std.simd.i16x16.store_slice(crh, mut hbuf, hb + 48u64)
+        std.simd.i16x16.store_slice(horizontal16_fast(cb0, i), mut hbuf, hb)
+        std.simd.i16x16.store_slice(horizontal16_fast(cb1, i), mut hbuf, hb + 16u64)
+        std.simd.i16x16.store_slice(horizontal16_fast(cr0, i), mut hbuf, hb + 32u64)
+        std.simd.i16x16.store_slice(horizontal16_fast(cr1, i), mut hbuf, hb + 48u64)
     }
 }
 
@@ -259,10 +256,10 @@ priv fn render_ycc_420_dst(components: [Component], plans: [SamplePlan], meta: M
     let use_stack = steps <= 256u64
     if height >= 4u32 && steps > 0u64 {
         if use_stack {
-            seed_chroma_h16(cb_plane[0u64..cb_stride], cr_plane[0u64..cr_stride], steps, mut hstack)
+            seed_chroma_h16(cb_plane[0u64..cb_stride], cb_plane[0u64..cb_stride], cr_plane[0u64..cr_stride], cr_plane[0u64..cr_stride], steps, mut hstack)
         } else {
             let hs = std.buf.slice_mut<i16>(mut hvec.items, 0u64, steps << 6u64)
-            seed_chroma_h16(cb_plane[0u64..cb_stride], cr_plane[0u64..cr_stride], steps, mut hs)
+            seed_chroma_h16(cb_plane[0u64..cb_stride], cb_plane[0u64..cb_stride], cr_plane[0u64..cr_stride], cr_plane[0u64..cr_stride], steps, mut hs)
         }
     }
     let ybase: u32 = 0u32

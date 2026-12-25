@@ -69,10 +69,13 @@ priv fn read_back(root: str, canvas: sp.revisions.Id) -> sp.canvas.Document need
 
 /// Checks a change made at `began`: it does what it should, is saved, and undoes and redoes. Says what
 /// is wrong, if anything, and keeps how long it took to be drawn and saved.
-priv fn check_change(mut a: App, mut e: sp.program.Engine, w: Works, canvas: sp.revisions.Id, want: Wanted, before: sp.canvas.Document, began: i64) -> Option<str> needs { Outside } {
+priv fn check_change(mut a: App, mut e: sp.program.Engine, w: Works, canvas: sp.revisions.Id, name: str, want: Wanted, before: sp.canvas.Document, began: i64) -> Option<str> needs { Outside } {
     // Drawn, including a wand's selection worked out on another thread.
     if until(mut a, mut e, w, 20000, { a => a.canvas_drawn() && !a.canvas.wand_busy }).is_none() { return .Some("was not drawn within 20 s") }
-    a.record_value("feature_shown", ms_since(began))
+    let shown = ms_since(began)
+    a.record_value("feature_shown", shown)
+    // Which one it was, for whoever looks into a slow one.
+    a.record_value("shown_$name", shown)
     if until(mut a, mut e, w, 20000, { a => a.canvas_idle() }).is_none() { return .Some("was not saved within 20 s") }
     a.record_value("feature_saved", ms_since(began))
     let after = a.canvas.doc.clone()
@@ -135,7 +138,7 @@ priv fn canvas_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures
         for k in check.after { strike(mut a, k) }
         // Timed from the release or last click.
         let began = clock_now()
-        if check_change(mut a, mut e, w, canvas, check.want, before, began) is .Some(p) { problems.push("${check.name}: $p") }
+        if check_change(mut a, mut e, w, canvas, check.name, check.want, before, began) is .Some(p) { problems.push("${check.name}: $p") }
     }
     let layer = f.feature_layer
     let copy = a.canvas.doc.next_id
@@ -150,7 +153,7 @@ priv fn canvas_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures
         let before = a.canvas.doc.clone()
         let began = clock_now()
         canvas_commands(mut a, [command])
-        if check_change(mut a, mut e, w, canvas, .Change, before, began) is .Some(p) { problems.push("$name: $p") }
+        if check_change(mut a, mut e, w, canvas, name, .Change, before, began) is .Some(p) { problems.push("$name: $p") }
     }
     outcome(mut a, "canvas_tools", [], all_problems(problems))
 }

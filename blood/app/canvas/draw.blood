@@ -32,8 +32,9 @@ pub struct LayerPicture {
     pub alpha: Vec<u8> = []
     /// Images shown from stand-ins, whose full pictures are still to draw.
     pub pending: Vec<sp.revisions.Id> = []
-    /// How long it took.
+    /// How long it took, and how much of that finding the images it shows.
     pub ms: f64 = 0.0
+    pub resolve: f64 = 0.0
 }
 
 /// The canvas drawn whole.
@@ -43,6 +44,7 @@ pub struct WholePicture {
     pub bounds: Vec<(u64, sp.canvas.Box)>
     pub pending: Vec<sp.revisions.Id> = []
     pub ms: f64 = 0.0
+    pub resolve: f64 = 0.0
 }
 
 pub fn box_of(x0: f32, y0: f32, x1: f32, y1: f32) -> sp.canvas.Box {
@@ -92,6 +94,7 @@ pub fn draw_alone(root: str, move s: CanvasScene, clip: Option<sp.canvas.Box>, k
     let doc = move s.doc
     doc.background = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 }
     let pending = sp.assets.Service.open(root)?.resolve_for_display(mut doc, density)?
+    let resolve = ms_since(from)
     if doc.layers.is_empty() { fail sp.base.Fault.new("the layer is gone") }
     let bounds = sp.canvas.layer_geometry(doc, doc.layers[0])?.bounds
     let members: Vec<(u64, sp.canvas.Box)> = []
@@ -108,7 +111,7 @@ pub fn draw_alone(root: str, move s: CanvasScene, clip: Option<sp.canvas.Box>, k
     doc.width = w.to_u32()
     doc.height = h.to_u32()
     let pixels = sp.canvas.render_document_scaled_with(doc, density, kept)?
-    LayerPicture { pixels, x, y, w, h, density, bounds, members, pending, ms: ms_since(from) }
+    LayerPicture { pixels, x, y, w, h, density, bounds, members, pending, ms: ms_since(from), resolve }
 }
 
 /// Draws all of `s`.
@@ -118,10 +121,11 @@ pub fn draw_whole(root: str, move s: CanvasScene, kept: sp.canvas.Pictures) -> W
     let density = s.density
     let doc = move s.doc
     let pending = sp.assets.Service.open(root)?.resolve_for_display(mut doc, density)?
+    let resolve = ms_since(from)
     let bounds: Vec<(u64, sp.canvas.Box)> = []
     for l in doc.layers { if (try sp.canvas.layer_geometry(doc, l)).ok() is .Some(g) { bounds.push((l.id, g.bounds)) } }
     let pixels = sp.canvas.render_document_scaled_with(doc, density, kept)?
-    WholePicture { pixels, density, bounds, pending, ms: ms_since(from) }
+    WholePicture { pixels, density, bounds, pending, ms: ms_since(from), resolve }
 }
 
 /// Draws the part of `s` inside `area`, in canvas units.
@@ -133,7 +137,7 @@ pub fn draw_area(root: str, move s: CanvasScene, area: sp.canvas.Box, kept: sp.c
     s.doc.width = w.to_u32()
     s.doc.height = h.to_u32()
     let drawn = draw_whole(root, move s, kept)?
-    LayerPicture { pixels: drawn.pixels.clone(), x, y, w, h, density, bounds: whole, ms: drawn.ms }
+    LayerPicture { pixels: drawn.pixels.clone(), x, y, w, h, density, bounds: whole, ms: drawn.ms, resolve: drawn.resolve }
 }
 
 /// The whole pixels around an area: the first one, and how many canvas units they take.

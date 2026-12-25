@@ -24,12 +24,12 @@ pub struct JpegOptions {
 
 /// Scaled JPEG, in eighths. The portable scaled ABI uses scalar IJG range
 /// limiting and truncating CMYK. Use jpeg_decode_with for Pillow rounding.
-pub fn jpeg_decode(bytes: [u8], caps: Caps, scale: u32) -> Image fails { Error } {
+pub fn jpeg_decode(bytes: [u8], caps: Caps, scale: u32) -> Image needs { std.tasks.Tasks } fails { Error } {
     jpeg_decode_with(bytes, caps, JpegOptions { scale, conversion: .Scalar })?
 }
 
 /// Decode at 1, 2, 4 or 8 eighths. The defaults match sp.codecs.decode.
-pub fn jpeg_decode_with(bytes: [u8], caps: Caps, options: JpegOptions) -> Image fails { Error } {
+pub fn jpeg_decode_with(bytes: [u8], caps: Caps, options: JpegOptions) -> Image needs { std.tasks.Tasks } fails { Error } {
     let source = image_source(bytes, caps)?
     let header = source.header
     let .Jpeg(frame) = move source.raster else { fail Error.Unsupported }

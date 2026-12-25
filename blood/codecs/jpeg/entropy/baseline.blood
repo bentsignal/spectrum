@@ -297,13 +297,15 @@ priv fn decode_one_block(seg: [u8], mut st: DecState,
 
 /// Stream a single-scan baseline 4:2:0 YCbCr image directly into `dst` one MCU row at a time,
 /// keeping the two ping-pong Y/Cb/Cr strip buffers in L2 instead of allocating full-frame planes.
+/// Renders MCU rows `rows.0` up to `rows.1` into `dst`, which begins at the first of them. Color goes on across rows of
+/// MCUs, so decoding goes on from `from` a row before the first, if there is one, and to a row after the last.
 @overflow(wrap)
 pub fn decode_baseline_420_stream(
     data: [u8], segment: Segment, meta: Metadata,
     dc0: view Huffman, ac0: view Huffman, dc1: view Huffman, ac1: view Huffman, dc2: view Huffman, ac2: view Huffman,
     q0: [u16; 64], q1: [u16; 64], q2: [u16; 64],
     alloc_x0: u32, alloc_x1: u32, alloc_x2: u32,
-    conv: sp.codecs.JpegConversion, mut dst: [u8],
+    conv: sp.codecs.JpegConversion, mut dst: [u8], from: Mark, rows: (u32, u32),
 ) fails { sp.codecs.Error } {
     let width = meta.w
     let height = meta.h
@@ -312,9 +314,13 @@ pub fn decode_baseline_420_stream(
     if segment.end > data.len() || segment.start > segment.end { fail sp.codecs.Error.Malformed }
     let wu = width.to_u64(); let hu = height.to_u64()
     if wu > 1_000_000_000u64 || hu > 1_000_000_000u64 || wu * hu > 536_870_912u64 { fail sp.codecs.Error.Malformed }
-    if wu * 4u64 * hu > dst.len() { fail sp.codecs.Error.Malformed }
     let cols = ceil_div(width, 16)
     let mcu_rows = ceil_div(height, 16)
+    if rows.0 >= rows.1 || rows.1 > mcu_rows { fail sp.codecs.Error.Malformed }
+    let top = rows.0 * 16
+    let bottom = std.num.min<u32>(rows.1 * 16, height)
+    if wu * 4u64 * (bottom - top).to_u64() > dst.len() { fail sp.codecs.Error.Malformed }
+    let first = if rows.0 > 0 { rows.0 - 1 } else { 0 }
     let down_w = (width + 1) / 2
     let down_h = (height + 1) / 2
     let y_stride = alloc_x0.to_u64() * 8
@@ -334,14 +340,14 @@ pub fn decode_baseline_420_stream(
     let wq0 = widen_quant(q0); let wq1 = widen_quant(q1); let wq2 = widen_quant(q2)
     let seg: [u8] = data[0..segment.end]
     let block = [0i16; 256]
-    let st = DecState { at: segment.start, buf: 0, cnt: 0, dirty: false }
-    let pr0: i32 = 0; let pr1: i32 = 0; let pr2: i32 = 0
+    let st = from.state(seg, segment.start)
+    let pr0 = from.y; let pr1 = from.cb; let pr2 = from.cr
     let y_span = width.to_u64()
     let row_bytes = y_span * 4
     let y_row8 = y_stride * 8
     let steps = chroma_h16_steps(width, down_w, std.num.min<u64>(cb_stride, cr_stride))
     let hbuf = Vec.filled<i16>(steps << 6u64, 0i16)
-    for my in 0..mcu_rows {
+    for my in first..std.num.min<u32>(rows.1 + 1, mcu_rows) {
         let cur = (my & 1).to_u64()
         let prev = 1 - cur
         let cy_off = cur * y_band
@@ -367,14 +373,17 @@ pub fn decode_baseline_420_stream(
         }
         let yv = y_buf.view_of(); let cbv = cb_buf.view_of(); let crv = cr_buf.view_of()
         let hslice = std.buf.slice_mut<i16>(mut hbuf.items, 0u64, steps << 6u64)
-        if my == 0u32 && height >= 4u32 && steps > 0u64 {
+        if my < rows.0 { continue }
+        if my == rows.0 && height >= 4u32 && steps > 0u64 {
             seed_chroma_h16(
+                if my == 0 { slice_row(cbv, cc_off, 0u32, cb_stride, cb_stride) } else { slice_row(cbv, pc_off, 7, cb_stride, cb_stride) },
                 slice_row(cbv, cc_off, 0u32, cb_stride, cb_stride),
+                if my == 0 { slice_row(crv, cr_off, 0u32, cr_stride, cr_stride) } else { slice_row(crv, pcr_off, 7, cr_stride, cr_stride) },
                 slice_row(crv, cr_off, 0u32, cr_stride, cr_stride),
                 steps, mut hslice,
             )
         }
-        if my > 0 {
+        if my > rows.0 {
             let prev_yb = (my - 1) * 16 + 12
             render_ycc_420_quad_cached(
                 slice_row(yv, py_off, 12, y_stride, y_span), slice_row(yv, py_off, 13, y_stride, y_span),
@@ -383,9 +392,10 @@ pub fn decode_baseline_420_stream(
                 slice_row(cbv, pc_off, 7, cb_stride, cb_stride), slice_row(cbv, cc_off, 0, cb_stride, cb_stride),
                 slice_row(crv, pcr_off, 5, cr_stride, cr_stride), slice_row(crv, pcr_off, 6, cr_stride, cr_stride),
                 slice_row(crv, pcr_off, 7, cr_stride, cr_stride), slice_row(crv, cr_off, 0, cr_stride, cr_stride),
-                width, down_w, steps, mut hslice, mut dst, prev_yb.to_u64() * row_bytes,
+                width, down_w, steps, mut hslice, mut dst, (prev_yb - top).to_u64() * row_bytes,
             )
         }
+        if my == rows.1 { return }
         let local_max_c = std.num.min<u32>(7, down_h - 1 - my * 8)
         for q in 0..3u32 {
             let ybase = my * 16 + q * 4
@@ -407,7 +417,7 @@ pub fn decode_baseline_420_stream(
                 slice_row(cbv, cc_off, r2, cb_stride, cb_stride), slice_row(cbv, cc_off, r3, cb_stride, cb_stride),
                 cr_top, slice_row(crv, cr_off, r1, cr_stride, cr_stride),
                 slice_row(crv, cr_off, r2, cr_stride, cr_stride), slice_row(crv, cr_off, r3, cr_stride, cr_stride),
-                width, down_w, steps, mut hslice, mut dst, ybase.to_u64() * row_bytes,
+                width, down_w, steps, mut hslice, mut dst, (ybase - top).to_u64() * row_bytes,
             )
         }
     }
@@ -424,12 +434,13 @@ pub fn decode_baseline_420_stream(
             slice_row(cbv, lc_off, 7, cb_stride, cb_stride), slice_row(cbv, lc_off, 7, cb_stride, cb_stride),
             slice_row(crv, lcr_off, 5, cr_stride, cr_stride), slice_row(crv, lcr_off, 6, cr_stride, cr_stride),
             slice_row(crv, lcr_off, 7, cr_stride, cr_stride), slice_row(crv, lcr_off, 7, cr_stride, cr_stride),
-            width, down_w, steps, mut hslice, mut dst, last_yb.to_u64() * row_bytes,
+            width, down_w, steps, mut hslice, mut dst, (last_yb - top).to_u64() * row_bytes,
         )
     }
 }
 
 /// Shared 8-row MCU band streamer for single-scan baseline 4:2:2 (`is_422 == true`) and 4:4:4 YCbCr.
+/// Decodes MCU rows `rows.0` up to `rows.1`, going on from `from`, into `dst`, which begins at the first of them.
 @inline
 @overflow(wrap)
 priv fn decode_baseline_ycc8_stream(
@@ -437,7 +448,7 @@ priv fn decode_baseline_ycc8_stream(
     dc0: view Huffman, ac0: view Huffman, dc1: view Huffman, ac1: view Huffman, dc2: view Huffman, ac2: view Huffman,
     q0: [u16; 64], q1: [u16; 64], q2: [u16; 64],
     alloc_x0: u32, alloc_x1: u32, alloc_x2: u32,
-    conv: sp.codecs.JpegConversion, mut dst: [u8], is_422: bool,
+    conv: sp.codecs.JpegConversion, mut dst: [u8], is_422: bool, from: Mark, rows: (u32, u32),
 ) fails { sp.codecs.Error } {
     let width = meta.w
     let height = meta.h
@@ -447,9 +458,9 @@ priv fn decode_baseline_ycc8_stream(
     let wu = width.to_u64(); let hu = height.to_u64()
     if wu > 1_000_000_000u64 || hu > 1_000_000_000u64 || wu * hu > 536_870_912u64 { fail sp.codecs.Error.Malformed }
     let row_bytes = wu * 4u64
-    if row_bytes * hu > dst.len() { fail sp.codecs.Error.Malformed }
     let cols = ceil_div(width, if is_422 { 16u32 } else { 8u32 })
-    let mcu_rows = ceil_div(height, 8u32)
+    if rows.0 >= rows.1 || rows.1 > ceil_div(height, 8u32) { fail sp.codecs.Error.Malformed }
+    if row_bytes * (std.num.min<u32>(rows.1 * 8u32, height) - rows.0 * 8u32).to_u64() > dst.len() { fail sp.codecs.Error.Malformed }
     let down_w = if is_422 { (width + 1u32) / 2u32 } else { width }
     let s0 = alloc_x0.to_u64() * 8u64; let s1 = alloc_x1.to_u64() * 8u64; let s2 = alloc_x2.to_u64() * 8u64
     let col_u = cols.to_u64()
@@ -465,9 +476,9 @@ priv fn decode_baseline_ycc8_stream(
     let wq0 = widen_quant(q0); let wq1 = widen_quant(q1); let wq2 = widen_quant(q2)
     let seg: [u8] = data[0u64..segment.end]
     let block = [0i16; 256]
-    let st = DecState { at: segment.start, buf: 0u64, cnt: 0u64, dirty: false }
-    let pr0: i32 = 0; let pr1: i32 = 0; let pr2: i32 = 0
-    for my in 0..mcu_rows {
+    let st = from.state(seg, segment.start)
+    let pr0 = from.y; let pr1 = from.cb; let pr2 = from.cr
+    for my in rows.0..rows.1 {
         let p0 = std.buf.slice_mut<u8>(mut y_buf.items, 0u64, s0 * 8u64)
         let p1 = std.buf.slice_mut<u8>(mut cb_buf.items, 0u64, s1 * 8u64)
         let p2 = std.buf.slice_mut<u8>(mut cr_buf.items, 0u64, s2 * 8u64)
@@ -493,7 +504,7 @@ priv fn decode_baseline_ycc8_stream(
         let rows_this = std.num.min<u32>(8u32, height - base_y)
         for ry in 0..rows_this {
             let ryu = ry.to_u64()
-            let dst_off = (base_y + ry).to_u64() * row_bytes
+            let dst_off = (base_y - rows.0 * 8u32 + ry).to_u64() * row_bytes
             if is_422 {
                 render_ycc_422_row(yv, ryu * s0, cbv, ryu * s1, crv, ryu * s2, width, down_w, mut dst, dst_off)
             } else {
@@ -510,9 +521,9 @@ pub fn decode_baseline_422_stream(
     dc0: view Huffman, ac0: view Huffman, dc1: view Huffman, ac1: view Huffman, dc2: view Huffman, ac2: view Huffman,
     q0: [u16; 64], q1: [u16; 64], q2: [u16; 64],
     alloc_x0: u32, alloc_x1: u32, alloc_x2: u32,
-    conv: sp.codecs.JpegConversion, mut dst: [u8],
+    conv: sp.codecs.JpegConversion, mut dst: [u8], from: Mark, rows: (u32, u32),
 ) fails { sp.codecs.Error } {
-    decode_baseline_ycc8_stream(data, segment, meta, dc0, ac0, dc1, ac1, dc2, ac2, q0, q1, q2, alloc_x0, alloc_x1, alloc_x2, conv, mut dst, true)?
+    decode_baseline_ycc8_stream(data, segment, meta, dc0, ac0, dc1, ac1, dc2, ac2, q0, q1, q2, alloc_x0, alloc_x1, alloc_x2, conv, mut dst, true, from, rows)?
 }
 
 /// Stream a single-scan baseline grayscale image directly into `dst` one 8-row block band at a time.
@@ -563,7 +574,7 @@ pub fn decode_baseline_444_stream(
     dc0: view Huffman, ac0: view Huffman, dc1: view Huffman, ac1: view Huffman, dc2: view Huffman, ac2: view Huffman,
     q0: [u16; 64], q1: [u16; 64], q2: [u16; 64],
     alloc_x0: u32, alloc_x1: u32, alloc_x2: u32,
-    conv: sp.codecs.JpegConversion, mut dst: [u8],
+    conv: sp.codecs.JpegConversion, mut dst: [u8], from: Mark, rows: (u32, u32),
 ) fails { sp.codecs.Error } {
-    decode_baseline_ycc8_stream(data, segment, meta, dc0, ac0, dc1, ac1, dc2, ac2, q0, q1, q2, alloc_x0, alloc_x1, alloc_x2, conv, mut dst, false)?
+    decode_baseline_ycc8_stream(data, segment, meta, dc0, ac0, dc1, ac1, dc2, ac2, q0, q1, q2, alloc_x0, alloc_x1, alloc_x2, conv, mut dst, false, from, rows)?
 }

@@ -142,7 +142,7 @@ priv fn Kept.release(move k: Kept) {
 }
 
 /// Reads a file ahead of drawing it, unless it is kept.
-pub fn Pictures.open(p: Pictures, path: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+pub fn Pictures.open(p: Pictures, path: str) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let drawing = Drawing.new(p)
     defer drawing.close()
     let _ = drawing.open(path)?
@@ -271,7 +271,7 @@ priv fn is_plain(p: sp.image.Photo) -> bool { p.channels == 4 && p.depth == .Eig
 
 /// Takes a file in hand, reading it unless it is kept, and returns its place in `files`. With
 /// `hashed`, a file that is read has its hash worked out from the same bytes.
-pub fn Drawing.open(mut d: Drawing, path: str, hashed: bool = false) -> u64 needs { std.sys.Fs } fails { sp.base.Fault } {
+pub fn Drawing.open(mut d: Drawing, path: str, hashed: bool = false) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let stamp = file_stamp(path)?
     for i in 0..d.files.len() { if d.files[i].path == path && d.files[i].stamp == stamp { return i } }
     let decoding = std.sync.Shared.with_mutex(d.pictures.kept) { mut k => k.wanted(path, stamp) }
@@ -319,7 +319,7 @@ priv fn Kept.wanted(mut k: Kept, path: str, stamp: FileStamp) -> std.sync.Shared
 /// hash comes along if it was asked for.
 priv fn decoded(
     decoding: std.sync.Shared<std.sync.Mutex<Decoding>>, path: str, hashed: bool,
-) -> (std.sync.Shared<Picture>, str, bool) needs { std.sys.Fs } fails { sp.base.Fault } {
+) -> (std.sync.Shared<Picture>, str, bool) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     std.sync.Shared.with_mutex(decoding) { mut d =>
         if d.picture is .Some(p) { (p.share(), "", false) } else {
             let (picture, hash) = read_picture(path, hashed)?
@@ -331,7 +331,7 @@ priv fn decoded(
     }
 }
 
-priv fn read_picture(path: str, hashed: bool) -> (Picture, str) needs { std.sys.Fs } fails { sp.base.Fault } {
+priv fn read_picture(path: str, hashed: bool) -> (Picture, str) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
     let photo = sp.image.decode_canvas(bytes) catch { e => fail e.because("could not decode $path") }
     let hash = if hashed { std.enc.hex_str(std.crypto.sha256(bytes)) } else { "" }
@@ -341,7 +341,7 @@ priv fn read_picture(path: str, hashed: bool) -> (Picture, str) needs { std.sys.
 
 /// Takes the file of a Clone Stamp source in hand like `open`, making sure once that it is still
 /// the one that was picked.
-pub fn Drawing.open_sampled(mut d: Drawing, s: SampledSource) -> u64 needs { std.sys.Fs } fails { sp.base.Fault } {
+pub fn Drawing.open_sampled(mut d: Drawing, s: SampledSource) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
     let at = d.open(s.path, true) catch { e => fail e.because("could not render Clone Stamp source ${s.path}") }
     if d.files[at].hash.is_empty() {
         let bytes = read_raster_file(s.path) catch { e => fail e.because("could not render Clone Stamp source ${s.path}") }

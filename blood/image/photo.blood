@@ -81,7 +81,7 @@ pub fn Photo.of(move p: sp.imaging.Pixels, alpha: bool) -> Photo {
 }
 
 /// Reads a photo of any kind but camera RAW with all its samples.
-pub fn read_photo(bytes: [u8]) -> Photo fails { sp.base.Fault } {
+pub fn read_photo(bytes: [u8]) -> Photo needs { std.tasks.Tasks } fails { sp.base.Fault } {
     if is_tiff(bytes) { return tiff_photo(bytes, PHOTO_LIMITS)? }
     let alpha = true
     if sp.codecs.probe(bytes, caps()) is .Some(h) { alpha = h.has_alpha }

@@ -118,6 +118,7 @@ priv fn layer_drawn(mut a: App, ask: LayerAsk, move made: std.Result<LayerPictur
         }
         .Ok(p) => {
             a.record_value("canvas_layer_render", p.ms)
+            a.record_value("render_resolve", p.resolve)
             let old = a.canvas.art.layers.remove(ask.id)
             let hung = a.hang(p, old, ask.key, ask.draft)
             // Out of date already if it was asked to be drawn again meanwhile.
@@ -205,6 +206,7 @@ priv fn detail_drawn_at(mut a: App, id: u64, key: u64, move made: std.Result<Lay
         .Err(_) => a.canvas.art.detail_failed.insert(id, key)
         .Ok(p) => {
             a.record_value("canvas_detail_render", p.ms)
+            a.record_value("render_resolve", p.resolve)
             let old = a.canvas.art.details.remove(id)
             let hung = a.hang(p, old, key, false)
             a.canvas.art.details.insert(id, hung)

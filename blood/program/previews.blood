@@ -118,7 +118,7 @@ priv fn preview_key(video: sp.video.Video, width: u32, height: u32, index: i64) 
 }
 
 /// A rendered frame, in the order it was rendered in.
-priv fn previewed(store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, key: u64) -> Option<sp.imaging.Pixels> {
+priv fn previewed(store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, key: u64) -> Option<sp.imaging.Pixels> needs { std.tasks.Tasks } {
     let kept = std.sync.Shared.with_mutex(store) { mut s =>
         let kept = s.frames.get_cloned(key)
         if kept is .Some(_) { s.used += 1 }

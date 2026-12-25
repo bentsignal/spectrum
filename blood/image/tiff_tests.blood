@@ -43,61 +43,77 @@ priv fn counted(n: u64) -> Vec<u8> {
 }
 
 test "colors come out as they are stored" {
-    let d = one_strip(3, 2, 8, 3, 2, 1, counted(18))
-    assert dimensions(d)? == (3, 2)
-    let p = decode(d)?
-    assert p.data[0..8] == [1, 2, 3, 255, 4, 5, 6, 255]
-    assert p.data[20..24] == [16, 17, 18, 255]
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let d = one_strip(3, 2, 8, 3, 2, 1, counted(18))
+        assert dimensions(d)? == (3, 2)
+        let p = decode(d)?
+        assert p.data[0..8] == [1, 2, 3, 255, 4, 5, 6, 255]
+        assert p.data[20..24] == [16, 17, 18, 255]
+    }
 }
 
 test "sixteen bits keep their depth until they are shown" {
-    let samples: Vec<u8> = [0x12, 0x34, 0xff, 0xff, 0x00, 0x80, 0x00, 0x81]
-    let p = read_photo(one_strip(4, 1, 16, 1, 1, 1, samples, true))?
-    assert p.depth == .Sixteen && p.channels == 1
-    assert p.data[0..4] == [0x34, 0x12, 0xff, 0xff]
-    let shown = move p.pixels()
-    assert shown.data[0] == 18 && shown.data[4] == 255 && shown.data[8] == 0 && shown.data[12] == 1
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let samples: Vec<u8> = [0x12, 0x34, 0xff, 0xff, 0x00, 0x80, 0x00, 0x81]
+        let p = read_photo(one_strip(4, 1, 16, 1, 1, 1, samples, true))?
+        assert p.depth == .Sixteen && p.channels == 1
+        assert p.data[0..4] == [0x34, 0x12, 0xff, 0xff]
+        let shown = move p.pixels()
+        assert shown.data[0] == 18 && shown.data[4] == 255 && shown.data[8] == 0 && shown.data[12] == 1
+    }
 }
 
 test "in a white-is-zero photo the numbers run the other way" {
-    let p = read_photo(one_strip(2, 1, 8, 1, 0, 1, [0, 200]))?
-    assert p.data[0..2] == [255, 55]
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = read_photo(one_strip(2, 1, 8, 1, 0, 1, [0, 200]))?
+        assert p.data[0..2] == [255, 55]
+    }
 }
 
 test "one bit a pixel is black or white" {
-    let p = read_photo(one_strip(10, 1, 1, 1, 1, 1, [0b1010_0000, 0b0100_0000]))?
-    assert p.data[0..10] == [255, 0, 255, 0, 0, 0, 0, 0, 0, 255]
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = read_photo(one_strip(10, 1, 1, 1, 1, 1, [0b1010_0000, 0b0100_0000]))?
+        assert p.data[0..10] == [255, 0, 255, 0, 0, 0, 0, 0, 0, 255]
+    }
 }
 
 test "ink becomes light" {
-    let p = decode(one_strip(1, 1, 8, 4, 5, 1, [0, 128, 255, 0]))?
-    assert p.data[0..4] == [255, 127, 0, 255]
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = decode(one_strip(1, 1, 8, 4, 5, 1, [0, 128, 255, 0]))?
+        assert p.data[0..4] == [255, 127, 0, 255]
+    }
 }
 
 test "each compression gives back what was packed" {
-    let line: Vec<u8> = []
-    for _ in 0..6u32 { line.push_bytes([10, 20, 30]) }
-    for _ in 0..2u32 { line.push_bytes([40, 50, 60]) }
-    let packed: [u8; 28] = [11, 10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30, 11, 10, 20, 30, 10, 20, 30, 40, 50, 60, 40, 50, 60, 128, 128]
-    assert read_photo(one_strip(8, 1, 8, 3, 2, 32773, packed))?.data == line
-    let woven: [u8; 18] = [0x80, 0x02, 0x82, 0x81, 0xe8, 0x14, 0x12, 0x07, 0x05, 0x84, 0x40, 0xc5, 0x03, 0x21, 0xe4, 0x2c, 0x79, 0x01]
-    assert read_photo(one_strip(8, 1, 8, 3, 2, 5, woven))?.data == line
-    assert read_photo(one_strip(8, 1, 8, 3, 2, 8, std.compress.deflate.deflate_zlib_level(line, 6)))?.data == line
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let line: Vec<u8> = []
+        for _ in 0..6u32 { line.push_bytes([10, 20, 30]) }
+        for _ in 0..2u32 { line.push_bytes([40, 50, 60]) }
+        let packed: [u8; 28] = [11, 10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30, 11, 10, 20, 30, 10, 20, 30, 40, 50, 60, 40, 50, 60, 128, 128]
+        assert read_photo(one_strip(8, 1, 8, 3, 2, 32773, packed))?.data == line
+        let woven: [u8; 18] = [0x80, 0x02, 0x82, 0x81, 0xe8, 0x14, 0x12, 0x07, 0x05, 0x84, 0x40, 0xc5, 0x03, 0x21, 0xe4, 0x2c, 0x79, 0x01]
+        assert read_photo(one_strip(8, 1, 8, 3, 2, 5, woven))?.data == line
+        assert read_photo(one_strip(8, 1, 8, 3, 2, 8, std.compress.deflate.deflate_zlib_level(line, 6)))?.data == line
+    }
 }
 
 test "a fax page unrolls" {
-    let page: [u8; 11] = [0x26, 0xa2, 0x99, 0xb8, 0x58, 0x9d, 0x03, 0x70, 0x01, 0x00, 0x10]
-    let p = read_photo(one_strip(20, 3, 1, 1, 1, 4, page))?
-    for col in 0..20u64 {
-        assert p.data[col] == (if col < 8 || col > 15 { 255u8 } else { 0u8 })
-        assert p.data[20 + col] == (if col < 6 || col > 15 { 255u8 } else { 0u8 })
-        assert p.data[40 + col] == 0
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let page: [u8; 11] = [0x26, 0xa2, 0x99, 0xb8, 0x58, 0x9d, 0x03, 0x70, 0x01, 0x00, 0x10]
+        let p = read_photo(one_strip(20, 3, 1, 1, 1, 4, page))?
+        for col in 0..20u64 {
+            assert p.data[col] == (if col < 8 || col > 15 { 255u8 } else { 0u8 })
+            assert p.data[20 + col] == (if col < 6 || col > 15 { 255u8 } else { 0u8 })
+            assert p.data[40 + col] == 0
+        }
     }
 }
 
 test "samples kept as steps from the pixel before add up" {
-    let p = read_photo(one_strip(3, 1, 8, 1, 1, 8, std.compress.deflate.deflate_zlib_level([250, 10, 1], 6), false, 1, 2))?
-    assert p.data[0..3] == [250, 4, 5]
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = read_photo(one_strip(3, 1, 8, 1, 1, 8, std.compress.deflate.deflate_zlib_level([250, 10, 1], 6), false, 1, 2))?
+        assert p.data[0..3] == [250, 4, 5]
+    }
 }
 
 test "a TIFF export is the file Spectrum's Rust version writes" {
@@ -127,15 +143,17 @@ test "a turned and cropped photo keeps its depth in a PNG file" {
 }
 
 test "damaged files fail and do not crash" {
-    let whole = one_strip(3, 2, 8, 3, 2, 1, counted(18))
-    for n in 0..whole.len() - 13 { assert (try decode(whole[0..n])).is_err() }
-    // Every byte of the directory, changed.
-    for i in 26..whole.len() {
-        for v in [0u8, 1, 255] {
-            let bad = whole.clone()
-            bad[i] = v
-            let _ = try decode(bad)
-            let _ = try dimensions(bad)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let whole = one_strip(3, 2, 8, 3, 2, 1, counted(18))
+        for n in 0..whole.len() - 13 { assert (try decode(whole[0..n])).is_err() }
+        // Every byte of the directory, changed.
+        for i in 26..whole.len() {
+            for v in [0u8, 1, 255] {
+                let bad = whole.clone()
+                bad[i] = v
+                let _ = try decode(bad)
+                let _ = try dimensions(bad)
+            }
         }
     }
 }

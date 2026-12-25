@@ -103,6 +103,7 @@ priv fn canvas_drawn_whole(mut a: App, ask: WholeAsk, move made: std.Result<Whol
         .Err(e) => { if ask.points.is_some() {} else if ask.font is .Some(path) { refuse_font(mut a, path) } else { a.say_error(e.message) } }
         .Ok(p) => {
             a.record_value("canvas_render", p.ms)
+            a.record_value("render_resolve", p.resolve)
             // One that is not kept takes the place of the last such one.
             let old = a.canvas.art.whole
             if old is .Some(o) && a.canvas.art.kept.any({ k => k.image == o.image }) { old = .None }
@@ -157,6 +158,7 @@ priv fn part_drawn(mut a: App, key: u64, move made: std.Result<LayerPicture, sp.
         .Err(e) => { a.say_error(e.message); return }
         .Ok(p) => {
             a.record_value("canvas_detail_render", p.ms)
+            a.record_value("render_resolve", p.resolve)
             let hung = a.hang(p, a.canvas.art.part, key, false)
             a.canvas.art.part = .Some(hung)
         }

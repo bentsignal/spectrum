@@ -1,0 +1,62 @@
+namespace sp.codecs.jpeg
+
+/// A picture with fine grain, smooth parts, and flat ones.
+priv fn made_up(w: u32, h: u32, seed: u32) -> sp.codecs.Image {
+    let pixels: Vec<u8> = []
+    let grain = seed | 1
+    for y in 0..h {
+        for x in 0..w {
+            grain ^= grain << 13
+            grain ^= grain >> 17
+            grain ^= grain << 5
+            let strength = if (x / 200 + y / 160) % 3 == 0 { 0 } else { (x + y) % 90 }
+            for c in 0..3u32 { pixels.push(((x * (c + 1) / 9 + y / 7) % 160 + (grain >> (c * 8)) % (strength + 1)).to_u8()) }
+            pixels.push(255)
+        }
+    }
+    sp.codecs.Image { w, h, pixels }
+}
+
+/// What one thread makes of a file.
+priv fn on_one_thread(bytes: [u8]) -> Vec<u8> needs { std.tasks.Tasks } fails { sp.codecs.Error } {
+    let out: Vec<u8> = []
+    let _ = sp.codecs.decode_into(bytes, sp.codecs.Caps { max_pixels: 1 << 40 }, mut out)?
+    out
+}
+
+test "a photo decoded on every thread is the one a single thread decodes" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        for (w, h, seed) in [(1600u32, 1200u32, 1u32), (1987, 1404, 7), (2400, 1000, 99), (1203, 2208, 5)] {
+            let picture = made_up(w, h, seed)
+            for quality in [40u32, 75, 95] {
+                for halved in [false, true] {
+                    let bytes = if halved { sp.codecs.jpeg_encode_420(picture, quality)? } else { sp.codecs.jpeg_encode(picture, quality)? }
+                    let made = sp.codecs.decode(bytes, sp.codecs.Caps { max_pixels: 1 << 40 })?
+                    let expected = on_one_thread(bytes)?
+                    assert (made.w, made.h) == (w, h)
+                    assert made.pixels == expected
+                }
+            }
+        }
+    }
+}
+
+test "the pieces of a photo's scan agree on where its rows begin" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let bytes = sp.codecs.jpeg_encode(made_up(1600, 1200, 3), 90)?
+        let source = sp.codecs.image_source(bytes, sp.codecs.Caps { max_pixels: 1 << 40 })?
+        let .Jpeg(frame) = move source.raster else { fail sp.codecs.Error.Unsupported }
+        let seen: Option<u64> = .None
+        for i in 0..bytes.len() - 1 { if seen.is_none() && bytes[i] == 0xff && bytes[i + 1] == 0xda { seen = .Some(i + 14) } }
+        let .Some(start) = seen else { fail sp.codecs.Error.Malformed }
+        default_huffman(mut frame.tables.dc, mut frame.tables.ac)
+        for i in 0..2u64 {
+            build_prefix_opts(mut frame.tables.dc[i], false)?
+            build_prefix_opts(mut frame.tables.ac[i], true)?
+        }
+        let part = ScanComponent { index: 0, dc: 1, ac: 1 }
+        let l = Layout { y: ScanComponent { index: 0, dc: 0, ac: 0 }, cb: part, cr: part, luma: 1 }
+        let rows = find_rows(bytes, Segment { start, end: bytes.len() - 2 }, frame.tables.dc, frame.tables.ac, l, 200, 150)
+        assert rows.len() == 150
+    }
+}
