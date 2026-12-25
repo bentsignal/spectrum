@@ -26,6 +26,8 @@ permissions:
 
 env:
   BLOOD_VERSION: 0.0.22
+  LLVM_VERSION: 23.1.6
+  LLVM_SHA256: 81f7eb520ca698eb2d5cd8bc4b8f24f7add9ed66ed40a6f722a6e6f060737c00
   VPK_VERSION: 1.3.39-g8d2844f
   # The oldest macOS Blood's programs run on.
   MACOSX_DEPLOYMENT_TARGET: "15.0"
@@ -74,7 +76,33 @@ jobs:
           Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
           & $script -Version $env:BLOOD_VERSION -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
           "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
-          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
+      # The runner's own LLVM is older than its Visual Studio asks for.
+      - name: Keep LLVM between runs
+        if: runner.os == 'Windows'
+        id: llvm
+        uses: actions/cache@v5
+        with:
+          path: llvm
+          key: blood-llvm-${{ env.LLVM_VERSION }}
+      - name: Unpack LLVM
+        if: runner.os == 'Windows' && steps.llvm.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'llvm.msi'
+          curl.exe -fsSL --retry 3 -o $msi "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.msi"
+          if ((Get-FileHash $msi).Hash -ne $env:LLVM_SHA256) { throw 'LLVM is not the file expected' }
+          $all = Join-Path $env:RUNNER_TEMP 'llvm-all'
+          $done = Start-Process msiexec -ArgumentList '/a', $msi, '/qn', "TARGETDIR=$all" -Wait -PassThru
+          if ($done.ExitCode) { throw "msiexec ended with $($done.ExitCode)" }
+          $from = (Get-ChildItem $all -Recurse -Filter clang.exe | Select-Object -First 1).Directory.Parent.FullName
+          New-Item -ItemType Directory -Force llvm\bin, llvm\lib | Out-Null
+          foreach ($file in 'clang.exe', 'lld-link.exe', 'llvm-mt.exe', 'llvm-rc.exe', 'LLVM-C.dll') { Copy-Item "$from\bin\$file" llvm\bin }
+          Copy-Item -Recurse "$from\lib\clang" llvm\lib
+      - name: Use that LLVM
+        if: runner.os == 'Windows'
+        run: |
+          cygpath -w "$PWD/llvm/bin" >> "$GITHUB_PATH"
+          llvm/bin/clang.exe --version
       - name: Keep FFmpeg between runs
         if: runner.os == 'macOS'
         id: ffmpeg
