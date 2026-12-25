@@ -57,6 +57,12 @@ priv fn rest(d: [u8], at: u64) -> [u8] from { d } fails { sp.base.Fault } {
     d[at..]
 }
 
+/// Like `rest`, where rawler wants at least one byte.
+priv fn some_rest(d: [u8], at: u64) -> [u8] from { d } fails { sp.base.Fault } {
+    if at >= d.len() { fail behind("subview_until_eof_padded", "$at") }
+    d[at..]
+}
+
 /// Whether `d` holds `sign` at `at`.
 priv fn has_at(d: [u8], at: u64, sign: [u8]) -> bool {
     at <= d.len() && sign.len() <= d.len() - at && d[at..at + sign.len()].eq(sign)

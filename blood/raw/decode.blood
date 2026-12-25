@@ -52,7 +52,7 @@ priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
         "KODAK" => .Dcs
         "Kodak" => .Dcr
         "Phase One" | "Phase One A/S" | "Leaf" => .Iiq
-        _ => { fail unsupported_by("Couldn't find a decoder for make \"$make\"", if root.root_get(0x010f) is .Some(e) { e.text() ?? "" } else { "" }, if root.root_get(0x0110) is .Some(e) { e.text() ?? "" } else { "" }, "") }
+        _ => { fail unsupported_by("Couldn't find a decoder for make \"$make\"", make, if root.root_get(0x0110) is .Some(e) { e.text() ?? "" } else { "" }, "") }
     }
     // Some makers keep more directories under a tag of their own.
     if form == .Cr2 { root = read_tiff(d, [33424])? }

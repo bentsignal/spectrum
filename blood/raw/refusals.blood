@@ -34,6 +34,16 @@ priv fn misfit() -> sp.base.Fault { cut_short() }
 @cold
 priv fn behind(by: str, place: str) -> sp.base.Fault { refused("I/O Error without context: $by(): Offset $place is behind EOF") }
 
+/// The file ends inside a value that is read on its own.
+@cold
+priv fn ran_out() -> sp.base.Fault { refused("I/O Error without context: failed to fill whole buffer") }
+
+/// The file ends before a directory starts.
+@cold
+priv fn directory_ran_out() -> sp.base.Fault {
+    refused("I/O error: Error { kind: UnexpectedEof, message: \"failed to fill whole buffer\" }")
+}
+
 @cold
 priv fn no_note() -> sp.base.Fault { refused("File has not makernotes") }
 

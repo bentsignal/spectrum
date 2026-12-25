@@ -8,8 +8,9 @@ priv const FUJI_TABLE: u32 = 0xfaaa
 priv const FUJI_PLACE: u32 = 0xf007
 
 pub fn raf_root(d: [u8]) -> Ifd fails { sp.base.Fault } {
-    if d.len() < 104 { fail cut_short() }
+    if d.len() < 88 { fail ran_out() }
     let root = read_chain(d, 0, fuji_after(be32(d, 84)), 0, 10, true, [SUB_IFDS, EXIF_IFD])?
+    if d.len() < 104 { fail ran_out() }
     let photo = be32(d, 100)
     let own = try read_chain(d, 0, photo, 0, 10, true, [FUJI_IFD])
     if move own is .Ok(ifd) { root.subs.push(Subs { tag: FUJI_IFD, ifds: [move ifd] }) }
@@ -84,7 +85,7 @@ pub fn raf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     }
     let cfa = Cfa.new(camera.cfa)?
     let offset = raw.base.to_u64() + raw.need(FUJI_PLACE)?.uint(0)
-    let len = if raw.get(0xf008) is .Some(e) { e.uint(0) } else { if offset >= d.len() { fail behind("subview_until_eof_padded", "$offset") }; d.len() - offset }
+    let len = if raw.get(0xf008) is .Some(e) { e.uint(0) } else { some_rest(d, offset)?.len() }
     let src = roomy(d, offset, len)?
     let samples = if camera.hint("double_width") { unpack(src, .Le16, width, height, width * 4, dummy)? }
         else if camera.hint("jpeg32") {
@@ -132,7 +133,7 @@ priv fn fuji_plates(src: [u8], width: u64, height: u64, dummy: bool) -> Samples 
     let s = Samples.new(width, height, dummy)?
     if dummy { return move s }
     let wide = width / 8
-    if src.len() < wide * 8 * height * 2 { fail cut_short() }
+    if src.len() < wide * 8 * height * 2 { fail ran_out() }
     std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
         for n in 0..8u64 {
             let from = (n * height + row) * wide * 2

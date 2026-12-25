@@ -11,7 +11,7 @@ priv fn ari_camera(d: [u8]) -> Camera fails { sp.base.Fault } { find_camera("ARR
 pub fn ari_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
     let camera = ari_camera(d)?
     let _ = part(d, 0, 112)?
-    let src = rest(d, le32(d, 8).to_u64())?
+    let src = some_rest(d, le32(d, 8).to_u64())?
     let (width, height) = (le32(d, 0x14).to_u64(), le32(d, 0x18).to_u64())
     let samples = if camera.hint("little-endian") { unpack12(src, false, width, height, dummy)? } else { unpack_run(src, .Be12InWords32, width, height, dummy)? }
     let wb: [f32; 4] = [float_at(d, 100), float_at(d, 104), float_at(d, 108), NO_WB]
@@ -90,13 +90,13 @@ priv struct Minolta { camera: Camera, tiff: Ifd, at: u64, width: u64, height: u6
 priv fn mrw_open(d: [u8]) -> Minolta fails { sp.base.Fault } {
     if be32(d, 0) != 0x004d524d { return mrw_jpeg_open(d)? }
     let at = be32(d, 4).to_u64() + 8
-    if at > d.len() { fail cut_short() }
     let (width, height): (u64, u64) = (0, 0)
     let packed = false
     let wb: [u32; 4] = [0; 4]
     let tiff: u64 = 0
     let here: u64 = 8
     while here + 20 < at {
+        if here + 8 > d.len() { fail cut_short() }
         let len = be32(d, here + 4).to_u64()
         match be32(d, here) {
             0x505244 => { height = be16(d, here + 16).to_u64(); width = be16(d, here + 18).to_u64(); packed = byte(d, here + 24) == 12 }
@@ -199,7 +199,7 @@ pub fn dcr_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let (camera, notes) = dcr_open(d, root)?
     let raw = root.first_with(CFA_PATTERN) ?? { fail no_directory("CFAPattern") }
     let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
-    let src = rest(d, raw.need(STRIPS)?.uint(0))?
+    let src = some_rest(d, raw.need(STRIPS)?.uint(0))?
     let line = notes.need(0x090d)?
     let curve: Vec<u16> = []
     for i in 0..line.count { curve.push(line.u32(i).to_u16()) }
@@ -260,7 +260,7 @@ pub fn dcs_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let camera = named_camera(root, "")?
     let raw = root.first_where(0x00fe, 0) ?? { fail refused("Failed to find IFD with subfile type 0") }
     let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
-    let src = rest(d, raw.need(STRIPS)?.uint(0))?
+    let src = some_rest(d, raw.need(STRIPS)?.uint(0))?
     let line = root.root_get(0x0123) ?? { fail missing(0x0123) }
     let curve: Vec<u16> = []
     for i in 0..256u64 { curve.push(line.u32(i).to_u16()) }

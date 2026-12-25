@@ -67,7 +67,8 @@ pub fn arw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
 /// Unscrambles `len` bytes at `at`.
 @overflow(wrap)
 priv fn sony_unscramble(d: [u8], at: u64, len: u64, key: u32) -> Vec<u8> fails { sp.base.Fault } {
-    let src = part(d, at, len / 4 * 4)?
+    if at + len / 4 * 4 > d.len() { fail refused("sony_decrypt() failed: buffer to short") }
+    let src = d[at..at + len / 4 * 4]
     let pad: [u32; 128] = [0; 128]
     let k = key
     for p in 0..4u64 { k = k * 48828125 + 1; pad[p] = k }
@@ -296,7 +297,9 @@ priv fn arw_scrambled(d: [u8], root: Ifd, camera: Camera, dummy: bool) -> RawIma
     let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
     let samples = Samples.new(width, height, true)?
     if !dummy {
-        let first = be32(d, 200896 + byte(d, 200896).to_u64() * 4)
+        let place = 200896 + byte(d, 200896).to_u64() * 4
+        if place + 4 > d.len() { fail cut_short() }
+        let first = be32(d, place)
         let head = sony_unscramble(d, 164600, 40, first)?
         let clear = sony_unscramble(d, 862144, width * height * 2, le32(head, 22))?
         samples = unpack16(clear, true, width, height, false)?

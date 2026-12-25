@@ -27,8 +27,7 @@ pub fn rw2_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let width = raw.need(0x0002)?.uint(0)
     let height = raw.need(0x0003)?.uint(0)
     let at = raw.need(if split { 0x0118 } else { STRIPS })?.uint(0)
-    if at >= d.len() { fail behind("subview_until_eof_padded", "$at") }
-    let src = d[at..]
+    let src = some_rest(d, at)?
     let samples = if !split && src.len() + 16 >= width * height * 2 { unpack(src, .Le12High, width, height, width * 2, dummy)? }
         else if !split && src.len() + 16 >= width * height * 3 / 2 { unpack12_control(src, false, width, height, dummy)? }
         else { lumix_unpack(d, src, root, kind, bits, width, height, split, dummy)? }

@@ -21,8 +21,10 @@ priv fn box_at(d: [u8], s: Span, name: [u8], n: u64) -> Option<Span> {
             size = (be32(d, at + 8).to_u64() << 32) | be32(d, at + 12).to_u64()
             from += 8
         }
-        if size < from - at || size > s.end - at { return .None }
         let named = has_at(d, at + 4, name)
+        // A file cut short in its samples still says what it is.
+        if size > s.end - at && named && has_at(name, 0, b"mdat") { size = s.end - at }
+        if size < from - at || size > s.end - at { return .None }
         if has_at(d, at + 4, b"uuid") {
             named = named && has_at(d, from, CANON_BOX)
             from += 16

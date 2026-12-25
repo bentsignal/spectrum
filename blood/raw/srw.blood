@@ -15,7 +15,7 @@ pub fn srw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.
     let raw = root.first_with(STRIPS) ?? { fail no_directory("StripOffsets") }
     let width = raw.need(0x0100)?.uint(0)
     let height = raw.need(0x0101)?.uint(0)
-    let src = rest(d, raw.need(STRIPS)?.uint(0))?
+    let src = some_rest(d, raw.need(STRIPS)?.uint(0))?
     let way = raw.need(0x0103)?.u32(0)
     let bits = raw.need(0x0102)?.u32(0)
     let samples = match way {
