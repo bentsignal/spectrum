@@ -238,3 +238,31 @@ test "a clip whose file is gone is said once, and the others still show" {
         }
     }
 }
+
+test "a playback copy that arrives keeps the playhead and the chosen sound track" {
+    provide { sp.media.Native, Wave, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_engine_copy")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        counting_clip(folder.join("$CLIP.mp4")?)?
+        let clip = clip_in(folder.path())?
+        provide { FolderFiles(folder.path()), Polled } {
+            run(QUIET) { mut e =>
+                e.player.open_clip(clip)
+                e.player.choose_track(1)
+                e.player.seek(at(7))
+                let copied = clip.clone()
+                copied.copy = .Some(clip.path.clone())
+                e.player.copy_ready(copied)
+                let .Some(shown) = settle(mut e) else { assert false; return }
+                assert e.player.take_problem() is .None
+                assert e.player.uses_copy() && e.player.shows_sharp()
+                assert shown.index == 7 && std.f64.abs(number_in(shown.picture) - 7.0) < 0.5
+                assert e.player.sound_track() == 1
+                assert e.player.now() == at(7)
+                // Another clip starts with its first.
+                e.player.open_clip(clip)
+                assert e.player.sound_track() == 0
+            }
+        }
+    }
+}
