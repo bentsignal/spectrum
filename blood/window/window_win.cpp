@@ -512,8 +512,8 @@ extern "C" void sp_window_caption(const int32_t *rects, size_t count) {
 }
 
 extern "C" void sp_window_act(int32_t what) {
-    // A window kept off the screen would come onto it.
-    if (!sp_hwnd || w.o.hidden) return;
+    // A window nobody sees would come onto the screen.
+    if (!sp_hwnd || !IsWindowVisible(sp_hwnd)) return;
     if (what == 1) ShowWindowAsync(sp_hwnd, SW_MINIMIZE);
     if (what == 2) ShowWindowAsync(sp_hwnd, IsZoomed(sp_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
     if (what == 3) {

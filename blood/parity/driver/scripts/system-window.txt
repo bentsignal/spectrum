@@ -1,0 +1,78 @@
+# The window's own buttons, its states, and monitors of other densities.
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+move 1206 15
+wait 300
+shot maximize-hover
+click 1206 15
+wait 500
+move 700 5
+wait 100
+move 702 5
+wait 500
+shot maximized
+restore
+wait 400
+move 700 5
+wait 100
+move 702 5
+wait 400
+shot restored
+move 1160 15
+wait 200
+shot minimize-hover
+move 1251 15
+wait 200
+shot close-hover
+move 700 400
+minimize
+wait 500
+restore
+wait 400
+move 700 5
+wait 100
+move 702 5
+wait 400
+shot back-from-minimized
+double 700 8
+wait 500
+move 700 5
+wait 100
+move 702 5
+wait 500
+shot maximized-by-title
+restore
+wait 800
+dpi 144
+wait 400
+move 500 5
+wait 100
+move 502 5
+wait 700
+shot at-150
+click 100 289
+wait 500
+shot at-150-clicked
+dpi 192
+wait 400
+move 500 5
+wait 100
+move 502 5
+wait 700
+shot at-200
+dpi 96
+wait 400
+move 500 5
+wait 100
+move 502 5
+wait 700
+shot at-100
+size 700 500
+wait 400
+move 500 5
+wait 100
+move 502 5
+wait 700
+shot smallest
