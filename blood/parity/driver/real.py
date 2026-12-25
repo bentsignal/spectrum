@@ -89,7 +89,12 @@ class App:
         self.settle()
 
     def settle(self):
-        u.SendMessageTimeoutW(self.h, 0, 0, 0, 2, 5000, None)
+        """Waits until the app has handled what was posted. A sent message is answered before the posted
+        ones are looked at, so only a second one, sent once the app is at work on those, waits for them;
+        a key whose Ctrl or Shift was let go before it was handled would lose it."""
+        for _ in range(3):
+            u.SendMessageTimeoutW(self.h, 0, 0, 0, 2, 5000, None)
+            time.sleep(0.002)
 
     def scale(self): return (self.dots or u.GetDpiForWindow(self.h) or 96) / 96
 
