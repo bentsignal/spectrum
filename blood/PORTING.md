@@ -227,6 +227,54 @@ hold, and not before:
 
 Do not report it finished, or stop, while any of these is open.
 
+## Windows against Rust
+
+Checked on December 25, 2026, both apps on the same library, on the same PC.
+
+- `parity/driver` opened every screen in both apps with the messages Windows
+  sends for a mouse and a keyboard, 73 scripts. What still differs is what
+  moves by itself (selection outlines, a stroke half painted, preview
+  progress), what Rust draws late, and the list below.
+- The benchmark passed five full runs in a row. Rust missed five to seven
+  budgets on the same PC.
+- All 429 tests pass. Every exported video frame is the same as Rust's.
+
+| | Rust | Blood |
+| --- | --- | --- |
+| Desktop app, without FFmpeg | 44.3 MB | 17.5 MB |
+| Command line | 26.4 MB | 14.7 MB |
+| Installer | 108.6 MB | 92.7 MB |
+| Memory, library open | 355 MB | 149 MB |
+| Memory, editing a photo | 522 MB | 294 MB |
+| Memory, editing a canvas | 415 MB | 220 MB |
+| Memory, editing a video | 679 MB | 340 MB |
+| Open an edited photo | 324 ms | 245 ms |
+| Open a very large canvas | 902 ms | 684 ms |
+| Zoom a canvas until sharp, p95 | 393 ms | 171 ms |
+| Slider to screen, p95 | 17.6 ms | 12.5 ms |
+| Scrub a video, p95 | 13.4 ms | 17.6 ms |
+| Export 14 s of 1080p, H.264 / ProRes | 4.8 / 9.2 s | 5.2 / 9.1 s |
+
+Time a program under a name `out/quick.ps1` or the like lifts from Windows's
+power saving: one started without a window runs on the slow cores, about three
+times slower, whichever version it is.
+
+Not tried for real: an input method for Chinese or Japanese, two monitors of
+different scale, Windows's Snap layouts, and opening a link or a folder.
+
+Different on purpose, mostly where Rust loses work or shows something late:
+
+- An undone canvas shows at once. Rust waits for the next mouse move.
+- A color dragged outside its picker follows the pointer. Rust stops there.
+- The Volume slider follows undo.
+- A canvas fits a resized window at once. Rust waits for the next mouse move.
+- Edits waiting to be saved are saved on close, and edits made during an undo
+  are kept. Rust can lose both.
+- A brush stroke stops at 4096 points. Rust loses such a stroke.
+- Going to a revision of an open video shows it at once.
+- Right-clicking through a dialog does nothing.
+- The app keeps its library and settings in "Spectrum Blood", not "Spectrum".
+
 ## Parity
 
 One line per Rust source file in `apps/spectrum-desktop/src` as it is matched
