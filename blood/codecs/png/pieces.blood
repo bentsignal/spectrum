@@ -1,0 +1,77 @@
+/// The compressed part of a large photo's PNG file, made on every thread.
+namespace sp.codecs.png
+
+/// How many bytes one thread packs at a time: 16 blocks.
+priv const PIECE_BYTES: u64 = 16 * ZLIB_BLOCK_SIZE
+
+/// The IDAT chunks for filtered rows, or `.None` when a search for repeats would make them much
+/// smaller. Each piece packs on its own and fills a chunk of its own, so a larger picture takes more
+/// threads instead of more time.
+pub fn photo_chunks(raw: [u8]) -> Option<Vec<u8>> needs { std.tasks.Tasks } {
+    if !photo_residuals(raw) { return .None }
+    let count = (raw.len() + PIECE_BYTES - 1) / PIECE_BYTES
+    let firsts: Vec<u64> = []
+    for i in 0..count { firsts.push(i * PIECE_BYTES) }
+    let pieces = std.tasks.par_map_dynamic(firsts, 1) { first =>
+        let end = std.num.min(first + PIECE_BYTES, raw.len())
+        let piece = raw[first..end]
+        (photo_piece(piece, first == 0, end == raw.len()), std.compress.deflate.adler32(piece), piece.len())
+    }
+    let size: u64 = 64
+    for p in pieces { size += p.0.len() }
+    let out: Vec<u8> = Vec.with_capacity(size)
+    let sum: u32 = 1
+    for p in pieces {
+        out.push_bytes(p.0)
+        sum = adler32_joined(sum, p.1, p.2)
+    }
+    let tail: Vec<u8> = []
+    push32(mut tail, sum.to_u64())
+    chunk(mut out, [73, 68, 65, 84], tail)
+    .Some(move out)
+}
+
+/// One piece as a whole IDAT chunk. All but the last end at a full byte, with an empty stored block.
+priv fn photo_piece(piece: [u8], first: bool, last: bool) -> Vec<u8> {
+    let blocks = (piece.len() + ZLIB_BLOCK_SIZE - 1) / ZLIB_BLOCK_SIZE
+    let out: Vec<u8> = Vec.filled(piece.len() + blocks * 6 + 64, 0u8)
+    out[4] = 'I'
+    out[5] = 'D'
+    out[6] = 'A'
+    out[7] = 'T'
+    let w = FastWriter { pos: 8, acc: 0, used: 0 }
+    if first {
+        out[8] = 0x78
+        out[9] = 0x01
+        w.pos = 10
+    }
+    let scratch = HuffScratch.new()
+    let at: u64 = 0
+    while at < piece.len() {
+        let end = std.num.min(at + ZLIB_BLOCK_SIZE, piece.len())
+        emit_photo_block(piece[at..end], last && end == piece.len(), mut scratch, mut w, mut out)
+        at = end
+    }
+    if !last {
+        fast_put(mut w, mut out, 0, 3)
+        fast_align(mut w, mut out)
+        std.bytes.store_u32_le_slice(mut out, w.pos, 0xffff_0000u32)
+        w.pos += 4
+    }
+    fast_align(mut w, mut out)
+    std.bytes.store_u32_le_slice(mut out, 0, (w.pos - 8).to_u32().swap_bytes())
+    let sum = std.hash.crc32(out[4..w.pos])
+    std.bytes.store_u32_le_slice(mut out, w.pos, sum.swap_bytes())
+    out.truncate(w.pos + 4)
+    move out
+}
+
+/// The Adler-32 sum of two runs of bytes from the sum of each and the length of the second.
+priv fn adler32_joined(first: u32, second: u32, len: u64) -> u32 {
+    let m: u64 = 65521
+    let a = (first & 0xffff).to_u64()
+    let b = (first >> 16).to_u64()
+    let low = (a + (second & 0xffff).to_u64() + m - 1) % m
+    let high = (b + (second >> 16).to_u64() + len % m * ((a + m - 1) % m)) % m
+    (low | (high << 16)).to_u32()
+}

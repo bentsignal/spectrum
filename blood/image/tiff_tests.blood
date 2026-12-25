@@ -173,3 +173,24 @@ test "a refusal has the words Spectrum's Rust version has" {
         assert refusal(one_strip(1, 1, 8, 1, 1, 2, [7])) == "The decoder for Tiff does not support the format features compression method Huffman is unsupported"
     }
 }
+
+test "a large noisy photo comes back from its PNG file as it was" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        // More than two pieces of the compressed data, with the last one short.
+        let (w, h) = (1500u32, 1000u32)
+        let data: Vec<u8> = Vec.with_capacity(6000000)
+        let seed: u32 = 7
+        for _ in 0..w * h {
+            for c in 0..3u32 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+                data.push((60 + c * 40 + (seed >> 27)).to_u8())
+            }
+            data.push(255)
+        }
+        let png = Photo { width: w, height: h, channels: 4, depth: .Eight, data: data.clone() }.encode(.Png, 92)?
+        let chunks: u64 = 0
+        for i in 0..png.len() - 4 { if png[i] == 'I' && png[i + 1] == 'D' && png[i + 2] == 'A' && png[i + 3] == 'T' { chunks += 1 } }
+        assert chunks > 3
+        assert decode(png)?.data == data
+    }
+}

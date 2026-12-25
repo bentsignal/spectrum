@@ -106,7 +106,10 @@ priv fn png_write(p: Photo) -> Vec<u8> needs { std.tasks.Tasks } fails { sp.base
     head.push(match p.channels { 1 => 0, 2 => 4, 3 => 2, _ => 6 })
     head.push_bytes([0, 0, 0])
     png_part(mut out, b"IHDR", head)
-    png_part(mut out, b"IDAT", std.compress.deflate.deflate_zlib_level(raw, 1))
+    match sp.codecs.png.photo_chunks(raw) {
+        .Some(chunks) => out.push_bytes(chunks)
+        .None => png_part(mut out, b"IDAT", std.compress.deflate.deflate_zlib_level(raw, 1))
+    }
     png_part(mut out, b"IEND", [])
     move out
 }
