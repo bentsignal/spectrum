@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the app and the command line into out/spectrum, ready to run: `bash blood/build.sh`.
 # Needs `blood` and its LLVM on PATH, and FFMPEG_DIR at a shared FFmpeg 9 build.
-# SPECTRUM_FLAVOR=dev gives Spectrum Dev's icon and name.
+# SPECTRUM_FLAVOR=dev builds Spectrum Dev: its icon, name, library, and releases are its own.
 set -euo pipefail
 cd "$(dirname "$0")"
 out=out/spectrum
@@ -46,5 +46,18 @@ MINGW* | MSYS* | CYGWIN*)
   app=
   ;;
 esac
-LINK="$libraries" blood build sp.cli.main --release -o "$out/spectrum$ext" --db .blood/cli
-LINK="$libraries $app" blood build sp.app.main --release -o "$out/spectrum-desktop$ext" --db .blood/desktop
+to="$PWD/$out"
+if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then
+  # Blood sets no constant from outside, so Spectrum Dev is built from a copy that says it is.
+  copy=out/dev/blood
+  rm -rf -- out/dev
+  mkdir -p "$copy/.blood"
+  git ls-files -z . | tar --null -T - -cf - | tar -xf - -C "$copy"
+  (cd .. && git ls-files -z third_party | tar --null -T - -cf -) | tar -xf - -C out/dev
+  [ ! -d .blood/pkgs ] || cp -r .blood/pkgs "$copy/.blood/"
+  sed -i 's/^const DEV: bool = false$/const DEV: bool = true/' "$copy/library/place.blood"
+  grep -q '^const DEV: bool = true$' "$copy/library/place.blood"
+  cd "$copy"
+fi
+LINK="$libraries" blood build sp.cli.main --release -o "$to/spectrum$ext" --db .blood/cli
+LINK="$libraries $app" blood build sp.app.main --release -o "$to/spectrum-desktop$ext" --db .blood/desktop
