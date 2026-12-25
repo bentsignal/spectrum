@@ -66,10 +66,10 @@ priv fn check_slider(mut a: App, mut e: sp.program.Engine, w: Works, photo: sp.r
     if after == before { return ["did not change the image"] }
     let wrong: Vec<str> = []
     if (try saved_edits(a.root, photo)).ok() != .Some(after.clone()) { wrong.push("what was saved differs") }
-    strike(mut a, "ctrl-z")
+    strike(mut a, "secondary-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.image_idle() })
     if a.image.adjust != before { wrong.push("undo did not restore it") }
-    strike(mut a, "ctrl-shift-z")
+    strike(mut a, "secondary-shift-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.image_idle() })
     if a.image.adjust != after { wrong.push("redo did not bring it back") }
     wrong

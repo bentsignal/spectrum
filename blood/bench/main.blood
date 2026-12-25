@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.En
             let only: Vec<str> = []
             for i in 4..a.len() { only.push(a[i].clone()) }
             let window = if windowed { show_window() } else { 0u64 }
-            defer { if window != 0 { let _ = Machine.window_close(window) } }
+            defer { if std.os.target() is .Windows && window != 0 { let _ = Machine.window_close(window) } }
             if measure(a[0], made, only)? { 0 } else { 1 }
         } catch {
             e => {

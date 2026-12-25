@@ -97,7 +97,7 @@ priv fn video_trim(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome ne
     let problem: Option<str> = if saved.is_none() { .Some("the trim was not saved") } else if !trimmed { .Some("dragging the clip's end did not trim it") } else { .None }
     // Back as it was, for the checks after.
     set_focus(mut a, .Workspace)
-    strike(mut a, "ctrl-z")
+    strike(mut a, "secondary-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
     outcome(mut a, "video_trim", [], problem)
 }
@@ -125,10 +125,10 @@ priv fn check_edit(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.rev
         .Ok(saved) => if saved != after { return .Some("what was saved differs from what is shown") }
         .Err(f) => return .Some("the saved video could not be read: ${f.message}")
     }
-    strike(mut a, "ctrl-z")
+    strike(mut a, "secondary-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
     if !same_edit(a.edit_now(), before) { return .Some("undo did not restore the edit") }
-    strike(mut a, "ctrl-shift-z")
+    strike(mut a, "secondary-shift-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
     if !same_edit(a.edit_now(), after) { return .Some("redo did not bring the change back") }
     .None
@@ -138,7 +138,7 @@ priv fn check_edit(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.rev
 priv fn restore_edit(mut a: App, mut e: sp.program.Engine, w: Works, before: sp.video.Video) needs { Outside } {
     set_focus(mut a, .Workspace)
     if same_edit(a.edit_now(), before) { return }
-    strike(mut a, "ctrl-z")
+    strike(mut a, "secondary-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
 }
 
@@ -178,7 +178,7 @@ priv fn video_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures)
     }
     let keyed: Vec<(str, str, Option<EditButton>)> = [
         ("Cut at playhead", "s", .None), ("Delete", "delete", .None), ("Ripple delete", "shift-delete", .None), ("Insert media", ",", .None)
-        ("Overwrite media", ".", .None), ("Enable or disable", "shift-e", .None), ("Link or unlink", "ctrl-l", .None)
+        ("Overwrite media", ".", .None), ("Enable or disable", "shift-e", .None), ("Link or unlink", "secondary-l", .None)
         ("Freeze frame", "", .Some(.Freeze)), ("Reverse", "", .Some(.Reverse)), ("Keyframe added in the other view", "", .Some(.KeyInRemap))
     ]
     for (name, key, button) in keyed {
@@ -257,7 +257,7 @@ priv fn video_preview(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome
     set_focus(mut a, .Workspace)
     let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
     let changed = e.previews.has(a.edit_now(), a.playback.size, 10)
-    strike(mut a, "ctrl-z")
+    strike(mut a, "secondary-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
     let undone = e.previews.has(a.edit_now(), a.playback.size, 10)
     if changed || !undone { problem = .Some("an edit should lose its frames and undo find them: after the edit $changed, after undo $undone") }

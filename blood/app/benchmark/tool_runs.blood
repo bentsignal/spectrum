@@ -86,10 +86,10 @@ priv fn check_change(mut a: App, mut e: sp.program.Engine, w: Works, canvas: sp.
         .Ok(disk) => if !shows_same(after, disk) { return .Some("what was saved differs from what is shown") }
         .Err(f) => return .Some("the saved canvas could not be read: ${f.message}")
     }
-    strike(mut a, "ctrl-z")
+    strike(mut a, "secondary-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.canvas_idle() })
     if !shows_same(a.canvas.doc, before) { return .Some("undo did not restore the canvas") }
-    strike(mut a, "ctrl-shift-z")
+    strike(mut a, "secondary-shift-z")
     let _ = until(mut a, mut e, w, 20000, { a => a.canvas_idle() })
     if !shows_same(a.canvas.doc, after) { return .Some("redo did not bring the change back") }
     .None

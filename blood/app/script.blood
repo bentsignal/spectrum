@@ -168,11 +168,16 @@ priv fn Script.run(mut s: Script, mut a: App, line: str, w: Vec<str>) -> u32 nee
 priv fn stroke(s: str) -> sp.window.Event {
     let mods = sp.window.Mods {}
     let rest = s.clone()
-    while rest.len() > 1 {
-        if rest.starts_with("ctrl-") { mods.ctrl = true; rest = rest[5..].clone() } else if rest.starts_with("shift-") { mods.shift = true; rest = rest[6..].clone() } else if rest.starts_with("alt-") { mods.alt = true; rest = rest[4..].clone() } else if rest.starts_with("cmd-") { mods.meta = true; rest = rest[4..].clone() } else if rest.starts_with("secondary-") {
-            mods.hold_secondary()
-            rest = rest[10..].clone()
-        } else { break }
+    while (try rest.find("-")) is .Ok(dash) && dash + 1 < rest.len() {
+        match rest[0..dash] {
+            "ctrl" => mods.ctrl = true
+            "shift" => mods.shift = true
+            "alt" => mods.alt = true
+            "cmd" => mods.meta = true
+            "secondary" => mods.hold_secondary()
+            _ => break
+        }
+        rest = rest[dash + 1..].clone()
     }
     .Key { key: rest, mods, repeat: false, text: "" }
 }
