@@ -32,15 +32,6 @@ fn modifiers(words: &[&str]) -> Modifiers {
     }
 }
 
-/// Says which modifier keys are down.
-fn held(window: &mut Window, modifiers: Modifiers, cx: &mut App) {
-    let event = ModifiersChangedEvent {
-        modifiers,
-        capslock: Capslock::default(),
-    };
-    window.dispatch_event(PlatformInput::ModifiersChanged(event), cx);
-}
-
 /// The button as `MK_*` has it, and the message for pressing it.
 fn button(words: &[&str]) -> (usize, u32) {
     if words.contains(&"right") {
@@ -87,6 +78,54 @@ fn hold_keys(mods: &Modifiers) {
     }
     unsafe {
         SetKeyboardState(keys.as_ptr());
+    }
+}
+
+/// The key's code on the keyboard, and whether it is one of the added keys.
+fn code(key: &str) -> (usize, bool) {
+    match key {
+        "enter" => (0x0d, false),
+        "escape" => (0x1b, false),
+        "tab" => (0x09, false),
+        "space" => (0x20, false),
+        "backspace" => (0x08, false),
+        "delete" => (0x2e, true),
+        "left" => (0x25, true),
+        "up" => (0x26, true),
+        "right" => (0x27, true),
+        "down" => (0x28, true),
+        "home" => (0x24, true),
+        "end" => (0x23, true),
+        "pageup" => (0x21, true),
+        "pagedown" => (0x22, true),
+        _ => {
+            let letter = key.encode_utf16().next().expect("a key");
+            (unsafe { VkKeyScanW(letter) } as usize & 0xff, false)
+        }
+    }
+}
+
+/// Posts a stroke as Windows does for a keyboard: the modifiers and the key go down, or up again.
+fn strike(hwnd: isize, stroke: &Keystroke, up: bool) {
+    let mods = stroke.modifiers;
+    let mut keys = vec![];
+    for (on, key) in [(mods.control, 0x11), (mods.shift, 0x10), (mods.alt, 0x12)] {
+        if on {
+            keys.push((key, false));
+        }
+    }
+    keys.push(code(&stroke.key));
+    if up {
+        keys.reverse();
+    }
+    for (key, added) in keys {
+        let message = 0x100 + up as u32 + if mods.alt { 4 } else { 0 };
+        let scan = unsafe { MapVirtualKeyW(key as u32, 0) } as isize;
+        let place = 1 | scan << 16 | (added as isize) << 24 | (mods.alt as isize) << 29;
+        let gone = if up { 0xc000_0000 } else { 0 };
+        unsafe {
+            PostMessageW(hwnd, message, key, place | gone);
+        }
     }
 }
 
@@ -202,23 +241,19 @@ pub fn run(ws: &mut Workspace, text: String, window: &mut Window, cx: &mut Conte
                 }
                 "key" => {
                     let stroke = Keystroke::parse(words[1]).expect("a key");
-                    cx.update(|window, cx| {
-                        held(window, stroke.modifiers, cx);
-                        // As Windows has it, Enter types nothing where no one takes it;
-                        // `dispatch_keystroke` would add a line break.
-                        if stroke.key == "enter" {
-                            let event = KeyDownEvent {
-                                keystroke: stroke,
-                                is_held: false,
-                            };
-                            window.dispatch_event(PlatformInput::KeyDown(event), cx);
-                        } else {
-                            window.dispatch_keystroke(stroke, cx);
-                        }
-                        held(window, Modifiers::default(), cx);
-                        window.refresh();
-                    })
-                    .ok();
+                    let mods = stroke.modifiers;
+                    // The modifiers are up in Windows' own state before their messages say so.
+                    for up in [false, true] {
+                        cx.update(|window, _| {
+                            hold_keys(&if up { Modifiers::default() } else { mods });
+                            if let Some(hwnd) = hwnd {
+                                strike(hwnd, &stroke, up);
+                            }
+                            window.refresh();
+                        })
+                        .ok();
+                        wait(cx, 30).await;
+                    }
                     wait(cx, 60).await;
                 }
                 "text" => {
@@ -310,6 +345,8 @@ fn shot(window: &Window, path: &str) {
 
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn VkKeyScanW(letter: u16) -> i16;
+    fn MapVirtualKeyW(code: u32, kind: u32) -> u32;
     fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
     fn ClientToScreen(hwnd: isize, at: *mut i32) -> i32;
     fn GetWindowRect(hwnd: isize, rect: *mut i32) -> i32;
