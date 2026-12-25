@@ -51,6 +51,11 @@ priv fn show_window() -> u64 needs { Machine } {
     Machine.window_new(0x08000008, wide("STATIC"), wide("Spectrum video benchmark"), 0x10C00000, 40, 40, 360, 120, 0, 0, 0, 0)
 }
 
+priv fn close_window(window: u64) needs { Machine } {
+    if !(std.os.target() is .Windows) { return }
+    if window != 0 { let _ = Machine.window_close(window) }
+}
+
 priv fn wide(text: str) -> Vec<u16> {
     let out: Vec<u16> = []
     let bytes: [u8] = text
