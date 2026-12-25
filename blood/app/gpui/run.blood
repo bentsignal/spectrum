@@ -63,7 +63,8 @@ pub fn draw(mut a: App) needs { Outside } {
     let roots: Vec<El> = [div().relative().size_full().bg(rgb(KIT_BACKGROUND)).text_color(rgb(KIT_TEXT)).child(screen(a))]
     focus_rings(a.ui, mut roots)
     a.ui.lay_out(move roots, w, h)
-    a.ui.keep_focus()
+    // Text just begun on the canvas keeps the keyboard before its place is known.
+    if !(a.canvas.editing.is_some() && a.ui.focus == .Field(.Text)) { a.ui.keep_focus() }
     settle_fields(mut a)
     carry(mut a)
     a.ui.look_under()
