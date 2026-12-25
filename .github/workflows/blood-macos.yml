@@ -67,7 +67,8 @@ jobs:
           sysctl -n machdep.cpu.brand_string hw.ncpu
 
       - name: Keep FFmpeg between runs
-        uses: actions/cache@v5
+        id: ffmpeg
+        uses: actions/cache/restore@v5
         with:
           path: blood/out/ffmpeg
           key: blood-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('blood/ffmpeg.sh') }}
@@ -76,6 +77,12 @@ jobs:
           at="$(bash ffmpeg.sh)"
           echo "FFMPEG_DIR=$at" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$at/lib" >> "$GITHUB_ENV"
+      # At once: what comes after may fail, and FFmpeg is the same then.
+      - if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: blood/out/ffmpeg
+          key: blood-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('blood/ffmpeg.sh') }}
 
       # First, so that a mistake in one file or package is told apart from one in another, and one run
       # tells of them all.

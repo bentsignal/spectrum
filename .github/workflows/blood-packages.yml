@@ -77,7 +77,17 @@ jobs:
           'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
       - name: Keep FFmpeg between runs
         if: runner.os == 'macOS'
-        uses: actions/cache@v5
+        id: ffmpeg
+        uses: actions/cache/restore@v5
+        with:
+          path: blood/out/ffmpeg
+          key: blood-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('blood/ffmpeg.sh') }}
+      - name: Build FFmpeg
+        if: runner.os == 'macOS'
+        run: bash blood/ffmpeg.sh
+      # At once: what comes after may fail, and FFmpeg is the same then.
+      - if: runner.os == 'macOS' && steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
         with:
           path: blood/out/ffmpeg
           key: blood-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('blood/ffmpeg.sh') }}
