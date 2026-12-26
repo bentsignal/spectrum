@@ -1,12 +1,12 @@
-/// Runs a script of input on a window nobody sees, and takes pictures of it, to compare with the
-/// Rust app running the same script: see `parity/driver`. One command a line:
+/// Runs a script of input on a window nobody sees, and takes pictures of it, to compare with another
+/// build running the same script: see `screens/`. One command a line:
 ///
 /// `size W H`, `project ID`, `open KIND ID`, `move X Y`, `drag X Y`, `down X Y`, `up X Y`,
 /// `click X Y`, `double X Y`, `wheel X Y ACROSS DOWN`, `hold ctrl` (or nothing, to let go),
 /// `key ctrl-shift-z`, `text WORDS`, `wait MS`, `shot PATH`.
-/// Here only, for what the Rust app's driver cannot do: `export PATH` exports the open video as the
+/// `export PATH` exports the open video as the
 /// Export tab says, and `state` prints where playing is.
-/// `bring X Y` and `drop X Y PATH` carry a file from another program, in this app only.
+/// `bring X Y` and `drop X Y PATH` carry a file from another program.
 /// Pointer commands take `ctrl`, `shift`, `alt`, `cmd`, `secondary`, `right`, and `middle` after the
 /// numbers. `cmd` is a Mac's key of that name, and `secondary` the one shortcuts use on this system.
 namespace sp.app

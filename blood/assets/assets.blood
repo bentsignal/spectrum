@@ -59,8 +59,8 @@ pub struct Usage {
 /// A deleted asset and what its deletion affected.
 pub struct Deleted { pub trashed: sp.library.Trashed, pub usage: Usage }
 
-/// The library this version uses unless told otherwise: `SPECTRUM_LIBRARY`, or "Library" in its own
-/// data folder. It never defaults to the Rust version's library.
+/// The library Spectrum uses unless told otherwise: `SPECTRUM_LIBRARY`, or "Library" in its data
+/// folder.
 pub fn default_root() -> str needs { std.sys.Env } fails { sp.base.Fault } { sp.library.default_root()? }
 
 priv fn local_person() -> sp.revisions.Actor { sp.revisions.Actor { id: "person:local", display_name: "You", kind: .Human } }

@@ -1,28 +1,28 @@
 # Architecture
 
-Spectrum is one native Rust app. Every creative asset lives in an
+Spectrum is one native app written in Blood. Every creative asset lives in an
 app-managed library, and one command engine per asset kind serves both the
-desktop app and the `spectrum` CLI.
+desktop app and the `spectrum` CLI. Package `sp.<name>` is the folder
+`blood/<name>`; [its README](../blood/README.md) lists all of them.
 
 ```text
-apps/spectrum-desktop (GPUI) ─┐
-                              ├─> spectrum-assets (library service)
-apps/spectrum (CLI) ──────────┘      ├─ spectrum-library  index: identity, kind, name, projects, references, trash
-                                     ├─ spectrum-image    image asset: source photo + adjustments
-                                     ├─ spectrum-canvas   canvas asset: layers, compositing, text, paint
-                                     ├─ spectrum-media    footage and audio: FFmpeg decoding, playback copies, export
-                                     ├─ spectrum-video    video asset: tracks, clips, speed, compositing
-                                     └─ spectrum-document durable documents: history, files, sessions
-                                            └─ spectrum-revisions  revision store (SQLite)
-shared pixels: spectrum-imaging · shaping/fonts: spectrum-fonts · media time: spectrum-time
+app (screens over window, flex) ─┐
+cli (spectrum)                   ├─ assets (Service) ─┬─ library   index: assets, references, trash
+program (plays, previews, exports) ┘                  ├─ image     image engine, codecs, raw
+                                                      ├─ canvas    canvas engine
+                                                      ├─ media     footage and audio: FFmpeg
+                                                      ├─ video     tracks, clips, speed, compositing
+                                                      └─ document  durable documents: history, files, sessions
+                                                             └─ revisions  revision store (bsqlite)
+shared pixels: imaging · shaping and fonts: fonts · media time: time
 ```
 
-Rust sources stay at or under 1,000 lines; `tools/workspace-guardrails` checks
-this, task files, and the documentation budget.
+Sources stay at or under 1,000 lines; `sp.repo` checks this, task files, and the
+documentation budget.
 
 ## Assets and the library
 
-`spectrum-library` is authoritative. It records each asset's UUID, kind
+`sp.library` is authoritative. It records each asset's UUID, kind
 (`AssetKind`: image, canvas, video, audio, music), name, and document; projects
 that group assets without owning them; import batches; typed references (a
 canvas uses images; video will use everything); and a 30-day trash. Canvases
@@ -38,7 +38,7 @@ disposable. `SPECTRUM_LIBRARY` or `--library` selects another library; the
 default is `Library` in Spectrum's application-data directory. Back up by
 copying the whole library directory while Spectrum is closed.
 
-`spectrum-assets::Service` is the only way apps change the library. It imports
+`sp.assets.Service` is the only way apps change the library. It imports
 (one image document per file), creates canvases, edits, renames, copies (a
 canvas copy gets its own copies of its images), places images on canvases,
 renders previews and thumbnails, exports outside the library, and trashes,
@@ -46,7 +46,7 @@ restores, and purges. Names live only in the index.
 
 ## Durable documents and sessions
 
-`spectrum-document` turns any `Model` (a document type plus its commands) into
+`sp.document` turns any document type and its commands into
 a durable document. Its history is an immutable tree of revisions, like Git
 commits; nothing is ever rewritten or discarded. Snapshots are stored every 100
 commands or 64 KiB of commands, so opening replays a bounded tail. Files a
@@ -57,7 +57,7 @@ Every person and agent moves through the tree in their own session. The
 desktop always commits onto the revision it shows, so editing from an older
 revision, or beside an agent's work, makes a new branch. An agent starts from
 where the person is and commits in its own session; it never moves the person.
-Two ways to work with an agent (`spectrum-assets/src/sessions.rs`):
+Two ways to work with an agent (`assets/sessions.blood`):
 
 - **Together** (the CLI's default): the person follows the agent's revisions,
   and the open asset updates as they land, until the person makes an edit of
@@ -66,30 +66,29 @@ Two ways to work with an agent (`spectrum-assets/src/sessions.rs`):
   person never moves. They can jump to the agent's revisions later.
 
 A branch runs from the revision that began it along each revision's oldest
-later one (`History::branch_of`); later ones begin branches of their own.
+later one; later ones begin branches of their own.
 Branch names go on the revision that began the branch, in the document's
-metadata (`revision_name:<id>`, `spectrum-revisions/src/store/names.rs`):
+metadata (`revision_name:<id>`):
 naming is not an edit and moves no one. The desktop's History mode
-(`history_view.rs`, `history_layout.rs`, `history_paint.rs`,
-`history_panel.rs`) draws the tree a column per step and a row per branch,
+(`app/history`) draws the tree a column per step and a row per branch,
 so lines never cross; only what is on screen is drawn, with previews
-(`Service::revision_preview`, cached under `previews/`) once zoomed in.
+(cached under `previews/`) once zoomed in.
 Clicking a revision goes there, as does choosing a branch in the branch
 finder (the palette, ⌘P, in History); Back and Forward retrace the
 revisions visited. Watching a session moves the person along with it as the
 document's file changes, until the person edits or moves on their own.
 
-`Model` hooks let an engine resolve state-dependent commands before storing them
+An engine resolves state-dependent commands before storing them
 (a Clone Stamp source, a magic wand's selection, the selection a stroke paints
 within) so replay is exact. There is one storage format; others are refused.
 
 ## Image engine
 
-`spectrum-image` holds the image document (`Image`: source, size, camera
+`sp.image` holds the image document (`Image`: source, size, camera
 metadata, `Adjustments`) and its commands: `Adjust`, `SetAdjustments`, `Reset`,
 `Undo`, `Redo`. Crop, rotation, flips, straighten, curves, HSL, grading, and
 spot repair are all adjustments. `engine` decodes JPEG, PNG, TIFF, WebP, and
-Sony ARW (via rawler) and renders previews and exports through one path:
+camera RAW (`sp.raw`) and renders previews and exports through one path:
 
 1. RAW demosaic, white balance, camera calibration, and sRGB conversion
 2. rotation, flips, filled straighten, and normalized crop
@@ -100,59 +99,58 @@ Sony ARW (via rawler) and renders previews and exports through one path:
 7. point curves, vignette, sharpening, and repair dabs
 
 RAW development is bounded to 25 megapixels for previews; exports develop at
-full resolution. The adjustment pipeline itself lives in `spectrum-imaging`,
+full resolution. The adjustment pipeline itself lives in `sp.imaging`,
 which canvases also use for per-layer adjustments.
 
 ## Media engine
 
-`spectrum-media` reads every common container and codec through FFmpeg
-(`ffmpeg-next`; development links the system's FFmpeg, and macOS and Linux
-packages build its LGPL configuration into the binary). `probe` reads a file's
+`sp.media` reads every common container and codec through FFmpeg's C interface
+(the Mac app has its LGPL configuration built in; Windows carries its libraries). `probe` reads a file's
 picture, exact frame rate, frame count, rotation, and sound tracks;
 `FrameReader` decodes the frame showing at any time, seeking to the keyframe
 before it and decoding on, and converts on several threads to RGBA or BGRA;
-`AudioReader` decodes a track as 48 kHz stereo. Times are `spectrum_time::Time`,
+`AudioReader` decodes a track as 48 kHz stereo. Times are `sp.time.Time`,
 counted in flicks (1/705,600,000 s), which land exactly on every common frame
 and sample rate. Footage larger than HD or deeper than 8 bits gets a
 display-sized MPEG-2 playback copy with short groups of pictures and the same
 frames at the same times, so scrubbing, playing backward, and future speed
 ramps decode thousands of frames a second.
 
-Decoding uses VideoToolbox on macOS, Direct3D 11 on Windows, and VA-API on
-Linux when a device opens, falling back to software per stream
+Decoding uses VideoToolbox on macOS and Direct3D 11 on Windows when a device
+opens, falling back to software per stream
 (`SPECTRUM_HARDWARE_DECODING=off` turns it off). `Writer` exports H.264 or
 HEVC (x264 and x265 where FFmpeg has them, the platform's encoder otherwise)
 and ProRes 422 HQ, with AAC sound.
 
 ## Video engine
 
-`spectrum-video` holds the video asset: video tracks (the first at the
+`sp.video` holds the video asset: video tracks (the first at the
 bottom) and audio tracks of clips that use footage, audio, images, and
 canvases. Its commands overwrite or insert, move, trim (with or without
 ripple), roll, slip, slide, cut, and delete, with linked picture and sound
 changing together; each applies all or nothing, and new clips go on the
 lowest free track. A clip's speed is velocity keyframes or a time remap
-(`speed.rs`, integrated exactly per curve), anchored by an origin so trims
+(integrated exactly per curve), anchored by an origin so trims
 and cuts never move its frames; footage that runs out repeats. `Freeze`
 holds a frame and plays on; `Reverse` mirrors the speed about the clip's
 last frame, so it plays the same frames backward; `ConvertSpeed` keeps a
 clip's timing as the other form within a quarter frame. `render`
 composites a frame (top-down, stopping at the first opaque full-frame clip)
-and mixes sound through providers; `spectrum-assets::video_render` supplies
+and mixes sound through providers; `sp.assets` supplies
 them from playback copies or originals. Slow motion between source frames
-blends, or follows each pixel's motion (`spectrum-imaging::flow`, pyramidal
+blends, or follows each pixel's motion (`imaging/flow.blood`, pyramidal
 dense flow with occlusion-aware drawing) for paused frames and exports. Sound
 follows the speed by resampling, unless a clip keeps it.
 
 ## Canvas engine
 
-`spectrum-canvas` owns the layered document: raster, text, rectangle, ellipse,
+`sp.canvas` owns the layered document: raster, text, rectangle, ellipse,
 path, and paint layers; transforms; pixel and vector masks; clipping; 27 blend
 modes including Dissolve; layer styles and gradient fills; selections (rectangle,
 ellipse, lasso, magic wand); brush, eraser, and Clone Stamp strokes; guides,
 snapping, and alignment; and layer copy and paste. Every change is a
-`spectrum_canvas::Command`. Shapes stay parametric and re-render at the current
-zoom and export scale. Text shapes with HarfBuzz (`spectrum-fonts`) and
+canvas `Command`. Shapes stay parametric and re-render at the current
+zoom and export scale. Text shapes with HarfBuzz (`sp.fonts`) and
 renders cached glyph outlines; fonts are embedded in the document.
 
 Interactive previews and exports share one CPU compositor, which renders only
@@ -163,42 +161,38 @@ render, so image edits show on every canvas that uses it.
 
 ## Desktop app
 
-`apps/spectrum-desktop` is a GPUI app. `Workspace` holds the library shell
-(Home, projects, grid, palette, picker) plus one state struct per editor:
-`ImageEditor` (color and crop controls, the open image's preview and saves) and
-`CanvasControls` with the open `CanvasState`. The canvas editor applies commands
-to its document immediately and saves them in batches after a 300 ms pause;
-the image editor renders in memory and saves the whole adjustment set when
-edits pause. Both save through the service onto the revision on screen, off
-the main thread, and follow an agent the person works together with while
-nothing is waiting to save. The desktop executable is also the CLI: started as
-`spectrum` (packages link that name to it), it runs the command line.
+`sp.app` holds one `App`; a press or a key is a message, `update` runs it, and the
+screen is made again from `App`. [Its README](../blood/app/README.md) shows how, and
+each editor is a folder: `photo`, `canvas`, `video`, `history`, `export`. The
+canvas editor applies commands to its document immediately and saves them in
+batches after a 300 ms pause; the image editor renders in memory and saves the
+whole adjustment set when edits pause. Both save through the service onto the
+revision on screen, on another thread, and follow an agent the person works
+together with while nothing is waiting to save. On a Mac the desktop program is
+also the CLI: started as `spectrum`, it runs the command line.
 
-The video editor (`video_*.rs`) applies each timeline edit on screen at once
-and saves batches after a pause, as the canvas does; its program monitor is
-the same player fed by the video's composited frames and mixed sound. Tools
-and commands are in the tool button, Command+P (`video_menu.rs`), and the
-timeline's right-click menu; tabs are Clip, Speed, Media, Export, History.
-`video_layout.rs` lays out the grip, ruler, and tracks: one list scrolling
-as one, in any order (the document keeps them bottom up; later video is in
-front). Speed shows as
-velocity or time remap from one timing (`video_speed.rs`); editing in the
-other view converts first. Preview renders (`video_preview.rs`) keep JPEG
-frames keyed by what makes each frame, so an edit loses only its frames.
-Clip thumbnails and waveforms wait while the program plays. The
-player (`player*.rs`) shows footage and audio. A picture thread decodes
-from the playback copy (ahead of the playhead while playing, newest request
-first while scrubbing), and a paused frame then redraws from the original. The
-sound thread owns the output device; samples played are the playback clock,
-and the picture skips ahead rather than drift if it falls behind. Copies are
-made in the background, one at a time at low priority, paused while playing.
+The video editor applies each timeline edit on screen at once and saves batches
+after a pause, as the canvas does; its program monitor is the same player fed by
+the video's composited frames and mixed sound. Tools and commands are in the tool
+button, Command+P, and the timeline's right-click menu; tabs are Clip, Speed,
+Media, Export, History. The tracks are one list scrolling as one, in any order
+(the document keeps them bottom up; later video is in front). Speed shows as
+velocity or time remap from one timing; editing in the other view converts first.
+Preview renders keep JPEG frames keyed by what makes each frame, so an edit loses
+only its frames. Clip thumbnails and waveforms wait while the program plays.
+
+`sp.program` plays footage, audio, and videos. A picture thread decodes from the
+playback copy (ahead of the playhead while playing, newest request first while
+scrubbing), and a paused frame then redraws from the original. The sound thread
+owns the output device; samples played are the playback clock, and the picture
+skips ahead rather than drift if it falls behind. Copies are made in the
+background, one at a time at low priority, paused while playing.
 
 ## Performance checks
 
-Three layers keep interaction fast; timing is judged against stable ([Development](DEVELOPMENT.md)).
+Two layers keep interaction fast; timing is judged against stable ([Development](DEVELOPMENT.md)).
 
-- `bash scripts/interaction-benchmark.sh` runs the desktop app itself
-  (`spectrum-desktop --benchmark`) on a throwaway library: a 24-megapixel
+- `spectrum-desktop --benchmark` runs the desktop app itself on a throwaway library: a 24-megapixel
   photo (or `--photo <file>`, such as a camera RAW), a 45-megapixel photo with
   every tab edited, and canvases of one photo, twelve photos with text effects
   (one clipped in a frame), a blend mode, and a poster, 4K 59.94 fps 10-bit
@@ -212,15 +206,11 @@ Three layers keep interaction fast; timing is judged against stable ([Developmen
   controls, and every image slider on a feature canvas and the photo, and
   fails when one does nothing, differs on disk from what is shown, will not
   undo and redo, or is slow to be drawn and saved. Budgets, per profile
-  (`interactive`, `software`, `ci`), are targets; `--strict` fails on them.
+  (`interactive`, `ci`), are targets; `--strict` fails on them.
   `--only <scenario,...>` runs a few while working on them. With
   `SPECTRUM_PERF_LOG=<file>` an ordinary session writes the same measurements.
   The terminal shows pass or fail and where the full report went: the
   Desktop, or `--report <file>`.
-- `crates/spectrum-assets/tests/interaction_costs.rs` bounds the storage work
-  (document opens, disk flushes, writes, re-hashed bytes) of each open, save,
-  idle check, and read, counted by `spectrum_document::io_stats`, so costs that
-  are slow only on some systems fail everywhere.
 - `spectrum images benchmark --strict` and `spectrum canvas benchmark --strict`
   bound engine operations.
 
@@ -244,8 +234,6 @@ What keeps it fast:
   so a full-page shape zoomed in on a Retina screen never draws whole; text
   draws whole once and is kept between bands and renders;
   shadows and vector masks give the same pixels however a render is split.
-  `SPECTRUM_BENCHMARK_SCREEN=2880x1800 GPUI_X11_SCALE_FACTOR=2` runs the
-  Linux benchmark at a Retina screen's scale.
 - **Drags and zooms.** A layer moving inside another, or on a canvas drawn as
   one image, draws apart from the rest so it stays under its outline; the
   exact render follows the drop. Zooms from the keys or the header move over

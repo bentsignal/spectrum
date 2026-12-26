@@ -243,3 +243,11 @@ test "a look at the library is what each question answers alone" {
         assert l.look(.Project(empty))?.shelf == .All
     }
 }
+
+/// Every release since 0.1.5 has kept people's work here.
+test "the library is where it has always been" {
+    assert on_windows("C:/Users/me/AppData/Roaming", false) == "C:/Users/me/AppData/Roaming/Spectrum/data"
+    assert on_windows("C:/Users/me/AppData/Roaming", true) == "C:/Users/me/AppData/Roaming/SpectrumDev/data"
+    assert on_mac("/Users/me", false) == "/Users/me/Library/Application Support/Spectrum"
+    assert on_mac("/Users/me", true) == "/Users/me/Library/Application Support/Spectrum Dev"
+}

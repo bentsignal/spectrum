@@ -1,0 +1,100 @@
+name: Blood and FFmpeg
+description: >
+  Installs what building Spectrum needs on macOS and Windows: the Blood compiler, on Windows the LLVM
+  it links with, and FFmpeg, named in FFMPEG_DIR. A Mac builds FFmpeg to carry inside the app.
+  Windows downloads the LGPL shared build packages carry; it is kept in this repository's
+  build-deps-ffmpeg-windows release, because upstream's named builds disappear.
+runs:
+  using: composite
+  steps:
+    - name: Versions
+      shell: bash
+      run: |
+        cat >> "$GITHUB_ENV" <<'VERSIONS'
+        BLOOD_VERSION=0.0.22
+        LLVM_VERSION=23.1.6
+        LLVM_SHA256=81f7eb520ca698eb2d5cd8bc4b8f24f7add9ed66ed40a6f722a6e6f060737c00
+        MACOSX_DEPLOYMENT_TARGET=15.0
+        VERSIONS
+
+    - name: Install Blood
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-blood.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+        sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    - name: Install Blood
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $script = Join-Path $env:RUNNER_TEMP 'install-blood.ps1'
+        Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
+        & $script -Version $env:BLOOD_VERSION -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
+        "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+
+    # The runner's own LLVM is older than its Visual Studio asks for.
+    - name: Keep LLVM between runs
+      if: runner.os == 'Windows'
+      id: llvm
+      uses: actions/cache@v5
+      with:
+        path: llvm
+        key: blood-llvm-${{ env.LLVM_VERSION }}
+    - name: Unpack LLVM
+      if: runner.os == 'Windows' && steps.llvm.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $msi = Join-Path $env:RUNNER_TEMP 'llvm.msi'
+        curl.exe -fsSL --retry 3 -o $msi "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.msi"
+        if ((Get-FileHash $msi).Hash -ne $env:LLVM_SHA256) { throw 'LLVM is not the file expected' }
+        $all = Join-Path $env:RUNNER_TEMP 'llvm-all'
+        $done = Start-Process msiexec -ArgumentList '/a', $msi, '/qn', "TARGETDIR=$all" -Wait -PassThru
+        if ($done.ExitCode) { throw "msiexec ended with $($done.ExitCode)" }
+        $from = (Get-ChildItem $all -Recurse -Filter clang.exe | Select-Object -First 1).Directory.Parent.FullName
+        New-Item -ItemType Directory -Force llvm\bin, llvm\lib | Out-Null
+        foreach ($file in 'clang.exe', 'lld-link.exe', 'llvm-mt.exe', 'llvm-rc.exe', 'LLVM-C.dll') { Copy-Item "$from\bin\$file" llvm\bin }
+        Copy-Item -Recurse "$from\lib\clang" llvm\lib
+    - name: Use that LLVM
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        cygpath -w "$PWD/llvm/bin" >> "$GITHUB_PATH"
+        llvm/bin/clang.exe --version
+
+    - name: Download FFmpeg
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        name=ffmpeg-n9.0.2-982-g836df4e858-win64-lgpl-shared-9.0
+        zip="$RUNNER_TEMP/ffmpeg.zip"
+        curl -fsSL --retry 3 -o "$zip" "https://github.com/${{ github.repository }}/releases/download/build-deps-ffmpeg-windows/ffmpeg-9.0-win64-lgpl-shared.zip"
+        echo "ab4b0718084667b20f8f83b6c32e3f5d5c1b14274fffdb3b24da0eb62a7b1460  $zip" | sha256sum -c -
+        # Windows' own tar reads zips; newer runners have no unzip.
+        "$SYSTEMROOT/System32/tar.exe" -xf "$zip" -C "$RUNNER_TEMP"
+        echo "FFMPEG_DIR=$RUNNER_TEMP\\$name" >> "$GITHUB_ENV"
+        echo "LINK=/LIBPATH:$RUNNER_TEMP\\$name\\lib" >> "$GITHUB_ENV"
+        echo "$RUNNER_TEMP\\$name\\bin" >> "$GITHUB_PATH"
+
+    - name: Keep FFmpeg between runs
+      if: runner.os == 'macOS'
+      id: ffmpeg
+      uses: actions/cache/restore@v5
+      with:
+        path: blood/out/ffmpeg
+        key: blood-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('blood/ffmpeg.sh') }}
+    - name: Build FFmpeg
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        [ "${{ steps.ffmpeg.outputs.cache-hit }}" = true ] || brew install nasm
+        at="$(bash blood/ffmpeg.sh)"
+        echo "FFMPEG_DIR=$at" >> "$GITHUB_ENV"
+        echo "LIBRARY_PATH=$at/lib" >> "$GITHUB_ENV"
+    # At once: what comes after may fail, and FFmpeg is the same then.
+    - if: runner.os == 'macOS' && steps.ffmpeg.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: blood/out/ffmpeg
+        key: blood-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('blood/ffmpeg.sh') }}

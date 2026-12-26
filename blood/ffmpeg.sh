@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the FFmpeg a Mac app carries inside its program, into out/ffmpeg: `bash blood/ffmpeg.sh`.
-# It is what the Rust app's `static-ffmpeg` feature builds: the LGPL parts only, with Apple's own
+# It has the LGPL parts only, with Apple's own
 # encoders and decoders, zlib, and nothing else it might find on this computer. Prints the folder
 # to name in FFMPEG_DIR; build.sh finds it by itself.
 #

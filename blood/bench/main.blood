@@ -3,8 +3,8 @@
 /// scenarios, and prints each measure beside its budget as JSON lines. Sound goes nowhere. With
 /// `--window` a small window shows meanwhile, which Windows needs to schedule it like the app.
 ///
-/// The Rust app's own footage is six seconds of 3840x2160 10-bit HEVC at 59.94 fps with grain; see
-/// `apps/spectrum-desktop/src/benchmark/footage.rs`.
+/// The app's own benchmark uses six seconds of 3840x2160 10-bit HEVC at 59.94 fps with grain; see
+/// `app/benchmark`.
 namespace sp.bench
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Random } {

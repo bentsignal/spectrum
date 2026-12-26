@@ -1,3 +1,0 @@
-[submodule "harfbuzz"]
-	path = harfbuzz
-	url = git@github.com:harfbuzz/harfbuzz.git

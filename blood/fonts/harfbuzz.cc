@@ -1,6 +1,6 @@
-// HarfBuzz 8.2.2, the copy the Rust version builds, behind flat functions Blood can call.
-// Everything is built from source here, so shaping matches the Rust version glyph for glyph.
-#include "../../third_party/hb-subset/harfbuzz/src/harfbuzz.cc"
+// HarfBuzz 8.2.2, from third_party/harfbuzz, behind flat functions Blood can call. Built from source,
+// so text has the same shapes on every computer and in every release.
+#include "../../third_party/harfbuzz/src/harfbuzz.cc"
 
 #include <stdint.h>
 

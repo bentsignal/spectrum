@@ -23,6 +23,6 @@ Allowed statuses are `todo`, `in_progress`, `blocked`, `deferred`, `done`, and
 task title, context, dependencies, and acceptance criteria in the Markdown body,
 not in frontmatter. Update the existing file when status or scope changes.
 
-Run `cargo run -p workspace-guardrails --bin workspace-tasks -- list` after
-creating or updating a task. The workspace package validates task frontmatter,
-Markdown links, and documentation budgets during the normal test loop.
+Run `blood run sp.repo.main -- list` in `blood/` after
+creating or updating a task. It also checks task frontmatter,
+Markdown links, and documentation budgets, as CI does.

@@ -1,86 +1,64 @@
-# NixOS development
+# Development
 
-From the repository root, enter the locked Linux development environment:
+Spectrum builds on Windows and on Macs with Apple silicon (macOS 15 or later).
 
-```sh
-nix develop
-```
+## Setup
 
-If flakes are not enabled in your Nix configuration, use
-`nix --extra-experimental-features 'nix-command flakes' develop`.
-The first entry downloads dependencies. `flake.lock` pins NixOS 26.05 packages
-and Rust 1.95, including Cargo, Clippy, rustfmt, rust-analyzer, the C/C++ compiler,
-CMake, pkg-config, libclang/bindgen support, and native Wayland/X11/OpenGL
-libraries. No system Rust install or sudo is needed. Other platforms continue to use `rust-toolchain.toml` and
-the existing GitHub Actions build matrix.
+Both need [Blood](https://blood-lang.org) 0.0.22 and the `ffmpeg` command, with
+which tests make their clips. `.github/actions/blood/action.yml` is the exact
+recipe CI follows.
 
-Run these commands inside the shell:
+**macOS.** Xcode, then `brew install ffmpeg nasm`. `blood/build.sh` builds the
+FFmpeg the app carries the first time (`blood/ffmpeg.sh`). To test, name it:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --all-targets --locked
-cargo build --release --workspace --bins --locked
-bash scripts/package-spectrum.sh
-./target/release/spectrum schema
-./target/release/spectrum-desktop
+cd blood
+export FFMPEG_DIR="$PWD/out/ffmpeg" LIBRARY_PATH="$PWD/out/ffmpeg/lib"
 ```
 
-For a single command without an interactive shell, use, for example,
-`nix develop -c cargo test --workspace --all-targets --locked`.
-Start an editor from this shell to inherit the toolchain and library paths.
-Keep Cargo builds serialized and monitor `du -sh target` per the agent guide.
-The shell sets `TMPDIR` to `target/tmp` so test fixtures stay on the workspace
-mount. This avoids revision-storage inode exchange failures when `/tmp` is a
-separate bind mount from the workspace and the desktop application cache.
-
-Launch GUIs from a terminal in your graphical session so they inherit the
-Wayland/X11 and desktop portal environment. The shell exposes dynamically
-loaded native libraries and prefers `/run/opengl-driver/lib` for the running
-NixOS generation's graphics driver.
-
-On the tested KDE Wayland session, native Wayland windows rendered but KDE
-marked them unresponsive. X11/XWayland opened the packaged GUI normally.
-Use this per-process fallback on that session (requires XWayland and `DISPLAY`):
+**Windows.** Git Bash, VS 2022 Build Tools (C++), LLVM 23 first on `PATH`, and
+the LGPL shared FFmpeg 9.0 build from the `build-deps-ffmpeg-windows` release:
 
 ```sh
-env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET ./target/release/spectrum-desktop
+export FFMPEG_DIR='S:\dev\tools\ffmpeg\ffmpeg-n9.0.2-982-g836df4e858-win64-lgpl-shared-9.0'
+export LINK="/LIBPATH:$FFMPEG_DIR\\lib" PATH="$(cygpath "$FFMPEG_DIR")/bin:$PATH"
 ```
 
-The packaging script writes to `target/dist`. Run its binaries inside
-`nix develop` too. Packages
-built on NixOS reference the Nix store; these directories are local development
-artifacts, not portable distributions for other Linux machines. Use the
-existing Linux CI artifacts for the existing distribution workflow.
+The build machine, Winserve, keeps the repository, tools, and build output on
+`S:`, set up without admin rights: Blood in `S:\dev\tools\blood-0.0.22`, its
+LLVM in `S:\dev\tools\blood-llvm`, and the `ffmpeg` command (a GPL build with
+libx264) in `S:\dev\tools\ffmpeg-cli\bin`.
 
-To deliberately update the pinned environment, run `nix flake update`, then
-repeat all checks, builds, packaging, and GUI smoke tests before committing
-the changed lock file. The development shell supports x86_64 and aarch64 Linux;
-validate on the target architecture before relying on a new one.
+## Commands
 
-## Builds and disk space
-
-The `fast` Cargo profile (optimized, no link-time optimization) serves pull
-request checks, dev builds, and the benchmark; `release` (thin LTO, one
-codegen unit) serves nightly and stable. Debug builds keep line tables only,
-and dependencies carry no debug info. On a machine that builds Spectrum,
-share one size-capped compile cache across worktrees and clean daily:
+From `blood/`:
 
 ```sh
-cargo install sccache --locked
-export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE=30G   # in the shell profile
-# crontab -e (Linux, macOS), or a daily Task Scheduler job on Windows:
-0 4 * * * cd ~/dev/spectrum && cargo run -q -p workspace-guardrails --bin workspace-clean
+blood check sp.app.main --all-errors   # types and ownership, in seconds
+blood test sp.canvas                   # one package's tests
+blood run sp.repo.main -- check        # documents, tasks, and file sizes
+bash build.sh                          # the app and the CLI, in out/spectrum
+out/spectrum/spectrum-desktop --library <dir>
+out/spectrum/spectrum-desktop --benchmark --hidden --strict --report out.json
 ```
 
-`workspace-clean` removes `target/` from worktrees whose branch is merged or
-that nothing built in three days, and stale incremental caches elsewhere.
+Started without `--library`, both programs open your real library. The
+benchmark makes a library of its own; `--only <scenario,...>` runs a few.
 
-**Windows build machine.** Winserve keeps the repository, tools, and build output on `S:`, set up without admin
-rights: Git, `gh`, rustup (MSVC), VS 2022 Build Tools (C++); libclang (`bin/libclang.dll`, `lib/clang/`) from LLVM's
-`clang+llvm-*-x86_64-pc-windows-msvc.tar.xz` in `S:\dev\tools\LLVM`; FFmpeg as `.github/actions/windows-ffmpeg` gets it,
-in `S:\dev\tools\ffmpeg`, with its `FFMPEG_DIR`, `LIBCLANG_PATH`, and `RUSTFLAGS` as user variables and `bin` on `Path`.
-Test fixtures need `ffmpeg` with libx264: put a GPL build's `bin` (gyan.dev essentials) first on `Path`.
+To see what a change does to the screens, run scripts of clicks and typing in
+two builds and compare their pictures ([blood/screens](../blood/screens/README.md)).
+
+## Disk space
+
+Build output is `blood/.blood` (the compiler's cache) and `blood/out`. Clean
+daily on a machine that builds Spectrum, and after merging:
+
+```sh
+bash scripts/clean.sh [--dry-run] [--days N]
+```
+
+It removes the build output of worktrees whose branch is merged, or where
+nothing was built for three days.
 
 ## Releases
 
@@ -89,12 +67,15 @@ signed and notarized, and `Spectrum-Windows-Setup.exe`, unsigned, so
 SmartScreen asks once), and the Velopack package and feed per system that the
 app updates from, such as `releases.nightly-osx.json`.
 
-- **Dev builds**: every pull request push, `fast` profile, as Spectrum Dev (its
-  own app, library, and icon), release `dev-pr-<number>`, version `0.0.<run>`.
-  Deleted when the pull request closes.
+- **Dev builds**: every pull request push, as Spectrum Dev (its own app,
+  library, and icon), release `dev-pr-<number>`, version `0.0.<run>`. Deleted
+  when the pull request closes.
 - **Nightly**: `gh workflow run release.yml -f action=nightly` builds `main`
-  with `release` into "Spectrum 0.1.<run> Nightly" (tag `v0.1.<run>-nightly`),
-  a prerelease listing its changes.
+  into "Spectrum 0.1.<run> Nightly" (tag `v0.1.<run>-nightly`), a prerelease
+  listing its changes. Before it is published, a throwaway Mac and Windows
+  computer install the newest stable release, make a library with it, update
+  it to the nightly, and check that nothing in the library changed
+  (`blood/screens/update.py`).
 - **Stable**: `gh workflow run release.yml -f action=promote [-f release=v0.1.N-nightly]`
   publishes that nightly as "Spectrum 0.1.N" (tag `v0.1.N`), marked latest: the
   same bytes, with files renamed for the stable track.
@@ -106,3 +87,7 @@ the [latest release](https://github.com/bentsignal/spectrum/releases/latest).
 Timing is checked only here, never in CI or on the shared build machine: before
 promoting, run `bash scripts/compare-releases.sh` on the user's Mac with nothing
 heavy running. It fails when the nightly is over 25% and 20 ms slower than stable.
+
+Releases up to 0.1.8 were written in Rust. They read and write the same
+library, so going back to one works; their source is in Git before the pull
+request that brought Blood in (#124).

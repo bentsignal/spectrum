@@ -1,11 +1,12 @@
 name: CI
 
-# Pull requests are gated on format, lint, tests, storage costs, and the
-# interaction benchmark's correctness (every feature works, saves, undoes,
-# and shows no error). Timing is not judged here: shared runners are too
-# uneven, so it is checked before a nightly is promoted. Each pull request from this repository also gets a Spectrum Dev build for macOS
-# and Windows, released as dev-pr-<number>. Pushes to main only check and
-# keep the build caches warm; releases are cut by hand (see release.yml).
+# Pull requests are gated on every test and on the interaction benchmark's
+# correctness (every feature works, saves, undoes, and shows no error), on
+# macOS and Windows. Timing is not judged here: shared runners are too uneven,
+# so it is checked before a nightly is promoted. Each pull request from this
+# repository also gets a Spectrum Dev build for macOS and Windows, released as
+# dev-pr-<number>. Pushes to main only check and keep the caches warm; releases
+# are cut by hand (see release.yml).
 on:
   push:
     branches: [main]
@@ -19,102 +20,107 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-  CARGO_INCREMENTAL: 0
-  RUST_TEST_THREADS: 4
-  LINUX_PACKAGES: >-
-    libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libssl-dev
-    libwayland-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev ffmpeg
-    libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
-    libavfilter-dev libavdevice-dev xvfb mesa-vulkan-drivers
-
 jobs:
-  quality:
-    name: Format, lint, and test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy,rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: quality
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Enforce workspace architecture guardrails
-        run: cargo test -p workspace-guardrails --locked
-      - run: cargo test --workspace --all-targets --locked
-
-  interaction:
-    name: Interaction benchmark (${{ matrix.label }})
+  test:
+    name: Check and test (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            label: Linux
           - os: macos-latest
             label: macOS
+          - os: windows-latest
+            label: Windows
     runs-on: ${{ matrix.os }}
-    env:
-      SPECTRUM_DESKTOP: target/fast/spectrum-desktop
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: blood
     steps:
       - uses: actions/checkout@v7
-      - name: Install Linux GPUI and FFmpeg dependencies and software rendering
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
-      - name: Install FFmpeg
-        id: ffmpeg
+        with:
+          # The bundle's build number is the count of commits.
+          fetch-depth: 0
+      # The tests and the benchmark make their clips with the `ffmpeg` command.
+      # The app gets its own FFmpeg from the next step.
+      - name: Install the ffmpeg command
         if: runner.os == 'macOS'
-        # The build links against Homebrew's versioned Cellar path, so a cache
-        # built against another FFmpeg version fails to link: key on it.
+        run: brew install ffmpeg
+      - name: Install the ffmpeg command
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress -y
+      - uses: ./.github/actions/blood
+
+      - name: Fetch the packages it uses
+        run: blood pkg fetch
+      - name: Check documents, tasks, and the size of sources
+        run: blood run sp.repo.main -- check
+      # First, so that a mistake in one file is told apart from one in another,
+      # and one run tells of them all.
+      - name: Check the C and Objective-C
+        if: always() && runner.os == 'macOS'
         run: |
-          brew install ffmpeg pkg-config
-          echo "version=$(brew list --versions ffmpeg | tr ' ' '-')" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # rust-cache ignores `key` beside `shared-key`, so the version goes here.
-          shared-key: benchmark-${{ steps.ffmpeg.outputs.version }}
-          cache-workspace-crates: true
-      - name: Ensure Metal compiler is available
-        if: runner.os == 'macOS'
-        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - name: Storage budgets for editing
-        run: cargo test -p spectrum-assets --test interaction_costs --locked
-      - run: cargo build --profile fast --locked -p spectrum-desktop
-      # Shared runners are too uneven for time budgets: this fails only on
-      # what is the same on any machine. The report keeps every timing.
+          failed=
+          for file in window/*_mac.mm net/urlsession.m program/speakers_mac.c velopack/mac.c; do
+            case "$file" in
+              *.mm) flags="-std=c++20 -fobjc-arc" ;;
+              *.m) flags="-std=c17 -fobjc-arc" ;;
+              *) flags="-std=c17" ;;
+            esac
+            clang $flags -fsyntax-only -ferror-limit=0 "$file" || failed="$failed $file"
+          done
+          [ -z "$failed" ] || { echo "::error::mistakes in:$failed"; exit 1; }
+      - name: Check every program
+        run: |
+          failed=
+          for program in sp.app.main sp.cli.main sp.bench.main sp.repo.main; do
+            echo "::group::$program"
+            blood check "$program" --all-errors || failed="$failed $program"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::mistakes in:$failed"; exit 1; }
+      - name: Build the app and the command line
+        id: build
+        run: bash build.sh
+
+      # --gate fails only on what is the same on any machine. The report keeps
+      # every timing.
       - name: Every feature works, saves, undoes, and shows no error
-        run: bash scripts/interaction-benchmark.sh --profile ci --gate --report interaction-report.json
-      - name: Keep the report
+        timeout-minutes: 30
+        run: out/spectrum/spectrum-desktop --benchmark --hidden --profile ci --gate --report out/interaction-report.json
+      # All at once, so that what they share is compiled once.
+      - name: Test
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 60
+        run: |
+          blood test sp.base sp.time sp.imaging sp.fonts sp.flex sp.codecs sp.raw sp.image sp.canvas sp.media sp.video \
+            sp.program sp.revisions sp.document sp.library sp.assets sp.cli sp.net sp.velopack sp.window sp.app sp.repo \
+            --timeout 180 --slowest 10
+
+      - name: Take pictures of the app
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 8
+        run: bash screens/screens.sh out/spectrum/spectrum out/spectrum/spectrum-desktop out/pictures
+      - name: Keep what a crash left
+        if: failure() && runner.os == 'macOS'
+        run: |
+          mkdir -p out/crashes
+          cp "$HOME"/Library/Logs/DiagnosticReports/*.ips out/crashes/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
         if: always()
-        uses: actions/upload-artifact@v7
         with:
-          name: interaction-report-${{ matrix.label }}
-          path: interaction-report.json
+          name: tested-${{ matrix.label }}
+          path: |
+            blood/out/pictures/
+            blood/out/interaction-report.json
+            blood/out/crashes/
           if-no-files-found: ignore
 
   dev-build:
     name: Dev build
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'blood-rewrite'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/packages.yml
-    with:
-      track: dev
-      version: 0.0.${{ github.run_number }}
-      profile: fast
-      flavor: dev
-    secrets: inherit
-
-  # The pull request that brings in the Blood version gets a dev build of that.
-  blood-dev-build:
-    name: Dev build in Blood
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'blood-rewrite'
-    uses: ./.github/workflows/blood-packages.yml
     with:
       track: dev
       version: 0.0.${{ github.run_number }}
@@ -123,8 +129,7 @@ jobs:
 
   publish-dev-build:
     name: Publish the dev build
-    needs: [dev-build, blood-dev-build]
-    if: ${{ !cancelled() && (needs.dev-build.result == 'success' || needs.blood-dev-build.result == 'success') }}
+    needs: dev-build
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -148,39 +153,3 @@ jobs:
           notes="Spectrum Dev built from #$NUMBER at $SHA. Install it from Spectrum Dev's Settings, or download SpectrumDev-macOS.dmg or SpectrumDev-Windows-Setup.exe. Removed when the pull request closes."
           gh release create "$tag" packages/* --prerelease --latest=false \
             --target "$SHA" --title "Spectrum Dev · #$NUMBER $TITLE" --notes "$notes"
-
-  # Pushes to main compile what dev builds compile, so the first build of a
-  # new pull request starts from a warm cache.
-  warm-dev-build-cache:
-    name: Warm the dev build cache (${{ matrix.label }})
-    if: github.event_name == 'push'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            label: macOS
-            features: --features spectrum-desktop/static-ffmpeg,spectrum/static-ffmpeg
-          - os: windows-latest
-            label: Windows
-            features: ""
-    runs-on: ${{ matrix.os }}
-    env:
-      SPECTRUM_FLAVOR: dev
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/windows-ffmpeg
-        if: runner.os == 'Windows'
-      - name: Install the FFmpeg build's assembler
-        if: runner.os == 'macOS'
-        run: brew install nasm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: package-fast
-          cache-workspace-crates: true
-      - name: Ensure Metal compiler is available
-        if: runner.os == 'macOS'
-        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - shell: bash
-        run: cargo build --profile fast --locked -p spectrum-desktop -p spectrum ${{ matrix.features }}

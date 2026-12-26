@@ -1,4 +1,4 @@
 Workspace {
-    members: ["base", "time", "imaging", "fonts", "raw", "image", "codecs", "canvas", "media", "video", "program", "bsqlite", "revisions", "document", "library", "assets", "cli", "window", "parity", "bench", "flex", "net", "velopack", "app"]
+    members: ["base", "time", "imaging", "fonts", "raw", "image", "codecs", "canvas", "media", "video", "program", "bsqlite", "revisions", "document", "library", "assets", "cli", "window", "bench", "flex", "net", "velopack", "app", "repo"]
     toolchain: "0.0.22"
 }

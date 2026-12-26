@@ -1,0 +1,156 @@
+/// The rules for what people and agents read before they work here: short documents whose links lead
+/// somewhere, tasks that say how they stand, and source files small enough to take in.
+namespace sp.repo
+
+const MOST_LINES: u64 = 300
+const MOST_LINES_IN_ALL: u64 = 1200
+const MOST_SOURCE_LINES: u64 = 1000
+
+/// Folders whose long files are data or another project's.
+const NOT_OURS: [str; 4] = ["bsqlite", "codecs", "raw", "out"]
+
+pub struct Task {
+    pub status: str
+    pub priority: str
+    pub title: str
+    pub path: str
+}
+
+pub fn Task.is_open(t: Task) -> bool { t.status != "done" && t.status != "canceled" }
+
+/// The repository's folder: `at`, or the nearest one above it that has the agent guide.
+pub fn root_from(at: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let folder = at.clone()
+    for _ in 0..12u32 {
+        if there("$folder/AGENTS.md") { return folder }
+        folder = "$folder/.."
+    }
+    fail sp.base.Fault.new("run this inside the repository")
+}
+
+/// Checks every rule and returns the tasks, most urgent first.
+pub fn check(root: str) -> Vec<Task> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let paths: Vec<str> = ["AGENTS.md", "README.md", ".agents/skills/create-task/SKILL.md"]
+    for folder in ["docs", "tasks"] {
+        for name in names(root, folder)? { if name.ends_with(".md") { paths.push("$folder/$name") } }
+    }
+    let lines = 0u64
+    for path in paths {
+        let body = text_of(root, path)?
+        let n = lines_of(body).len()
+        if n > MOST_LINES { fail sp.base.Fault.new("$path has $n lines (limit $MOST_LINES)") }
+        lines += n
+        check_links(root, path, body)?
+    }
+    if lines > MOST_LINES_IN_ALL { fail sp.base.Fault.new("the documents have $lines lines together (limit $MOST_LINES_IN_ALL)") }
+    check_sources(root, "blood")?
+    tasks_of(root)?
+}
+
+/// Files named in `folder`, in order.
+priv fn names(root: str, folder: str) -> Vec<str> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<str> = []
+    let found = std.sys.Fs.list("$root/$folder") catch { e => fail sp.base.io(e, "could not list $folder") }
+    for entry in found { out.push(entry.name.clone()) }
+    out.sort()
+    out
+}
+
+priv fn text_of(root: str, path: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read("$root/$path") catch { e => fail sp.base.io(e, "could not read $path") }
+    str.from_utf8(bytes) catch { _ => fail sp.base.Fault.new("$path is not text") }
+}
+
+/// The lines of a file, whichever system wrote it.
+priv fn lines_of(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in body.split("\n") { out.push(line.trim_end()) }
+    if out.len() > 0 && out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+    out
+}
+
+priv fn check_links(root: str, path: str, body: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let first = true
+    for part in body.split("](") {
+        if first {
+            first = false
+            continue
+        }
+        let .Some(end) = (try part.find(")")).ok() else { continue }
+        let target = part[0..end].trim()
+        if target.starts_with("http:") || target.starts_with("https:") || target.starts_with("mailto:") { continue }
+        let file: str = target.clone()
+        let anchor = ""
+        if (try target.find("#")).ok() is .Some(at) {
+            file = target[0..at].clone()
+            anchor = target[at + 1..target.len()].clone()
+        }
+        let folder = if (try path.rfind("/")).ok() is .Some(at) { path[0..at + 1] } else { "" }
+        let leads = if file.is_empty() { path.clone() } else { "$folder$file" }
+        if !there("$root/$leads") { fail sp.base.Fault.new("$path: $target is not there") }
+        if !anchor.is_empty() && !has_heading(text_of(root, leads)?, anchor) { fail sp.base.Fault.new("$path: no heading for $target") }
+    }
+}
+
+priv fn has_heading(body: str, anchor: str) -> bool {
+    for line in lines_of(body) { if line.starts_with("#") && slug(line) == anchor { return true } }
+    false
+}
+
+/// A heading as GitHub names it in links.
+priv fn slug(heading: str) -> str {
+    let out = ""
+    let words: str = heading.clone()
+    while words.starts_with("#") { words = words[1..words.len()].clone() }
+    for c in std.text.lower(words.trim()).chars() {
+        if c == ' ' { out.push("-") } else if c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c > '\u{7f}' { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+priv fn is_foreign(name: str) -> bool {
+    for n in NOT_OURS { if n == name { return true } }
+    false
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }
+
+priv fn check_sources(root: str, folder: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = std.sys.Fs.list("$root/$folder") catch { e => fail sp.base.io(e, "could not list $folder") }
+    for entry in found {
+        let path = "$folder/${entry.name}"
+        if entry.kind is .Dir {
+            if !entry.name.starts_with(".") && !is_foreign(entry.name) { check_sources(root, path)? }
+        } else if entry.name.ends_with(".blood") {
+            let n = lines_of(text_of(root, path)?).len()
+            if n > MOST_SOURCE_LINES { fail sp.base.Fault.new("$path has $n lines (limit $MOST_SOURCE_LINES): split it by what its parts do") }
+        }
+    }
+}
+
+priv fn tasks_of(root: str) -> Vec<Task> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found: Vec<Task> = []
+    for name in names(root, "tasks")? {
+        if name.ends_with(".md") && name != "README.md" { found.push(read_task("tasks/$name", text_of(root, "tasks/$name")?)?) }
+    }
+    let out: Vec<Task> = []
+    for priority in ["urgent", "high", "normal", "low"] { for t in found { if t.priority == priority { out.push(t.clone()) } } }
+    out
+}
+
+/// Reads a task's standing from the four lines it starts with, and its title.
+priv fn read_task(path: str, body: str) -> Task fails { sp.base.Fault } {
+    let lines = lines_of(body)
+    if lines.len() < 4 || lines[0] != "---" || lines[3] != "---" { fail sp.base.Fault.new("$path: starts with exactly status and priority between two ---") }
+    let status = one_of(path, lines[1], "status: ", ["todo", "in_progress", "blocked", "deferred", "done", "canceled"])?
+    let priority = one_of(path, lines[2], "priority: ", ["low", "normal", "high", "urgent"])?
+    for line in lines { if line.starts_with("# ") { return Task { status, priority, title: line[2..line.len()].clone(), path: path.clone() } } }
+    fail sp.base.Fault.new("$path: no title")
+}
+
+priv fn one_of(path: str, line: str, field: str, known: Vec<str>) -> str fails { sp.base.Fault } {
+    if !line.starts_with(field) { fail sp.base.Fault.new("$path: expected \"$field\", found \"$line\"") }
+    let value = line[field.len()..line.len()].clone()
+    if !known.contains(value) { fail sp.base.Fault.new("$path: $value is no $field") }
+    value
+}

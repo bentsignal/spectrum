@@ -53,8 +53,7 @@ Engine and CLI first, then the app on top of the same service calls.
 ## Progress
 
 - 2026-10-11: steps 1-6 built. CLI: `history --search`, `history-name`,
-  `history-preview`, `history-jump --to-session` (tests in
-  `apps/spectrum/tests/history_cli.rs`). App: History mode (⌘4 on images,
+  `history-preview`, `history-jump --to-session`. App: History mode (⌘4 on images,
   ⌘6 on canvases) with the tree, search, names, going to a revision, and
   watching; the benchmark's `history` scenario covers it on 1,200 revisions.
 - 2026-10-11, after the person's first review: clicking a revision or a
@@ -84,5 +83,5 @@ Engine and CLI first, then the app on top of the same service calls.
 ## Acceptance
 
 - Each step works from the CLI and in the app, saved through
-  `spectrum_assets::Service`.
+  `sp.assets.Service`.
 - The full validation loop passes, including the new benchmark scenarios.

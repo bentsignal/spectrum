@@ -1,0 +1,6 @@
+/// Checks this repository's own documents and tasks: `blood run sp.repo.main -- list` or `check`.
+Package {
+    name: "sp.repo"
+    entry: "sp.repo.main"
+    deps: [Dep { name: "sp.base" }]
+}

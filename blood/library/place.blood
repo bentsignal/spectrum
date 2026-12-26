@@ -10,14 +10,17 @@ pub fn is_dev() -> bool { DEV }
 /// The app's name: "Spectrum", or "Spectrum Dev".
 pub fn app_name() -> str { if DEV { "Spectrum Dev" } else { "Spectrum" } }
 
-/// Where this version of Spectrum keeps its library and caches. It is separate from the Rust
-/// version's "Spectrum" folder beside it, so trying this one never touches a real library.
+/// Where Spectrum keeps its library, settings, and caches. People's work is here: this place must
+/// never change without bringing the library along.
 pub fn data_root() -> str needs { std.sys.Env } fails { sp.base.Fault } {
-    let folder = if DEV { "Spectrum Blood Dev" } else { "Spectrum Blood" }
-    if std.sys.Env.var("APPDATA") is .Some(base) { return "$base/$folder/data" }
-    if std.sys.Env.var("HOME") is .Some(home) { return "$home/Library/Application Support/$folder" }
+    if std.sys.Env.var("APPDATA") is .Some(base) { return on_windows(base, DEV) }
+    if std.sys.Env.var("HOME") is .Some(home) { return on_mac(home, DEV) }
     fail sp.base.Fault.new("there is no folder for Spectrum's data: APPDATA and HOME are not set")
 }
+
+priv fn on_windows(roaming: str, dev: bool) -> str { "$roaming/${if dev { "SpectrumDev" } else { "Spectrum" }}/data" }
+
+priv fn on_mac(home: str, dev: bool) -> str { "$home/Library/Application Support/${if dev { "Spectrum Dev" } else { "Spectrum" }}" }
 
 /// The library: `SPECTRUM_LIBRARY` if set, or "Library" in the data folder.
 pub fn default_root() -> str needs { std.sys.Env } fails { sp.base.Fault } {

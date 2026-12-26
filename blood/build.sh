@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the app and the command line into out/spectrum, ready to run: `bash blood/build.sh`.
 # Needs `blood` and its LLVM on PATH, and FFMPEG_DIR at a shared FFmpeg 9 build.
-# On a Mac it makes out/Spectrum.app as well, as scripts/package-spectrum.sh does. That needs Xcode,
+# On a Mac it makes out/Spectrum.app as well. That needs Xcode,
 # and ffmpeg.sh builds the FFmpeg if FFMPEG_DIR names none. SPECTRUM_VERSION, SPECTRUM_BUNDLE_ID, and
 # SPECTRUM_CODESIGN_IDENTITY with SPECTRUM_APPLE_TEAM_ID set what the bundle says and who signs it.
 # SPECTRUM_FLAVOR=dev builds Spectrum Dev: its icon, name, library, and releases are its own.
@@ -50,7 +50,7 @@ bundle() {
   plutil -replace CFBundleIconFile -string "$icon.icns" "$plist"
   plutil -replace CFBundleIconName -string "$icon" "$plist"
   plutil -replace CFBundleShortVersionString -string "${SPECTRUM_VERSION:-$version}" "$plist"
-  # Blood's programs need a newer macOS than Rust's do.
+  # Blood's programs run on nothing older.
   plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$plist"
   bash "$root/../scripts/stamp-macos-bundle.sh" "$plist"
   bash "$root/../scripts/package-macos-icon.sh" "$root/../assets/branding/$icon.icon" "$app/Contents/Resources/$icon.icns"

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Packs the app that build.sh built into a Velopack release, in out/releases, as
-# scripts/pack-release.sh packs the Rust app:
+# Packs the app that build.sh built into a Velopack release, in out/releases:
 #
 #   bash blood/pack.sh <stable|nightly|dev> <version> [package id]
 #
