@@ -21,7 +21,7 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: |
-        curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-blood.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+        curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install-blood.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
         sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
         echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
     - name: Install Blood
@@ -29,7 +29,8 @@ runs:
       shell: pwsh
       run: |
         $script = Join-Path $env:RUNNER_TEMP 'install-blood.ps1'
-        Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
+        curl.exe -fsSL --retry 5 --retry-all-errors -o $script "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1"
+        if ($LASTEXITCODE) { throw 'could not download the installer' }
         & $script -Version $env:BLOOD_VERSION -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
         "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
 
@@ -46,7 +47,7 @@ runs:
       shell: pwsh
       run: |
         $msi = Join-Path $env:RUNNER_TEMP 'llvm.msi'
-        curl.exe -fsSL --retry 3 -o $msi "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.msi"
+        curl.exe -fsSL --retry 5 --retry-all-errors -o $msi "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.msi"
         if ((Get-FileHash $msi).Hash -ne $env:LLVM_SHA256) { throw 'LLVM is not the file expected' }
         $all = Join-Path $env:RUNNER_TEMP 'llvm-all'
         $done = Start-Process msiexec -ArgumentList '/a', $msi, '/qn', "TARGETDIR=$all" -Wait -PassThru
@@ -69,7 +70,7 @@ runs:
         set -euo pipefail
         name=ffmpeg-n9.0.2-982-g836df4e858-win64-lgpl-shared-9.0
         zip="$RUNNER_TEMP/ffmpeg.zip"
-        curl -fsSL --retry 3 -o "$zip" "https://github.com/${{ github.repository }}/releases/download/build-deps-ffmpeg-windows/ffmpeg-9.0-win64-lgpl-shared.zip"
+        curl -fsSL --retry 5 --retry-all-errors -o "$zip" "https://github.com/${{ github.repository }}/releases/download/build-deps-ffmpeg-windows/ffmpeg-9.0-win64-lgpl-shared.zip"
         echo "ab4b0718084667b20f8f83b6c32e3f5d5c1b14274fffdb3b24da0eb62a7b1460  $zip" | sha256sum -c -
         # Windows' own tar reads zips; newer runners have no unzip.
         "$SYSTEMROOT/System32/tar.exe" -xf "$zip" -C "$RUNNER_TEMP"

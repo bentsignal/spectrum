@@ -59,8 +59,21 @@ def everything(cli, who):
     return said
 
 
+def settled(before, after):
+    """`after`, with the person put back where they were if all that happened is that the app brought
+    them to the revision of the agent they work together with, as it does when it opens."""
+    if not isinstance(after, dict) or "sessions" not in after:
+        return after
+    was = {s["id"]: s for s in before["sessions"]}
+    agents = {s["cursor"] for s in before["sessions"] if s["actor"]["kind"] != "human"}
+    sessions = [
+        was[s["id"]] if s["id"] in was and s["actor"]["kind"] == "human" and s["cursor"] in agents else s for s in after["sessions"]
+    ]
+    return {**after, "sessions": sorted(sessions, key=lambda s: [b["id"] for b in before["sessions"]].index(s["id"]) if s["id"] in was else -1)}
+
+
 def compare(before, after, what):
-    wrong = [key for key in before if before[key] != after[key]]
+    wrong = [key for key in before if before[key] != settled(before[key], after[key])]
     if wrong:
         sys.exit(f"{what}: these changed: {', '.join(wrong)} (see {out})")
     print(f"{what}: the same", flush=True)

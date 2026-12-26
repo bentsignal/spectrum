@@ -47,10 +47,13 @@ jobs:
       - name: Install the ffmpeg command
         if: runner.os == 'macOS'
         run: brew install ffmpeg
+      - uses: ./.github/actions/blood
+      # Ahead of the app's own FFmpeg, whose command has no H.264 or HEVC to write.
       - name: Install the ffmpeg command
         if: runner.os == 'Windows'
-        run: choco install ffmpeg --no-progress -y
-      - uses: ./.github/actions/blood
+        run: |
+          choco install ffmpeg --no-progress -y
+          echo 'C:\ProgramData\chocolatey\bin' >> "$GITHUB_PATH"
 
       - name: Fetch the packages it uses
         run: blood pkg fetch
