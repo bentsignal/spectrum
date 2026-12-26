@@ -1,0 +1,215 @@
+/// The system's own web client: WinHTTP, or on a Mac NSURLSession behind `urlsession.m`. It verifies
+/// certificates against the system's store, and refuses to go from a secure address to one that is not.
+namespace sp.net
+
+/// Calls into the system. A program provides it once, at its root.
+pub shareable extern service Native {
+    @target(os = "macos")
+    priv fn mac_open(url: [u8], headers: [u8], proxy: [u8], mut why: i32) -> u64 = "sp_net_open"
+    @target(os = "macos")
+    priv fn mac_status(call: u64) -> i64 = "sp_net_status"
+    @target(os = "macos")
+    priv fn mac_length(call: u64) -> i64 = "sp_net_length"
+    @target(os = "macos")
+    priv fn mac_read(call: u64, mut out: [u8]) -> i64 = "sp_net_read"
+    @target(os = "macos")
+    priv fn mac_close(call: u64) = "sp_net_close"
+    @target(os = "macos")
+    priv fn mac_variable(name: [u8], mut out: [u8]) -> i32 = "sp_net_variable"
+
+    @target(os = "windows")
+    priv fn session(@ptr agent: [u16], access: u32, @ptr proxy: Option<[u16]>, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    @target(os = "windows")
+    priv fn set(handle: u64, option: u32, @ptr value: [u32], bytes: u32) -> i32 = "WinHttpSetOption"
+    @target(os = "windows")
+    priv fn connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
+    @target(os = "windows")
+    priv fn request(connection: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referrer: u64, types: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    @target(os = "windows")
+    priv fn add_header(request: u64, @ptr line: [u16], length: u32, how: u32) -> i32 = "WinHttpAddRequestHeaders"
+    @target(os = "windows")
+    priv fn send(request: u64, headers: u64, headers_length: u32, body: u64, body_length: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest"
+    @target(os = "windows")
+    priv fn receive(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    @target(os = "windows")
+    priv fn header(request: u64, what: u32, name: u64, @ptr mut out: [u16], mut bytes: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    @target(os = "windows")
+    priv fn read(request: u64, @ptr mut out: [u8], room: u32, mut got: u32) -> i32 = "WinHttpReadData"
+    @target(os = "windows")
+    priv fn close(handle: u64) -> i32 = "WinHttpCloseHandle"
+    @target(os = "windows")
+    priv fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows")
+    priv fn variable(@ptr name: [u16], @ptr mut out: [u16], room: u32) -> u32 = "GetEnvironmentVariableW"
+}
+
+/// The proxy the person or their network set in Windows, or the one named.
+priv const AUTOMATIC_PROXY: u32 = 4
+priv const NAMED_PROXY: u32 = 3
+priv const SECURE: u32 = 0x00800000
+priv const ADD_OR_REPLACE: u32 = 0xA0000000
+
+priv const SECURE_PROTOCOLS: u32 = 84
+priv const TLS_1_2: u32 = 0x0800
+priv const TLS_1_3: u32 = 0x2000
+priv const DISABLE_FEATURE: u32 = 63
+priv const COOKIES: u32 = 1
+priv const SIGN_IN_POLICY: u32 = 77
+priv const NEVER_SIGN_IN: u32 = 2
+
+priv const STATUS: u32 = 19
+priv const LENGTH: u32 = 5
+
+/// One question and its answer. The handles are 0 until opened; a Mac has only `request`.
+@derive(Copy)
+pub struct Call {
+    priv session: u64 = 0
+    priv connection: u64 = 0
+    priv request: u64 = 0
+}
+
+/// Text as Windows reads it: UTF-16 with a zero at the end.
+priv fn wide(s: str) -> Vec<u16> {
+    let units = std.utf16.utf8_to_utf16(s)
+    units.push(0)
+    units
+}
+
+/// `host:port` of the proxy the environment names, in the order the Rust version looks. The proxy
+/// set in the system is used when there is none.
+priv fn proxy_in_environment() -> Option<str> needs { Native } {
+    if std.os.target() is .MacOs {
+        let out: [u8; 1024] = [0; 1024]
+        for name in ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"] {
+            let n = Native.mac_variable(name, mut out)
+            if n > 0 { return proxy_named(std.text.from_utf8_lossy(out[0..n.to_u64()])) }
+        }
+        return .None
+    }
+    let out: [u16; 1024] = [0; 1024]
+    for name in ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"] {
+        let n = Native.variable(wide(name), mut out, 1024).to_u64()
+        if n > 0 && n < 1024 { return proxy_named(std.utf16.utf16_to_utf8_lossy(out[0..n])) }
+    }
+    .None
+}
+
+/// Asks, and waits until the answer begins. `Call.close` comes after.
+pub fn Call.open(to: Address, headers: Vec<Header>) -> Call needs { Native } fails { sp.base.Fault } {
+    let c = Call {}
+    if (try c.send(to, headers)) is .Err(e) {
+        c.close()
+        fail e.clone()
+    }
+    c
+}
+
+priv fn Call.send(mut c: Call, to: Address, headers: Vec<Header>) needs { Native } fails { sp.base.Fault } {
+    if std.os.target() is .MacOs {
+        let lines: Vec<u8> = []
+        for h in headers {
+            lines.push_bytes("${h.name}: ${h.value}")
+            lines.push(0)
+        }
+        let why = 0i32
+        c.request = Native.mac_open(to.url(), lines, proxy_in_environment() ?? "", mut why)
+        if c.request == 0 { fail sp.base.Fault.new(mac_meaning(why, to.host)) }
+        return
+    }
+    if std.os.target_os() != 2 { fail sp.base.Fault.new("this system cannot read from the web yet") }
+    // The name is a header like the others: without one here, Windows sends none of its own.
+    c.session = match proxy_in_environment() {
+        .Some(proxy) => Native.session(wide(""), NAMED_PROXY, .Some(wide(proxy)), 0, 0)
+        .None => Native.session(wide(""), AUTOMATIC_PROXY, .None, 0, 0)
+    }
+    if c.session == 0 { fail went_wrong(to) }
+    // Windows versions without TLS 1.3 refuse to be asked for it.
+    if Native.set(c.session, SECURE_PROTOCOLS, [TLS_1_2 | TLS_1_3], 4) == 0 && Native.set(c.session, SECURE_PROTOCOLS, [TLS_1_2], 4) == 0 { fail went_wrong(to) }
+    c.connection = Native.connect(c.session, wide(to.host), to.port, 0)
+    if c.connection == 0 { fail went_wrong(to) }
+    c.request = Native.request(c.connection, wide("GET"), wide(to.path), 0, 0, 0, if to.secure { SECURE } else { 0 })
+    if c.request == 0 { fail went_wrong(to) }
+    // Nothing about the person goes along: no cookies, and never their Windows sign-in.
+    if Native.set(c.request, DISABLE_FEATURE, [COOKIES], 4) == 0 { fail went_wrong(to) }
+    if Native.set(c.request, SIGN_IN_POLICY, [NEVER_SIGN_IN], 4) == 0 { fail went_wrong(to) }
+    for h in headers {
+        let line = wide("${h.name}: ${h.value}")
+        if Native.add_header(c.request, line, line.len().to_u32() - 1, ADD_OR_REPLACE) == 0 { fail went_wrong(to) }
+    }
+    if Native.send(c.request, 0, 0, 0, 0, 0, 0) == 0 { fail went_wrong(to) }
+    if Native.receive(c.request, 0) == 0 { fail went_wrong(to) }
+}
+
+/// The answer's status, such as 200.
+pub fn Call.status(c: Call) -> u64 needs { Native } fails { sp.base.Fault } {
+    if std.os.target() is .MacOs { return Native.mac_status(c.request).to_u64() }
+    if c.number(STATUS) is .Some(n) { n } else { fail sp.base.Fault.new("the server's answer made no sense") }
+}
+
+/// How many bytes the answer has, when the server says.
+pub fn Call.length(c: Call) -> Option<u64> needs { Native } {
+    if std.os.target() is .MacOs {
+        let n = Native.mac_length(c.request)
+        return if n >= 0 { .Some(n.to_u64()) } else { .None }
+    }
+    c.number(LENGTH)
+}
+
+/// Read as text, because as a number Windows gives only 32 bits.
+priv fn Call.number(c: Call, what: u32) -> Option<u64> needs { Native } {
+    let out: [u16; 32] = [0; 32]
+    let bytes = 64u32
+    if Native.header(c.request, what, 0, mut out, mut bytes, 0) == 0 { return .None }
+    (try std.num.parse_u64(std.utf16.utf16_to_utf8_lossy(out[0..(bytes / 2).to_u64()]))).ok()
+}
+
+/// Fills `out` from its start with what came, and says how much: 0 at the end.
+pub fn Call.read(c: Call, mut out: Vec<u8>) -> u64 needs { Native } fails { sp.base.Fault } {
+    if std.os.target() is .MacOs {
+        let n = Native.mac_read(c.request, mut out)
+        if n < 0 { fail sp.base.Fault.new(mac_meaning(n.to_i32(), "the server")) }
+        return n.to_u64()
+    }
+    let got = 0u32
+    let room = out.len().to_u32()
+    if Native.read(c.request, mut out, room, mut got) == 0 { fail sp.base.Fault.new(meaning(Native.last_error(), "the server")) }
+    got.to_u64()
+}
+
+pub fn Call.close(c: Call) needs { Native } {
+    if std.os.target() is .MacOs {
+        if c.request != 0 { Native.mac_close(c.request) }
+        return
+    }
+    for h in [c.request, c.connection, c.session] { if h != 0 { let _ = Native.close(h) } }
+}
+
+priv fn went_wrong(to: Address) -> sp.base.Fault needs { Native } { sp.base.Fault.new(meaning(Native.last_error(), to.host)) }
+
+/// Windows' error number in words.
+pub fn meaning(code: u32, host: str) -> str {
+    match code {
+        12002 => "$host took too long to answer"
+        12007 => "there is no server named $host, or this computer is offline"
+        12029 => "could not connect to $host"
+        12030 => "the connection was cut"
+        12152 => "the server's answer made no sense"
+        12156 => "the server sent us somewhere that is not secure"
+        12157 | 12175 => "a secure connection to $host could not be made: its certificate is not trusted, or this computer's date is wrong"
+        _ => "Windows error $code"
+    }
+}
+
+/// The same for a Mac's: NSURLError's numbers, and -1 for what `urlsession.m` refuses itself.
+pub fn mac_meaning(code: i32, host: str) -> str {
+    match code {
+        -1001 => "$host took too long to answer"
+        -1003 | -1006 | -1009 => "there is no server named $host, or this computer is offline"
+        -1004 => "could not connect to $host"
+        -1005 => "the connection was cut"
+        -1011 | -1015 | -1016 | -1017 => "the server's answer made no sense"
+        -1 => "the server sent us somewhere that is not secure"
+        -1200 | -1201 | -1202 | -1203 | -1204 => "a secure connection to $host could not be made: its certificate is not trusted, or this computer's date is wrong"
+        _ => "macOS error $code"
+    }
+}

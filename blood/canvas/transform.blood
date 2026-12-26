@@ -1,0 +1,99 @@
+namespace sp.canvas
+
+/// Where a layer sits: its unrotated top-left corner, its scale, and degrees clockwise around its
+/// center.
+@derive(Copy, std.Eq, std.Json)
+pub struct Transform {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub scale_x: f32 = 1.0
+    pub scale_y: f32 = 1.0
+    pub rotation: f32 = 0.0
+}
+
+pub fn Transform.sanitized(t: Transform) -> Transform {
+    Transform {
+        x: sp.imaging.clamp(t.x, -100_000.0, 100_000.0)
+        y: sp.imaging.clamp(t.y, -100_000.0, 100_000.0)
+        scale_x: sp.imaging.clamp(t.scale_x, 0.01, 100.0)
+        scale_y: sp.imaging.clamp(t.scale_y, 0.01, 100.0)
+        rotation: std.f32.rem_euclid(t.rotation, 360.0)
+    }
+}
+
+pub fn Transform.validate(t: Transform) fails { sp.base.Fault } {
+    require_finite("x", t.x)?
+    require_finite("y", t.y)?
+    require_finite("horizontal scale", t.scale_x)?
+    require_finite("vertical scale", t.scale_y)?
+    require_finite("rotation", t.rotation)?
+}
+
+/// Sine and cosine of an angle in degrees, exact at quarter turns so handles, meshes, and pixels
+/// agree there.
+pub fn rotation_sin_cos(degrees: f32) -> (f32, f32) {
+    let turn = std.f32.rem_euclid(degrees, 360.0)
+    if turn == 0.0 { return (0.0, 1.0) }
+    if turn == 90.0 { return (1.0, 0.0) }
+    if turn == 180.0 { return (0.0, -1.0) }
+    if turn == 270.0 { return (-1.0, 0.0) }
+    std.f32.sin_cos(radians(degrees))
+}
+
+priv fn radians(degrees: f32) -> f32 { degrees * (std.f32.PI / 180.0) }
+
+/// A rectangle, as fractions of the layer, outside of which (or inside, inverted) the layer is hidden.
+@derive(Copy, std.Eq, std.Json)
+pub struct LayerMask {
+    pub enabled: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub width: f32 = 1.0
+    pub height: f32 = 1.0
+    pub invert: bool = false
+}
+
+pub fn LayerMask.sanitized(m: LayerMask) -> LayerMask {
+    let x = sp.imaging.clamp(m.x, 0.0, 1.0)
+    let y = sp.imaging.clamp(m.y, 0.0, 1.0)
+    LayerMask {
+        enabled: m.enabled
+        x
+        y
+        width: at_least_a_sliver(m.width, 1.0 - x)
+        height: at_least_a_sliver(m.height, 1.0 - y)
+        invert: m.invert
+    }
+}
+
+// The Rust version stops the program when a mask starts at the far edge; here it keeps a sliver.
+priv fn at_least_a_sliver(size: f32, room: f32) -> f32 { std.f32.max(std.f32.min(size, room), 0.001) }
+
+pub fn LayerMask.validate(m: LayerMask) fails { sp.base.Fault } {
+    require_finite("mask x", m.x)?
+    require_finite("mask y", m.y)?
+    require_finite("mask width", m.width)?
+    require_finite("mask height", m.height)?
+}
+
+/// Alpha for every source pixel of a layer, multiplied into it.
+@derive(std.Eq, std.Json)
+pub struct PixelMask {
+    pub width: u32
+    pub height: u32
+    pub content_hash: Digest
+    pub alpha: Alpha
+}
+
+pub fn PixelMask.new(width: u32, height: u32, move alpha: Vec<u8>) -> PixelMask {
+    let content_hash = Digest.of(alpha)
+    PixelMask { width, height, content_hash: move content_hash, alpha: Alpha.of(move alpha) }
+}
+
+/// Whether the stored hash is that of the stored alpha.
+pub fn PixelMask.has_valid_identity(m: PixelMask) -> bool { m.content_hash == Digest.of(m.alpha.bytes) }
+
+/// The mask's alpha at a pixel.
+pub fn PixelMask.at(m: PixelMask, x: u32, y: u32) -> u8 {
+    m.alpha.bytes[y.to_u64() * m.width.to_u64() + x.to_u64()]
+}

@@ -1,0 +1,16 @@
+namespace sp.canvas
+
+test "a mode's table has what blending each channel gives" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        for mode in BlendMode.all() {
+            let table = blend_table(mode)
+            if table.is_empty() { continue }
+            for i in 0..4000u64 {
+                let v = i * 48271 + 11
+                let over: [u8; 4] = [(v % 256).to_u8(), (v / 256 % 256).to_u8(), (v / 65536 % 256).to_u8(), 255]
+                let under: [u8; 4] = [(v / 7 % 256).to_u8(), (v / 1100 % 256).to_u8(), (v / 90001 % 256).to_u8(), 255]
+                assert mixed_by(table, over, under) == blend_rgb(over, under, mode)
+            }
+        }
+    }
+}

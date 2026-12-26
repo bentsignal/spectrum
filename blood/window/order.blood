@@ -1,0 +1,73 @@
+/// Which shapes go on top: GPUI's bounds tree. A shape's order is one more than the highest order of
+/// anything already drawn that it touches, so shapes apart from each other share an order and are
+/// drawn in one batch.
+namespace sp.window
+
+@derive(Copy)
+priv struct Node { bounds: Rect, left: u32 = LEAF, right: u32 = LEAF, order: u32 }
+
+priv const LEAF: u32 = 0xffffffff
+
+pub struct BoundsTree { nodes: Vec<Node> = [], stack: Vec<u32> = [], root: u32 = LEAF }
+
+pub fn BoundsTree.clear(mut t: BoundsTree) {
+    t.nodes.truncate(0)
+    t.root = LEAF
+}
+
+pub fn BoundsTree.insert(mut t: BoundsTree, b: Rect) -> u32 {
+    if t.root == LEAF {
+        t.nodes.push(Node { bounds: b, order: 1 })
+        t.root = 0
+        return 1
+    }
+    t.stack.truncate(0)
+    let most: u32 = 0
+    let at = t.root
+    while t.nodes[at.to_u64()].left != LEAF {
+        let n = t.nodes[at.to_u64()]
+        t.nodes[at.to_u64()].bounds = n.bounds.union(b)
+        t.stack.push(at)
+        let left = half_round(b.union(t.nodes[n.left.to_u64()].bounds))
+        let right = half_round(b.union(t.nodes[n.right.to_u64()].bounds))
+        if left < right {
+            most = highest(t.nodes, n.right, b, most)
+            at = n.left
+        } else {
+            most = highest(t.nodes, n.left, b, most)
+            at = n.right
+        }
+    }
+    let sibling = t.nodes[at.to_u64()]
+    if sibling.bounds.touches(b) { most = std.num.max(most, sibling.order) }
+    let order = most + 1
+    let leaf = t.nodes.len().to_u32()
+    t.nodes.push(Node { bounds: b, order })
+    t.nodes.push(Node { bounds: sibling.bounds.union(b), left: at, right: leaf, order: std.num.max(sibling.order, order) })
+    let above = t.stack.len()
+    if above == 0 {
+        t.root = leaf + 1
+    } else {
+        let up = t.stack[above - 1].to_u64()
+        if t.nodes[up].left == at { t.nodes[up].left = leaf + 1 } else { t.nodes[up].right = leaf + 1 }
+    }
+    while above > 0 {
+        above -= 1
+        let i = t.stack[above].to_u64()
+        if t.nodes[i].order >= order { break }
+        t.nodes[i].order = order
+    }
+    order
+}
+
+priv fn half_round(b: Rect) -> f32 { b.w + b.h }
+
+/// The highest order of anything below `at` that `b` touches, or `most` when that is higher.
+priv fn highest(nodes: [Node], at: u32, b: Rect, most: u32) -> u32 {
+    let n = nodes[at.to_u64()]
+    if n.left == LEAF { return if b.touches(n.bounds) { std.num.max(n.order, most) } else { most } }
+    if !b.touches(n.bounds) || most >= n.order { return most }
+    let left_first = nodes[n.left.to_u64()].order > nodes[n.right.to_u64()].order
+    let (one, two) = if left_first { (n.left, n.right) } else { (n.right, n.left) }
+    highest(nodes, two, b, highest(nodes, one, b, most))
+}

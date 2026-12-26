@@ -1,0 +1,323 @@
+/// How fast a clip plays its source. A clip uses velocity keyframes (Sony Vegas: percentages over
+/// the clip's time, -1000% to 1000%, so it can play backward or freeze) or a time remap (After
+/// Effects: keyframes that say which source time shows when), never both. Neither changes the
+/// clip's length on the timeline; footage that runs out repeats.
+namespace sp.video
+
+/// How a value moves from one keyframe to the next, as Vegas names them.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Curve {
+    /// A straight line.
+    Linear
+    /// Leaves quickly, arrives gently.
+    Fast
+    /// Leaves gently, arrives quickly.
+    Slow
+    /// Gentle at both ends.
+    Smooth
+    /// Holds near each end and turns quickly in the middle.
+    Sharp
+    /// Holds until the next keyframe.
+    Hold
+}
+
+priv fn cube(x: f64) -> f64 { x * (x * x) }
+priv fn fourth(x: f64) -> f64 { (x * x) * (x * x) }
+priv fn unit(u: f64) -> f64 { if u < 0.0 { 0.0 } else if u > 1.0 { 1.0 } else { u } }
+
+/// The share of the change made at `at` of the way between keyframes.
+pub fn Curve.shape(c: Curve, at: f64) -> f64 {
+    let u = unit(at)
+    match c {
+        .Linear => u
+        .Fast => 1.0 - (1.0 - u) * (1.0 - u)
+        .Slow => u * u
+        .Smooth => u * u * (3.0 - 2.0 * u)
+        .Sharp => if u < 0.5 { 4.0 * cube(u) } else { 1.0 - 4.0 * cube(1.0 - u) }
+        .Hold => 0.0
+    }
+}
+
+/// The curve that makes the same change backward: Fast and Slow swap. Hold has no mirror;
+/// reversing holds at the other end instead.
+priv fn mirrored(c: Curve) -> Curve {
+    match c { .Fast => .Slow, .Slow => .Fast, _ => c }
+}
+
+/// The area under `shape` from 0 to `at`, exactly.
+priv fn area_under(c: Curve, at: f64) -> f64 {
+    let u = unit(at)
+    match c {
+        .Linear => u * u / 2.0
+        .Fast => u - (1.0 - cube(1.0 - u)) / 3.0
+        .Slow => cube(u) / 3.0
+        .Smooth => cube(u) - fourth(u) / 2.0
+        // Past halfway: the first half's area, then the rest of the curve.
+        .Sharp => if u < 0.5 { fourth(u) } else { fourth(0.5) + (u + fourth(1.0 - u)) - (0.5 + fourth(0.5)) }
+        .Hold => 0.0
+    }
+}
+
+/// A velocity keyframe: from `at` (into the clip), the clip plays at `percent` of normal speed,
+/// moving to the next keyframe along `curve`.
+@derive(Copy, std.Eq, std.Json)
+pub struct VelocityKey { pub at: sp.time.Time, pub percent: f64, pub curve: Curve = .Smooth }
+
+/// A time remap keyframe: at `at` (into the clip), the clip shows `source`, moving to the next
+/// keyframe along `curve`.
+@derive(Copy, std.Eq, std.Json)
+pub struct RemapKey { pub at: sp.time.Time, pub source: sp.time.Time, pub curve: Curve = .Smooth }
+
+@derive(std.Eq, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Speed {
+    Normal
+    /// Keyframe times count from the clip's original start; `origin` is how far the clip's start
+    /// now is past it (after trims and cuts), so trimming never bends a curve.
+    Velocity { keys: Vec<VelocityKey>, origin: sp.time.Time = sp.time.Time { flicks: 0 } }
+    /// Keyframe sources are times in the source file, as After Effects has them.
+    Remap { keys: Vec<RemapKey>, origin: sp.time.Time = sp.time.Time { flicks: 0 } }
+}
+
+/// Velocity's limits, as Vegas has them.
+pub const MAX_PERCENT: f64 = 1000.0
+
+/// Checks keyframes from a command: in time order, within limits, at least one.
+pub fn Speed.check(s: Speed) fails { sp.base.Fault } {
+    match s {
+        .Normal => {}
+        .Velocity { keys, .. } => {
+            if keys.is_empty() { fail sp.base.Fault.new("velocity needs at least one keyframe") }
+            for key in keys {
+                if !std.f64.is_finite(key.percent) || std.f64.abs(key.percent) > MAX_PERCENT {
+                    fail sp.base.Fault.new("velocity runs from -1000% to 1000%")
+                }
+                if key.at < ZERO { fail sp.base.Fault.new("keyframes start at the clip's start") }
+            }
+            for i in 1..keys.len() {
+                if keys[i - 1].at > keys[i].at {
+                    fail sp.base.Fault.new("velocity keyframes must be in time order")
+                }
+            }
+        }
+        .Remap { keys, .. } => {
+            if keys.is_empty() { fail sp.base.Fault.new("a time remap needs at least one keyframe") }
+            for key in keys {
+                if key.at < ZERO { fail sp.base.Fault.new("keyframes start at the clip's start") }
+            }
+            for i in 1..keys.len() {
+                if keys[i - 1].at > keys[i].at {
+                    fail sp.base.Fault.new("time remap keyframes must be in time order")
+                }
+            }
+        }
+    }
+}
+
+pub fn Speed.is_normal(s: Speed) -> bool { s is .Normal }
+
+/// Whether the source time is set outright (a time remap) rather than counted from the clip's in
+/// point.
+pub fn Speed.is_absolute(s: Speed) -> bool { s is .Remap { .. } }
+
+/// How far into the source, from the clip's in point, the clip is at `offset` from its start, in
+/// exact seconds (it may fall between frames, or be negative when playing backward). For a time
+/// remap, the source time itself.
+pub fn Speed.source_seconds(s: Speed, offset: sp.time.Time) -> f64 {
+    let t = offset.seconds()
+    match s {
+        .Normal => t
+        .Velocity { keys, origin } => {
+            let o = origin.seconds()
+            velocity_area(keys, o + t) - velocity_area(keys, o)
+        }
+        .Remap { keys, origin } => remap_at(keys, origin.seconds() + t)
+    }
+}
+
+/// How fast the source moves at `offset`: 1 at normal speed, negative backward, 0 frozen.
+pub fn Speed.rate(s: Speed, offset: sp.time.Time) -> f64 {
+    match s {
+        .Normal => 1.0
+        .Velocity { keys, origin } => velocity_at(keys, origin.seconds() + offset.seconds()) / 100.0
+        .Remap { keys, origin } => {
+            let t = origin.seconds() + offset.seconds()
+            let a = std.f64.max(t - 0.001, 0.0)
+            let b = t + 0.001
+            (remap_at(keys, b) - remap_at(keys, a)) / (b - a)
+        }
+    }
+}
+
+/// Where the clip's start is in its keyframes' time.
+pub fn Speed.origin(s: Speed) -> sp.time.Time {
+    match s { .Normal => ZERO, .Velocity { origin, .. } => origin, .Remap { origin, .. } => origin }
+}
+
+/// The clip's start moved `by` later: the keyframes stay where they were on the timeline. Returns
+/// how much further into the source the clip now starts (for counted speeds).
+priv fn shift_speed(mut s: Speed, by: sp.time.Time) -> sp.time.Time {
+    if s.is_normal() { return by }
+    let moved = if s.is_absolute() { ZERO } else { sp.time.Time.from_seconds(s.source_seconds(by)) }
+    let origin = s.origin().plus(by)
+    s = with_keys(s, keys_of(s), origin)
+    moved
+}
+
+/// A keyframe of either kind: its time, value (a percent, or a source time), and curve. Source
+/// times stay exact beside their seconds.
+@derive(Copy, std.Eq)
+priv struct Key { at: sp.time.Time, value: f64, source: sp.time.Time = sp.time.Time { flicks: 0 }, curve: Curve }
+
+priv fn keys_of(s: Speed) -> Vec<Key> {
+    match s {
+        .Normal => [Key { at: ZERO, value: 100.0, curve: .Linear }]
+        .Velocity { keys, .. } => [Key { at: k.at, value: k.percent, curve: k.curve } for k in keys]
+        .Remap { keys, .. } => [Key { at: k.at, value: k.source.seconds(), source: k.source, curve: k.curve } for k in keys]
+    }
+}
+
+/// The same kind of speed with `keys`; normal speed becomes velocity.
+priv fn with_keys(s: Speed, keys: Vec<Key>, origin: sp.time.Time) -> Speed {
+    if s.is_absolute() {
+        .Remap { keys: [RemapKey { at: k.at, source: k.source, curve: k.curve } for k in keys], origin }
+    } else {
+        .Velocity { keys: [VelocityKey { at: k.at, percent: k.value, curve: k.curve } for k in keys], origin }
+    }
+}
+
+/// The frame `offset` into the clip held for `length` (or to the clip's end), after which the clip
+/// goes on as it was; the clip's length stays the same. Normal speed becomes velocity.
+pub fn Speed.frozen(s: Speed, offset: sp.time.Time, length: Option<sp.time.Time>) -> Speed {
+    let origin = s.origin()
+    let at = origin.plus(at_least_zero(offset))
+    let value = match s {
+        .Normal => 100.0
+        .Velocity { keys, .. } => velocity_at(keys, at.seconds())
+        .Remap { keys, .. } => remap_at(keys, at.seconds())
+    }
+    let held = Key { at, value, source: sp.time.Time.from_seconds(value), curve: .Hold }
+    let keys = keys_of(s)
+    // The curve the frozen moment was on carries on after the hold.
+    let curve = Curve.Linear
+    let frozen: Vec<Key> = []
+    for k in keys {
+        if k.at <= at { curve = k.curve }
+        if k.at < at { frozen.push(k) }
+    }
+    if s.is_absolute() {
+        frozen.push(held)
+    } else {
+        // Straight from the speed it had to a standstill.
+        frozen.push(Key { curve: .Linear, ..held })
+        frozen.push(Key { value: 0.0, ..held })
+    }
+    if length is .Some(length) {
+        frozen.push(Key { at: at.plus(length), curve, ..held })
+        for k in keys { if k.at > at { frozen.push(Key { at: k.at.plus(length), ..k }) } }
+    }
+    with_keys(s, frozen, origin)
+}
+
+/// A speed played backward, and how many seconds further into the source the clip's in point moves
+/// (for velocity).
+pub struct Reversed { pub speed: Speed, pub moved: f64 }
+
+/// The clip's frames played backward: the speed mirrored about the clip's last frame (`duration`
+/// less one `frame`), so the clip starts on the frame it ended on.
+pub fn Speed.reversed(s: Speed, duration: sp.time.Time, frame: sp.time.Time) -> Reversed {
+    let origin = s.origin()
+    let pivot = at_least_zero(duration.minus(frame))
+    let keys = keys_of(s)
+    // Keyframe times turn around `origin + pivot`, moved later if any would fall before zero.
+    let latest = if keys.is_empty() { ZERO } else { keys[0].at }
+    for k in keys { latest = later(latest, k.at) }
+    let shift = at_least_zero(latest.minus(origin).minus(pivot))
+    let about = origin.plus(pivot).plus(shift)
+    // Velocity turns around; source times stay. (Adding zero keeps a standstill at 0, not -0.)
+    let sign = if s.is_absolute() { 1.0 } else { -1.0 }
+    let mirror: Vec<Key> = []
+    for back in 0..keys.len() {
+        let index = keys.len() - 1 - back
+        let key = keys[index]
+        let turned = Key { at: about.minus(key.at), value: sign * key.value + 0.0, ..key }
+        if index == 0 {
+            mirror.push(Key { curve: .Smooth, ..turned })
+            continue
+        }
+        // The span before this keyframe, played backward from it.
+        let before = keys[index - 1]
+        if before.curve == .Hold {
+            // A hold covered up to this keyframe, which showed its own value; backward, it shows
+            // that value, then holds a flick later.
+            let after = earlier(turned.at.plus(sp.time.Time.of(1)), about.minus(before.at))
+            mirror.push(Key { curve: .Hold, ..turned })
+            mirror.push(Key { at: after, value: sign * before.value + 0.0, source: before.source, curve: .Hold })
+        } else {
+            mirror.push(Key { curve: mirrored(before.curve), ..turned })
+        }
+    }
+    // One velocity holds everywhere; keep its keyframe at the start.
+    if mirror.len() == 1 { mirror[0].at = shift }
+    Reversed {
+        speed: with_keys(s, mirror, shift)
+        moved: if s.is_absolute() { 0.0 } else { s.source_seconds(pivot) }
+    }
+}
+
+/// The velocity percent at `t` seconds into the clip.
+priv fn velocity_at(keys: Vec<VelocityKey>, t: f64) -> f64 {
+    if keys.is_empty() { return 100.0 }
+    if t <= keys[0].at.seconds() { return keys[0].percent }
+    for i in 1..keys.len() {
+        let a = keys[i - 1]
+        let b = keys[i]
+        if t < b.at.seconds() {
+            return a.percent + (b.percent - a.percent) * a.curve.shape(share(a.at.seconds(), b.at.seconds(), t))
+        }
+    }
+    keys[keys.len() - 1].percent
+}
+
+priv fn share(t0: f64, t1: f64, t: f64) -> f64 { if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 } }
+
+/// Seconds of source played from the clip's start to `t`: the area under the velocity curve, worked
+/// out exactly segment by segment.
+priv fn velocity_area(keys: Vec<VelocityKey>, t: f64) -> f64 {
+    if keys.is_empty() { return t }
+    // Before the first keyframe the clip plays at its velocity.
+    let area = std.f64.min(keys[0].at.seconds(), t) * keys[0].percent / 100.0
+    for i in 1..keys.len() {
+        let a = keys[i - 1]
+        let b = keys[i]
+        let t0 = a.at.seconds()
+        let t1 = b.at.seconds()
+        if t <= t0 { return area }
+        let end = std.f64.min(t, t1)
+        let span = t1 - t0
+        if span > 0.0 {
+            let u = (end - t0) / span
+            area += ((end - t0) * a.percent + (b.percent - a.percent) * span * area_under(a.curve, u)) / 100.0
+        }
+        if t <= t1 { return area }
+    }
+    // After the last keyframe the clip keeps its velocity.
+    let last = keys[keys.len() - 1]
+    area + std.f64.max(t - last.at.seconds(), 0.0) * last.percent / 100.0
+}
+
+/// The source seconds a time remap shows at `t` seconds into the clip.
+priv fn remap_at(keys: Vec<RemapKey>, t: f64) -> f64 {
+    if keys.is_empty() { return t }
+    if t <= keys[0].at.seconds() { return keys[0].source.seconds() }
+    for i in 1..keys.len() {
+        let a = keys[i - 1]
+        let b = keys[i]
+        if t < b.at.seconds() {
+            let from = a.source.seconds()
+            return from + (b.source.seconds() - from) * a.curve.shape(share(a.at.seconds(), b.at.seconds(), t))
+        }
+    }
+    keys[keys.len() - 1].source.seconds()
+}

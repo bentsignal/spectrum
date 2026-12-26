@@ -1,0 +1,70 @@
+namespace sp.imaging
+
+@derive(Copy, std.Eq, std.Json)
+pub struct CurvePoint { pub x: f32, pub y: f32 }
+
+/// A tone curve through its points, straight between them.
+@derive(std.Eq, std.Json)
+pub struct ToneCurve {
+    pub points: Vec<CurvePoint> = [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }]
+}
+
+pub const MAX_CURVE_POINTS: u64 = 32
+
+pub fn ToneCurve.is_identity(c: ToneCurve) -> bool {
+    c.points.len() == 2 && c.points[0] == CurvePoint { x: 0.0, y: 0.0 } && c.points[1] == CurvePoint { x: 1.0, y: 1.0 }
+}
+
+pub fn ToneCurve.sanitize(mut c: ToneCurve) {
+    let kept: Vec<CurvePoint> = []
+    for p in c.points {
+        if std.f32.is_finite(p.x) && std.f32.is_finite(p.y) {
+            kept.push(CurvePoint { x: clamp(p.x, 0.0, 1.0), y: clamp(p.y, 0.0, 1.0) })
+        }
+    }
+    kept.sort_by { a, b => if a.x < b.x { .Less } else if a.x > b.x { .Greater } else { .Equal } }
+    let points: Vec<CurvePoint> = Vec.with_capacity(kept.len() + 2)
+    for p in kept {
+        let n = points.len()
+        if n > 0 && std.f32.abs(p.x - points[n - 1].x) < 0.001 { continue }
+        points.push(p)
+    }
+    if points.is_empty() || points[0].x > 0.001 {
+        let whole: Vec<CurvePoint> = [CurvePoint { x: 0.0, y: 0.0 }]
+        whole.append_copy(points)
+        points = move whole
+    } else {
+        points[0].x = 0.0
+    }
+    let last = points.len() - 1
+    if points[last].x < 0.999 { points.push(CurvePoint { x: 1.0, y: 1.0 }) } else { points[last].x = 1.0 }
+    points.truncate(MAX_CURVE_POINTS)
+    c.points = move points
+}
+
+pub fn ToneCurve.evaluate(c: ToneCurve, value: f32) -> f32 { evaluate_points(c.points, value) }
+
+priv fn evaluate_points(points: [CurvePoint], value: f32) -> f32 {
+    let input = clamp(value, 0.0, 1.0)
+    for i in 1..points.len() {
+        let b = points[i]
+        if input <= b.x {
+            let a = points[i - 1]
+            let t = (input - a.x) / std.f32.max(b.x - a.x, std.f32.EPSILON)
+            return a.y + (b.y - a.y) * t
+        }
+    }
+    if points.len() == 0 { input } else { points[points.len() - 1].y }
+}
+
+@derive(std.Eq, std.Json)
+pub struct ToneCurves {
+    pub master: ToneCurve = ToneCurve {}
+    pub red: ToneCurve = ToneCurve {}
+    pub green: ToneCurve = ToneCurve {}
+    pub blue: ToneCurve = ToneCurve {}
+}
+
+pub fn ToneCurves.is_identity(c: ToneCurves) -> bool {
+    c.master.is_identity() && c.red.is_identity() && c.green.is_identity() && c.blue.is_identity()
+}

@@ -1,0 +1,327 @@
+namespace sp.fonts
+
+priv const LONGEST_LANGUAGE: u64 = 63
+
+/// `language` in its canonical spelling, or empty when it says nothing ("und").
+pub fn canonical_language(language: str) -> str fails { sp.base.Fault } {
+    if language == "" || language.len() > LONGEST_LANGUAGE {
+        fail sp.base.Fault.new("text shaping language must contain between 1 and 63 bytes")
+    }
+    let tag = read_tag(language) catch { Absent {} => fail sp.base.Fault.new("text shaping language is not valid BCP-47") }
+    let canonical = write_tag(tag)
+    if canonical.len() > LONGEST_LANGUAGE { fail sp.base.Fault.new("canonical text shaping language exceeds 63 bytes") }
+    if canonical == "und" { "" } else { canonical }
+}
+
+/// The parts of a tag before any extension: language ("und" for none), script, region, and sorted
+/// variants. A missing part is empty.
+priv struct LanguageName { language: str, script: str, country: str, variants: Vec<str> }
+
+/// A keyword of an extension and its values.
+priv struct Keyword { key: str, values: Vec<str> }
+
+/// A whole tag, its extensions already in canonical spelling.
+priv struct Tag { name: LanguageName, others: Vec<Keyword>, transform: str, unicode: str, private: str }
+
+priv fn letters(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_alpha(s.byte(i)) { return false } }
+    true
+}
+
+priv fn letters_or_digits(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_alnum(s.byte(i)) { return false } }
+    true
+}
+
+priv fn is_language(s: str) -> bool { (s.len() == 2 || s.len() == 3) && letters(s) }
+
+priv fn is_script(s: str) -> bool { s.len() == 4 && letters(s) }
+
+priv fn is_region(s: str) -> bool {
+    if s.len() == 2 { return letters(s) }
+    s.len() == 3 && std.text.is_ascii_digit(s.byte(0)) && std.text.is_ascii_digit(s.byte(1)) && std.text.is_ascii_digit(s.byte(2))
+}
+
+priv fn is_variant(s: str) -> bool {
+    s.len() >= 4 && s.len() <= 8 && letters_or_digits(s) && (s.len() > 4 || std.text.is_ascii_digit(s.byte(0)))
+}
+
+priv fn is_value(s: str) -> bool { s.len() >= 3 && s.len() <= 8 && letters_or_digits(s) }
+
+priv fn read_tag(text: str) -> Tag fails { Absent } {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i == text.len() || text.byte(i) == 45 {
+            parts.push(std.text.ascii_lower_str(text[start..i].clone()))
+            start = i + 1
+        }
+    }
+    let at: u64 = 0
+    let name = read_name(parts, mut at, true)?
+    canonicalize(mut name)
+    let tag = Tag { name: move name, others: [], transform: "", unicode: "", private: "" }
+    while at < parts.len() {
+        let kind = parts[at].clone()
+        at += 1
+        if kind.len() != 1 || !letters(kind) { fail Absent {} }
+        if kind == "u" {
+            if tag.unicode != "" { fail Absent {} }
+            tag.unicode = read_unicode(parts, mut at)?
+        } else if kind == "t" {
+            if tag.transform != "" { fail Absent {} }
+            tag.transform = read_transform(parts, mut at)?
+        } else if kind == "x" {
+            if at == parts.len() { fail Absent {} }
+            tag.private = "x"
+            while at < parts.len() {
+                let p = parts[at]
+                if p.len() < 1 || p.len() > 8 || !letters_or_digits(p) { fail Absent {} }
+                tag.private.push("-$p")
+                at += 1
+            }
+        } else {
+            let values: Vec<str> = []
+            for o in tag.others { if o.key == kind { fail Absent {} } }
+            while at < parts.len() && parts[at].len() >= 2 && parts[at].len() <= 8 {
+                if letters_or_digits(parts[at]) { values.push(parts[at].clone()) }
+                at += 1
+            }
+            if values.len() == 0 { fail Absent {} }
+            tag.others.push(Keyword { key: kind, values: move values })
+        }
+    }
+    tag
+}
+
+/// Reads the parts up to the first extension. Inside another extension (`whole` false) it also
+/// stops at the first part that does not fit.
+priv fn read_name(parts: [str], mut at: u64, whole: bool) -> LanguageName fails { Absent } {
+    if at >= parts.len() || !is_language(parts[at]) { fail Absent {} }
+    let name = LanguageName { language: parts[at].clone(), script: "", country: "", variants: [] }
+    at += 1
+    let stage: u32 = 0
+    while at < parts.len() && parts[at].len() != 1 {
+        let p = parts[at].clone()
+        if stage == 0 && is_script(p) {
+            name.script = titled(p)
+            stage = 1
+        } else if stage <= 1 && is_region(p) {
+            name.country = std.text.ascii_upper_str(p)
+            stage = 2
+        } else if is_variant(p) {
+            if name.variants.contains(p) { fail Absent {} }
+            name.variants.push(move p)
+            stage = 2
+        } else if whole {
+            fail Absent {}
+        } else {
+            break
+        }
+        at += 1
+    }
+    name.variants.sort()
+    name
+}
+
+priv fn titled(s: str) -> str { "${std.text.ascii_upper_str(s[0..1].clone())}${s[1..s.len()]}" }
+
+/// The `u` extension: attributes, then keywords.
+priv fn read_unicode(parts: [str], mut at: u64) -> str fails { Absent } {
+    let attributes: Vec<str> = []
+    while at < parts.len() && is_value(parts[at]) {
+        if !attributes.contains(parts[at]) { attributes.push(parts[at].clone()) }
+        at += 1
+    }
+    attributes.sort()
+    let words: Vec<Keyword> = []
+    let current: Option<Keyword> = .None
+    while at < parts.len() {
+        let p = parts[at]
+        if p.len() == 2 {
+            if !letters_or_digits(p) || std.text.is_ascii_digit(p.byte(1)) { fail Absent {} }
+            if current is .Some(k) { keep_first(mut words, k.clone()) }
+            current = .Some(Keyword { key: p.clone(), values: [] })
+        } else if current is .Some(k) && is_value(p) {
+            let more = k.clone()
+            if p != "true" { more.values.push(p.clone()) }
+            current = .Some(more)
+        } else {
+            break
+        }
+        at += 1
+    }
+    if current is .Some(k) { keep_first(mut words, k.clone()) }
+    if attributes.len() == 0 && words.len() == 0 { fail Absent {} }
+    let out = "u"
+    for a in attributes { out.push("-$a") }
+    for w in words {
+        out.push("-${w.key}")
+        for v in w.values {
+            // Where a region override or a part of a country changed its code.
+            let value = v.clone()
+            if (w.key == "rg" || w.key == "sd") && w.values.len() == 1 { value = replacement(SUBDIVISION_ALIASES, v) ?? v.clone() }
+            out.push("-$value")
+        }
+    }
+    out
+}
+
+/// The `t` extension: a language the text was turned from, then fields.
+priv fn read_transform(parts: [str], mut at: u64) -> str fails { Absent } {
+    let out = "t"
+    if at < parts.len() && is_language(parts[at]) {
+        let from = read_name(parts, mut at, false)?
+        while replace_language(mut from) {}
+        out.push("-${std.text.ascii_lower_str(write_name(from))}")
+    }
+    let words: Vec<Keyword> = []
+    while at < parts.len() && parts[at].len() == 2 && std.text.is_ascii_alpha(parts[at].byte(0)) && std.text.is_ascii_digit(parts[at].byte(1)) {
+        let word = Keyword { key: parts[at].clone(), values: [] }
+        at += 1
+        if at >= parts.len() || !is_value(parts[at]) { fail Absent {} }
+        while at < parts.len() && is_value(parts[at]) {
+            if parts[at] != "true" { word.values.push(parts[at].clone()) }
+            at += 1
+        }
+        if word.values.len() == 0 { word.values.push("true") }
+        keep_first(mut words, move word)
+    }
+    for w in words {
+        out.push("-${w.key}")
+        for v in w.values { out.push("-$v") }
+    }
+    if out == "t" { fail Absent {} }
+    out
+}
+
+/// Adds a keyword in order; when one repeats, the first counts.
+priv fn keep_first(mut words: Vec<Keyword>, move word: Keyword) {
+    let at: u64 = 0
+    while at < words.len() && std.text.cmp(words[at].key, word.key) == .Less { at += 1 }
+    if at < words.len() && words[at].key == word.key { return }
+    // The place is never past the end.
+    let _ = try words.insert(at, move word)
+}
+
+priv fn write_name(n: LanguageName) -> str {
+    let out = n.language.clone()
+    if n.script != "" { out.push("-${n.script}") }
+    if n.country != "" { out.push("-${n.country}") }
+    for v in n.variants { out.push("-$v") }
+    out
+}
+
+priv fn write_tag(t: Tag) -> str {
+    let out = write_name(t.name)
+    let extensions: Vec<str> = []
+    for o in t.others {
+        let s = o.key.clone()
+        for v in o.values { s.push("-$v") }
+        extensions.push(s)
+    }
+    if t.transform != "" { extensions.push(t.transform.clone()) }
+    if t.unicode != "" { extensions.push(t.unicode.clone()) }
+    // Extensions go by letter, with `u` straight after `t`; no other letter falls between them.
+    extensions.sort()
+    if t.private != "" { extensions.push(t.private.clone()) }
+    for e in extensions { out.push("-$e") }
+    out
+}
+
+/// What `key` turns into, from a table of `old=new`.
+priv fn replacement(table: [str], key: str) -> Option<str> {
+    for entry in table {
+        if entry.len() > key.len() && entry.byte(key.len()) == 61 && entry.starts_with(key) { return .Some(entry[key.len() + 1..entry.len()].clone()) }
+    }
+    .None
+}
+
+/// Replaces codes that have a newer or shorter spelling, until none is left.
+priv fn canonicalize(mut n: LanguageName) {
+    while replace_variant_language(mut n) || replace_sign_language(mut n) || replace_language(mut n) || replace_script(mut n)
+        || replace_region(mut n) || replace_variant(mut n) {}
+}
+
+/// Languages once written as another language with a variant.
+priv fn replace_variant_language(mut n: LanguageName) -> bool {
+    if n.variants.len() == 0 { return false }
+    for entry in VARIANT_LANGUAGES {
+        let middle = std.text.find(entry, "=") ?? 0
+        let from = std.text.split(entry[0..middle].clone(), "-")
+        if from[0] != "und" && from[0] != n.language { continue }
+        let all = true
+        for v in from[1..] { if !n.variants.contains(v) { all = false } }
+        if !all { continue }
+        let kept: Vec<str> = []
+        for v in n.variants { if !from.contains(v) { kept.push(v.clone()) } }
+        let to = std.text.split(entry[middle + 1..entry.len()].clone(), "-")
+        if from[0] != "und" || (n.language == "und" && to[0] != "und") { n.language = to[0].clone() }
+        for part in to[1..] {
+            if part.len() == 2 {
+                if n.country == "" { n.country = part.clone() }
+            } else if !kept.contains(part) {
+                kept.push(part.clone())
+            }
+        }
+        kept.sort()
+        n.variants = kept
+        return true
+    }
+    false
+}
+
+priv fn replace_sign_language(mut n: LanguageName) -> bool {
+    if n.language != "sgn" || n.country == "" { return false }
+    let .Some(to) = replacement(SIGN_LANGUAGES, n.country) else { return false }
+    n.language = to
+    n.country = ""
+    true
+}
+
+priv fn replace_language(mut n: LanguageName) -> bool {
+    if n.language == "und" { return false }
+    let .Some(entry) = replacement(LANGUAGE_ALIASES, n.language) else { return false }
+    let to = std.text.split(entry, "-")
+    n.language = to[0].clone()
+    for part in to[1..] {
+        if part.len() == 4 && n.script == "" { n.script = part.clone() }
+        if part.len() == 2 && n.country == "" { n.country = part.clone() }
+    }
+    true
+}
+
+priv fn replace_script(mut n: LanguageName) -> bool {
+    if n.script != "Qaai" { return false }
+    n.script = "Zinh"
+    true
+}
+
+priv fn replace_region(mut n: LanguageName) -> bool {
+    if n.country == "" { return false }
+    if replacement(REGION_ALIASES, n.country) is .Some(to) {
+        n.country = to
+        return true
+    }
+    let .Some(usual) = replacement(SPLIT_REGIONS, n.country) else { return false }
+    let place = "${n.country}:${n.language}"
+    let to: Option<str> = .None
+    if n.script != "" { to = replacement(SPLIT_REGION_LANGUAGES, "$place-${n.script}") }
+    if to is .None { to = replacement(SPLIT_REGION_LANGUAGES, place) }
+    n.country = to ?? usual
+    true
+}
+
+priv fn replace_variant(mut n: LanguageName) -> bool {
+    let changed = false
+    let kept: Vec<str> = []
+    for v in n.variants {
+        let to = if v == "heploc" { "alalc97" } else if v == "polytoni" { "polyton" } else { v.clone() }
+        if to != v { changed = true }
+        if !kept.contains(to) { kept.push(move to) }
+    }
+    if !changed { return false }
+    kept.sort()
+    n.variants = kept
+    true
+}

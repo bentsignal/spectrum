@@ -1,0 +1,304 @@
+/// Canvases, and the images in the library that their layers show.
+namespace sp.assets
+
+/// A canvas as someone sees it, ready to draw: layers that show images from the library point at
+/// pictures of those images as they are now.
+pub struct CanvasView {
+    pub canvas: sp.canvas.Document
+    pub revision: sp.revisions.Id
+    pub can_undo: bool
+    pub can_redo: bool
+}
+
+/// A canvas after an edit, and what each command did.
+pub struct CanvasEdit { pub view: CanvasView, pub outputs: Vec<sp.canvas.CommandOutput> }
+
+/// Makes an empty canvas, and optionally adds it to a project.
+pub fn Service.create_canvas(s: Service, name: str, width: u32, height: u32, project: Option<sp.revisions.Id> = .None) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    s.add_canvas(sp.canvas.Document.new(name, width, height), project)?
+}
+
+/// Adds a canvas asset holding `document`, named after it, and optionally adds it to a project.
+pub fn Service.add_canvas(s: Service, document: sp.canvas.Document, project: Option<sp.revisions.Id> = .None) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if project is .Some(p) { let _ = s.index.project(p)? }
+    let asset = save_canvas(s, document)?
+    if project is .Some(p) { s.index.add_to_project(p, [asset.id])? }
+    asset
+}
+
+priv fn save_canvas(s: Service, document: sp.canvas.Document) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = new_document(s, .Canvas)?
+    sp.document.create(CanvasModel {}, path, document, s.actor, s.session)?
+    s.index.register(.Canvas, document.name, path)?
+}
+
+/// Applies commands in order. A canvas just read from its file is checked first.
+priv fn apply_canvas(mut d: sp.canvas.Document, commands: Vec<sp.canvas.Command>, fresh: bool) -> Vec<sp.canvas.CommandOutput> needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    if fresh { d.sanitize()? }
+    let out: Vec<sp.canvas.CommandOutput> = []
+    for command in commands { out.push(sp.canvas.apply(mut d, command)?) }
+    out
+}
+
+/// The canvas in a document file as `session` sees it, with its files as they were stored.
+priv fn read_canvas(path: str, session: sp.revisions.Id) -> sp.document.View<sp.canvas.Document> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    sp.document.read_session_with(CanvasModel {}, path, session) { mut d, c, fresh => try apply_canvas(mut d, c, fresh) }?
+}
+
+/// The canvas in a document file at a revision.
+priv fn canvas_at(path: str, revision: sp.revisions.Id) -> sp.canvas.Document needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    sp.document.document_at_with(CanvasModel {}, path, revision) { mut d, c, fresh => try apply_canvas(mut d, c, fresh) }?
+}
+
+/// Runs commands on the canvas in a document file, and records which images it then uses.
+priv fn change_canvas(s: Service, id: sp.revisions.Id, path: str, commands: Vec<sp.canvas.Command>, from: Option<sp.revisions.Id>) -> sp.document.Edited<sp.canvas.Document, sp.canvas.CommandOutput> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let done = sp.document.execute_with(CanvasModel {}, path, editor(s), from, commands, true, { d, mut c => try prepare_for(s, d, mut c) }, { mut d, c, fresh => try apply_canvas(mut d, c, fresh) })?
+    index_canvas(s, id, path) catch { e => fail e.because("the edit was saved, but not which images the canvas uses") }
+    done
+}
+
+/// A canvas as this person or agent sees it, following no one, with its files as they were stored.
+pub fn Service.saved_canvas(s: Service, id: sp.revisions.Id) -> sp.canvas.Document needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let path = document_path(s, id, .Canvas)?
+    read_canvas(path, reader(s, CanvasModel {}, path)?)?.document
+}
+
+/// Opens a canvas: as the person or agent sees it, first following an agent the person works
+/// together with.
+pub fn Service.open_canvas(s: Service, id: sp.revisions.Id) -> CanvasView needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let path = document_path(s, id, .Canvas)?
+    if is_person(s) { let _ = sp.document.follow(CanvasModel {}, path, s.person)? }
+    shown_view(s, read_canvas(path, reader(s, CanvasModel {}, path)?)?)?
+}
+
+priv fn shown_view(s: Service, v: sp.document.View<sp.canvas.Document>) -> CanvasView needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let canvas = v.document.clone()
+    show_images(s, mut canvas)?
+    CanvasView { canvas, revision: v.revision, can_undo: v.can_undo, can_redo: v.can_redo }
+}
+
+/// Opens a canvas as `open_canvas` does, but with its files as they were stored: linked images are
+/// for `resolve_for_display` to point at pictures.
+pub fn Service.canvas_view(s: Service, id: sp.revisions.Id) -> CanvasView needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let path = document_path(s, id, .Canvas)?
+    if is_person(s) { let _ = sp.document.follow(CanvasModel {}, path, s.person)? }
+    let v = read_canvas(path, reader(s, CanvasModel {}, path)?)?
+    CanvasView { canvas: v.document.clone(), revision: v.revision, can_undo: v.can_undo, can_redo: v.can_redo }
+}
+
+/// Edits a canvas as `edit_canvas` does, from `base`, but draws no pictures: it returns only what each
+/// command did and the revision made.
+pub fn Service.edit_canvas_from(s: Service, id: sp.revisions.Id, base: Option<sp.revisions.Id>, commands: Vec<sp.canvas.Command>) -> (Vec<sp.canvas.CommandOutput>, sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let done = change_canvas(s, id, document_path(s, id, .Canvas)?, commands, base)?
+    (done.outputs.clone(), done.view.revision)
+}
+
+/// Runs commands on a canvas as one revision, and returns the canvas after them. Either all apply or
+/// none do; only undo and redo stand on their own. `from` edits from a revision other than the one
+/// this session is on.
+pub fn Service.edit_canvas(s: Service, id: sp.revisions.Id, commands: Vec<sp.canvas.Command>, from: Option<sp.revisions.Id> = .None) -> CanvasEdit needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let path = document_path(s, id, .Canvas)?
+    let done = change_canvas(s, id, path, commands, from)?
+    CanvasEdit { view: shown_view(s, done.view)?, outputs: done.outputs.clone() }
+}
+
+/// Works out what commands read from the canvas as it looks now, linked images included.
+priv fn prepare_for(s: Service, d: sp.canvas.Document, mut commands: Vec<sp.canvas.Command>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    if !commands.any({ c => c is .MagicWandSelection { .. } || c is .SetCloneSource { .. } }) {
+        sp.canvas.prepare(d, mut commands)?
+        return
+    }
+    let shown = d.clone()
+    show_images(s, mut shown)?
+    sp.canvas.prepare(shown, mut commands)?
+}
+
+/// Steps a canvas back one edit.
+pub fn Service.undo_canvas(s: Service, id: sp.revisions.Id) -> CanvasView needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } { s.edit_canvas(id, [.Undo])?.view }
+
+/// Steps a canvas forward one edit.
+pub fn Service.redo_canvas(s: Service, id: sp.revisions.Id) -> CanvasView needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } { s.edit_canvas(id, [.Redo])?.view }
+
+/// Places an image on a canvas as a layer that shows it as it is edited, and returns the layer's id.
+pub fn Service.place(s: Service, canvas: sp.revisions.Id, image: sp.revisions.Id) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let command = sp.canvas.Command.AddLinkedImage { path: s.preview(image)?, name: s.index.get(image)?.name, asset: "$image" }
+    let done = s.edit_canvas(canvas, [command])?
+    if done.outputs.is_empty() || done.outputs[0].layer_ids.is_empty() { fail sp.base.Fault.new("missing placed layer id") }
+    done.outputs[0].layer_ids[0]
+}
+
+/// A copy of a canvas, with its own copies of the images it uses.
+priv fn copy_canvas(s: Service, id: sp.revisions.Id, name: str) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let document = s.saved_canvas(id)?
+    let copies: Vec<(sp.revisions.Id, sp.revisions.Id)> = []
+    for i in 0..document.layers.len() {
+        let .Some(source) = linked(document.layers[i])? else { continue }
+        if s.index.removed(source)?.is_some() { continue }
+        let made: Option<sp.revisions.Id> = .None
+        for (from, to) in copies { if from == source { made = .Some(to) } }
+        let copy = if made is .Some(done) { done } else {
+            let new = s.duplicate(source)?.id
+            copies.push((source, new))
+            new
+        }
+        document.layers[i].image_asset = .Some("$copy")
+    }
+    document.name = name.clone()
+    show_images(s, mut document)?
+    let asset = save_canvas(s, document)?
+    s.index.references(asset.id, links(document)?)?
+    asset
+}
+
+/// The library image a layer shows.
+priv fn linked(layer: sp.canvas.Layer) -> Option<sp.revisions.Id> fails { sp.base.Fault } {
+    if layer.image_asset is .Some(id) { .Some(sp.revisions.Id.parse(id)?) } else { .None }
+}
+
+/// The images a canvas uses, by layer.
+priv fn links(d: sp.canvas.Document) -> Vec<sp.library.Link> fails { sp.base.Fault } {
+    let out: Vec<sp.library.Link> = []
+    for layer in d.layers { if linked(layer)? is .Some(id) { out.push(sp.library.Link { slot: "${layer.id}", target: id }) } }
+    out
+}
+
+/// Records which images a canvas uses, as the person sees it and, for an agent, as the agent does:
+/// an image either still uses counts.
+priv fn index_canvas(s: Service, id: sp.revisions.Id, path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let used = links(read_canvas(path, s.person)?.document)?
+    let session = reader(s, CanvasModel {}, path)?
+    if session != s.person {
+        for link in links(read_canvas(path, session)?.document)? {
+            used.push(sp.library.Link { slot: "$session/${link.slot}", target: link.target })
+        }
+    }
+    s.index.references(id, used)?
+}
+
+/// Points layers that show library images at full-size pictures of them.
+priv fn show_images(s: Service, mut d: sp.canvas.Document) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    for i in 0..d.layers.len() {
+        let .Some(id) = linked(d.layers[i])? else { continue }
+        if !(d.layers[i].kind is .Raster { .. }) { fail sp.base.Fault.new("image reference on non-raster layer") }
+        d.layers[i].kind = .Raster { path: s.preview(id)? }
+    }
+}
+
+/// Points layers at pictures no larger than `size`, stretched to the same place, which are made much
+/// faster than full ones. Masks are measured in full-size pixels, so layers with one get those.
+priv fn show_small_images(s: Service, mut d: sp.canvas.Document, size: u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    for i in 0..d.layers.len() {
+        let .Some(id) = linked(d.layers[i])? else { continue }
+        if !(d.layers[i].kind is .Raster { .. }) { fail sp.base.Fault.new("image reference on non-raster layer") }
+        let l = d.layers[i]
+        let masked = l.pixel_mask.is_some() || l.vector_mask.is_some() || l.mask.enabled
+        if masked || s.index.removed(id)?.is_some() {
+            d.layers[i].kind = .Raster { path: s.preview(id)? }
+            continue
+        }
+        show_stand_in(s, mut d.layers[i], id, s.image(id)?, size)?
+    }
+}
+
+/// Points a layer at a picture of an image no larger than `size`, drawn once for each set of edits
+/// and stretched to where the full one goes.
+priv fn show_stand_in(s: Service, mut layer: sp.canvas.Layer, id: sp.revisions.Id, image: sp.image.Image, size: u32) needs { std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let edits = "[${std.json.encode(image.path)},${std.json.encode(image.adjustments)},$size]"
+    let path = s.preview_path("$id-${hex_digest(edits)[0..24]}-stand-in.png")
+    if !sp.revisions.exists(path) { save_picture(render_small(image, size)?, path)? }
+    let (width, height) = picture_size(path)?
+    let full = image_size(image)
+    layer.kind = .Raster { path }
+    layer.transform.scale_x *= full.0.to_f32() / std.num.max(width, 1).to_f32()
+    layer.transform.scale_y *= full.1.to_f32() / std.num.max(height, 1).to_f32()
+}
+
+/// The size of a picture in the library, which its first bytes say.
+priv fn picture_size(path: str) -> (u32, u32) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let start = try file_start(path, 1024)
+    if start is .Ok(bytes) && (try sp.image.dimensions(bytes)) is .Ok(size) { return size }
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
+    sp.image.dimensions(bytes)?
+}
+
+priv fn file_start(path: str, most: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.read_exact_at(file, 0, std.num.min(std.sys.Fs.size(file)?, most))?
+}
+
+/// Long edge of a picture that stands in for a full one still to draw.
+const STAND_IN: u32 = 2048
+
+/// Points every layer that shows a library image at the image's full-size picture, as exporting does.
+pub fn Service.resolve_canvas(s: Service, mut d: sp.canvas.Document) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    show_images(s, mut d)?
+}
+
+/// Points a canvas drawn at `density` device pixels per canvas unit at pictures it can show now: each
+/// image's full picture when it is drawn already, or else a stand-in stretched to the same place.
+/// Layers with masks, which are measured in full-size pixels, wait for the full one. Returns the
+/// images shown larger than their stand-ins, whose full pictures are still to draw with `preview`.
+pub fn Service.resolve_for_display(s: Service, mut d: sp.canvas.Document, density: f32) -> Vec<sp.revisions.Id> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let known = KnownImages.new()
+    defer known.release()
+    resolve_known(s, mut d, density, known)?
+}
+
+priv fn resolve_known(s: Service, mut d: sp.canvas.Document, density: f32, known: KnownImages) -> Vec<sp.revisions.Id> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let pending: Vec<sp.revisions.Id> = []
+    for i in 0..d.layers.len() {
+        let .Some(id) = linked(d.layers[i])? else { continue }
+        if !(d.layers[i].kind is .Raster { .. }) { fail sp.base.Fault.new("image reference on non-raster layer") }
+        match find_preview(s, id, known)? {
+            .Ready(path) => { d.layers[i].kind = .Raster { path } }
+            .Missing(path, image) => {
+                let l = d.layers[i]
+                if l.pixel_mask.is_some() || l.vector_mask.is_some() || l.mask.enabled {
+                    draw_preview(image, path)?
+                    d.layers[i].kind = .Raster { path }
+                    continue
+                }
+                show_stand_in(s, mut d.layers[i], id, image, STAND_IN)?
+                // Drawn no larger than the stand-in, it is all that shows.
+                let t = d.layers[i].transform
+                let shown = std.f32.max(t.scale_x.abs(), t.scale_y.abs()) * density
+                if shown > 1.0 && !pending.contains(id) { pending.push(id) }
+            }
+        }
+    }
+    pending
+}
+
+/// An image's full-size picture: drawn, or where it goes and the image to draw it from.
+priv enum Preview { Ready(str), Missing(str, sp.image.Image) }
+
+priv fn find_preview(s: Service, id: sp.revisions.Id, known: KnownImages) -> Preview needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let .Some(image) = known.look_up(s, id)? else {
+        let size = if s.index.removed(id)? is .Some(r) { r.size } else { fail sp.base.Fault.new("an image was moved out of the trash while it was drawn") }
+        return .Ready(placeholder(s, size)?)
+    }
+    // A photo without edits is its own picture.
+    if image.adjustments.is_identity() && !sp.image.is_raw_image(image.path) { return .Ready(image.path) }
+    let edits = "[${std.json.encode(image.path)},${std.json.encode(image.adjustments)}]"
+    let path = s.preview_path("$id-${hex_digest(edits)}.png")
+    if sp.revisions.exists(path) { .Ready(path) } else { .Missing(path, image) }
+}
+
+priv fn draw_preview(image: sp.image.Image, path: str) needs { std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    save_picture(sp.imaging.render(image.pixels()?, image.adjustments, 0), path)?
+}
+
+/// The full-size picture a canvas draws for an image, as a file. One in the trash, or gone, gives a
+/// placeholder of the same size.
+pub fn Service.preview(s: Service, id: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let known = KnownImages.new()
+    defer known.release()
+    match find_preview(s, id, known)? {
+        .Ready(path) => path
+        .Missing(path, image) => {
+            draw_preview(image, path)?
+            path
+        }
+    }
+}

@@ -1,0 +1,132 @@
+/// Zoomed in past the preview's own pixels, the part of the photo on screen is drawn from the photo
+/// at its full size and shows sharp over the preview.
+namespace sp.app
+
+/// How far past the screen a sharp part reaches, as a share of the screen.
+priv const DETAIL_MARGIN: f32 = 0.25
+/// Quiet time after a zoom or a pan before the part on screen is drawn sharp.
+priv const DETAIL_AFTER: u32 = 60
+
+/// The sharp part: the edited photo's pixels in `part`, at `zoom`, with `edits`.
+pub struct Detail { pub shown: Shown, pub part: sp.imaging.PixelRegion, pub zoom: f32, pub edits: sp.imaging.Adjustments }
+
+/// A part to draw on another thread. The photo goes along and comes back with it.
+pub struct DetailWork { pub turn: u64, pub full: sp.imaging.Pixels, pub part: sp.imaging.PixelRegion, pub zoom: f32, pub edits: sp.imaging.Adjustments }
+
+pub struct DetailDone { pub from: DetailWork, pub pixels: sp.imaging.Pixels, pub cost: i64 }
+
+pub fn draw_detail(move w: DetailWork) -> DetailDone needs { std.sys.Clock, std.tasks.Tasks } {
+    let began = std.sys.Clock.now().to_i64()
+    let pixels = sp.imaging.render_region(w.full, w.edits, w.part)
+    if w.zoom < 1.0 {
+        let long = std.f32.ceil(std.num.max(w.part.width, w.part.height).to_f32() * w.zoom).to_u32()
+        pixels = sp.imaging.downscale(pixels, std.num.max(long, 1))
+    }
+    DetailDone { from: w, pixels, cost: std.sys.Clock.now().to_i64() - began }
+}
+
+/// The photo at its full size.
+pub struct FullPhoto { pub turn: u64, pub pixels: Option<sp.imaging.Pixels>, pub wrong: str }
+
+pub fn read_full(root: str, id: sp.revisions.Id, turn: u64) -> FullPhoto needs { Away } {
+    match try read_full_pixels(root, id) {
+        .Ok(p) => FullPhoto { turn, pixels: .Some(p), wrong: "" }
+        .Err(e) => FullPhoto { turn, pixels: .None, wrong: e.message.clone() }
+    }
+}
+
+priv fn read_full_pixels(root: str, id: sp.revisions.Id) -> sp.imaging.Pixels needs { Away } fails { sp.base.Fault } { sp.assets.Service.open(root)?.image(id)?.pixels(true)? }
+
+/// Draws what a zoom or a pan brought on screen sharp a moment later, also while a long one goes on.
+pub fn detail_soon(mut a: App) { let _ = a.ui.after(DETAIL_AFTER, .Image(.DetailDue)) }
+
+/// Where the sharp part is drawn, when it shows for the current edits.
+pub fn App.detail_rect(a: App) -> Option<sp.window.Rect> {
+    let .Some(d) = a.image.view.detail else { return .None }
+    if !a.image_zooms() || d.edits != a.image.adjust { return .None }
+    let .Some((at, _)) = a.photo_rect() else { return .None }
+    let .Some((width, _)) = a.photo_size() else { return .None }
+    let k = at.w / width
+    let p = d.part
+    .Some(rect(at.x + p.x.to_f32() * k, at.y + p.y.to_f32() * k, p.width.to_f32() * k, p.height.to_f32() * k))
+}
+
+/// The part on screen in pixels of the edited photo, and the zoom, when the preview has fewer pixels
+/// for it than the screen.
+priv fn App.wanted_detail(a: App) -> Option<(sp.imaging.PixelRegion, f32)> {
+    if !a.image_zooms() { return .None }
+    let .Some(zoom) = a.image.view.zoom else { return .None }
+    let .Some((width, height)) = a.photo_size() else { return .None }
+    let .Some(p) = a.image.preview else { return .None }
+    let .Some(shown) = p.picture else { return .None }
+    if zoom <= shown.w.to_f32() / width * 1.05 { return .None }
+    let .Some((at, _)) = a.photo_rect_target() else { return .None }
+    let box = a.photo_box()
+    let k = at.w / width
+    let x0 = sp.imaging.clamp((box.x - at.x) / k, 0.0, width)
+    let y0 = sp.imaging.clamp((box.y - at.y) / k, 0.0, height)
+    let x1 = sp.imaging.clamp((box.x + box.w - at.x) / k, 0.0, width)
+    let y1 = sp.imaging.clamp((box.y + box.h - at.y) / k, 0.0, height)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    let (left, top) = (std.f32.floor(x0), std.f32.floor(y0))
+    .Some((sp.imaging.PixelRegion {
+        x: left.to_u32(), y: top.to_u32()
+        width: std.f32.max(std.f32.ceil(x1) - left, 1.0).to_u32(), height: std.f32.max(std.f32.ceil(y1) - top, 1.0).to_u32()
+    }, zoom))
+}
+
+priv fn covers(outer: sp.imaging.PixelRegion, inner: sp.imaging.PixelRegion) -> bool {
+    outer.x <= inner.x && outer.y <= inner.y && outer.x + outer.width >= inner.x + inner.width && outer.y + outer.height >= inner.y + inner.height
+}
+
+/// Whether the photo shows sharp everywhere on screen.
+pub fn App.detail_ready(a: App) -> bool {
+    let .Some((part, zoom)) = a.wanted_detail() else { return true }
+    let .Some(d) = a.image.view.detail else { return false }
+    d.edits == a.image.adjust && std.f32.abs(d.zoom - zoom) <= zoom * 0.01 && covers(d.part, part)
+}
+
+/// Draws the part on screen from the full photo when the preview has too few pixels for it, once
+/// the edits are drawn.
+pub fn refresh_detail(mut a: App) needs { Outside } {
+    let .Some((seen, zoom)) = a.wanted_detail() else { return }
+    if a.detail_ready() || a.image.view.detail_busy || !a.image_idle_view() { return }
+    let .Image(id) = a.open else { return }
+    let turn = a.image.turn
+    a.image.view.detail_busy = true
+    let full = std.mem.take(mut a.image.view.full)
+    let .Some(photo) = move full else {
+        a.send(.Now, .Image(.ReadFull { id, turn }))
+        return
+    }
+    let (width, height) = a.photo_size() ?? (1.0, 1.0)
+    let (sx, sy) = (seen.width.to_f32() * DETAIL_MARGIN, seen.height.to_f32() * DETAIL_MARGIN)
+    let x = std.f32.max(seen.x.to_f32() - sx, 0.0).to_u32()
+    let y = std.f32.max(seen.y.to_f32() - sy, 0.0).to_u32()
+    let right = std.f32.min((seen.x + seen.width).to_f32() + sx, width).to_u32()
+    let bottom = std.f32.min((seen.y + seen.height).to_f32() + sy, height).to_u32()
+    let part = sp.imaging.PixelRegion { x, y, width: right - x, height: bottom - y }
+    a.send(.Now, .Image(.Detail(DetailWork { turn, full: photo, part, zoom, edits: a.image.adjust.clone() })))
+}
+
+priv fn full_read(mut a: App, move f: FullPhoto) needs { Outside } {
+    if f.turn != a.image.turn { return }
+    a.image.view.detail_busy = false
+    if f.wrong != "" { a.say_error(f.wrong); return }
+    if f.pixels is .Some(p) { a.image.view.full_size = .Some((p.width, p.height)) }
+    a.image.view.full = f.pixels
+    refresh_detail(mut a)
+}
+
+priv fn detail_drawn(mut a: App, move d: DetailDone) needs { Outside } {
+    a.record_value("image_detail_render", d.cost.to_f64() / MS.to_f64())
+    if d.from.turn != a.image.turn { return }
+    let DetailWork { full, part, zoom, edits, .. } = move d.from
+    let old: Option<Shown> = .None
+    if a.image.view.detail is .Some(was) { old = .Some(was.shown) }
+    a.image.view.detail_busy = false
+    a.image.view.full = .Some(full)
+    a.image.view.detail = .Some(Detail { shown: put_picture(mut a.ui, old, d.pixels), part, zoom, edits })
+    // The view or the edits may have moved on meanwhile.
+    refresh_detail(mut a)
+}

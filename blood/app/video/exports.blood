@@ -1,0 +1,55 @@
+/// Writing the open video to a file: where to, and how it went. The engine does the writing, away
+/// from the app, so it goes on when the video closes.
+namespace sp.app
+
+/// The export as chosen in the Export tab, to `destination`.
+priv fn chosen_export(a: App, v: VideoEditor, destination: str) -> sp.program.ExportJob {
+    let doc = v.doc
+    let codec = sp.media.VideoCodec.H264
+    let named = a.ui.choice("export-codec")
+    for c in VIDEO_CODECS { if named == .Some(c.1.clone()) { codec = c.0 } }
+    // A typed rate wins over the list.
+    let rate = (try sp.time.FrameRate.from_text(a.ui.value(.Video(.Format(.ExportFps))))).ok()
+        ?? (try sp.time.FrameRate.from_text(a.ui.choice("export-rate") ?? "")).ok()
+        ?? doc.rate
+    let megabits = std.num.parse_f64(a.ui.value(.Video(.Format(.Bitrate))).trim()) catch { _ => 0.0 }
+    let bitrate: Option<u64> = if megabits > 0.0 { .Some((megabits * 1000000.0).to_u64()) } else { .None }
+    let range: Option<(sp.time.Time, sp.time.Time)> = if v.forms.in_to_out { .Some((v.in_point ?? sp.time.Time.zero(), v.out_point ?? doc.duration())) } else { .None }
+    sp.program.ExportJob {
+        video: doc.clone(), destination: destination.clone(), range
+        settings: sp.media.ExportSettings {
+            codec, rate, bitrate, sound: v.forms.sound
+            width: typed_pixels(a.ui.value(.Video(.Format(.ExportWidth)))) ?? doc.width / 2 * 2
+            height: typed_pixels(a.ui.value(.Video(.Format(.ExportHeight)))) ?? doc.height / 2 * 2
+        }
+    }
+}
+
+/// Asks where to save, unless an export is already being written.
+priv fn choose_video_export(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    if a.playback.exporting.is_some() { return }
+    let extension = chosen_export(a, v, "").settings.codec.extension()
+    let folder = std.sys.Env.var("HOME") ?? ""
+    a.ui.ask_save(folder, "${v.doc.name}.$extension", .Video(.ExportTo))
+}
+
+/// Starts writing the open video to `path`.
+pub fn export_video_to(mut a: App, path: str) {
+    let .Some(v) = a.video else { return }
+    let job = chosen_export(a, v, path)
+    a.playback.asks.push(.Export(job))
+    a.playback.exporting = .Some(0.0)
+    a.ui.stale = true
+}
+
+/// Says how an export ended.
+priv fn export_ended(mut a: App, how: sp.program.Exported) {
+    a.playback.exporting = .None
+    a.ui.stale = true
+    match how {
+        .Done { destination, .. } => a.ui.notify(notice(.Plain, "Exported $destination"))
+        .Stopped => {}
+        .Failed { problem } => a.say_error(problem.message)
+    }
+}

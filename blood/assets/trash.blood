@@ -1,0 +1,46 @@
+/// Deleting moves assets to the trash; purging deletes their documents.
+namespace sp.assets
+
+/// What deleting an asset would affect, to ask before doing it.
+pub fn Service.usage(s: Service, id: sp.revisions.Id) -> Usage needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let dependents: Vec<sp.library.Asset> = []
+    for user in s.index.dependents(id)? {
+        if s.index.removed(user)?.is_none() { dependents.push(s.index.get(user)?) }
+    }
+    Usage { projects: s.index.asset_projects(id)?, dependents }
+}
+
+/// Moves an asset to the trash, where it stays for 30 days.
+pub fn Service.delete(s: Service, id: sp.revisions.Id) -> Deleted needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    // Canvases and videos that use it draw a placeholder of the size it has now.
+    let size: Option<(u32, u32)> = .None
+    if asset.kind == .Image { size = .Some(image_size(s.image(id)?)) }
+    if asset.kind == .Footage && s.open_media(id)?.media.info.video is .Some(v) { size = .Some((v.width, v.height)) }
+    let usage = s.usage(id)?
+    Deleted { trashed: s.index.trash(id, size)?, usage }
+}
+
+/// The assets in the trash, most recently deleted first.
+pub fn Service.trashed(s: Service) -> Vec<sp.library.Trashed> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.trashed()? }
+
+/// Takes an asset out of the trash, back into its projects.
+pub fn Service.restore(s: Service, id: sp.revisions.Id) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { s.index.restore(id)? }
+
+/// Deletes a trashed asset for good.
+pub fn Service.purge(s: Service, id: sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let asset = s.index.lookup(id)?
+    s.index.forget(id)?
+    if !s.index.document_in_use(asset.document)? { sp.document.remove(sp.revisions.join(s.root, asset.document))? }
+    let _ = s.index.delete_unused_media()?
+}
+
+/// Deletes for good what has been in the trash for over 30 days, returning the ids.
+pub fn Service.purge_expired(s: Service) -> Vec<sp.revisions.Id> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let ids: Vec<sp.revisions.Id> = []
+    for asset in s.index.expired(sp.library.now())? {
+        s.purge(asset.id)?
+        ids.push(asset.id)
+    }
+    ids
+}

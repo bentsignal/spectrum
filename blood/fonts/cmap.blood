@@ -1,0 +1,219 @@
+namespace sp.fonts
+
+// Which glyph a character maps to. Text layout asks this for every character to choose a font, and
+// must get the answers the Rust version's font reader gives, odd ones included.
+
+priv struct CharacterMap {
+    /// Where the subtable starts in the file.
+    start: u64
+    end: u64
+    format: u16
+    unicode: bool
+}
+
+/// The subtables in file order, up to the first that cannot be read.
+priv fn character_maps(data: [u8], t: Span) -> Vec<CharacterMap> {
+    let maps: Vec<CharacterMap> = []
+    let bytes = data[t.start..t.end]
+    let count = (u16_at(bytes, 2) ?? 0).to_u64()
+    if bytes.len() < 4 + count * 8 { return maps }
+    for i in 0..count {
+        let platform = std.bytes.load_u16_be(bytes, 4 + i * 8)
+        let encoding = std.bytes.load_u16_be(bytes, 6 + i * 8)
+        let offset = std.bytes.load_u32_be(bytes, 8 + i * 8).to_u64()
+        let format = checked_format(bytes, offset, platform) catch { Absent {} => return maps }
+        let unicode = platform == 0 || (platform == 3 && (encoding == 1 || (encoding == 10 && (format == 12 || format == 13))))
+        maps.push(CharacterMap { start: t.start + offset, end: t.end, format, unicode })
+    }
+    maps
+}
+
+/// The subtable's format, once its fixed parts are known to be there.
+priv fn checked_format(cmap: [u8], offset: u64, platform: u16) -> u16 fails { Absent } {
+    if platform > 4 { fail Absent {} }
+    let s = rest(cmap, offset)?
+    let format = u16_at(s, 0)?
+    match format {
+        0 => need(s, 6, 256)?
+        2 => {
+            need(s, 6, 512)?
+            let headers: u16 = 0
+            for i in 0..256u64 { headers = std.num.max(headers, u16_at(s, 6 + i * 2)? / 8) }
+            need(s, 518, (headers.to_u64() + 1) * 8)?
+        }
+        4 => {
+            let twice = u16_at(s, 6)?
+            if twice < 2 { fail Absent {} }
+            need(s, 14, (twice / 2).to_u64() * 8 + 2)?
+        }
+        6 => need(s, 10, u16_at(s, 8)?.to_u64() * 2)?
+        8 => {}
+        10 => need(s, 20, u32_at(s, 16)?.to_u64() * 2)?
+        12 | 13 => need(s, 16, u32_at(s, 12)?.to_u64() * 12)?
+        14 => need(s, 10, u32_at(s, 6)?.to_u64() * 11)?
+        _ => fail Absent {}
+    }
+    format
+}
+
+/// The glyph for `character`, or none when the face lacks it.
+pub fn Face.glyph(f: Face, character: u32) -> Option<u16> { glyph_in(f.data, f.characters, character) }
+
+priv fn glyph_in(data: [u8], maps: [CharacterMap], character: u32) -> Option<u16> {
+    for m in maps {
+        if m.unicode {
+            let id = try mapped_glyph(data[m.start..m.end], m.format, character)
+            if id is .Ok(g) { return .Some(g) }
+        }
+    }
+    .None
+}
+
+/// The glyph for `character` followed by a variation selector, or none when the pair has none.
+pub fn Face.variation_glyph(f: Face, character: u32, selector: u32) -> Option<u16> {
+    for m in f.characters {
+        if m.format == 14 {
+            let found = varied_glyph(f.data[m.start..m.end], character, selector) catch { Absent {} => return .None }
+            return if found is .Some(g) { .Some(g) } else { f.glyph(character) }
+        }
+    }
+    .None
+}
+
+priv fn mapped_glyph(s: [u8], format: u16, c: u32) -> u16 fails { Absent } {
+    if format <= 6 && c > 0xFFFF { fail Absent {} }
+    match format {
+        0 => {
+            if c > 255 { fail Absent {} }
+            present(s[6 + c.to_u64()].to_u16())?
+        }
+        2 => high_byte_glyph(s, c)?
+        4 => segment_glyph(s, c)?
+        6 => {
+            let first = u16_at(s, 6)?.to_u32()
+            if c < first || c - first >= u16_at(s, 8)? { fail Absent {} }
+            u16_at(s, 10 + (c - first).to_u64() * 2)?
+        }
+        10 => {
+            let first = u32_at(s, 12)?
+            if c < first || c - first >= u32_at(s, 16)? { fail Absent {} }
+            u16_at(s, 20 + (c - first).to_u64() * 2)?
+        }
+        12 => {
+            let low: u64 = 0
+            let high = u32_at(s, 12)?.to_u64()
+            while low < high {
+                let mid = (low + high) / 2
+                let group = 16 + mid * 12
+                if u32_at(s, group)? > c {
+                    high = mid
+                } else if u32_at(s, group + 4)? < c {
+                    low = mid + 1
+                } else {
+                    let id = u32_at(s, group + 8)?.to_u64() + (c - u32_at(s, group)?).to_u64()
+                    if id > 0xFFFF { fail Absent {} }
+                    return id.to_u16()
+                }
+            }
+            fail Absent {}
+        }
+        13 => {
+            for i in 0..u32_at(s, 12)?.to_u64() {
+                let group = 16 + i * 12
+                if c >= u32_at(s, group)? && c <= u32_at(s, group + 4)? {
+                    let id = u32_at(s, group + 8)?
+                    if id > 0xFFFF { fail Absent {} }
+                    return id.to_u16()
+                }
+            }
+            fail Absent {}
+        }
+        _ => fail Absent {}
+    }
+}
+
+@inline
+priv fn present(glyph: u16) -> u16 fails { Absent } {
+    if glyph == 0 { fail Absent {} }
+    glyph
+}
+
+priv fn high_byte_glyph(s: [u8], c: u32) -> u16 fails { Absent } {
+    let low = c & 0xFF
+    let header: u64 = if c < 0xFF { 0 } else { (u16_at(s, 6 + (c >> 8).to_u64() * 2)? / 8).to_u64() }
+    let at = 518 + header * 8
+    let first = u16_at(s, at)?.to_u32()
+    let last = first + u16_at(s, at + 2)?.to_u32()
+    if last > 0xFFFF || low < first || low >= last { fail Absent {} }
+    let glyph = present(u16_at(s, at + 6 + u16_at(s, at + 6)?.to_u64() + (low - first).to_u64() * 2)?)?
+    let id = (glyph.to_i32() + i16_at(s, at + 4)?.to_i32()) % 65536
+    if id < 0 { fail Absent {} }
+    id.to_u16()
+}
+
+priv fn segment_glyph(s: [u8], c: u32) -> u16 fails { Absent } {
+    let count = (u16_at(s, 6)? / 2).to_u64()
+    let low: u64 = 0
+    let high = count
+    while high > low {
+        let i = (low + high) / 2
+        if u16_at(s, 14 + i * 2)? < c {
+            low = i + 1
+            continue
+        }
+        let first = u16_at(s, 16 + (count + i) * 2)?.to_u32()
+        if first > c {
+            high = i
+            continue
+        }
+        let delta = u16_at(s, 16 + (count * 2 + i) * 2)?.to_u32()
+        let offset_at = 16 + (count * 3 + i) * 2
+        let offset = u16_at(s, offset_at)?.to_u64()
+        if offset == 0 { return (c + delta).to_u16() }
+        if offset == 0xFFFF || c - first > 0x7FFF { fail Absent {} }
+        let at = (offset_at + (c - first).to_u64() * 2 + offset) & 0xFFFF
+        let glyph = (present(u16_at(s, at)?)?.to_u32() + delta).to_u16()
+        // The Rust reader adds these as signed numbers and drops a negative sum.
+        if glyph >= 0x8000 { fail Absent {} }
+        return glyph
+    }
+    fail Absent {}
+}
+
+/// The pair's own glyph, or none when it uses the character's usual one.
+priv fn varied_glyph(s: [u8], c: u32, selector: u32) -> Option<u16> fails { Absent } {
+    let low: u64 = 0
+    let high = u32_at(s, 6)?.to_u64()
+    while low < high {
+        let mid = (low + high) / 2
+        let record = 10 + mid * 11
+        let v = u24_at(s, record)?
+        if v < selector {
+            low = mid + 1
+        } else if v > selector {
+            high = mid
+        } else {
+            let usual = u32_at(s, record + 3)?.to_u64()
+            if usual != 0 {
+                let count = u32_at(s, usual)?.to_u64()
+                need(s, usual + 4, count * 4)?
+                for i in 0..count {
+                    let first = u24_at(s, usual + 4 + i * 4)?
+                    if c >= first && c <= first + byte_at(s, usual + 7 + i * 4)?.to_u32() { return .None }
+                }
+            }
+            let own = u32_at(s, record + 7)?.to_u64()
+            if own == 0 { fail Absent {} }
+            low = 0
+            high = u32_at(s, own)?.to_u64()
+            need(s, own + 4, high * 5)?
+            while low < high {
+                let mid = (low + high) / 2
+                let v = u24_at(s, own + 4 + mid * 5)?
+                if v < c { low = mid + 1 } else if v > c { high = mid } else { return .Some(u16_at(s, own + 7 + mid * 5)?) }
+            }
+            fail Absent {}
+        }
+    }
+    fail Absent {}
+}

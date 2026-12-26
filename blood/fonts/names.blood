@@ -1,0 +1,144 @@
+namespace sp.fonts
+
+priv const FAMILY: u16 = 1
+priv const STYLE: u16 = 2
+priv const POST_SCRIPT_NAME: u16 = 6
+priv const WHOLE_FAMILY: u16 = 16
+priv const WHOLE_STYLE: u16 = 17
+priv const AMERICAN: u16 = 0x0409
+
+/// One entry of a font's `name` table; `value` is where its text is in the file.
+@derive(Copy)
+priv struct NameRecord { platform: u16, encoding: u16, language: u16, id: u16, value: Span }
+
+/// The entries of a font's `name` table, up to the first that is damaged.
+priv fn name_records(data: [u8], dir: u64) -> Vec<NameRecord> {
+    let .Some(t) = table(data, dir, b"name") else { return [] }
+    read_names(data[t.start..t.end], t.start) catch { Absent {} => [] }
+}
+
+priv fn read_names(s: [u8], base: u64) -> Vec<NameRecord> fails { Absent } {
+    let version = u16_at(s, 0)?
+    let count = u16_at(s, 2)?.to_u64()
+    let at: u64 = 6
+    if version == 1 {
+        at += 2 + u16_at(s, 6)?.to_u64() * 4
+    } else if version != 0 {
+        fail Absent {}
+    }
+    need(s, at, count * 12)?
+    let storage = std.num.max(u16_at(s, 4)?.to_u64(), at + count * 12)
+    need(s, storage, 0)?
+    let found: Vec<NameRecord> = []
+    for i in 0..count {
+        let r = at + i * 12
+        let start = storage + u16_at(s, r + 10)?.to_u64()
+        let end = start + u16_at(s, r + 8)?.to_u64()
+        let platform = u16_at(s, r)?
+        if platform > 4 || end > s.len() { break }
+        found.push(NameRecord {
+            platform
+            encoding: u16_at(s, r + 2)?
+            language: u16_at(s, r + 4)?
+            id: u16_at(s, r + 6)?
+            value: Span { start: base + start, end: base + end }
+        })
+    }
+    found
+}
+
+/// The first of `ids` the font has a readable, non-blank name for.
+priv fn font_name(data: [u8], names: [NameRecord], ids: [u16]) -> Option<str> {
+    for id in ids {
+        for n in names {
+            if n.id != id { continue }
+            if unicode_name(data, n) is .Some(s) {
+                if std.text.trim(s) != "" { return .Some(s) }
+                break
+            }
+        }
+    }
+    .None
+}
+
+priv fn holds_unicode(n: NameRecord) -> bool { n.platform == 0 || (n.platform == 3 && n.encoding <= 1) }
+
+priv fn holds_mac_roman(n: NameRecord) -> bool { n.platform == 1 && n.encoding == 0 }
+
+/// An entry stored as big-endian UTF-16.
+priv fn unicode_name(data: [u8], n: NameRecord) -> Option<str> {
+    if !holds_unicode(n) { return .None }
+    let out = ""
+    let at = n.value.start
+    while at + 1 < n.value.end {
+        let unit = std.bytes.load_u16_be(data, at).to_u32()
+        at += 2
+        if unit >= 0xDC00 && unit <= 0xDFFF { return .None }
+        if unit >= 0xD800 && unit <= 0xDBFF {
+            if at + 1 >= n.value.end { return .None }
+            let low = std.bytes.load_u16_be(data, at).to_u32()
+            at += 2
+            if low < 0xDC00 || low > 0xDFFF { return .None }
+            unit = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
+        }
+        out.push_scalar(unit)
+    }
+    .Some(out)
+}
+
+/// Any entry this app can read, old Mac ones included.
+priv fn any_name(data: [u8], n: NameRecord) -> Option<str> {
+    if !holds_mac_roman(n) { return unicode_name(data, n) }
+    let out = ""
+    for i in n.value.start..n.value.end {
+        let b = data[i]
+        out.push_scalar(if b < 0x80 { b.to_u32() } else { MAC_ROMAN[(b - 0x80).to_u64()].to_u32() })
+    }
+    .Some(out)
+}
+
+/// The family a system lists the font under: its American English name if it has one. None when
+/// the font is missing the names a system needs.
+priv fn listed_family(data: [u8], names: [NameRecord]) -> Option<str> {
+    let named = false
+    for n in names {
+        if n.id != POST_SCRIPT_NAME || !(holds_unicode(n) || holds_mac_roman(n)) { continue }
+        named = any_name(data, n) is .Some(_)
+        break
+    }
+    if !named { return .None }
+    if family_under(data, names, WHOLE_FAMILY) is .Some(s) { return .Some(s) }
+    family_under(data, names, FAMILY)
+}
+
+priv fn family_under(data: [u8], names: [NameRecord], id: u16) -> Option<str> {
+    let first: Option<str> = .None
+    for n in names {
+        if n.id != id { continue }
+        let .Some(s) = unicode_name(data, n) else { continue }
+        if n.platform == 3 && n.language == AMERICAN { return .Some(s) }
+        if first is .None { first = .Some(s) }
+    }
+    for n in names {
+        if n.id != id || !holds_mac_roman(n) { continue }
+        // Only entries in English displace a name in another language.
+        if n.language == 0 || first is .None { return any_name(data, n) }
+        break
+    }
+    first
+}
+
+/// Mac OS Roman from 0x80 up.
+priv const MAC_ROMAN: [u16; 128] = [
+    0x00C4, 0x00C5, 0x00C7, 0x00C9, 0x00D1, 0x00D6, 0x00DC, 0x00E1, 0x00E0, 0x00E2, 0x00E4, 0x00E3,
+    0x00E5, 0x00E7, 0x00E9, 0x00E8, 0x00EA, 0x00EB, 0x00ED, 0x00EC, 0x00EE, 0x00EF, 0x00F1, 0x00F3,
+    0x00F2, 0x00F4, 0x00F6, 0x00F5, 0x00FA, 0x00F9, 0x00FB, 0x00FC, 0x2020, 0x00B0, 0x00A2, 0x00A3,
+    0x00A7, 0x2022, 0x00B6, 0x00DF, 0x00AE, 0x00A9, 0x2122, 0x00B4, 0x00A8, 0x2260, 0x00C6, 0x00D8,
+    0x221E, 0x00B1, 0x2264, 0x2265, 0x00A5, 0x00B5, 0x2202, 0x2211, 0x220F, 0x03C0, 0x222B, 0x00AA,
+    0x00BA, 0x03A9, 0x00E6, 0x00F8, 0x00BF, 0x00A1, 0x00AC, 0x221A, 0x0192, 0x2248, 0x2206, 0x00AB,
+    0x00BB, 0x2026, 0x00A0, 0x00C0, 0x00C3, 0x00D5, 0x0152, 0x0153, 0x2013, 0x2014, 0x201C, 0x201D,
+    0x2018, 0x2019, 0x00F7, 0x25CA, 0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+    0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1, 0x00CB, 0x00C8, 0x00CD, 0x00CE,
+    0x00CF, 0x00CC, 0x00D3, 0x00D4, 0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC,
+    0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
+]

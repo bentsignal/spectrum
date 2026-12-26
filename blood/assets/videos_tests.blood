@@ -1,0 +1,187 @@
+/// Footage, audio, and videos in a library, on clips the `ffmpeg` command makes.
+namespace sp.assets
+
+priv const THIRTY: sp.time.FrameRate = sp.time.FrameRate { numerator: 30, denominator: 1 }
+
+priv fn at_frame(frame: i64) -> sp.time.Time { THIRTY.time_of(frame) }
+
+/// Runs `ffmpeg` to make a clip.
+priv fn make_clip(arguments: Vec<str>, output: str) needs { std.sys.Process } fails { sp.base.Fault } {
+    let command = std.sys.command("ffmpeg")
+    for argument in ["-hide_banner", "-loglevel", "error", "-y"] { std.sys.arg(mut command, argument) }
+    for argument in arguments { std.sys.arg(mut command, argument) }
+    std.sys.arg(mut command, output)
+    let done = std.sys.Process.run_status(command) catch { e => fail sp.base.io(e, "the ffmpeg command makes the test clips; install FFmpeg") }
+    if !(done.status is std.sys.Exit.Code { code: 0 }) { fail sp.base.Fault.new(std.text.from_utf8_lossy(done.stderr)) }
+}
+
+/// Two seconds of 64x36 red at 30 fps, with a tone.
+priv fn red_clip(dir: str) -> str needs { std.sys.Process } fails { sp.base.Fault } {
+    let path = sp.revisions.join(dir, "Red.MP4")
+    make_clip(["-f", "lavfi", "-i", "color=red:s=64x36:r=30:d=2", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2", "-c:v", "mpeg4", "-q:v", "2", "-c:a", "aac"], path)?
+    path
+}
+
+priv fn tone(dir: str) -> str needs { std.sys.Process } fails { sp.base.Fault } {
+    let path = sp.revisions.join(dir, "tone.wav")
+    make_clip(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1"], path)?
+    path
+}
+
+priv fn picture_at(path: str) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "test") }
+    sp.image.decode(bytes)?
+}
+
+priv fn is_red(pixel: [u8; 4]) -> bool { pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60 }
+
+test "footage and audio are stored once and go with their last asset" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.media.Native, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-media")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let source = red_clip(tmp.path())?
+        let s = Service.open(sp.revisions.join(tmp.path(), "library"))?
+        let first = s.import_media(source)?
+        let heard = 0u64
+        let second = s.import_with_progress([source.clone()], .None) { bytes => { heard = bytes } }?.assets[0].clone()
+        assert heard == std.sys.Fs.read(source)?.len()
+        assert !s.needs_playback_copy(first.id)?
+        let sound = s.import_media(tone(tmp.path())?)?
+        assert first.kind is .Footage
+        assert first.name == "Red"
+        assert sound.kind is .Audio
+        let view = s.open_media(first.id)?
+        assert view.media.original_name == "Red.MP4"
+        assert view.path.ends_with(".mp4")
+        assert view.path == s.open_media(second.id)?.path
+        assert std.sys.Fs.read(view.path)? == std.sys.Fs.read(source)?
+        assert std.sys.Fs.list(sp.revisions.join(s.root, "media"))?.len() == 2
+        let out = sp.revisions.join(tmp.path(), "out.mp4")
+        s.export_original(first.id, out)?
+        assert std.sys.Fs.read(out)? == std.sys.Fs.read(source)?
+        // The copy is an ordinary file, though the stored one is read-only.
+        std.sys.Fs.write(out, [1])?
+        assert (try s.export_original(first.id, sp.revisions.join(s.root, "out.mp4"))) is .Err(_)
+
+        let poster = picture_at(s.media_thumbnail(first.id, 32)?)?
+        assert (poster.width, poster.height) == (32, 18)
+        assert is_red(poster.pixel(16, 9))
+        let wave = picture_at(s.media_thumbnail(sound.id, 64)?)?
+        assert (wave.width, wave.height) == (64, 32)
+        assert wave.pixel(30, 16) == [150, 150, 150, 255]
+        assert wave.pixel(30, 0) == [31, 31, 31, 255]
+        assert (try s.footage_frame(sound.id, at_frame(0))) is .Err(_)
+        assert !(s.make_playback_copy(first.id) { _ => true }?).is_some()
+
+        // Found again from what is known, until it goes to the trash.
+        let known = KnownImages.new()
+        defer KnownImages.release(move known)
+        for _ in 0..2u64 { assert known.find_file(s.root, "${first.id}", 64)?.path == view.path }
+        assert known.find_file(s.root, "${sound.id}", 64)?.path != view.path
+        let _ = s.delete(first.id)?
+        assert (try known.find_file(s.root, "${first.id}", 64)) is .Err(_)
+        let _ = s.restore(first.id)?
+        assert known.find_file(s.root, "${first.id}", 64)?.path == view.path
+        let _ = s.delete(first.id)?
+        s.purge(first.id)?
+        assert sp.revisions.exists(view.path)
+        let _ = s.delete(second.id)?
+        s.purge(second.id)?
+        assert !sp.revisions.exists(view.path)
+    }
+}
+
+test "a video is edited as one step at a time, undone, and redone" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.media.Native, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-video")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = Service.open(sp.revisions.join(tmp.path(), "library"))?
+        let trip = s.create_project("Trip")?
+        let red = s.import_media(red_clip(tmp.path())?)?
+        let id = s.create_video("Cut", 64, 36, THIRTY, .Some(trip.id))?.id
+        assert s.project_assets(trip.id)?.len() == 1
+        let empty = s.open_video(id)?
+        assert !empty.can_undo && !empty.can_redo
+        // Footage brings its sound, and its asset is recorded as used.
+        assert s.add_to_video(id, red.id, at_frame(0))?.len() == 2
+        assert s.usage(red.id)?.dependents[0].id == id
+        let added = s.open_video(id)?
+        let done = s.edit_video(id, [.Split { at: at_frame(20) }, .Rename { name: "Better" }])?
+        assert done.outputs.len() == 2
+        assert done.view.video.name == "Better"
+        assert s.history(id)?.revisions.len() == 3
+        let back = s.undo_video(id)?
+        assert back.video == added.video
+        assert back.can_undo && back.can_redo
+        assert s.redo_video(id)?.video == done.view.video
+        // A command that fails takes the ones with it along.
+        assert (try s.edit_video(id, [.Rename { name: "Lost" }, .Split { at: at_frame(5000) }])) is .Err(_)
+        assert s.open_video(id)?.revision == done.view.revision
+        // Editing from an earlier revision branches there.
+        let branched = s.edit_video(id, [.Rename { name: "Branch" }], .Some(added.revision))?.view
+        assert branched.video.tracks == added.video.tracks
+        assert (try s.open_video(red.id)) is .Err(_)
+        assert (try s.open_media(id)) is .Err(_)
+    }
+}
+
+test "the person follows an agent's video edits until they make their own" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.media.Native, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-together")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = sp.revisions.join(tmp.path(), "library")
+        let person = Service.open(root)?
+        let agent = Service.agent(root)?
+        let id = person.create_video("Cut", 64, 36, THIRTY)?.id
+        let _ = agent.edit_video(id, [.Rename { name: "Theirs" }])?
+        assert person.open_video(id)?.video.name == "Theirs"
+        let _ = person.edit_video(id, [.Rename { name: "Mine" }])?
+        // The agent then starts again from the person's new work, who sees it on opening the video.
+        let _ = agent.edit_video(id, [.Rename { name: "Theirs again" }])?
+        assert person.video(id)?.name == "Mine"
+        assert person.open_video(id)?.video.name == "Theirs again"
+    }
+}
+
+test "videos draw, make thumbnails, copy, and export from the library's files" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.media.Native, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-draw")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = Service.open(sp.revisions.join(tmp.path(), "library"))?
+        let red = s.import_media(red_clip(tmp.path())?)?
+        let still = sp.revisions.join(tmp.path(), "blue.png")
+        std.sys.Fs.write(still, sp.image.encode(sp.imaging.Pixels.filled(64, 36, [0, 0, 200, 255]), .Png, 100)?)?
+        let blue = s.import_files([still])?.assets[0].id
+        let id = s.create_video("Cut", 64, 36, THIRTY)?.id
+        let _ = s.add_to_video(id, red.id, at_frame(0))?
+        let _ = s.add_to_video(id, blue, at_frame(60))?
+        assert is_red(s.video_frame(id, at_frame(10), 64, 36)?.pixel(30, 20))
+        assert s.video_frame(id, at_frame(70), 64, 36)?.pixel(30, 20) == [0, 0, 200, 255]
+        // A third of the way through seven seconds the still shows.
+        let small = s.video_thumbnail(id, 32)?
+        assert picture_at(small)?.pixel(16, 9) == [0, 0, 200, 255]
+        assert s.video_thumbnail(id, 32)? == small
+
+        // The copy has an image of its own, and shares the footage.
+        let copy = s.copy_video(id, "Cut copy")?
+        let used = s.video(copy.id)?.uses()
+        assert used.any({ u => u.asset == "${red.id}" })
+        assert !used.any({ u => u.asset == "$blue" })
+
+        let out = sp.revisions.join(tmp.path(), "out.mov")
+        s.export_video(id, out)?
+        let info = sp.media.probe(out)?
+        let .Some(video) = info.video.clone() else { assert false; return }
+        assert video.codec == "prores"
+        assert video.frames >= 60
+        assert (try s.export_video(id, sp.revisions.join(s.root, "out.mov"))) is .Err(_)
+
+        // Without its footage a frame fails, while a picture for a grid leaves the clip out.
+        let _ = s.delete(red.id)?
+        let failed = try s.video_frame(id, at_frame(10), 64, 36)
+        let .Err(e) = failed else { assert false; return }
+        assert "$e" == "asset is in the trash"
+        let _ = s.edit_video(id, [.Rename { name: "Without" }])?
+        let _ = s.video_thumbnail(id, 32)?
+    }
+}

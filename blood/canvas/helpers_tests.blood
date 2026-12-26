@@ -1,0 +1,76 @@
+namespace sp.canvas
+
+// What the tests of this package share.
+
+/// Applies a command written as JSON.
+priv fn run(
+    mut d: Document, command: str,
+) -> CommandOutput needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let c = std.json.decode<Command>(command) catch { e => fail sp.base.json(e, "bad test command") }
+    apply(mut d, c)?
+}
+
+/// Applies a command that must fail and leave the document alone, and returns why it failed.
+priv fn refused(mut d: Document, command: str) -> str needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } {
+    let before = d.clone()
+    let _ = run(mut d, command) catch {
+        e => {
+            assert d == before
+            return e.message
+        }
+    }
+    "it was not refused"
+}
+
+priv fn document_of(text: str) -> Document fails { sp.base.Fault } {
+    std.json.decode<Document>(text) catch { e => fail sp.base.json(e, "bad test document") }
+}
+
+priv fn clear_document(width: u32, height: u32) -> Document {
+    let d = Document.new("Test", width, height)
+    d.background = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 }
+    d
+}
+
+priv fn whole(d: Document) -> sp.imaging.Pixels needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    render_document_scaled(d, 1.0)?
+}
+
+/// Whether a region is drawn exactly as the same part of the whole canvas.
+priv fn region_matches(
+    d: Document, scale: f32, x: u32, y: u32, width: u32, height: u32,
+) -> bool needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let area = sp.imaging.PixelRegion { x, y, width, height }
+    let part = render_document_region(d, scale, area)?
+    part.data == render_document_scaled(d, scale)?.cropped(area).data
+}
+
+priv fn box_selection(x: u32, y: u32, width: u32, height: u32) -> Selection { .Rectangle { x, y, width, height } }
+
+priv fn mask_selection(x: u32, y: u32, width: u32, height: u32, move alpha: Vec<u8>) -> Selection {
+    .ColorMask { x, y, width, height, alpha: Alpha { bytes: move alpha } }
+}
+
+/// Saves a picture for a test and returns its path.
+priv fn save_picture(dir: str, name: str, image: sp.imaging.Pixels) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let path = "$dir/$name"
+    let bytes = sp.image.encode(image, .Png, 92)?
+    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "could not write $path") }
+    path
+}
+
+/// A picture whose every pixel differs from its neighbors, partly see-through.
+priv fn busy_picture(width: u32, height: u32, clear: bool) -> sp.imaging.Pixels {
+    let image = sp.imaging.Pixels.new(width, height)
+    let i: u64 = 0
+    for y in 0..height {
+        for x in 0..width {
+            image.data[i] = ((x * 29 + y * 7) % 256).to_u8()
+            image.data[i + 1] = ((y * 37 + x * 3) % 256).to_u8()
+            image.data[i + 2] = ((x * 11 + y * 19) % 256).to_u8()
+            image.data[i + 3] = if clear { ((x * 31 + y * 43) % 256).to_u8() } else { 255 }
+            i += 4
+        }
+    }
+    image
+}

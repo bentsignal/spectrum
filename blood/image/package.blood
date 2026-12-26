@@ -1,0 +1,5 @@
+/// Image assets: reading photos, what an image document holds, and exporting.
+Package {
+    name: "sp.image"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.raw" }, Dep { name: "sp.codecs" }]
+}

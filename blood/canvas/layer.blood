@@ -1,0 +1,180 @@
+namespace sp.canvas
+
+/// What a layer shows.
+@derive(std.Eq, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum LayerKind {
+    Raster { path: str },
+    Text { text: str, font_size: f32, color: sp.imaging.Rgba, @std.Json(default) typography: TextTypography },
+    Rectangle { width: u32, height: u32, color: sp.imaging.Rgba, corner_radius: f32 },
+    Ellipse { width: u32, height: u32, color: sp.imaging.Rgba },
+    Path { geometry: PathGeometry, color: sp.imaging.Rgba },
+    Paint { program: BrushProgram },
+}
+
+/// Whether the kind is drawn from numbers: a rectangle, ellipse, or path.
+pub fn LayerKind.is_shape(k: LayerKind) -> bool { k is .Rectangle { .. } || k is .Ellipse { .. } || k is .Path { .. } }
+
+/// Whether the kind is a path whose ends do not meet, which has nothing to fill.
+pub fn LayerKind.is_open_path(k: LayerKind) -> bool { k is .Path { geometry, .. } && !geometry.closed }
+
+/// One layer of a canvas.
+@derive(std.Eq)
+pub struct Layer {
+    /// The library image this layer shows, whose rendered copy is the layer's raster file.
+    pub image_asset: Option<str> = .None
+    pub id: u64 = 0
+    pub name: str = "Layer"
+    pub visible: bool = true
+    pub locked: bool = false
+    pub opacity: f32 = 1.0
+    pub blend_mode: BlendMode = .Normal
+    pub dissolve_seed: u32 = 0
+    pub transform: Transform = Transform {}
+    pub adjustments: sp.imaging.Adjustments = sp.imaging.Adjustments {}
+    pub mask: LayerMask = LayerMask {}
+    pub pixel_mask: Option<PixelMask> = .None
+    pub vector_mask: Option<VectorMask> = .None
+    pub style: LayerStyle = LayerStyle {}
+    pub shape_fill: Option<ShapeFill> = .None
+    pub stroke: ShapeStroke = ShapeStroke {}
+    /// Shows only where the layer below has pixels.
+    pub clip_to_below: bool = false
+    pub kind: LayerKind = LayerKind.Rectangle { width: 100, height: 100, color: OPAQUE_WHITE, corner_radius: 0.0 }
+}
+
+@derive(std.Json)
+priv struct LayerWire {
+    image_asset: Option<str> = .None
+    id: u64 = 0
+    name: str = "Layer"
+    visible: bool = true
+    locked: bool = false
+    opacity: f32 = 1.0
+    blend_mode: BlendMode = .Normal
+    dissolve_seed: u32 = 0
+    transform: Transform = Transform {}
+    adjustments: sp.imaging.Adjustments = sp.imaging.Adjustments {}
+    mask: LayerMask = LayerMask {}
+    pixel_mask: Option<PixelMask> = .None
+    vector_mask: Option<VectorMask> = .None
+    style: LayerStyle = LayerStyle {}
+    shape_fill: Option<ShapeFill> = .None
+    stroke: ShapeStroke = ShapeStroke {}
+    clip_to_below: bool = false
+    kind: LayerKind = LayerKind.Rectangle { width: 100, height: 100, color: OPAQUE_WHITE, corner_radius: 0.0 }
+}
+
+impl std.Json for Layer {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        if x.image_asset is .Some(asset) {
+            put_first_field(mut out, mut at, "image_asset", asset)
+            put_field(mut out, mut at, "id", x.id)
+        } else {
+            put_first_field(mut out, mut at, "id", x.id)
+        }
+        put_field(mut out, mut at, "name", x.name)
+        put_field(mut out, mut at, "visible", x.visible)
+        put_field(mut out, mut at, "locked", x.locked)
+        put_field(mut out, mut at, "opacity", x.opacity)
+        put_field(mut out, mut at, "blend_mode", x.blend_mode)
+        put_field(mut out, mut at, "dissolve_seed", x.dissolve_seed)
+        put_field(mut out, mut at, "transform", x.transform)
+        put_field(mut out, mut at, "adjustments", x.adjustments)
+        put_field(mut out, mut at, "mask", x.mask)
+        put_some(mut out, mut at, "pixel_mask", x.pixel_mask)
+        put_some(mut out, mut at, "vector_mask", x.vector_mask)
+        if !x.style.is_empty() { put_field(mut out, mut at, "style", x.style) }
+        put_some(mut out, mut at, "shape_fill", x.shape_fill)
+        put_field(mut out, mut at, "stroke", x.stroke)
+        put_field(mut out, mut at, "clip_to_below", x.clip_to_below)
+        put_field(mut out, mut at, "kind", x.kind)
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Layer fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Layer fails { std.json.Bad } {
+        let w: LayerWire = std.Json.from_json_at(bytes, mut at, depth)?
+        Layer {
+            image_asset: w.image_asset.clone()
+            id: w.id
+            name: w.name.clone()
+            visible: w.visible
+            locked: w.locked
+            opacity: w.opacity
+            blend_mode: w.blend_mode
+            dissolve_seed: w.dissolve_seed
+            transform: w.transform
+            adjustments: w.adjustments.clone()
+            mask: w.mask
+            pixel_mask: w.pixel_mask.clone()
+            vector_mask: w.vector_mask.clone()
+            style: w.style.clone()
+            shape_fill: w.shape_fill.clone()
+            stroke: w.stroke
+            clip_to_below: w.clip_to_below
+            kind: w.kind.clone()
+        }
+    }
+    fn absent() -> Layer fails { std.json.Bad } { fail missing("a layer") }
+}
+
+/// Checks and tidies everything about a layer that does not depend on its document.
+pub fn Layer.sanitize(mut l: Layer) fails { sp.base.Fault } {
+    require_finite("layer opacity", l.opacity)?
+    l.transform.validate()?
+    l.mask.validate()?
+    if l.vector_mask is .Some(mask) { mask.validate()? }
+    l.style.validate()?
+    require_finite("shape stroke width", l.stroke.width)?
+    if l.shape_fill is .Some(fill) {
+        fill.validate()?
+        if !l.kind.is_shape() { fail fault("only shape layers can have a shape fill") }
+        if l.kind.is_open_path() { fail fault("open path layers cannot have a shape fill") }
+        l.shape_fill = .Some(fill.sanitized())
+    }
+    validate_adjustments(l.adjustments)?
+    l.opacity = sp.imaging.clamp(l.opacity, 0.0, 1.0)
+    l.transform = l.transform.sanitized()
+    l.mask = l.mask.sanitized()
+    l.style = LayerStyle.sanitized(l.style.clone())
+    l.stroke = l.stroke.sanitized()
+    l.adjustments.sanitize()
+}
+
+/// Fails when the layer's pixel mask is malformed or not the size of what it masks.
+pub fn Layer.validate_pixel_mask(l: Layer) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Some(mask) = l.pixel_mask else { return }
+    if l.kind is .Path { .. } { fail fault("path layers cannot carry pixel masks; use a vector mask instead") }
+    let pixels = mask.width.to_u64() * mask.height.to_u64()
+    if pixels > MAX_COLOR_SELECTION_PIXELS { fail fault("layer ${l.id} pixel mask exceeds the bounded pixel limit") }
+    if pixels == 0 || mask.alpha.bytes.len() != pixels { fail fault("layer ${l.id} has an invalid pixel mask") }
+    if !mask.has_valid_identity() { fail fault("layer ${l.id} pixel mask identity does not match its alpha") }
+    let size = match l.kind {
+        .Raster { path } => raster_dimensions(path)?
+        .Paint { program } => (program.width, program.height)
+        _ => {
+            let .Some(size) = shape_dimensions(l) else {
+                fail fault("only raster, shape, and Paint layers can carry a pixel mask")
+            }
+            size
+        }
+    }
+    if size.0 != mask.width || size.1 != mask.height {
+        fail fault("layer ${l.id} pixel mask dimensions do not match its source")
+    }
+}
+
+/// The size of an image file. Most say it at their start, so the rest is only read if that fails.
+priv fn raster_dimensions(path: str) -> (u32, u32) needs { std.sys.Fs } fails { sp.base.Fault } {
+    if (try file_start(path)) is .Ok(start) && (try sp.image.dimensions(start)) is .Ok(size) { return size }
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not inspect raster layer $path") }
+    sp.image.dimensions(bytes) catch { e => fail e.because("could not inspect raster layer $path") }
+}
+
+priv const START_BYTES: u64 = 65536
+
+priv fn file_start(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.read_exact_at(file, 0, std.num.min(std.sys.Fs.size(file)?, START_BYTES))?
+}

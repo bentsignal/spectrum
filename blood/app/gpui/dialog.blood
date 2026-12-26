@@ -1,0 +1,103 @@
+namespace sp.app
+
+/// A question over the screen, as gpui-component's `Dialog::confirm`: a Cancel button and one
+/// that does it. Pressing outside does nothing.
+pub struct Dialog {
+    /// What is in it: the app's `dialog_body` draws it.
+    pub kind: DialogKind
+    pub title: str
+    pub width: f32
+    pub ok_text: str = "OK"
+    /// The button that does it is red.
+    pub danger: bool = false
+    /// The dialog closes after this, unless it sets `ev.stop`.
+    pub on_ok: Msg
+    pub opened: i64 = 0
+    /// What had the keyboard before the first dialog opened.
+    pub back: Focus = .Nothing
+}
+
+priv const DIALOG_TIME: i64 = 250 * MS
+priv const DIALOG_PAD: f32 = 24.0
+
+/// What has the keyboard in the dialog `layer` places above the first, unless a field in it does.
+pub fn dialog_id(layer: u64) -> u64 { mixed(named("dialog"), layer) }
+
+pub fn open_dialog(mut a: App, move d: Dialog) needs { Outside } {
+    d.opened = a.ui.now
+    d.back = a.ui.focus
+    a.ui.dialogs.push(d)
+    a.ui.stale = true
+    set_focus(mut a, .On(dialog_id(a.ui.dialogs.len() - 1)))
+}
+
+/// Closes the dialog on top.
+pub fn close_dialog(mut a: App) needs { Outside } {
+    let .Some(d) = (try a.ui.dialogs.pop()).ok() else { return }
+    a.ui.stale = true
+    if a.ui.dialogs.len() > 0 {
+        set_focus(mut a, .On(dialog_id(a.ui.dialogs.len() - 1)))
+        return
+    }
+    // A menu that opened the dialog is gone by now.
+    set_focus(mut a, if d.back == .On(FLOATING) || d.back == .Nothing { .Workspace } else { d.back })
+}
+
+/// Does what the dialog on top is for, and closes it unless told to stay.
+pub fn accept_dialog(mut a: App) needs { Outside } {
+    if a.ui.dialogs.is_empty() { return }
+    let does = a.ui.dialogs[a.ui.dialogs.len() - 1].on_ok.clone()
+    let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
+    update(mut a, move does, mut ev)
+    if !ev.stop { close_dialog(mut a) }
+}
+
+/// gpui-component's `cubic_bezier`: the curve's height at `t`, which is taken as the curve's own
+/// parameter and not as time, as it does.
+pub fn bezier(y1: f32, y2: f32, t: f32) -> f32 {
+    let left = 1.0 - t
+    3.0 * y1 * left * left * t + 3.0 * y2 * left * t * t + t * t * t
+}
+
+/// How far through something `long` that began at `from` is, 0 to 1.
+pub fn part_done(now: i64, from: i64, long: i64) -> f32 {
+    std.f32.max(std.f32.min((now - from).to_f32() / long.to_f32(), 1.0), 0.0)
+}
+
+pub fn Dialog.moves(d: Dialog, now: i64) -> bool { now - d.opened < DIALOG_TIME }
+
+pub fn dialog_layer(a: App) -> Option<El> {
+    if a.ui.dialogs.is_empty() { return .None }
+    let all = div()
+    for i in 0..a.ui.dialogs.len() { all = all.child(dialog_at(a, i)) }
+    .Some(all)
+}
+
+priv fn dialog_at(a: App, layer: u64) -> El {
+    let d = a.ui.dialogs[layer]
+    let top = layer + 1 == a.ui.dialogs.len()
+    let come = bezier(0.72, 1.0, part_done(a.ui.now, d.opened, DIALOG_TIME))
+    let title = div().pl(DIALOG_PAD).pr(DIALOG_PAD).line_height_times(1.0).font_semibold().say(d.title.clone())
+    let body = div().w_full().flex_1().overflow_hidden().child(
+        div().id("contents").size_full().pl(DIALOG_PAD).pr(DIALOG_PAD).relative().child(
+            div().id("scroll-area").flex().size_full().flex_col().overflow_y_scroll().child(
+                v_flex().flex_1().child(dialog_body(a, d.kind)))))
+    let ok = button("ok").label(d.ok_text.clone()).on_click(.Ui(.DialogOk))
+    let foot = h_flex().gap(u(2.0)).pl(DIALOG_PAD).pr(DIALOG_PAD).line_height_times(1.0).justify_end()
+        .child(button("cancel").label("Cancel").on_click(.Ui(.DialogCancel)).el())
+        .child((if d.danger { ok.danger() } else { ok.primary() }).el())
+    let panel = v_flex().id_of("panel", layer).bg(rgb(KIT_BACKGROUND)).border_1().border_color(rgb(KIT_BORDER))
+        .rounded(KIT_RADIUS_LARGE).min_h(u(24.0)).pt(DIALOG_PAD).pb(DIALOG_PAD).gap(16.0).px(0.0)
+        .track_focus(.On(dialog_id(layer))).occlude().relative()
+        .left(a.ui.width / 2.0 - d.width / 2.0)
+        .top(a.ui.height / 10.0 + layer.to_f32() * 16.0 + 30.0 * come).w(d.width)
+    panel.n[0].skin.shades = [
+        Shade { y: 20.0, blur: 25.0, spread: -5.0, alpha: 0.1 * come }
+        Shade { y: 8.0, blur: 10.0, spread: -6.0, alpha: 0.1 * come }
+    ]
+    panel.n[0].mark = dialog_id(layer)
+    let cover = div().id_of("dialog", layer).occlude().w(a.ui.width).h(a.ui.height).opacity(come)
+        .when(top, { move e => e.bg(rgba(0x000000, 0.6)).on(.AnyDown, .Stop) })
+        .child(panel.child(title).child(body).child(foot))
+    anchored().position(0.0, 0.0).snap_to_window(0.0).child(cover)
+}

@@ -1,0 +1,180 @@
+/// Reading the command line, and what is said about one that is wrong. The words are the Rust
+/// version's, whose reader refuses some lines that the standard one takes.
+namespace sp.cli
+
+/// The commands with commands of their own, each of which also has `help`; "" is `spectrum`.
+priv const PARENTS: [str; 13] = [
+    "", "projects", "footage", "audio", "video", "trash", "agent", "images", "canvas", "canvas path", "canvas paint", "canvas selection", "canvas guide"
+]
+
+/// The commands and arguments, for reading a line and for its help.
+priv fn command_spec() -> cli.Spec {
+    let spec = cli.describe<Arguments>("spectrum")
+    for path in PARENTS {
+        let at = cli.ROOT_CMD
+        if !path.is_empty() { for name in std.text.split(path, " ") { at = spec.find_child(at, name) ?? at } }
+        let help = cli.sub(mut spec, at, "help", "Print this message or the help of the given subcommand(s)")
+        let _ = cli.arg(mut spec, help, "command", .Many, cli.Attrs { role: .Positional { value_name: "COMMAND" }, help: "Print help for the subcommand(s)" })
+    }
+    spec
+}
+
+/// The arguments this program was started with.
+priv fn own_arguments() -> Arguments needs { std.sys.Env } fails { cli.Usage } {
+    let words = cli.decode_words(std.os.args_bytes()) catch { _ => [] }
+    let m = cli.match_env_bytes(command_spec()) catch { u => fail with_environment(worded(u, words)) }
+    arguments_of(m, words) catch { u => fail with_environment(u) }
+}
+
+/// The arguments `words` spell, apart from what the environment gives.
+priv fn read_arguments(words: Vec<str>) -> Arguments fails { cli.Usage } {
+    let m = cli.matches(command_spec(), words.clone()) catch { u => fail worded(u, words) }
+    arguments_of(m, words)?
+}
+
+priv fn arguments_of(m: cli.Matches, words: Vec<str>) -> Arguments fails { cli.Usage } {
+    let cmd = cli.ROOT_CMD
+    while cli.chosen(m, cmd) != cmd { cmd = cli.chosen(m, cmd) }
+    if m.spec.command_name(cmd) == "help" { fail help_for(m, cmd) }
+    if fault_in(m, cmd, words) is .Some(err) { fail refusal(m.spec, err, words) }
+    cli.Command.decode<Arguments>(m, cli.ROOT_CMD) catch { u => fail worded(u, words) }
+}
+
+/// The page `help` asks for: the command it names, or the one it was typed after.
+priv fn help_for(m: cli.Matches, help: cli.CmdId) -> cli.Usage {
+    let at = cli.ROOT_CMD
+    while cli.chosen(m, at) != help { at = cli.chosen(m, at) }
+    for name in cli.texts(m, help, "command") {
+        let .Some(child) = m.spec.find_child(at, name) else { return refusal(m.spec, .UnknownSubcommand { cmd: at, name: name.clone() }, []) }
+        at = child
+    }
+    worded(cli.Usage { message: cli.help(m.spec, at, .Long), usage: cli.usage(m.spec, at), code: 0, kind: .Help { level: .Long } }, [])
+}
+
+/// What is wrong with a line that the standard reader took.
+priv fn fault_in(m: cli.Matches, cmd: cli.CmdId, words: Vec<str>) -> Option<cli.ParseError> {
+    let flags: Vec<cli.ArgId> = []
+    for hit in m.hits {
+        let field = m.spec.field(hit.arg).to_owned()
+        let flag = "--${field.replace("_", "-")}"
+        if hit.text is .Some(text) {
+            // An option takes the word after it as its value, even when that is another option.
+            if !text.starts_with("--") || !words.contains(text) || words.contains("--") { continue }
+            if m.spec.find_option(cmd, text).is_some() { return .Some(.MissingValue { cmd, arg: .Some(hit.arg), flag }) }
+            return .Some(.UnknownFlag { cmd, flag: text.clone() })
+        }
+        if flags.contains(hit.arg) { return .Some(.Duplicate { cmd, arg: hit.arg, flag }) }
+        flags.push(hit.arg)
+    }
+    let missing = missing_list(m.spec, cmd)
+    if missing is .Some(list) && cli.count_hits(m, cmd, m.spec.field(list)) == 0 { return .Some(.MissingRequired { cmd, args: [list] }) }
+    if m.spec.find_arg(cmd, "to_session").is_some() && m.spec.find_arg(cmd, "revision") is .Some(revision) {
+        if cli.count_hits(m, cmd, "to_session") == 0 && cli.count_hits(m, cmd, "revision") == 0 { return .Some(.MissingRequired { cmd, args: [revision] }) }
+    }
+    .None
+}
+
+/// The list a command needs at least one of.
+priv fn missing_list(spec: cli.Spec, cmd: cli.CmdId) -> Option<cli.ArgId> {
+    for field in ["paths", "assets", "targets", "point"] { if spec.find_arg(cmd, field) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+/// `u` in the Rust version's words.
+priv fn worded(move u: cli.Usage, words: Vec<str>) -> cli.Usage {
+    if u.kind is .Error { err } { return refusal(command_spec(), err.clone(), words) }
+    if u.kind is .Version { u.message = "spectrum ${u.message}" }
+    u.message = with_lists(u.message)
+    u
+}
+
+/// Lists that need at least one value look optional to the standard reader.
+priv fn with_lists(text: str) -> str {
+    let out = text.clone()
+    for name in ["PATHS", "ASSETS", "TO"] { out = out.replace("[$name]...", "<$name>...") }
+    out.replace("spectrum canvas selection lasso [OPTIONS]", "spectrum canvas selection lasso [OPTIONS] --point <POINTS>")
+}
+
+/// Help names the environment's variables with their values.
+priv fn with_environment(move u: cli.Usage) -> cli.Usage needs { std.sys.Env } {
+    for name in ["SPECTRUM_LIBRARY", "SPECTRUM_SESSION"] { u.message = u.message.replace("[env: $name]", "[env: $name=${std.sys.Env.var(name) ?? ""}]") }
+    u
+}
+
+priv fn refusal(spec: cli.Spec, move err: cli.ParseError, words: Vec<str>) -> cli.Usage {
+    let said = cli.render_error(spec, err, .Clap)
+    match err {
+        .InvalidValue { raw, expected, detail, .. } => {
+            let given = if detail.is_empty() { ": expected $expected" } else { ": $detail" }
+            said = without_usage(said.replace(given, fault_of(raw, expected, detail, words)))
+        }
+        .MissingValue { .. } => { said = without_usage(said) }
+        .MissingSubcommand { cmd } => {
+            let names: Vec<str> = []
+            let found: Vec<cli.CmdId> = []
+            for one in spec.cmds {
+                // Commands elsewhere may have the same name, so these are put back in their own order.
+                let .Some(child) = spec.find_child(cmd, one.name) else { continue }
+                if found.contains(child) { continue }
+                let at = found.len()
+                while at > 0 && child < found[at - 1] { at -= 1 }
+                found.insert(at, child) catch { _ => found.push(child) }
+                names.insert(at, one.name.clone()) catch { _ => names.push(one.name.clone()) }
+            }
+            // A command with nothing after it is asked what it can do.
+            if words.is_empty() || words[words.len() - 1] == spec.command_name(cmd) { said = cli.help(spec, cmd, .Long) } else { said = said.replace("but one was not provided", "but one was not provided\n  [subcommands: ${std.text.join(names, ", ")}]") }
+        }
+        .MissingRequired { cmd, args } => {
+            // Whoever left out what comes before the list left out the list too.
+            if missing_list(spec, cmd) is .Some(list) && !args.contains(list) {
+                let all = args.clone()
+                all.push(list)
+                said = cli.render_error(spec, .MissingRequired { cmd, args: all }, .Clap)
+            }
+            said = said.replace("\n  [REVISION]", "\n  <REVISION>")
+        }
+        .Conflict { cmd, first, first_flag, second, second_flag } => {
+            // The one typed first comes first; what is typed without a name comes before options.
+            if place_of(second_flag, words) < place_of(first_flag, words) {
+                said = cli.render_error(spec, .Conflict { cmd, first: second, first_flag: second_flag.clone(), second: first, second_flag: first_flag.clone() }, .Clap)
+            }
+        }
+        .MissingDependency { cmd, required, .. } => { said = cli.render_error(spec, .MissingRequired { cmd, args: [required] }, .Clap) }
+        _ => ()
+    }
+    cli.Usage { message: with_lists(said), usage: cli.usage(spec, err.cmd()), code: 2, kind: .Error { err } }
+}
+
+/// Where an option was typed, from 1; 0 for what is typed without a name.
+priv fn place_of(flag: str, words: Vec<str>) -> u64 {
+    for i in 0..words.len() { if words[i] == flag || words[i].starts_with("$flag=") { return i + 1 } }
+    0
+}
+
+/// What is wrong with one value.
+priv fn fault_of(raw: str, expected: str, detail: str, words: Vec<str>) -> str {
+    if !detail.is_empty() { return ": $detail" }
+    if expected.starts_with("one of: ") { return "\n  [possible values: ${expected[8..]}]" }
+    if expected.starts_with("a number at most ") {
+        let _ = std.num.parse_i64(raw) catch { _ => return ": number too large to fit in target type" }
+        return ": $raw is not in 0..=${expected[17..]}"
+    }
+    let whole = wants_whole_number(raw, words)
+    if raw.is_empty() { return ": cannot parse ${if whole { "integer" } else { "float" }} from empty string" }
+    if whole { ": invalid digit found in string" } else { ": invalid float literal" }
+}
+
+/// Whether the number misspelled as `raw` has to be a whole one: a fraction in its place is refused too.
+priv fn wants_whole_number(raw: str, words: Vec<str>) -> bool {
+    let line: Vec<str> = []
+    for word in words { line.push(if word == raw { "0.5" } else if word.ends_with("=$raw") { "${word[..word.len() - raw.len()]}0.5" } else { word.clone() }) }
+    let m = cli.matches(command_spec(), line) catch { _ => return false }
+    let .Err(u) = try cli.Command.decode<Arguments>(m, cli.ROOT_CMD) else { return false }
+    u.kind is .Error { err } && err is .InvalidValue { raw: again, .. } && again == "0.5"
+}
+
+priv fn without_usage(said: str) -> str {
+    let from = std.text.find(said, "\n\nUsage:") catch { _ => return said.clone() }
+    let to = std.text.find(said, "\n\nFor more information") catch { _ => return said.clone() }
+    "${said[..from]}${said[to..]}"
+}

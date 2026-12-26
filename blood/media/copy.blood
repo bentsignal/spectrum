@@ -1,0 +1,112 @@
+/// Playback copies. Camera footage (4K, 10-bit, long groups of pictures) decodes too slowly to
+/// scrub, play backward, or ramp speed smoothly, so Spectrum makes a display-sized copy with short
+/// groups of pictures that decodes thousands of frames a second. The copy has the same frames at
+/// the same times; the original still shows whenever the picture is paused.
+namespace sp.media
+
+/// Lets work on this thread, and on the decoder's threads it starts, wait behind everything a person
+/// waits for, on a Mac: its scheduler is told what work is for.
+pub fn yield_to_others(on: bool) needs { Native } {
+    if std.os.target() is .MacOs { let _ = Native.set_priority(if on { UTILITY } else { ORDINARY }, 0) }
+}
+
+/// QOS_CLASS_UTILITY and QOS_CLASS_DEFAULT.
+priv const UTILITY: u32 = 0x11
+priv const ORDINARY: u32 = 0x15
+
+/// The long edge of a playback copy.
+pub const COPY_LONG_EDGE: u32 = 1920
+
+/// Whether footage plays better from a copy: larger than HD, or more than 8 bits deep.
+pub fn needs_playback_copy(info: MediaInfo) -> bool {
+    if info.video is .Some(video) {
+        return std.num.max(video.width, video.height) > COPY_LONG_EDGE || video.bit_depth > 8
+    }
+    false
+}
+
+/// Writes a playback copy of `source`'s picture to `destination` (a Matroska file). `progress`
+/// hears the share done, from 0 to 1, and stops the copy by returning false.
+pub fn make_playback_copy(source: str, destination: str, progress: f32 -> bool) needs { Native, std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let reader = FrameReader.open(source)?
+    // Named for this attempt, so two processes making the same copy never write into each other's
+    // file.
+    let (process, attempt) = std.sys.Fs.temp_seed(destination)
+    let temporary = "$destination.$process-$attempt.partial.mkv"
+    try { write_copy(mut reader, temporary, progress)? } catch {
+        e => {
+            reader.close()
+            std.sys.Fs.remove(temporary) catch { _ => {} }
+            fail e
+        }
+    }
+    reader.close()
+    std.sys.Fs.rename(temporary, destination) catch {
+        e => {
+            std.sys.Fs.remove(temporary) catch { _ => {} }
+            fail sp.base.io(e, "could not save $destination")
+        }
+    }
+}
+
+priv fn write_copy(mut reader: FrameReader, path: str, progress: f32 -> bool) needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let first = picture_for_encoding(mut reader, 0)?
+    let (width, height) = (peek_i32(first + FRAME_WIDTH), peek_i32(first + FRAME_HEIGHT))
+    let (out_width, out_height) = fit(width, height, .Some(COPY_LONG_EDGE))
+    let space = peek_i32(first + FRAME_SPACE)
+    let key = ScalerKey {
+        format: peek_i32(first + FRAME_FORMAT), width, height, out_width: even(out_width), out_height: even(out_height)
+        space, range: peek_i32(first + FRAME_RANGE), output: FORMAT_YUV420P
+    }
+    let codec = Native.find_encoder(CODEC_MPEG2)
+    if codec == 0 { fail sp.base.Fault.new("FFmpeg has no MPEG-2 encoder") }
+    let rate = reader.rate()
+    let output = open_output(path, "matroska")?
+    let encoder = open_encoder(codec, EncoderSetup {
+        format: FORMAT_YUV420P, width: key.out_width, height: key.out_height
+        rate: Ratio { num: rate.numerator.to_i32(), den: rate.denominator.to_i32() }
+        time_base: Ratio { num: rate.denominator.to_i32(), den: rate.numerator.to_i32() }
+        space: if space == SPACE_UNKNOWN { SPACE_BT709 } else { space }, bt709: false
+        options: [
+            // Frames between keyframes: a seek decodes at most this many.
+            ("g", "8"), ("bf", "0")
+            // A fixed quality: sharp enough to judge motion, small enough to keep (about 8 GB an hour).
+            ("flags", "+qscale"), ("global_quality", "${4 * QUALITY_UNIT}")
+        ]
+    }, wants_global_header(output)) catch {
+        e => {
+            close_output(move output) catch { _ => {} }
+            fail e
+        }
+    }
+    let kept: Option<Scaler> = .None
+    let failure: Option<sp.base.Fault> = .None
+    try { copy_frames(mut reader, output, encoder, mut kept, key, progress)? } catch { e => { failure = .Some(e) } }
+    free_scaler(mut kept)
+    Native.codec_free(mut encoder)
+    close_output(move output) catch { e => { if failure is .None { failure = .Some(e) } } }
+    if failure is .Some(e) { fail e.clone() }
+    let _ = progress(1.0)
+}
+
+priv fn copy_frames(mut reader: FrameReader, output: Output, encoder: u64, mut kept: Option<Scaler>, key: ScalerKey, progress: f32 -> bool) needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let rate = reader.rate()
+    let units = Ratio { num: rate.denominator.to_i32(), den: rate.numerator.to_i32() }
+    add_stream(output, encoder, units, .Some(Ratio { num: units.den, den: units.num }))?
+    write_header(output, [])?
+    let stored = stream_units(output, 0)
+    let frames = reader.frames()
+    for index in 0..frames {
+        let picture = picture_for_encoding(mut reader, index.to_i64())?
+        let converted = scale(mut kept, key, picture)?
+        poke_i64(converted + FRAME_PTS, index.to_i64())
+        let sent = try { encode(output, encoder, 0, units, stored, converted)?; Option<sp.base.Fault>.None } catch { e => .Some(e) }
+        Native.frame_free(mut converted)
+        if sent is .Some(e) { fail e.clone() }
+        if index % 30 == 0 && !progress(index.to_f32() / frames.to_f32()) { fail sp.base.Fault.new("the playback copy was stopped") }
+    }
+    encode(output, encoder, 0, units, stored, 0)?
+    write_trailer(output)?
+}
+
+priv fn even(size: i32) -> i32 { std.num.max(size / 2 * 2, 2) }

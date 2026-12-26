@@ -1,0 +1,78 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open image ea61a468-343c-47ef-af0c-eda31822776c
+wait 1500
+click 208 262
+wait 200
+click 133 378
+wait 200
+shot green
+move 60 378
+shot band-hover
+down 143 463
+drag 171 463
+drag 200 463
+drag 200 463
+up 200 463
+wait 900
+shot green-hue
+down 143 521
+drag 186 521
+drag 230 521
+drag 230 521
+up 230 521
+wait 900
+shot green-saturation
+click 27 378
+wait 200
+shot red
+click 45 297
+wait 200
+shot grading
+down 60 423
+drag 110 423
+drag 160 423
+drag 160 423
+up 160 423
+down 14 481
+drag 107 481
+drag 200 481
+drag 200 481
+up 200 481
+wait 900
+shot shadows
+click 230 375
+wait 200
+shot highlights
+click 108 297
+wait 200
+shot detail
+down 143 398
+drag 186 398
+drag 230 398
+drag 230 398
+up 230 398
+down 143 456
+drag 196 456
+drag 250 456
+drag 250 456
+up 250 456
+wait 900
+shot texture
+down 143 515
+drag 171 515
+drag 200 515
+drag 200 515
+up 200 515
+down 14 573
+drag 107 573
+drag 200 573
+drag 200 573
+up 200 573
+down 143 690
+drag 86 690
+drag 30 690
+drag 30 690
+up 30 690
+wait 1200
+shot all-detail

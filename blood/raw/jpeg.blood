@@ -1,0 +1,436 @@
+namespace sp.raw
+
+// JPEG files, decoded to the same pixels as in Spectrum's Rust version, whose decoder rounds in its
+// own way and is patient with damaged files.
+
+/// How often a part's samples are repeated in each direction to reach the picture's size.
+@derive(std.Copy, std.Eq)
+priv struct Growth { across: u64 = 1, down: u64 = 1 }
+
+/// One of the picture's parts, such as brightness.
+pub struct JpegPart {
+    id: u8
+    across: u64
+    down: u64
+    quant_at: u64
+    quant: [i32; 64] = [0; 64]
+    dc: u64 = 0
+    ac: u64 = 0
+    pred: i32 = 0
+    /// Samples in a row of `raw`.
+    stride: u64 = 0
+    growth: Growth = Growth {}
+    /// The samples of one row of units, then the same at the picture's size.
+    raw: Vec<i16> = Vec.new()
+    grown: Vec<i16> = Vec.new()
+    /// The last two rows of the unit row before, and the last rows of the picture they give.
+    row_above: Vec<i16> = Vec.new()
+    row: Vec<i16> = Vec.new()
+    held: Vec<i16> = Vec.new()
+}
+
+/// A decoded file: `parts` bytes per pixel, 1 or 3.
+pub struct JpegImage { width: u64, height: u64, parts: u64, data: Vec<u8> }
+
+/// A JPEG file being read.
+pub struct Jpeg {
+    at: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+    tones: Tones = .Ycc
+    parts: Vec<JpegPart> = Vec.new()
+    quants: Vec<Option<[i32; 64]>> = [.None, .None, .None, .None]
+    dc: Vec<JpegTable> = [JpegTable {}, JpegTable {}, JpegTable {}, JpegTable {}]
+    ac: Vec<JpegTable> = [JpegTable {}, JpegTable {}, JpegTable {}, JpegTable {}]
+    framed: bool = false
+    progressive: bool = false
+    video: bool = false
+    /// The parts of the scan being read, in its order.
+    scan: [u64; 4] = [0; 4]
+    scanned: u64 = 0
+    thinned: bool = false
+    first: u64 = 0
+    last: u64 = 0
+    high: u32 = 0
+    low: u32 = 0
+    restart: u64 = 0
+    todo: u64 = 0
+    across: u64 = 1
+    down: u64 = 1
+    units_across: u64 = 0
+    units_down: u64 = 0
+    woven: bool = false
+    /// What the file becomes: one byte per pixel or three.
+    out_parts: u64 = 3
+    out: Vec<u8> = Vec.new()
+    done: u64 = 0
+}
+
+/// Reads the size and layout of a JPEG file, up to its first scan.
+pub fn Jpeg.open(src: [u8]) -> Jpeg fails { sp.base.Fault } {
+    let j = Jpeg {}
+    if j.word(src)? != 0xffd8 { fail jpeg_damaged() }
+    let before: u8 = 0
+    loop {
+        let m = j.byte(src)?
+        if before == 0xff { while m == 0xff || m == 0 { before = m; m = j.byte(src)? } }
+        if before == 0xff {
+            if known_marker(m) {
+                j.segment(src, m)?
+                if m == 0xda { break }
+            } else {
+                let n = j.word(src)?
+                if n < 2 { fail jpeg_damaged() }
+                j.at += n - 2
+            }
+        }
+        before = m
+    }
+    if j.parts.len() == 3 && j.parts[0].id == 82 && j.parts[1].id == 71 && j.parts[2].id == 66 { j.tones = .Rgb }
+    j.out_parts = if j.tones == .Gray { 1 } else { 3 }
+    move j
+}
+
+priv fn Jpeg.byte(mut j: Jpeg, src: [u8]) -> u8 fails { sp.base.Fault } {
+    if j.at >= src.len() { fail jpeg_damaged() }
+    j.at += 1
+    src[j.at - 1]
+}
+
+priv fn Jpeg.word(mut j: Jpeg, src: [u8]) -> u64 fails { sp.base.Fault } {
+    let a = j.byte(src)?.to_u64()
+    a * 256 + j.byte(src)?.to_u64()
+}
+
+/// Reads the segment that follows marker `m`.
+priv fn Jpeg.segment(mut j: Jpeg, src: [u8], m: u8) fails { sp.base.Fault } {
+    match m {
+        0xc0 | 0xc1 => return j.frame(src)?,
+        0xc2 => { j.progressive = true; return j.frame(src)? },
+        0xda => return j.start_scan(src)?,
+        0xdb => return j.read_quants(src)?,
+        0xc4 => return j.read_tables(src)?,
+        0xd9 | 0xcc | 0xdc => fail jpeg_damaged(),
+        0xdd => {
+            if j.word(src)? != 4 { fail jpeg_damaged() }
+            j.restart = j.word(src)?
+            j.todo = j.restart
+            return
+        },
+        _ => {},
+    }
+    let from = j.at
+    let n = j.word(src)?
+    if n < 2 { fail jpeg_damaged() }
+    if m == 0xe0 && n > 7 && has_at(src, j.at, b"AVI1\0") { j.video = true }
+    if m == 0xee && has_at(src, j.at, b"Adobe") {
+        if n < 14 { fail jpeg_damaged() }
+        match byte(src, j.at + 11) {
+            0 => j.tones = .Cmyk,
+            1 => j.tones = .Ycc,
+            2 => j.tones = .Ycck,
+            _ => fail jpeg_damaged(),
+        }
+    }
+    j.at = from + n
+}
+
+priv fn Jpeg.read_tables(mut j: Jpeg, src: [u8]) fails { sp.base.Fault } {
+    let left = j.word(src)?
+    if left < 2 { fail jpeg_damaged() }
+    left -= 2
+    while left > 16 {
+        let kind = j.byte(src)?
+        if kind & 15 > 3 || kind >> 4 > 1 { fail jpeg_damaged() }
+        let counts: [u8; 17] = [0; 17]
+        let sum: u64 = 0
+        for i in 1..17u64 { counts[i] = j.byte(src)?; sum += counts[i].to_u64() }
+        left -= 17
+        if sum > 256 || sum > left { fail jpeg_damaged() }
+        left -= sum
+        let values: [u8; 256] = [0; 256]
+        for i in 0..sum { values[i] = j.byte(src)? }
+        let table = JpegTable.new(counts, values, kind >> 4 == 0)?
+        let to = (kind & 15).to_u64()
+        if kind >> 4 == 0 { j.dc[to] = move table } else { j.ac[to] = move table }
+    }
+    if left > 0 { fail jpeg_damaged() }
+}
+
+priv fn Jpeg.read_quants(mut j: Jpeg, src: [u8]) fails { sp.base.Fault } {
+    let left = j.word(src)?
+    if left < 2 { fail jpeg_damaged() }
+    left -= 2
+    while left > 0 {
+        let kind = j.byte(src)?
+        let wide = (kind >> 4).to_u64()
+        let to = (kind & 15).to_u64()
+        let size = 64 * (wide + 1) + 1
+        if size > left || wide > 1 { fail jpeg_damaged() }
+        let table: [i32; 64] = [0; 64]
+        for i in 0..64u64 { table[ZIGZAG[i].to_u64()] = (if wide == 0 { j.byte(src)?.to_u64() } else { j.word(src)? }).to_i32() }
+        left -= size
+        if to > 3 { fail jpeg_damaged() }
+        j.quants[to] = .Some(table)
+    }
+}
+
+priv fn Jpeg.frame(mut j: Jpeg, src: [u8]) fails { sp.base.Fault } {
+    if j.framed { fail jpeg_damaged() }
+    let n = j.word(src)?
+    if j.byte(src)? != 8 { fail sp.base.Fault.new("only JPEG data with 8 bits per color can be read") }
+    j.height = j.word(src)?
+    j.width = j.word(src)?
+    let parts = j.byte(src)?.to_u64()
+    if j.width == 0 || j.height == 0 || parts == 0 || parts > 4 || n != 8 + 3 * parts { fail jpeg_damaged() }
+    if parts == 1 { j.tones = .Gray }
+    if parts == 4 && j.tones == .Ycc { j.tones = .Cmyk }
+    for _ in 0..parts {
+        let id = j.byte(src)?
+        let sizes = j.byte(src)?
+        let quant_at = j.byte(src)?.to_u64()
+        let across = (sizes >> 4).to_u64()
+        let down = (sizes & 15).to_u64()
+        if across == 0 || across == 3 || across > 4 || down == 0 || down > 4 || quant_at > 3 { fail jpeg_damaged() }
+        j.parts.push(JpegPart { id, across, down, quant_at })
+    }
+    j.framed = true
+}
+
+priv fn Jpeg.start_scan(mut j: Jpeg, src: [u8]) fails { sp.base.Fault } {
+    let n = j.word(src)?
+    let count = j.byte(src)?.to_u64()
+    if n != 6 + 2 * count || count == 0 || count > 4 { fail jpeg_damaged() }
+    let seen: [bool; 256] = [false; 256]
+    j.scanned = count
+    j.thinned = false
+    for i in 0..count {
+        let id = j.byte(src)?
+        if seen[id.to_u64()] { fail jpeg_damaged() }
+        seen[id.to_u64()] = true
+        let tables = j.byte(src)?
+        let k: u64 = 0
+        while k < j.parts.len() && j.parts[k].id != id { k += 1 }
+        if k == j.parts.len() { fail jpeg_damaged() }
+        j.parts[k].dc = (tables >> 4).to_u64()
+        j.parts[k].ac = (tables & 15).to_u64()
+        j.scan[i] = k
+        if j.parts[k].across != 1 || j.parts[k].down != 1 { j.thinned = true }
+    }
+    j.first = j.byte(src)?.to_u64()
+    j.last = j.byte(src)?.to_u64()
+    let bits = j.byte(src)?.to_u32()
+    j.high = bits >> 4
+    j.low = bits & 15
+    if j.first > 63 || j.last > 63 || j.high > 13 || j.low > 13 { fail jpeg_damaged() }
+}
+
+/// Decodes a JPEG file.
+pub fn jpeg_image(src: [u8]) -> JpegImage fails { sp.base.Fault } {
+    jpeg_read(Jpeg.open(src)?, src)?
+}
+
+/// Decodes what follows the head of a JPEG file.
+pub fn jpeg_read(move j: Jpeg, src: [u8]) -> JpegImage fails { sp.base.Fault } {
+    j.lay_out()?
+    j.out = Vec.filled(j.width * j.height * j.out_parts, 0)
+    if j.progressive { j.read_passes(src)? } else { j.read_plain(src)? }
+    JpegImage { width: j.width, height: j.height, parts: j.out_parts, data: move j.out }
+}
+
+/// Works out the sizes of the parts.
+priv fn Jpeg.lay_out(mut j: Jpeg) fails { sp.base.Fault } {
+    if j.parts.len() == 3 && j.tones == .Cmyk { j.tones = .Rgb }
+    for p in j.parts {
+        if p.across > j.across { j.across = p.across }
+        if p.down > j.down { j.down = p.down }
+    }
+    j.units_across = (j.width + j.across * 8 - 1) / (j.across * 8)
+    j.units_down = (j.height + j.down * 8 - 1) / (j.down * 8)
+    j.woven = j.across != 1 || j.down != 1
+    for i in 0..j.parts.len() {
+        let table = j.quants[j.parts[i].quant_at] ?? { fail jpeg_damaged() }
+        j.parts[i].quant = table
+        j.parts[i].stride = j.parts[i].across * j.units_across * 8
+    }
+    if j.video { j.usual_tables()? }
+    let needed: u64 = match j.tones { .Gray => 1, .Cmyk | .Ycck => 4, _ => 3 }
+    if needed > j.parts.len() {
+        if j.tones == .Ycck && j.parts.len() == 3 { j.tones = .Ycc } else { fail jpeg_damaged() }
+    }
+    if j.tones == .Gray && j.woven {
+        // A gray picture with thinned-out samples has nothing to thin them against.
+        j.across = 1
+        j.down = 1
+        j.woven = false
+        j.units_across = (j.width + 7) / 8
+        j.units_down = (j.height + 7) / 8
+        j.parts[0].across = 1
+        j.parts[0].down = 1
+        j.parts[0].stride = j.units_across * 8
+    }
+    for i in 0..j.parts.len() {
+        let size = j.parts[i].stride * j.parts[i].down * 8
+        j.parts[i].raw = Vec.filled(size, 0)
+        if !j.woven { continue }
+        let grow = Growth { across: j.across / j.parts[i].across, down: j.down / j.parts[i].down }
+        j.parts[i].growth = grow
+        let row = j.parts[i].stride * j.parts[i].down
+        j.parts[i].row = Vec.filled(row, 0)
+        j.parts[i].row_above = Vec.filled(row, 0)
+        j.parts[i].held = Vec.filled(row * grow.across * grow.down, 128)
+        j.parts[i].grown = Vec.filled(size * grow.across * grow.down, 0)
+    }
+}
+
+/// Reads the scans of a plain JPEG. The parts may come together or one after the other.
+priv fn Jpeg.read_plain(mut j: Jpeg, src: [u8]) fails { sp.base.Fault } {
+    for p in j.parts { if p.dc > 3 || p.ac > 3 || !j.dc[p.dc].made || !j.ac[p.ac].made { fail jpeg_damaged() } }
+    let together = j.scanned == j.parts.len()
+    let whole: Vec<Vec<i16>> = Vec.new()
+    if !together { for p in j.parts { whole.push(Vec.filled(j.units_across * p.down * p.across * j.units_down * 64, 0)) } }
+    let bits = JpegBits { at: j.at }
+    let more = true
+    while more {
+        more = false
+        for i in 0..j.units_down {
+            if bits.over > 0 { j.gray_out(); break }
+            let end = j.unit_row(src, mut bits, i, mut whole)?
+            if together { j.finish_row(i)? }
+            match end {
+                .Fine => continue,
+                .Stop => { j.gray_out(); return },
+                .Scan => {
+                    if together { return }
+                    more = true
+                },
+                .Mark(m) => { more = j.find_scan(src, m, mut bits)? },
+            }
+            break
+        }
+    }
+    if together { return }
+    for i in 0..j.units_down {
+        for k in 0..j.parts.len() {
+            let step = whole[k].len() / j.units_down
+            std.slice.copy_from(mut j.parts[k].raw[0..step], whole[k][i * step..(i + 1) * step])
+        }
+        j.finish_row(i)?
+    }
+}
+
+/// Fills the rest of the picture with gray.
+priv fn Jpeg.gray_out(mut j: Jpeg) { for i in j.done..j.out.len() { j.out[i] = 128 } }
+
+priv enum RowEnd { Fine, Stop, Scan, Mark(u8) }
+
+/// Reads one row of units into the parts, or into `whole` when each part comes on its own.
+priv fn Jpeg.unit_row(mut j: Jpeg, src: [u8], mut bits: JpegBits, row: u64, mut whole: Vec<Vec<i16>>) -> RowEnd fails { sp.base.Fault } {
+    let alone = whole.len() > 0
+    let across = j.units_across
+    if alone {
+        across = (j.width * j.parts[j.scan[0]].across + j.across * 8 - 1) / (j.across * 8)
+        if j.scanned > 1 { for i in 0..j.scanned { across = std.num.min(across, j.parts[j.scan[i]].stride / 8) } }
+    }
+    for x in 0..across {
+        for i in 0..j.scanned {
+            let k = j.scan[i]
+            let stride = j.parts[k].stride
+            let dc = j.parts[k].dc & 3
+            let ac = j.parts[k].ac & 3
+            if !j.dc[dc].made || !j.ac[ac].made { fail jpeg_damaged() }
+            let rows = if alone { 1u64 } else { j.parts[k].down }
+            let columns = if alone { 1u64 } else { j.parts[k].across }
+            let quant = j.parts[k].quant
+            let pred = j.parts[k].pred
+            for v in 0..rows { for h in 0..columns {
+                let block: [i32; 64] = [0; 64]
+                let set = bits.block(src, j.dc[dc], j.ac[ac], quant, mut block, mut pred) catch { _ => return .Stop }
+                if alone { write_block(block, set, mut whole[k], row * stride * 8 * j.parts[k].down + x * 8, stride)? }
+                else { write_block(block, set, mut j.parts[k].raw, stride * v * 8 + (x * columns + h) * 8, stride)? }
+            } }
+            j.parts[k].pred = pred
+        }
+        j.count_down()
+        if j.todo == 0 { j.restart_if_due(src, mut bits)?; continue }
+        if bits.marker != 0 && bits.left == 0 { break }
+    }
+    j.after_row(src, mut bits)?
+}
+
+@overflow(wrap)
+pub fn Jpeg.count_down(mut j: Jpeg) { j.todo -= 1 }
+
+priv fn Jpeg.after_row(mut j: Jpeg, src: [u8], mut bits: JpegBits) -> RowEnd fails { sp.base.Fault } {
+    let m = bits.marker
+    if m == 0 { return .Fine }
+    if m == 0xd9 { bits.marker = 0; bits.ended = true; return .Fine }
+    if m >= 0xd0 && m <= 0xd7 {
+        if j.todo == 0 { j.start_over(mut bits) }
+        return .Fine
+    }
+    if m == 0xc4 || m == 0xdb || m == 0xdd || m == 0xfe || m >= 0xe0 { bits.marker = 0; return .Mark(m) }
+    j.segment_in(src, m, mut bits)?
+    bits.reset()
+    if m == 0xda { .Scan } else { .Stop }
+}
+
+/// Reads a segment found among the data.
+pub fn Jpeg.segment_in(mut j: Jpeg, src: [u8], m: u8, mut bits: JpegBits) fails { sp.base.Fault } {
+    j.at = bits.at
+    j.segment(src, m)?
+    bits.at = j.at
+}
+
+/// Reads on to the next scan; gives false when the file ends first.
+priv fn Jpeg.find_scan(mut j: Jpeg, src: [u8], first: u8, mut bits: JpegBits) -> bool fails { sp.base.Fault } {
+    j.segment_in(src, first, mut bits)?
+    bits.reset()
+    for _ in 0..64 {
+        let m = next_marker(src, mut bits)?
+        if m == 0xd9 { bits.ended = true; return false }
+        if m == 0xda || m == 0xc4 || m == 0xdb || m == 0xdd || m == 0xfe || m >= 0xe0 {
+            j.segment_in(src, m, mut bits)?
+            if m == 0xda { bits.reset(); return true }
+            continue
+        }
+        let n = be16(src, bits.at).to_u64()
+        bits.at += 2
+        if n >= 2 { bits.at += n - 2 }
+    }
+    fail jpeg_damaged()
+}
+
+/// The marker that stopped the data, or else the next one in the file.
+priv fn next_marker(src: [u8], mut bits: JpegBits) -> u8 fails { sp.base.Fault } {
+    let m = bits.marker
+    if m != 0 { bits.marker = 0; return m }
+    while bits.at < src.len() {
+        if bits.next_byte(src) != 0xff { continue }
+        m = 0xff
+        while m == 0xff {
+            if bits.at >= src.len() { fail jpeg_damaged() }
+            m = bits.next_byte(src)
+        }
+        if m != 0 { return m }
+    }
+    fail jpeg_damaged()
+}
+
+/// Looks for the marker that should be here when a stretch between restarts is over.
+pub fn Jpeg.restart_if_due(mut j: Jpeg, src: [u8], mut bits: JpegBits) fails { sp.base.Fault } {
+    if j.todo != 0 { return }
+    bits.fill(src)?
+    if j.restart != 0 && bits.marker == 0 && !bits.ended {
+        let found = next_marker(src, mut bits) catch { _ => 0 }
+        if found != 0 { bits.marker = found }
+    }
+    j.start_over(mut bits)
+}
+
+pub fn Jpeg.start_over(mut j: Jpeg, mut bits: JpegBits) {
+    j.todo = j.restart
+    if bits.marker < 0xd0 || bits.marker > 0xd7 { return }
+    bits.reset()
+    for i in 0..j.parts.len() { j.parts[i].pred = 0 }
+}

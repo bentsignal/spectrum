@@ -1,0 +1,414 @@
+namespace sp.app
+
+/// A screen of 1000 by 800 with nothing on it.
+priv fn widgets_screen() -> App {
+    App { root: "", ui: Ui { win: sp.window.Window.none(), text: Lettering {}, tree: sp.flex.Tree.new(), scene: .None, width: 1000.0, height: 800.0, now: 1000 * MS } }
+}
+
+/// Draws `e` and whatever is open, the way a frame does.
+priv fn App.show(mut a: App, move e: El) needs { Outside } {
+    settle_widgets(mut a)
+    let root = div().relative().size_full().track_focus(.Workspace).child(move e).maybe(dialog_layer(a)).maybe(notice_layer(a)).maybe(menu_layer(a))
+    let roots: Vec<El> = []
+    roots.push(root)
+    focus_rings(a.ui, mut roots)
+    a.ui.lay_out(move roots, 1000.0, 800.0)
+    settle_fields(mut a)
+}
+
+priv fn App.press(mut a: App, b: sp.window.Button, x: f32, y: f32) needs { Outside } { mouse_down(mut a, b, Ev { x, y }) }
+
+priv fn App.click(mut a: App, x: f32, y: f32) needs { Outside } {
+    a.press(.Left, x, y)
+    mouse_up(mut a, .Left, Ev { x, y })
+}
+
+priv fn App.key(mut a: App, key: str) -> bool needs { Outside } { overlay_key(mut a, KeyIn { key: key.clone() }) }
+
+priv fn App.at_spot(a: App, mark: u64) -> sp.window.Rect {
+    for s in a.ui.frame.spots { if s.node.mark == mark { return s.at } }
+    NOWHERE
+}
+
+priv fn colors_near(a: sp.window.Color, b: sp.window.Color) -> bool {
+    std.f32.abs(a.r - b.r) + std.f32.abs(a.g - b.g) + std.f32.abs(a.b - b.b) + std.f32.abs(a.a - b.a) < 0.001
+}
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.01 }
+
+priv fn range(min: f32, max: f32, step: f32, log: bool) -> SlideRange { SlideRange { id: 5, min, max, step, log } }
+
+test "a slider's value moves in steps and its thumb by the value" {
+    let r = range(-180.0, 180.0, 1.0, false)
+    assert near(r.value_at(0.5), 0.0)
+    assert near(r.value_at(0.7512), 90.0)
+    assert near(r.share_of(90.0), 0.75)
+    assert near(r.share_of(900.0), 1.0)
+    assert near(range(3.0, 3.0, 1.0, false).share_of(3.0), 0.0)
+}
+
+test "a logarithmic slider multiplies along its length" {
+    let r = range(1.0, 100.0, 1.0, true)
+    assert near(r.value_at(0.5), 10.0)
+    assert near(r.value_at(1.0), 100.0)
+    assert near(r.share_of(10.0), 0.5)
+    assert near(r.share_of(0.5), 0.0)
+}
+
+priv fn a_slider(a: App) -> El {
+    div().absolute().top(100.0).left(100.0).w(200.0).flex()
+        .child(slider(a.ui, Slide { id: "size", value: 20.0, max: 100.0, step: 10.0, on: .Nothing }))
+}
+
+test "pressing the bar moves the thumb there and dragging takes it along" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.show(a_slider(a))
+        a.press(.Left, 166.0, 110.0)
+        assert a.ui.slides.get_cloned(slide_id("size", 0)) == .Some((0.33, 30.0))
+        mouse_move(mut a, Ev { x: 172.0, y: 110.0, held: .Some(.Left) })
+        // Once it is a drag, it follows the pointer anywhere, and stops at the ends.
+        mouse_move(mut a, Ev { x: 250.0, y: 500.0, held: .Some(.Left) })
+        assert a.ui.slides.get_cloned(slide_id("size", 0)) == .Some((0.75, 80.0))
+        mouse_move(mut a, Ev { x: 950.0, y: 500.0, held: .Some(.Left) })
+        assert a.ui.slides.get_cloned(slide_id("size", 0)) == .Some((1.0, 100.0))
+        mouse_up(mut a, .Left, Ev { x: 950.0, y: 500.0 })
+        mouse_move(mut a, Ev { x: 150.0, y: 110.0 })
+        assert a.ui.slides.get_cloned(slide_id("size", 0)) == .Some((1.0, 100.0))
+    }
+}
+
+test "pressing the thumb does not move it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.show(a_slider(a))
+        a.press(.Left, 143.0, 110.0)
+        assert a.ui.slides.is_empty()
+    }
+}
+
+test "a button's colors follow its kind and state" {
+    assert colors_near(button_look(.Ghost, false, .Hovered).fill, sp.window.Color { r: 0.1337, g: 0.1337, b: 0.1337, a: 0.8 })
+    assert colors_near(button_look(.Ghost, false, .Selected).fill, rgb(0x2b2b2b))
+    assert colors_near(button_look(.Ghost, false, .Selected).border, UNSEEN)
+    assert colors_near(button_look(.Primary, false, .Disabled).fill, rgba(0xe6e6e6, 0.15))
+    assert colors_near(button_look(.Secondary, true, .Normal).fill, rgb(0x0f0f0f))
+    assert colors_near(button_look(.Primary, false, .Hovered).border, rgb(0xffffff))
+}
+
+test "a disabled button hears nothing and stops the press" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.focus = .Field(.Search)
+        let ok = Msg.Ui(.NoticeGone(1))
+        a.ui.notices.push(Notice { message: "", id: 1, opened: 0 })
+        a.show(button("go").label("Go").disabled(true).on_click(ok.clone()).el().w(100.0))
+        a.click(50.0, 10.0)
+        assert a.ui.notices.len() == 1
+        assert a.ui.focus == .Field(.Search)
+        a.show(button("go").label("Go").loading(true).on_click(ok.clone()).el().w(100.0))
+        a.click(50.0, 10.0)
+        assert loader_turn(0) == 0.0 && std.f32.abs(loader_turn(400 * MS) - std.f32.PI) < 0.001 && loader_turn(100 * MS) < loader_turn(200 * MS)
+        assert a.ui.notices.len() == 1
+        a.show(button("go").label("Go").on_click(ok).el().w(100.0))
+        a.click(50.0, 10.0)
+        assert a.ui.notices.is_empty()
+        // Not even one that works takes the keyboard.
+        assert a.ui.focus == .Field(.Search)
+    }
+}
+
+priv fn three_buttons() -> El {
+    div().child(button("a").label("A").el()).child(button("b").label("B").disabled(true).el())
+        .child(button("c").label("C").on_click(.Ui(.NoticeGone(7))).el())
+}
+
+test "tab goes round the buttons that work, and enter clicks" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.notices.push(Notice { message: "", id: 7, opened: 0 })
+        a.show(three_buttons())
+        let stops = a.ui.tab_stops()
+        assert stops[0] == .On(named("a"))
+        assert stops[1] == .On(named("c"))
+        let _ = a.key("tab")
+        assert a.ui.focus == .On(named("a"))
+        let _ = overlay_key(mut a, KeyIn { key: "tab", mods: sp.window.Mods { shift: true } })
+        assert a.ui.focus != .On(named("a"))
+        set_focus(mut a, .On(named("c")))
+        let before = a.ui.frame.spots.len()
+        a.show(three_buttons())
+        assert a.ui.frame.spots.len() == before + 1
+        assert click_by_key(mut a, KeyIn { key: "enter" })
+        assert a.ui.notices.is_empty()
+    }
+}
+
+priv fn three() -> Menu { menu().separator().item("One", .Nothing).separator().separator().item("Two", .Nothing).keyed("Off", "", false, .Nothing).item("Three", .Nothing) }
+
+test "the arrows go round a menu past what cannot be picked" {
+    let m = three()
+    assert m.items.len() == 5
+    assert m.next(.None, true) == 0
+    assert m.next(.Some(0), true) == 2
+    assert m.next(.Some(2), true) == 4
+    assert m.next(.Some(4), true) == 0
+    assert m.next(.None, false) == 4
+    assert m.next(.Some(0), false) == 4
+    assert m.next(.Some(4), false) == 2
+}
+
+test "a menu at the pointer picks with the keyboard and gives it back" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.dialogs.push(Dialog { kind: .Rename, title: "", width: 400.0, on_ok: .Nothing })
+        a.show(div())
+        a.ui.mouse = (300.0, 200.0)
+        open_menu(mut a, menu().item("Close it", .Ui(.DialogCancel)), .Pointer)
+        a.show(div())
+        assert a.ui.focus == .On(FLOATING)
+        assert a.at_spot(FLOATING).x == 300.0
+        // Nothing is lit yet, so enter does nothing, but goes no further. Left does.
+        assert a.key("enter")
+        assert a.ui.menu.is_some()
+        assert !a.key("left")
+        assert a.key("down")
+        assert a.key("enter")
+        assert a.ui.menu.is_none()
+        assert a.ui.dialogs.is_empty()
+        assert a.ui.focus == .Workspace
+    }
+}
+
+/// A button that takes away the notice 3.
+priv fn covered() -> El { button("under").label("Under").on_click(.Ui(.NoticeGone(3))).el().w(100.0) }
+
+test "a press outside a menu at the pointer only closes it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.notices.push(Notice { message: "", id: 3, opened: 0 })
+        a.ui.mouse = (300.0, 200.0)
+        open_menu(mut a, menu().item("One", .Nothing), .Pointer)
+        a.show(covered())
+        a.click(50.0, 10.0)
+        assert a.ui.menu.is_none()
+        assert a.ui.notices.len() == 1
+    }
+}
+
+priv fn with_dropdown(a: App) -> El {
+    dropdown(a.ui, "add", .TopLeft, button("add-button").label("Add").el().w(80.0), .Nothing).w(80.0)
+}
+
+test "a dropdown closes when its button is pressed again" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.show(with_dropdown(a))
+        open_menu(mut a, menu().item("One", .Nothing), .Under(named("add")))
+        a.show(with_dropdown(a))
+        let at = a.at_spot(FLOATING)
+        assert near(at.x, 0.0) || near(at.x, 8.0)
+        assert a.ui.menu.is_some()
+        a.press(.Left, 40.0, 10.0)
+        assert a.ui.menu.is_none()
+        // A menu goes with the button it hangs from.
+        a.show(with_dropdown(a))
+        open_menu(mut a, menu().item("One", .Nothing), .Under(named("add")))
+        a.show(with_dropdown(a))
+        a.show(div())
+        a.show(div())
+        assert a.ui.menu.is_none()
+    }
+}
+
+test "enter does what a dialog is for and escape closes the top one" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.focus = .Field(.Search)
+        open_dialog(mut a, Dialog { kind: .Rename, title: "One", width: 400.0, on_ok: .Nothing })
+        open_dialog(mut a, Dialog { kind: .Rename, title: "Two", width: 400.0, on_ok: .Stop })
+        a.show(div())
+        // Its answer says to stay.
+        assert a.key("enter")
+        assert a.ui.dialogs.len() == 2
+        assert a.key("escape")
+        assert a.ui.dialogs.len() == 1
+        a.show(div())
+        assert a.key("enter")
+        assert a.ui.dialogs.is_empty()
+        assert a.ui.focus == .Field(.Search)
+        assert !a.key("escape")
+    }
+}
+
+test "a dialog slides down as it comes and covers what is behind" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.notices.push(Notice { message: "", id: 3, opened: 0 })
+        open_dialog(mut a, Dialog { kind: .Rename, title: "One", width: 400.0, on_ok: .Nothing })
+        a.show(covered())
+        assert a.ui.moving
+        assert near(a.at_spot(dialog_id(0)).x, 300.0)
+        assert near(a.at_spot(dialog_id(0)).y, 80.0)
+        a.ui.now += 250 * MS
+        a.ui.moving = false
+        a.show(covered())
+        assert !a.ui.moving
+        assert near(a.at_spot(dialog_id(0)).y, 110.0)
+        a.click(50.0, 10.0)
+        assert a.ui.notices.len() == 1
+        assert a.ui.dialogs.len() == 1
+    }
+}
+
+test "a notice leaves after five seconds" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.notify(notice(.Success, "Exported."))
+        a.show(div())
+        a.ui.now += 4900 * MS
+        let _ = run_timers(mut a)
+        assert a.ui.notices[0].leaving.is_none()
+        a.ui.now += 200 * MS
+        let _ = run_timers(mut a)
+        assert a.ui.notices[0].leaving.is_some()
+        a.ui.now += 151 * MS
+        let _ = run_timers(mut a)
+        assert a.ui.notices.is_empty()
+    }
+}
+
+priv fn sizes() -> Choices { Choices { items: ["4K UHD", "1080 square", "1080 portrait"], at: .Some(0), settled: .Some(0), value: .Some("4K UHD"), on: .Nothing } }
+
+test "searching a select lights the first match, and the arrows go round" {
+    let c = sizes()
+    c.search(" 1080 ", 5)
+    assert c.matches().len() == 2
+    // It shows that it searches for a tenth of a second.
+    assert c.is_searching(5 + 99 * MS) && !c.is_searching(5 + 100 * MS)
+    assert c.at == .Some(0)
+    c.step(true)
+    c.step(true)
+    assert c.at == .Some(0)
+    c.step(false)
+    assert c.at == .Some(1)
+    c.search("uhd", 5)
+    assert c.matches()[0] == "4K UHD"
+}
+
+priv fn with_select(a: App) -> El { div().w(200.0).child(select(a.ui, "size")) }
+
+test "a select chooses with the keyboard and escape takes it back" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.new_select("size", ["Small", "Middle", "Large"], .Some(0), .Nothing)
+        let id = named("size")
+        set_focus(mut a, .On(id))
+        a.show(with_select(a))
+        assert !a.key("down")
+        assert a.ui.focus == .Field(.Find(id))
+        a.show(with_select(a))
+        assert a.key("down")
+        assert a.key("escape")
+        assert a.ui.choice("size") == .Some("Small")
+        assert a.ui.focus == .On(id)
+        let _ = a.key("enter")
+        a.show(with_select(a))
+        let _ = a.key("up")
+        assert a.key("enter")
+        assert a.ui.choice("size") == .Some("Large")
+        assert a.ui.menu.is_none()
+        let _ = a.key("enter")
+        a.show(with_select(a))
+        for c in ["d", "d"] { key_down(mut a, KeyIn { key: c.clone(), text: c.clone() }) }
+        assert a.ui.value(.Find(id)) == "dd"
+        a.show(with_select(a))
+        key_down(mut a, KeyIn { key: "enter" })
+        assert a.ui.choice("size") == .Some("Middle")
+    }
+}
+
+test "a long list scrolls to keep the choice whole, and the bar's thumb with it" {
+    let (top, high) = bar_thumb(0.0, 560.0, 280.0)
+    assert near(top, 4.0)
+    assert near(high, 132.0)
+    let (low, _) = bar_thumb(-280.0, 560.0, 280.0)
+    assert near(low, 144.0)
+    // It gets no shorter than this, however long the list.
+    assert near(bar_thumb(0.0, 28000.0, 280.0).1, 40.0)
+}
+
+test "a tooltip goes after the pointer, or before it at the window's edge" {
+    assert near(beside(100.0, 50.0, 1000.0), 101.0)
+    assert near(beside(980.0, 50.0, 1000.0), 929.0)
+    assert near(beside(30.0, 50.0, 60.0), 0.0)
+}
+
+test "a field in a popover hears the keyboard before the shortcuts do" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.ui.add_field(.Color(.Hex(7)), "")
+        open_panel(mut a, 7, false, .Nothing)
+        set_focus(mut a, .Field(.Color(.Hex(7))))
+        for c in ["f", "0", "a"] { key_down(mut a, KeyIn { key: c.clone(), text: c.clone() }) }
+        assert a.ui.value(.Color(.Hex(7))) == "f0a"
+    }
+}
+
+test "moving from one tooltip to the next element makes that one's wait at once" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        a.show(div().flex().child(button("one").label("One").tooltip("First").el().w(100.0)).child(button("two").label("Two").tooltip("Second").el().w(100.0)))
+        mouse_move(mut a, Ev { x: 50.0, y: 10.0 })
+        a.ui.now += 2000 * MS
+        let _ = run_timers(mut a)
+        assert a.ui.tip is .Showing { .. }
+        mouse_move(mut a, Ev { x: 150.0, y: 10.0 })
+        assert a.ui.tip is .Waiting { .. }
+        a.ui.now += 2000 * MS
+        let _ = run_timers(mut a)
+        assert if a.ui.tip is .Showing { text, .. } { text == "Second" } else { false }
+    }
+}
+
+test "a popover that keeps itself open stays under what opens next, and is on top again after" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        open_panel(mut a, 7, true, .Nothing)
+        open_panel(mut a, 8, false, .Nothing)
+        assert a.ui.floats(7) && a.ui.floats(8)
+        assert a.ui.floating_mark(7) != FLOATING && a.ui.floating_mark(8) == FLOATING
+        close_floating(mut a, 8)
+        assert a.ui.floats(7) && !a.ui.floats(8)
+        assert a.ui.floating_mark(7) == FLOATING
+        // No longer kept, it closes like any other.
+        a.ui.keep_panel(7, false)
+        open_panel(mut a, 8, false, .Nothing)
+        assert !a.ui.floats(7) && a.ui.kept.is_empty()
+    }
+}
+
+priv fn with_field_popover(a: App) -> El {
+    div().child(popover(a.ui, "well", div().size(20.0), .Some(field(a.ui, .Color(.Hex(7)), FieldLook {}).w(200.0)), false, .Nothing))
+}
+
+test "the menu of a field in a popover opens over it, and a press beside it closes only the menu" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let a = widgets_screen()
+        let well = named("well")
+        a.ui.add_field(.Color(.Hex(7)), "")
+        for _ in 0..2 { a.show(with_field_popover(a)) }
+        open_panel(mut a, well, false, .Nothing)
+        for _ in 0..2 { a.show(with_field_popover(a)) }
+        let at = a.at_spot(FLOATING)
+        a.press(.Right, at.x + 60.0, at.y + 28.0)
+        assert a.ui.floats(well)
+        assert if a.ui.menu is .Some(m) { m.field == .Some(.Color(.Hex(7))) } else { false }
+        for _ in 0..2 { a.show(with_field_popover(a)) }
+        a.click(900.0, 700.0)
+        assert a.ui.floats(well) && a.ui.kept.is_empty()
+        for _ in 0..2 { a.show(with_field_popover(a)) }
+        a.click(900.0, 700.0)
+        assert a.ui.menu.is_none()
+    }
+}

@@ -1,0 +1,265 @@
+/// Decoding sound as 48 kHz stereo floats, whatever the file holds: other rates are resampled and
+/// surround is mixed down.
+namespace sp.media
+
+pub const SAMPLE_RATE: u32 = 48000
+pub const CHANNELS: u64 = 2
+
+/// Decodes one sound track of a file. Close it when done.
+pub linear struct AudioReader {
+    priv input: Input
+    priv stream: u64
+    priv decoder: u64
+    priv packet: u64
+    priv frame: u64
+    priv time_base: Ratio
+    priv start: i64
+    priv resampler: Resampler
+    /// Decoded samples, interleaved; those before `taken` have been read.
+    priv buffer: Vec<f32>
+    priv taken: u64
+    /// Whether the first frame since a seek is still to come, whose time says how much to skip.
+    priv landing: bool
+    /// Sample values still to drop before the time asked for.
+    priv skip: u64
+    /// The sample frame reading should start from after a seek.
+    priv target: i64
+    priv sent_end: bool
+    priv finished: bool
+    /// Never used: every sound frame is needed.
+    priv hurry: Hurry
+}
+
+/// Opens sound track `track` (0 is the first) of a file.
+pub fn AudioReader.open(path: str, track: u64) -> AudioReader needs { Native } fails { sp.base.Fault } {
+    let input = open_input(path)?
+    let (index, decoder) = open_track(input, track) catch {
+        e => {
+            close_input(move input)
+            fail e
+        }
+    }
+    let stream = stream_at(input, index)
+    let time_base = peek_ratio(stream + STREAM_TIME_BASE)
+    let start = stream_start(stream)
+    AudioReader {
+        input, stream: index, decoder, packet: Native.packet_alloc(), frame: Native.frame_alloc(), time_base, start
+        resampler: NO_RESAMPLER, buffer: [], taken: 0, landing: false, skip: 0, target: 0, sent_end: false, finished: false, hurry: Hurry {}
+    }
+}
+
+priv fn open_track(input: Input, track: u64) -> (u64, u64) needs { Native } fails { sp.base.Fault } {
+    let seen = 0u64
+    for index in 0..stream_count(input) {
+        let stream = stream_at(input, index)
+        if stream_kind(stream) != KIND_AUDIO { continue }
+        if seen == track {
+            let decoder = open_decoder(stream, 0) catch { e => fail e.because("Spectrum cannot decode this sound") }
+            return (index, decoder)
+        }
+        seen += 1
+    }
+    fail sp.base.Fault.new("the file has no sound track ${track + 1}")
+}
+
+pub fn AudioReader.close(move r: AudioReader) needs { Native } {
+    let AudioReader { input, decoder, packet, frame, resampler, .. } = move r
+    free_resampler(resampler)
+    Native.frame_free(mut frame)
+    Native.packet_free(mut packet)
+    Native.codec_free(mut decoder)
+    close_input(move input)
+}
+
+/// How far before a time decoding starts after a seek. A codec's first frame is built on the one
+/// before it, so sound decoded right from the time asked for would fade in with a click.
+priv const RUN_UP: i64 = sp.time.FLICKS_PER_SECOND / 10
+
+/// Continues reading from `time`.
+pub fn AudioReader.seek(mut r: AudioReader, time: sp.time.Time) needs { Native } fails { sp.base.Fault } {
+    let time = sp.time.Time.of(std.num.max(time.flicks, 0))
+    // Before zero for the first sounds, as MP4 keeps a lead-in there; files that cannot go back so
+    // far start from their beginning.
+    let early = timestamp(time, r.time_base, r.start) - timestamp(sp.time.Time.of(RUN_UP), r.time_base, 0)
+    if Native.seek_file(r.input.context, r.stream.to_i32(), NO_TIME, early, early, 0) < 0 {
+        check(Native.seek_file(r.input.context, r.stream.to_i32(), NO_TIME, r.start, r.start, 0), "could not seek in the sound")?
+    }
+    Native.codec_flush(r.decoder)
+    free_resampler(r.resampler)
+    r.resampler = NO_RESAMPLER
+    r.buffer.clear()
+    r.taken = 0
+    r.landing = true
+    r.skip = 0
+    r.target = time.samples(SAMPLE_RATE)
+    r.sent_end = false
+    r.finished = false
+}
+
+/// Fills `out` with interleaved stereo samples and returns how many sample frames it wrote; fewer
+/// than asked means the sound ended.
+pub fn AudioReader.read(mut r: AudioReader, mut out: [f32]) -> u64 needs { Native } fails { sp.base.Fault } {
+    let wanted = out.len() / CHANNELS * CHANNELS
+    while r.buffer.len() - r.taken < wanted && !r.finished { r.decode_more()? }
+    let count = std.num.min(wanted, r.buffer.len() - r.taken)
+    for i in 0..count { out[i] = r.buffer[r.taken + i] }
+    r.taken += count
+    // Drop what was read once it is worth moving the rest.
+    if r.taken == r.buffer.len() {
+        r.buffer.clear()
+        r.taken = 0
+    } else if r.taken >= 65536 {
+        let rest = r.buffer.len() - r.taken
+        for i in 0..rest { r.buffer[i] = r.buffer[r.taken + i] }
+        r.buffer.truncate(rest)
+        r.taken = 0
+    }
+    count / CHANNELS
+}
+
+/// Decodes one more frame into the buffer, lining the first one after a seek up with the time
+/// asked for.
+priv fn AudioReader.decode_more(mut r: AudioReader) needs { Native } fails { sp.base.Fault } {
+    let more = decode_step(r.input, r.stream, r.decoder, r.packet, r.frame, mut r.sent_end, mut r.hurry) catch {
+        e => fail e.because("could not decode the sound")
+    }
+    if !more {
+        r.finished = true
+        return
+    }
+    let samples = resampled(mut r.resampler, r.frame)?
+    if r.landing {
+        r.landing = false
+        let stamp = frame_time(r.frame)
+        if stamp == NO_TIME { stamp = r.start }
+        let ahead = (r.target - time_of(stamp - r.start, r.time_base).samples(SAMPLE_RATE)) * CHANNELS.to_i64()
+        if ahead > 0 {
+            r.skip = ahead.to_u64()
+        } else {
+            // The sound starts after the target: silence until it does.
+            for _ in 0..(0 - ahead) { r.buffer.push(0.0) }
+        }
+    }
+    // Counted in samples from the first frame on, as the resampler holds some back.
+    let from = std.num.min(r.skip, samples.len())
+    r.skip -= from
+    for i in from..samples.len() { r.buffer.push(samples[i]) }
+}
+
+/// What decoded frames look like on their way into a resampler.
+@derive(Copy, std.Eq)
+priv struct SoundKey { format: i32, rate: i32, layout: ChannelLayout }
+
+/// Converts decoded frames to 48 kHz interleaved stereo floats. Whoever holds one frees it.
+@derive(Copy)
+priv struct Resampler {
+    key: SoundKey
+    context: u64
+    /// Memory FFmpeg writes converted samples to, with room for `room` sample frames.
+    out: u64
+    room: i32
+}
+
+priv const NO_RESAMPLER: Resampler = Resampler {
+    key: SoundKey { format: -1, rate: 0, layout: ChannelLayout { order: 0, channels: 0, mask: 0, opaque: 0 } }
+    context: 0, out: 0, room: 0
+}
+
+priv fn free_resampler(resampler: Resampler) needs { Native } {
+    let context = resampler.context
+    if context != 0 { Native.resampler_free(mut context) }
+    if resampler.out != 0 { Native.free(resampler.out) }
+}
+
+/// A decoded frame's samples, setting the resampler up again when the sound's format changes.
+priv fn resampled(mut resampler: Resampler, frame: u64) -> Vec<f32> needs { Native } fails { sp.base.Fault } {
+    let key = SoundKey {
+        format: peek_i32(frame + FRAME_FORMAT), rate: peek_i32(frame + FRAME_SAMPLE_RATE)
+        layout: peek_layout(frame + FRAME_CHANNELS)
+    }
+    if resampler.context == 0 || resampler.key != key {
+        free_resampler(resampler)
+        resampler = NO_RESAMPLER
+        resampler.context = open_resampler(key)?
+        resampler.key = key
+    }
+    let count = peek_i32(frame + FRAME_SAMPLES)
+    let room = std.num.max(Native.resampler_room(resampler.context, count), 0)
+    if room > resampler.room {
+        if resampler.out != 0 { Native.free(resampler.out) }
+        resampler.room = 0
+        resampler.out = Native.malloc(room.to_u64() * CHANNELS * 4)
+        if resampler.out == 0 { fail sp.base.Fault.new("out of memory for sound") }
+        resampler.room = room
+    }
+    let planes = resampler.out
+    let made = Native.resample(resampler.context, mut planes, room, peek_address(frame + FRAME_PLANES), count)
+    check(made, "could not convert the sound")?
+    let samples: Vec<f32> = Vec.filled(made.to_u64() * CHANNELS, 0.0f32)
+    if made > 0 { Native.copy_samples(mut samples, resampler.out, made.to_u64() * CHANNELS * 4) }
+    samples
+}
+
+priv fn open_resampler(key: SoundKey) -> u64 needs { Native } fails { sp.base.Fault } {
+    let layout = key.layout
+    // Order 0 only says how many channels there are; FFmpeg knows the usual speakers for each.
+    if layout.order == 0 { Native.default_layout(mut layout, key.layout.channels) }
+    let stereo = stereo_layout()
+    let context = 0u64
+    let code = Native.resampler_alloc(
+        mut context, mut stereo, SAMPLES_FLOAT, SAMPLE_RATE.to_i32(), mut layout, key.format, key.rate, 0, 0,
+    )
+    if code >= 0 && layout.channels == 1 {
+        // Mono plays at full level on both sides, not mixed down 3 dB as a surround center would be.
+        let unity: Vec<f64> = [1.0, 1.0]
+        code = Native.resampler_matrix(context, unity, 1)
+    }
+    if code >= 0 { code = Native.resampler_init(context) }
+    if code < 0 {
+        if context != 0 { Native.resampler_free(mut context) }
+        fail sp.base.Fault.new("could not convert the sound to 48 kHz stereo: ${error_text(code)}")
+    }
+    context
+}
+
+priv fn stereo_layout() -> ChannelLayout needs { Native } {
+    let stereo = ChannelLayout { order: 0, channels: 0, mask: 0, opaque: 0 }
+    Native.default_layout(mut stereo, CHANNELS.to_i32())
+    stereo
+}
+
+/// The loudest sample in each of `buckets` equal spans of a sound track, from 0 to 1, for drawing
+/// its waveform.
+pub fn waveform(path: str, track: u64, duration: sp.time.Time, buckets: u64) -> Vec<f32> needs { Native } fails { sp.base.Fault } {
+    waveform_with(path, track, duration, buckets) { => true }?
+}
+
+/// The same, calling `between` before each chunk it reads, so background work can wait there while
+/// something more pressing runs, or stop by returning false.
+pub fn waveform_with(path: str, track: u64, duration: sp.time.Time, buckets: u64, between: () -> bool) -> Vec<f32> needs { Native } fails { sp.base.Fault } {
+    let reader = AudioReader.open(path, track)?
+    let peaks: Vec<f32> = Vec.filled(std.num.max(buckets, 1), 0.0f32)
+    try {
+        let total = std.num.max(duration.samples(SAMPLE_RATE), 1).to_u64()
+        let chunk: Vec<f32> = Vec.filled(8192 * CHANNELS, 0.0f32)
+        let position = 0u64
+        loop {
+            if !between() { fail sp.base.Fault.new("reading the sound was stopped") }
+            let frames = reader.read(mut chunk)?
+            for i in 0..frames {
+                let bucket = std.num.min(position * peaks.len() / total, peaks.len() - 1)
+                let level = std.f32.max(std.f32.abs(chunk[i * 2]), std.f32.abs(chunk[i * 2 + 1]))
+                peaks[bucket] = std.f32.max(peaks[bucket], std.f32.min(level, 1.0))
+                position += 1
+            }
+            if frames < 8192 { break }
+        }
+    } catch {
+        e => {
+            reader.close()
+            fail e
+        }
+    }
+    reader.close()
+    peaks
+}

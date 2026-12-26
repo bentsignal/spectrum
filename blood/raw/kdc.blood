@@ -1,0 +1,82 @@
+namespace sp.raw
+
+// Kodak's KDC: the first pocket cameras and the later EasyShare ones.
+
+pub fn kdc_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let notes: Option<Ifd> = .None
+    if root.first_with(MAKER_NOTE) is .Some(x) { notes = x.maker_note(d, false, [])? }
+    if camera.clean_model == "DC120" || camera.clean_model == "DC50" {
+        let raw = root.first_with(CFA_PATTERN) ?? { fail misfit() }
+        let at = raw.need(STRIPS)?.uint(0)
+        let src = if camera.clean_model == "DC50" { some_rest(d, at)? } else { rest(d, at)? }
+        let white = camera.white ?? { fail misfit() }
+        let samples = if camera.clean_model == "DC50" {
+            let few = raw.get(0x9102) is .Some(e) && e.kind == RATIONAL && e.raw32(0) == 243
+            radc_unpack(src, camera.raw_width, camera.raw_height, if few { 2 } else { 3 }, dummy)?
+        } else {
+            match raw.need(0x0103)?.uint(0) {
+                1 => dc120_plain(src, dummy)?
+                7 => { white = 0x1fe; dc120_jpeg(src, dummy)? }
+                v => { fail unsupported(camera, "KDC: DC120: Don't know how to handle compression type $v") }
+            }
+        }
+        return mosaic(camera, [1.0, 1.0, 1.0, NO_WB], .None, .Some([white]), move samples, dummy)?
+    }
+    let raw = root.first_with(0xfd00) ?? { fail no_directory("KdcWidth") }
+    let width = raw.need(0xfd00)?.uint(0) + 80
+    let height = raw.need(0xfd01)?.uint(0) + 70
+    let places = raw.need(0xfd04)?
+    if places.count < 13 { fail misfit() }
+    let at = places.uint(4) + places.uint(12)
+    if camera.hint("easyshare_offset_hack") { at = if at < 0x15000 { 0x15000 } else { 0x17000 } }
+    let samples = unpack12(rest(d, at)?, true, width, height, dummy)?
+    let wb: [f32; 4] = [NO_WB; 4]
+    if notes is .Some(n) {
+        if n.get(0xfa2a) is .Some(e) {
+            if e.count != 3 { fail refused("KDC: Levels count is off: ${e.count}") }
+            for i in 0..3u64 { wb[i] = e.f32(i) }
+        } else {
+            let e = n.need(0x0f00)?
+            if e.count != 734 && e.count != 1502 && e.count != 1512 && e.count != 2288 { fail refused("KDC: Levels count is off: ${e.count}") }
+            wb = [be16(e.data, 148).to_f32() / 256.0, 1.0, be16(e.data, 150).to_f32() / 256.0, NO_WB]
+        }
+    }
+    mosaic(camera, wb, .None, .None, move samples, dummy)?
+}
+
+/// The DC120 stores each row shifted around, by an amount that goes in steps of four rows.
+priv fn dc120_plain(src: [u8], dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(848, 976, dummy)?
+    if dummy { return move s }
+    if src.len() < 848 * 976 { fail cut_short() }
+    let times: [u64; 4] = [162, 192, 187, 92]
+    let more: [u64; 4] = [0, 636, 424, 212]
+    for row in 0..976u64 {
+        let shift = row * times[row & 3] + more[row & 3]
+        for col in 0..848u64 { s.data[row * 848 + col] = src[row * 848 + (col + shift) % 848].to_u16() }
+    }
+    move s
+}
+
+/// Its compressed files are JPEG with the bytes of each pair swapped, whose colors hold a square of
+/// samples each two pixels.
+priv fn dc120_jpeg(src: [u8], dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(848, 976, dummy)?
+    if dummy { return move s }
+    let own: Vec<u8> = Vec.with_capacity(src.len())
+    for i in 0..src.len() / 2 { own.push(src[i * 2 + 1]); own.push(src[i * 2]) }
+    let p = jpeg_image(own)?
+    if p.width != 848 || p.height != 488 || p.parts != 3 { fail misfit() }
+    for y in 0..488u64 {
+        for x in 0..424u64 {
+            let from = (y * 848 + x * 2) * 3
+            let at = y * 2 * 848 + x * 2
+            s.data[at] = p.data[from + 1].to_u16() << 1
+            s.data[at + 849] = p.data[from + 4].to_u16() << 1
+            s.data[at + 1] = p.data[from].to_u16() + p.data[from + 3].to_u16()
+            s.data[at + 848] = p.data[from + 2].to_u16() + p.data[from + 5].to_u16()
+        }
+    }
+    move s
+}

@@ -1,0 +1,153 @@
+/// The canvas editor's scenarios.
+namespace sp.app
+
+/// Where a canvas point is in the window.
+pub fn App.on_screen(a: App, x: f32, y: f32) -> (f32, f32) {
+    let (r, scale) = a.canvas_rect()
+    (r.x + x * scale, r.y + y * scale)
+}
+
+
+
+priv fn canvas_open(mut a: App, mut e: sp.program.Engine, w: Works, name: str, project: sp.revisions.Id, canvas: sp.revisions.Id) -> Outcome needs { Outside } {
+    enter_project(mut a, project)
+    open_item(mut a, .Canvas(canvas))
+    match until(mut a, mut e, w, 30000, { a => a.canvas_idle() }) {
+        .Some(took) => outcome(mut a, name, [("elapsed", took)])
+        .None => outcome(mut a, name, [], .Some("the canvas never finished drawing"))
+    }
+}
+
+/// How far a layer is moved, if it is there.
+pub fn App.layer_x(a: App, id: u64) -> Option<f32> { if a.canvas.index_of(id) is .Some(i) { .Some(a.canvas.doc.layers[i].transform.x) } else { .None } }
+
+/// Where to press to drag a layer: near its corner, or zoomed in with that off screen, the middle of the
+/// part of it in view.
+pub fn App.hold_of(a: App, id: u64) -> Option<(f32, f32)> {
+    let .Some(b) = a.canvas.bounds.get_cloned(id) else { return .None }
+    let view = a.canvas_view()
+    let corner = a.on_screen(b.min.x + 60.0, b.min.y + 60.0)
+    if contains(view, corner.0, corner.1) { return .Some(corner) }
+    let (from, to) = (a.on_screen(b.min.x, b.min.y), a.on_screen(b.max.x, b.max.y))
+    let (left, top) = (std.f32.max(from.0, view.x), std.f32.max(from.1, view.y))
+    let (right, bottom) = (std.f32.min(to.0, view.x + view.w), std.f32.min(to.1, view.y + view.h))
+    if right > left && bottom > top { .Some(((left + right) / 2.0, (top + bottom) / 2.0)) } else { .None }
+}
+
+/// Drags a photo layer across the canvas and waits for it to settle.
+priv fn canvas_drag(mut a: App, mut e: sp.program.Engine, w: Works, name: str, id: u64) -> Outcome needs { Outside } {
+    let .Some(start) = a.hold_of(id) else { return outcome(mut a, name, [], .Some("the photo layer is not on the canvas")) }
+    let before = a.layer_x(id)
+    // Picked in the layers panel first, as a person picks a layer under others before dragging it.
+    select_layer(mut a, .Some(id))
+    // As long as a hand takes to reach the canvas from the panel.
+    pause(mut a, mut e, w, 250)
+    drag_along(mut a, mut e, w, 1000) { t => (start.0 + 160.0 * t, start.1 + 90.0 * t) }
+    let settled = until(mut a, mut e, w, 20000, { a => a.canvas_drawn() })
+    let saved = until(mut a, mut e, w, 5000, { a => a.canvas_idle() })
+    let problem: Option<str> = if settled.is_none() {
+        .Some("the canvas never settled after the drag")
+    } else if saved.is_none() {
+        .Some("the drag was not saved within 5 s")
+    } else if a.layer_x(id) == before {
+        .Some("dragging did not move the photo")
+    } else { .None }
+    outcome(mut a, name, settle_of(settled), problem)
+}
+
+priv fn settle_of(took: Option<f64>) -> Vec<(str, f64)> { if took is .Some(ms) { [("settle", ms)] } else { [] } }
+
+/// Zooms in and out step by step, waiting for the canvas each time.
+priv fn canvas_zoom(mut a: App, mut e: sp.program.Engine, w: Works, name: str) -> Outcome needs { Outside } {
+    let settles: Vec<(str, f64)> = []
+    let problem: Option<str> = .None
+    let before = a.canvas.zoom
+    for step in 0..10u32 {
+        strike(mut a, if step < 5 { "secondary-=" } else { "secondary--" })
+        pause(mut a, mut e, w, 30)
+        match until(mut a, mut e, w, 20000, { a => a.canvas_drawn() }) {
+            .Some(took) => settles.push(("settle", took))
+            .None => problem = .Some("the canvas never settled after zooming")
+        }
+    }
+    // Zooming back out returns to the starting zoom, so check it moved at all by zooming in once more.
+    strike(mut a, "secondary-=")
+    pause(mut a, mut e, w, 30)
+    if a.canvas.zoom == before { problem = .Some("the zoom keys did not zoom") }
+    let _ = until(mut a, mut e, w, 20000, { a => a.canvas_idle() })
+    outcome(mut a, name, settles, problem)
+}
+
+/// The header's zoom six times: from fit to 100% and back, waiting each time for the view to be drawn
+/// sharp.
+priv fn zoom_toggle(mut a: App, mut e: sp.program.Engine, w: Works, name: str) -> Outcome needs { Outside } {
+    let _ = until(mut a, mut e, w, 20000, { a => a.canvas_drawn() })
+    let _ = a.drain()
+    let settles: Vec<(str, f64)> = []
+    let problem: Option<str> = .None
+    for round in 0..6u32 {
+        zoom_any(mut a, if round % 2 == 0 { .Some(1.0) } else { .None })
+        match until(mut a, mut e, w, 20000, { a => a.canvas_drawn() }) {
+            .Some(took) => settles.push(("settle", took))
+            .None => problem = .Some("the view never came back sharp after zooming")
+        }
+    }
+    outcome(mut a, name, settles, problem)
+}
+
+/// Selects the text layer and drags its size slider.
+priv fn text_size(mut a: App, mut e: sp.program.Engine, w: Works, id: u64) -> Outcome needs { Outside } {
+    let .Some(b) = a.canvas.bounds.get_cloned(id) else { return outcome(mut a, "text_size", [], .Some("the text layer is not on the canvas")) }
+    click_at(mut a, mut e, w, a.on_screen((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0))
+    let _ = until(mut a, mut e, w, 10000, { a => a.canvas_idle() })
+    let _ = a.drain()
+    for step in 0..40u32 {
+        update_text(mut a, .None, .Some(140.0 + step.to_f32() * 3.0))
+        pause(mut a, mut e, w, 16)
+    }
+    let settled = until(mut a, mut e, w, 20000, { a => a.canvas_drawn() })
+    let saved = until(mut a, mut e, w, 5000, { a => a.canvas_idle() })
+    let problem: Option<str> = if settled.is_none() {
+        .Some("the canvas never settled after resizing text")
+    } else if saved.is_none() {
+        .Some("the text size was not saved within 5 s")
+    } else {
+        match a.text_size_of(id) {
+            .Some(size) => if size < 200.0 { .Some("the size slider did not change the text") } else { .None }
+            .None => .Some("the text layer was not selected")
+        }
+    }
+    outcome(mut a, "text_size", settle_of(settled), problem)
+}
+
+pub fn App.text_size_of(a: App, id: u64) -> Option<f32> {
+    let .Some(i) = a.canvas.index_of(id) else { return .None }
+    if a.canvas.doc.layers[i].kind is .Text { font_size, .. } { .Some(font_size) } else { .None }
+}
+
+/// Paints a stroke and undoes it, twice.
+priv fn brush_undo(mut a: App, mut e: sp.program.Engine, w: Works, name: str) -> Outcome needs { Outside } {
+    strike(mut a, "escape")
+    strike(mut a, "b")
+    pause(mut a, mut e, w, 50)
+    if a.canvas.tool != .Brush { return outcome(mut a, name, [], .Some("pressing B did not choose the Brush")) }
+    let settles: Vec<(str, f64)> = []
+    let problem: Option<str> = .None
+    for round in 0..2u32 {
+        let y = 760.0 + round.to_f32() * 60.0
+        let (from, to) = (a.on_screen(200.0, y), a.on_screen(1400.0, y + 80.0))
+        drag_along(mut a, mut e, w, 800) { t => along(from, to, t) }
+        for undo in [false, true] {
+            if undo {
+                strike(mut a, "secondary-z")
+                pause(mut a, mut e, w, 30)
+            }
+            match until(mut a, mut e, w, 20000, { a => a.canvas_drawn() }) {
+                .Some(took) => settles.push(("settle", took))
+                .None => problem = .Some("the canvas never settled after painting or undo")
+            }
+            if until(mut a, mut e, w, 5000, { a => a.canvas_idle() }).is_none() { problem = .Some("painting or undo was not saved within 5 s") }
+        }
+    }
+    outcome(mut a, name, settles, problem)
+}

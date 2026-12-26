@@ -1,0 +1,331 @@
+namespace sp.raw
+
+// The rows of numbers inside Canon's CRX packing. Each row is predicted from the one before it and
+// what is left over is stored in as few bits as the last numbers needed.
+
+/// A band of numbers being read, row by row.
+pub struct CrxBand {
+    width: u64
+    height: u64
+    /// Where its bits are.
+    at: u64
+    size: u64
+    bits: Bits = Bits {}
+    /// How many low bits numbers have now.
+    k: u32 = 0
+    /// How long runs of equal numbers are now.
+    run: u32 = 0
+    row: u64 = 0
+    /// Whether rows lean on the one before by the best of three guesses, and rounding if they do.
+    partial: bool = false
+    mask: i32 = 0
+    rounded: i32 = 0
+    q: u32 = 0
+    /// The row before and this one, with a number more at each end.
+    above: Vec<i32>
+    now: Vec<i32>
+    ks: Vec<u32>
+    /// How a photo with varying precision scales this band.
+    step_base: i32 = 0
+    step_multi: u32 = 0
+    first_rows: u64 = 0
+    last_rows: u64 = 0
+    first_columns: u64 = 0
+    last_columns: u64 = 0
+    level_shift: u64 = 0
+    data_starts_with_scale: bool = false
+}
+
+priv const RUN_BITS: [u32; 32] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+@inline(always)
+@overflow(wrap)
+pub fn crx_signed(v: u32) -> i32 { (v >> 1).to_i32() ^ -((v & 1).to_i32()) }
+
+/// The next number, without a sign. `most` limits how many low bits the next one may have.
+@inline(always)
+@overflow(wrap)
+pub fn CrxBand.number(mut b: CrxBand, src: [u8], escape: u32, escaped: u32) -> u32 {
+    let zeros = b.bits.zeros_and_one(src)
+    if zeros >= escape { return b.bits.take(src, escaped) }
+    if b.k > 0 { (zeros << b.k) | b.bits.take(src, b.k) } else { zeros }
+}
+
+/// Learns from the last number how many low bits the next one should have.
+@inline(always)
+@overflow(wrap)
+pub fn CrxBand.learn(mut b: CrxBand, v: u32, most: u32) {
+    let k = b.k
+    let high = v >> k
+    if high > 2 { b.k += 1 }
+    if high > 5 { b.k += 1 }
+    if v < (1u32 << k) >> 1 { b.k -= 1 }
+    if most > 0 && b.k > most { b.k = most }
+    // Only damaged data gets here.
+    if b.k > 26 { b.k = 26; b.bits.over = true }
+}
+
+@inline(always)
+priv fn CrxBand.symbol(mut b: CrxBand, src: [u8]) -> u32 { b.number(src, 41, 21) }
+
+/// How many numbers in a row are the same.
+@overflow(wrap)
+priv fn CrxBand.equal(mut b: CrxBand, src: [u8], left: u64) -> u64 {
+    let n: u64 = 1
+    while n != left && b.bits.take(src, 1) == 1 {
+        n += 1u64 << RUN_BITS[b.run.to_u64()].to_u64()
+        if n > left { return left }
+        if b.run < 31 { b.run += 1 }
+    }
+    if n < left {
+        n += b.bits.take(src, RUN_BITS[b.run.to_u64()]).to_u64()
+        if b.run > 0 { b.run -= 1 }
+        if n > left { b.bits.over = true; return left }
+    }
+    n
+}
+
+/// Reads the next row into `now`.
+pub fn CrxBand.next_row(mut b: CrxBand, src: [u8]) fails { sp.base.Fault } {
+    if b.row >= b.height || b.width == 0 { fail misfit() }
+    let data = src[b.at..b.at + b.size]
+    if b.row == 0 {
+        if !b.partial { b.first_plain(data) }
+        else if b.mask <= 0 { b.first_guessed(data) }
+        else {
+            b.rounded = 1
+            if b.mask & -2 != 0 { while b.mask >> b.rounded != 0 { b.rounded += 1 } }
+            b.first_rounded(data)
+        }
+    } else {
+        let above = std.mem.replace(mut b.above, [])
+        let now = std.mem.replace(mut b.now, move above)
+        b.above = move now
+        if !b.partial { b.next_plain(data) } else if b.mask <= 0 { b.next_guessed(data) } else { b.next_rounded(data) }
+    }
+    if b.bits.over { fail cut_short() }
+    b.row += 1
+}
+
+@overflow(wrap)
+priv fn CrxBand.first_plain(mut b: CrxBand, src: [u8]) {
+    let p: u64 = 1
+    let left = b.width
+    b.above[0] = 0
+    b.now[0] = 0
+    while left > 1 {
+        let add: u32 = 0
+        if b.now[p - 1] == 0 {
+            if b.bits.take(src, 1) == 1 {
+                let n = b.equal(src, left)
+                left -= n
+                for _ in 0..n { b.now[p] = 0; b.ks[p - 1] = 0; p += 1 }
+                if left == 0 { break }
+            }
+            add = 1
+        }
+        let v = b.symbol(src)
+        b.learn(v, 15)
+        b.now[p] = crx_signed(v + add)
+        b.ks[p - 1] = b.k
+        p += 1
+        left -= 1
+    }
+    if left == 1 {
+        let v = b.symbol(src)
+        b.learn(v, 15)
+        b.now[p] = crx_signed(v)
+        b.ks[p - 1] = b.k
+        p += 1
+    }
+    b.now[p] = 0
+}
+
+@overflow(wrap)
+priv fn CrxBand.next_plain(mut b: CrxBand, src: [u8]) {
+    let p: u64 = 1
+    let left = b.width
+    while left > 1 {
+        let add: u32 = 0
+        if (b.above[p + 1] | b.above[p] | b.now[p - 1]) == 0 {
+            if b.bits.take(src, 1) == 1 {
+                let n = b.equal(src, left)
+                left -= n
+                for _ in 0..n { b.now[p] = 0; b.ks[p - 1] = 0; p += 1 }
+            }
+            if left <= 1 {
+                if left == 1 {
+                    let v = b.symbol(src)
+                    b.learn(v, 15)
+                    b.now[p] = crx_signed(v + 1)
+                    b.ks[p - 1] = b.k
+                    left = 0
+                }
+                return
+            }
+            add = 1
+        }
+        let v = b.symbol(src)
+        b.learn(v, 0)
+        b.now[p] = crx_signed(v + add)
+        if b.ks[p] <= b.k || b.ks[p] - b.k <= 1 { if b.k > 15 { b.k = 15 } } else { b.k += 1 }
+        b.ks[p - 1] = b.k
+        p += 1
+        left -= 1
+    }
+    if left == 1 {
+        let v = b.symbol(src)
+        b.learn(v, 15)
+        b.now[p] = crx_signed(v)
+        b.ks[p - 1] = b.k
+    }
+}
+
+@overflow(wrap)
+priv fn CrxBand.first_guessed(mut b: CrxBand, src: [u8]) {
+    let p: u64 = 1
+    let left = b.width
+    b.now[0] = 0
+    while left > 0 {
+        if left > 1 && b.now[p - 1] == 0 && b.bits.take(src, 1) == 1 {
+            let n = b.equal(src, left)
+            left -= n
+            for _ in 0..n { b.now[p] = b.now[p - 1]; p += 1 }
+            if left == 0 { break }
+            b.now[p] = 0
+        } else { b.now[p] = b.now[p - 1] }
+        let v = b.symbol(src)
+        b.learn(v, 15)
+        b.now[p] = b.now[p] + crx_signed(v)
+        p += 1
+        left -= 1
+    }
+    b.now[p] = b.now[p - 1] + 1
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn best_of(a: i32, b: i32, c: i32) -> i32 {
+    let low = if a < b { a } else { b }
+    let high = if a < b { b } else { a }
+    if c >= high { low } else if c <= low { high } else { a + b - c }
+}
+
+@overflow(wrap)
+priv fn CrxBand.next_guessed(mut b: CrxBand, src: [u8]) {
+    let p: u64 = 1
+    let left = b.width
+    b.now[0] = b.above[1]
+    while left > 1 {
+        let x: i32 = 0
+        let a = b.now[p - 1]
+        if a == b.above[p] && a == b.above[p + 1] {
+            if b.bits.take(src, 1) == 1 {
+                let n = b.equal(src, left)
+                left -= n
+                for _ in 0..n { b.now[p] = b.now[p - 1]; p += 1 }
+            }
+            if left > 0 { x = b.above[p] }
+        } else { x = best_of(a, b.above[p], b.above[p - 1]) }
+        if left == 0 { break }
+        let v = b.symbol(src)
+        b.now[p] = x + crx_signed(v)
+        if left > 1 { v = (v + ((b.above[p + 1] - b.above[p]) * 2).unsigned_abs()) >> 1 }
+        b.learn(v, 15)
+        p += 1
+        left -= 1
+    }
+    if left == 1 {
+        let x = best_of(b.now[p - 1], b.above[p], b.above[p - 1])
+        let v = b.symbol(src)
+        b.learn(v, 15)
+        b.now[p] = x + crx_signed(v)
+        p += 1
+    }
+    b.now[p] = b.now[p - 1] + 1
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn CrxBand.widened(b: CrxBand, v: u32) -> i32 {
+    let code = crx_signed(v)
+    b.mask * 2 * code + (code >> 31)
+}
+
+@overflow(wrap)
+priv fn CrxBand.first_rounded(mut b: CrxBand, src: [u8]) {
+    let p: u64 = 1
+    let left = b.width
+    b.now[0] = 0
+    while left > 1 {
+        if b.now[p - 1] > b.mask || b.now[p - 1] < -b.mask { b.now[p] = b.now[p - 1] }
+        else {
+            if b.bits.take(src, 1) == 1 {
+                let n = b.equal(src, left)
+                left -= n
+                for _ in 0..n { b.now[p] = b.now[p - 1]; p += 1 }
+                if left == 0 { break }
+            }
+            b.now[p] = 0
+        }
+        let v = b.symbol(src)
+        b.learn(v, 15)
+        b.now[p] = b.now[p] + b.widened(v)
+        p += 1
+        left -= 1
+    }
+    if left == 1 {
+        let v = b.symbol(src)
+        b.learn(v, 15)
+        b.now[p] = b.now[p] + b.widened(v)
+        p += 1
+    }
+    b.now[p] = b.now[p - 1] + 1
+}
+
+@overflow(wrap)
+priv fn CrxBand.rounded_symbol(mut b: CrxBand, src: [u8], p: u64, guess: bool, more: bool) {
+    let (up, next) = (b.above[p], b.above[p + 1])
+    let from = if guess { best_of(b.now[p - 1], up, b.above[p - 1]) } else { up }
+    let v = b.symbol(src)
+    b.now[p] = b.widened(v) + from
+    if !more { b.learn(v, 15); return }
+    let slope = if next > up { (next - up + b.mask - 1) >> b.rounded } else { -((up - next + b.mask) >> b.rounded) }
+    b.learn((v + 2 * slope.unsigned_abs()) >> 1, 15)
+}
+
+@overflow(wrap)
+priv fn CrxBand.next_rounded(mut b: CrxBand, src: [u8]) {
+    let p: u64 = 1
+    let left = b.width
+    let reached = false
+    b.above[0] = b.above[1]
+    b.now[0] = b.above[1]
+    while left > 1 {
+        if (b.above[p + 1] - b.above[p]).unsigned_abs() > b.mask.unsigned_abs() {
+            b.rounded_symbol(src, p, true, true)
+            p += 1
+            reached = true
+        } else if reached || (b.above[p - 1] - b.now[p - 1]).unsigned_abs() > b.mask.unsigned_abs() {
+            b.rounded_symbol(src, p, true, true)
+            p += 1
+            reached = false
+        } else {
+            if b.bits.take(src, 1) == 1 {
+                let n = b.equal(src, left)
+                left -= n
+                for _ in 0..n { b.now[p] = b.now[p - 1]; p += 1 }
+            }
+            if left == 0 { break }
+            b.rounded_symbol(src, p, false, left > 1)
+            p += 1
+            if left > 1 { reached = (b.above[p] - b.above[p - 1]).unsigned_abs() > b.mask.unsigned_abs() }
+        }
+        left -= 1
+    }
+    if left == 1 {
+        b.rounded_symbol(src, p, true, false)
+        p += 1
+    }
+    b.now[p] = b.now[p - 1] + 1
+}

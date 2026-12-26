@@ -1,0 +1,296 @@
+/// Writing videos: frames and 48 kHz stereo sound in, an MP4 or MOV file out. H.264 and HEVC use
+/// the best encoder this FFmpeg has (x264 or x265 where it includes them, the platform's hardware
+/// encoder otherwise); ProRes 422 HQ is FFmpeg's own.
+namespace sp.media
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum VideoCodec {
+    /// H.264 in MP4: plays everywhere.
+    H264
+    /// HEVC (H.265) in MP4: half the size at the same quality.
+    Hevc
+    /// Apple ProRes 422 HQ in MOV: for further editing.
+    ProRes
+}
+
+pub fn VideoCodec.extension(c: VideoCodec) -> str { if c is .ProRes { "mov" } else { "mp4" } }
+
+/// Encoders to try, best first.
+priv fn encoders(codec: VideoCodec) -> Vec<str> {
+    match codec {
+        .H264 => ["libx264", "h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libopenh264"]
+        .Hevc => ["libx265", "hevc_videotoolbox", "hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"]
+        .ProRes => ["prores_ks"]
+    }
+}
+
+@derive(std.Eq, std.Json)
+pub struct ExportSettings {
+    pub codec: VideoCodec
+    pub width: u32
+    pub height: u32
+    pub rate: sp.time.FrameRate
+    /// Bits a second for H.264 and HEVC; picked from the size and rate when `None`.
+    pub bitrate: Option<u64> = .None
+    pub sound: bool = true
+}
+
+/// About 0.12 bits a pixel each frame: 15 Mb/s for 1080p at 60 fps, 60 Mb/s for 4K at 60; HEVC
+/// needs about two thirds as much.
+priv fn target_bitrate(s: ExportSettings) -> u64 {
+    if s.bitrate is .Some(asked) { return asked }
+    let pixels = s.width.to_f64() * s.height.to_f64() * s.rate.fps()
+    (pixels * (if s.codec is .Hevc { 0.08 } else { 0.12 })).to_u64()
+}
+
+/// An export being written: push every frame in order, the sound along with them, then `finish`,
+/// or `abandon` it.
+pub linear struct Writer {
+    priv output: Output
+    priv video: u64
+    priv video_units: Ratio
+    priv video_stored: Ratio
+    priv width: i32
+    priv height: i32
+    priv format: i32
+    priv scaler: Option<Scaler>
+    priv frames: i64
+    /// The sound's encoder, or 0 for a silent export.
+    priv sound: u64
+    priv sound_stored: Ratio
+    /// Samples not yet enough for the sound encoder's next frame, interleaved.
+    priv pending: Vec<f32>
+    priv samples: i64
+    priv frame_size: u64
+    priv encoder: str
+}
+
+priv const SOUND_UNITS: Ratio = Ratio { num: 1, den: 48000 }
+
+/// An encoder that opened, and what it wants.
+priv struct OpenedVideo { context: u64, name: str, format: i32 }
+
+pub fn Writer.create(path: str, settings: ExportSettings) -> Writer needs { Native } fails { sp.base.Fault } {
+    ready()?
+    if settings.width % 2 == 1 || settings.height % 2 == 1 { fail sp.base.Fault.new("exports need an even width and height") }
+    if settings.width == 0 || settings.height == 0 { fail sp.base.Fault.new("exports need a width and height") }
+    let output = open_output(path, if settings.codec is .ProRes { "mov" } else { "mp4" })?
+    let video = 0u64
+    let sound = 0u64
+    let failure: Option<sp.base.Fault> = .None
+    let opened = OpenedVideo { context: 0, name: "", format: 0 }
+    let units = Ratio { num: settings.rate.denominator.to_i32(), den: settings.rate.numerator.to_i32() }
+    try {
+        let global = wants_global_header(output)
+        opened = open_video(settings, global)?
+        video = opened.context
+        add_stream(output, video, units, .Some(Ratio { num: units.den, den: units.num }))?
+        if settings.sound {
+            sound = open_sound(global)?
+            add_stream(output, sound, SOUND_UNITS, .None)?
+        }
+        write_header(output, [("movflags", "+faststart")])?
+    } catch { e => { failure = .Some(e) } }
+    if failure is .Some(e) {
+        if video != 0 { Native.codec_free(mut video) }
+        if sound != 0 { Native.codec_free(mut sound) }
+        close_output(move output) catch { _ => {} }
+        fail e.clone()
+    }
+    let video_stored = stream_units(output, 0)
+    let sound_stored = if sound == 0 { SOUND_UNITS } else { stream_units(output, 1) }
+    let frame_size = 0i64
+    if sound != 0 { let _ = Native.get_int(sound, zero_ended("frame_size"), 0, mut frame_size) }
+    Writer {
+        output, video, video_units: units, video_stored, width: settings.width.to_i32(), height: settings.height.to_i32()
+        format: opened.format, scaler: .None, frames: 0, sound, sound_stored, pending: [], samples: 0
+        frame_size: std.num.max(frame_size, 1024).to_u64(), encoder: opened.name.clone()
+    }
+}
+
+/// The encoder chosen, such as "libx264" or "h264_nvenc".
+pub fn Writer.encoder(w: Writer) -> str { w.encoder.clone() }
+
+/// Adds the next frame, straight RGBA.
+pub fn Writer.push_frame(mut w: Writer, image: sp.imaging.Pixels) needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let (width, height) = (image.width.to_i32(), image.height.to_i32())
+    let key = ScalerKey {
+        format: FORMAT_RGBA, width, height, out_width: w.width, out_height: w.height
+        space: SPACE_RGB, range: RANGE_FULL, output: w.format
+    }
+    let picture = picture_frame(FORMAT_RGBA, width, height)?
+    Native.image_from_rows(
+        peek_address(picture + FRAME_DATA), peek_i32(picture + FRAME_STRIDES), image.data, width * 4, width * 4, height,
+    )
+    let converted = scale(mut w.scaler, key, picture) catch {
+        e => {
+            Native.frame_free(mut picture)
+            fail e
+        }
+    }
+    Native.frame_free(mut picture)
+    poke_i64(converted + FRAME_PTS, w.frames)
+    w.frames += 1
+    encode_and_free(w.output, w.video, 0, w.video_units, w.video_stored, converted)?
+}
+
+/// Encodes a frame and frees it, whatever happens.
+priv fn encode_and_free(output: Output, encoder: u64, stream: u64, from: Ratio, to: Ratio, frame: u64) needs { Native } fails { sp.base.Fault } {
+    let spent = frame
+    encode(output, encoder, stream, from, to, frame) catch {
+        e => {
+            Native.frame_free(mut spent)
+            fail e
+        }
+    }
+    Native.frame_free(mut spent)
+}
+
+/// Adds interleaved 48 kHz stereo samples.
+pub fn Writer.push_sound(mut w: Writer, samples: [f32]) needs { Native } fails { sp.base.Fault } {
+    if w.sound == 0 { return }
+    for s in samples { w.pending.push(s) }
+    let chunk = w.frame_size * CHANNELS
+    let at = 0u64
+    while w.pending.len() - at >= chunk {
+        w.send_sound(at)?
+        at += chunk
+    }
+    let rest = w.pending.len() - at
+    for i in 0..rest { w.pending[i] = w.pending[at + i] }
+    w.pending.truncate(rest)
+}
+
+/// Encodes one encoder frame's worth of the pending sound, from sample `at`.
+priv fn Writer.send_sound(mut w: Writer, at: u64) needs { Native } fails { sp.base.Fault } {
+    let count = w.frame_size
+    let frame = Native.frame_alloc()
+    if frame == 0 { fail sp.base.Fault.new("out of memory for sound") }
+    poke_i32(frame + FRAME_FORMAT, SAMPLES_FLOAT_PLANAR)
+    poke_i32(frame + FRAME_SAMPLES, count.to_i32())
+    poke_i32(frame + FRAME_SAMPLE_RATE, SAMPLE_RATE.to_i32())
+    poke_layout(frame + FRAME_CHANNELS, stereo_layout())
+    poke_i64(frame + FRAME_PTS, w.samples)
+    if Native.frame_buffer(frame, 0) < 0 {
+        Native.frame_free(mut frame)
+        fail sp.base.Fault.new("out of memory for sound")
+    }
+    for channel in 0..CHANNELS {
+        let plane: Vec<f32> = [w.pending[at + i * CHANNELS + channel] for i in 0..count]
+        Native.store_samples(peek_address(frame + FRAME_DATA + channel * 8), plane, count * 4)
+    }
+    w.samples += count.to_i64()
+    encode_and_free(w.output, w.sound, 1, SOUND_UNITS, w.sound_stored, frame)?
+}
+
+/// Flushes the encoders and closes the file.
+pub fn Writer.finish(move w: Writer) needs { Native } fails { sp.base.Fault } {
+    let failure: Option<sp.base.Fault> = .None
+    try { w.flush()? } catch { e => { failure = .Some(e) } }
+    release(move w) catch { e => { if failure is .None { failure = .Some(e) } } }
+    if failure is .Some(e) { fail e.clone() }
+}
+
+/// Stops the export. The file is left as it is, unplayable, for the caller to remove.
+pub fn Writer.abandon(move w: Writer) needs { Native } {
+    release(move w) catch { _ => {} }
+}
+
+priv fn Writer.flush(mut w: Writer) needs { Native } fails { sp.base.Fault } {
+    encode(w.output, w.video, 0, w.video_units, w.video_stored, 0)?
+    if w.sound != 0 {
+        if w.pending.len() > 0 {
+            while w.pending.len() < w.frame_size * CHANNELS { w.pending.push(0.0) }
+            w.send_sound(0)?
+        }
+        encode(w.output, w.sound, 1, SOUND_UNITS, w.sound_stored, 0)?
+    }
+    write_trailer(w.output)?
+}
+
+priv fn release(move w: Writer) needs { Native } fails { sp.base.Fault } {
+    let Writer { output, video, sound, scaler, .. } = move w
+    free_scaler(mut scaler)
+    Native.codec_free(mut video)
+    if sound != 0 { Native.codec_free(mut sound) }
+    close_output(move output)?
+}
+
+/// Opens the first encoder for the export's codec that works on this computer.
+priv fn open_video(s: ExportSettings, global: bool) -> OpenedVideo needs { Native } fails { sp.base.Fault } {
+    let failures: Vec<str> = []
+    for name in encoders(s.codec) {
+        let codec = Native.find_encoder_named(zero_ended(name))
+        if codec == 0 { continue }
+        let apple = name.contains("videotoolbox")
+        let format = if s.codec is .ProRes {
+            FORMAT_YUV422P10
+        } else if apple || name.ends_with("_qsv") {
+            FORMAT_NV12
+        } else {
+            FORMAT_YUV420P
+        }
+        // VideoToolbox first tries its constant quality; where a Mac's encoder has none, it tries
+        // again by average bitrate.
+        let by_quality = apple && s.bitrate is .None
+        loop {
+            let setup = EncoderSetup {
+                format, width: s.width.to_i32(), height: s.height.to_i32()
+                rate: Ratio { num: s.rate.numerator.to_i32(), den: s.rate.denominator.to_i32() }
+                time_base: Ratio { num: s.rate.denominator.to_i32(), den: s.rate.numerator.to_i32() }
+                space: SPACE_BT709, bt709: true, options: video_options(s, name, by_quality)
+            }
+            try { return OpenedVideo { context: open_encoder(codec, setup, global)?, name: name.clone(), format } } catch {
+                e => failures.push("$name: ${e.message}")
+            }
+            if !by_quality { break }
+            by_quality = false
+        }
+    }
+    let kind = match s.codec { .H264 => "H.264", .Hevc => "HEVC", .ProRes => "ProRes" }
+    fail sp.base.Fault.new("this computer has no $kind encoder Spectrum can use (${std.text.join(failures, "; ")})")
+}
+
+priv fn video_options(s: ExportSettings, name: str, by_quality: bool) -> Vec<(str, str)> {
+    let options: Vec<(str, str)> = [("g", "${std.f64.round(s.rate.fps() * 2.0).to_u32()}")]
+    let bitrate = target_bitrate(s)
+    if s.codec is .ProRes {
+        options.push(("profile", "3"))
+    } else if name == "libx264" || name == "libx265" {
+        options.push(("preset", "medium"))
+        if s.bitrate is .Some(_) {
+            // A bitrate asked for, with room for keyframes.
+            options.push(("b", "$bitrate"))
+            options.push(("maxrate", "${bitrate * 3 / 2}"))
+            options.push(("bufsize", "${bitrate * 2}"))
+        } else {
+            options.push(("crf", if name == "libx264" { "18" } else { "20" }))
+        }
+    } else if name.contains("videotoolbox") {
+        // Apple's encoder: no data rate limit, which starves the first keyframe (it is far larger
+        // than the frames after it) and left exports with a smeared first frame.
+        if by_quality {
+            options.push(("flags", "+qscale"))
+            options.push(("global_quality", "${65 * QUALITY_UNIT}"))
+        } else {
+            options.push(("b", "$bitrate"))
+        }
+        options.push(("realtime", "0"))
+        options.push(("prio_speed", "0"))
+    } else {
+        options.push(("b", "$bitrate"))
+        options.push(("maxrate", "${bitrate * 3 / 2}"))
+    }
+    options
+}
+
+priv fn open_sound(global: bool) -> u64 needs { Native } fails { sp.base.Fault } {
+    let codec = Native.find_encoder(CODEC_AAC)
+    if codec == 0 { fail sp.base.Fault.new("FFmpeg has no AAC encoder") }
+    let setup = EncoderSetup {
+        format: SAMPLES_FLOAT_PLANAR, width: 0, height: 0, rate: SOUND_UNITS, time_base: SOUND_UNITS
+        space: SPACE_UNKNOWN, bt709: false, options: [("b", "320000")]
+    }
+    open_encoder(codec, setup, global) catch { e => fail e.because("could not set up the sound") }
+}

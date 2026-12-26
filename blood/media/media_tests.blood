@@ -1,0 +1,281 @@
+/// Decoding against clips made by the `ffmpeg` command: each frame's brightness encodes its
+/// number, so a test can tell exactly which frame it got.
+namespace sp.media
+
+/// Blood runs a test that uses no services without `PATH`, where Windows then cannot find FFmpeg's
+/// DLLs. A test that reads the environment is given it.
+priv fn find_ffmpeg() needs { std.sys.Env } { let _ = std.sys.Env.var("PATH") }
+
+/// Runs `ffmpeg` to make a clip.
+priv fn make(arguments: Vec<str>, output: str) needs { std.sys.Process } fails { sp.base.Fault } {
+    let command = std.sys.command("ffmpeg")
+    for argument in ["-hide_banner", "-loglevel", "error", "-y"] { std.sys.arg(mut command, argument) }
+    for argument in arguments { std.sys.arg(mut command, argument) }
+    std.sys.arg(mut command, output)
+    let done = std.sys.Process.run_status(command) catch { e => fail sp.base.io(e, "the ffmpeg command makes the test clips; install FFmpeg") }
+    if !(done.status is std.sys.Exit.Code { code: 0 }) {
+        fail sp.base.Fault.new("ffmpeg could not make $output: ${std.text.from_utf8_lossy(done.stderr)}")
+    }
+}
+
+/// Two seconds at 29.97 fps, 64x48, frame N with luma 16 + 3N, and a sine tone, with B-frames so
+/// decode and display order differ.
+priv fn counting_clip(output: str) needs { std.sys.Process } fails { sp.base.Fault } {
+    make([
+        "-f", "lavfi", "-i", "nullsrc=s=64x48:r=30000/1001:d=2,geq=lum='16+3*N':cb=128:cr=128"
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2"
+        "-c:v", "mpeg4", "-q:v", "1", "-bf", "2", "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac"
+    ], output)?
+}
+
+/// The number written into a frame's brightness: luma 16 + 3N shows as 3N * 255 / 219.
+priv fn frame_number(frame: Frame) -> i64 {
+    std.f64.round(frame.image.pixel(10, 10)[1].to_f64() * 219.0 / 255.0 / 3.0).to_i64()
+}
+
+test "probing reads streams and exact rates" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let folder = std.r#test.TempDir.with_prefix("sp_probe")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("clip é.mp4")?
+        counting_clip(path)?
+        let info = probe(path)?
+        let .Some(video) = info.video.clone() else { assert false; return }
+        assert (video.width, video.height) == (64, 48)
+        assert video.rate == sp.time.FrameRate.new(30000, 1001)
+        assert video.frames == 60
+        assert video.codec == "mpeg4"
+        assert info.audio.len() == 1
+        assert info.audio[0].sample_rate == 48000
+        assert info.is_footage()
+        let notes = folder.join("notes.txt")?
+        std.sys.Fs.write(notes, zero_ended("not media"))?
+        assert (try probe(notes)) is .Err(_)
+        assert (try probe(folder.join("missing.mp4")?)) is .Err(_)
+    }
+}
+
+test "every frame is found exactly in any order" {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let folder = std.r#test.TempDir.with_prefix("sp_frames")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // Matroska rounds timestamps to milliseconds; MP4 keeps them exact.
+        for extension in ["mp4", "mkv"] {
+            let path = folder.join("counting.$extension")?
+            counting_clip(path)?
+            let reader = FrameReader.open(path)?
+            defer FrameReader.close(move reader)
+            let rate = reader.rate()
+            let order: Vec<i64> = [0, 1, 2, 13, 59, 30, 31, 5, 47, 46, 12, 11]
+            for wanted in order {
+                let frame = reader.frame_at(rate.time_of(wanted), .None)?
+                assert frame.index == wanted
+                assert frame_number(frame) == wanted
+                // The instant before the next frame still shows this one.
+                let late = reader.frame_at(rate.time_of(wanted + 1).minus(sp.time.Time.of(1)), .None)?
+                assert late.index == wanted
+            }
+            // Past the end shows the last frame; sizes shrink to fit.
+            let last = reader.frame_at(sp.time.Time.from_seconds(9.0), .Some(32))?
+            assert last.index == 59
+            assert (last.image.width, last.image.height) == (32, 24)
+        }
+    }
+}
+
+test "frames before one come from its keyframe on, oldest first" {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let folder = std.r#test.TempDir.with_prefix("sp_before")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("counting.mp4")?
+        counting_clip(path)?
+        let reader = FrameReader.open(path)?
+        defer FrameReader.close(move reader)
+        let frames = reader.frames_before(20, 6, .None)?
+        assert [f.index for f in frames] == [15, 16, 17, 18, 19, 20]
+        for f in frames { assert frame_number(f) == f.index }
+        // Frame 12 starts a group, so nothing before it is decoded.
+        let group = reader.frames_before(14, 99, .None)?
+        assert [f.index for f in group] == [12, 13, 14]
+        let key = reader.keyframe_near(reader.rate().time_of(20), .None)?
+        assert key.index == 12
+        assert frame_number(key) == 12
+    }
+}
+
+/// Reads to the end in chunks and counts the sample frames.
+priv fn count_samples(mut reader: AudioReader) -> i64 needs { Native } fails { sp.base.Fault } {
+    let chunk: Vec<f32> = Vec.filled(4096 * CHANNELS, 0.0f32)
+    let total = 0i64
+    loop {
+        let frames = reader.read(mut chunk)?
+        total += frames.to_i64()
+        if frames < 4096 { return total }
+    }
+}
+
+test "sound decodes, resamples, and seeks" {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let folder = std.r#test.TempDir.with_prefix("sp_sound")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("tone.wav")?
+        make(["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=44100:duration=1.5", "-ac", "1"], path)?
+        let info = probe(path)?
+        assert !info.is_footage()
+        assert info.audio[0].channels == 1
+        let reader = AudioReader.open(path, 0)?
+        defer AudioReader.close(move reader)
+        assert (count_samples(mut reader)? - 72000).abs() < 200
+        reader.seek(sp.time.Time.from_seconds(1.0))?
+        assert (count_samples(mut reader)? - 24000).abs() < 200
+        let peaks = waveform(path, 0, info.duration, 10)?
+        assert peaks.len() == 10
+        for peak in peaks { assert peak > 0.1 }
+        let missing = try AudioReader.open(path, 1)
+        match missing {
+            .Ok(r) => { AudioReader.close(move r); assert false }
+            .Err(_) => {}
+        }
+    }
+}
+
+test "sound starts at once after a jump, and lines up with playing straight through" {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let folder = std.r#test.TempDir.with_prefix("sp_jump")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("counting.mp4")?
+        counting_clip(path)?
+        let whole = Vec.filled<f32>(96000 * 2, 0.0)
+        let straight = AudioReader.open(path, 0)?
+        defer AudioReader.close(move straight)
+        assert straight.read(mut whole)? == 96000
+        let reader = AudioReader.open(path, 0)?
+        defer AudioReader.close(move reader)
+        // Decoding from the very packet asked for would fade in over the first thousand samples.
+        for from in [0u64, 700, 48000, 24000, 60123] {
+            let window = Vec.filled<f32>(4000, 0.0)
+            reader.seek(sp.time.Time.from_samples(from.to_i64(), SAMPLE_RATE))?
+            assert reader.read(mut window)? == 2000
+            for i in 0..4000u64 { assert std.f32.abs(window[i] - whole[from * 2 + i]) < 0.0005 }
+        }
+    }
+}
+
+test "playback copies keep every frame at its time" {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let folder = std.r#test.TempDir.with_prefix("sp_copy")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let source = folder.join("counting.mkv")?
+        counting_clip(source)?
+        let copy = folder.join("copy.mkv")?
+        let heard = 0.0f32
+        make_playback_copy(source, copy) { share => heard = share; true }?
+        assert heard == 1.0
+        let .Some(video) = probe(copy)?.video else { assert false; return }
+        assert video.codec == "mpeg2video"
+        assert video.frames == 60
+        assert video.rate == sp.time.FrameRate.new(30000, 1001)
+        let reader = FrameReader.open(copy)?
+        defer FrameReader.close(move reader)
+        let order: Vec<i64> = [0, 59, 7, 8, 9, 31, 30, 1]
+        for wanted in order {
+            let frame = reader.frame_at(video.rate.time_of(wanted), .None)?
+            assert frame.index == wanted
+            // Lossy, but each frame is still its own.
+            assert (frame_number(frame) - wanted).abs() <= 1
+        }
+        // Stopping leaves nothing behind.
+        assert (try make_playback_copy(source, folder.join("stopped.mkv")?) { _ => false }) is .Err(_)
+        assert std.sys.Fs.list(folder.path())?.len() == 2
+    }
+}
+
+/// A second of frames, each a little brighter, and quiet sound.
+priv fn write_shades(mut writer: Writer) needs { Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let quiet: Vec<f32> = Vec.filled(1600 * CHANNELS, 0.1f32)
+    for index in 0..30u8 {
+        let shade = 40 + index * 6
+        writer.push_frame(sp.imaging.Pixels.filled(256, 192, [shade, shade, shade, 255]))?
+        writer.push_sound(quiet)?
+    }
+}
+
+test "exports write every frame and the sound" {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let folder = std.r#test.TempDir.with_prefix("sp_export")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        for codec in [VideoCodec.H264, VideoCodec.ProRes] {
+            let path = folder.join("out.${codec.extension()}")?
+            let rate = sp.time.FrameRate.new(30, 1)
+            let writer = Writer.create(path, ExportSettings { codec, width: 256, height: 192, rate })?
+            write_shades(mut writer) catch {
+                e => {
+                    writer.abandon()
+                    fail e
+                }
+            }
+            writer.finish()?
+            let info = probe(path)?
+            let .Some(video) = info.video.clone() else { assert false; return }
+            assert (video.width, video.height, video.frames) == (256, 192, 30)
+            assert info.audio.len() == 1
+            assert (info.duration.seconds() - 1.0).abs() < 0.05
+            let reader = FrameReader.open(path)?
+            defer FrameReader.close(move reader)
+            let last = reader.frame_at(rate.time_of(29), .None)?
+            assert (last.image.pixel(128, 96)[0].to_i64() - (40 + 29 * 6)).abs() <= 4
+        }
+    }
+}
+
+test "media documents keep the JSON libraries already hold" {
+    provide { Native, std.sys.SystemEnv } {
+        find_ffmpeg()
+        let text = r#"{"file":"ab.mp4","original_name":"Clip.mp4","bytes":12,"info":{"container":"mov,mp4","duration":2118916800,"video":{"codec":"h264","width":640,"height":360,"rate":{"numerator":30000,"denominator":1001},"frames":90,"pixel_format":"yuv420p","bit_depth":8,"rotation":0,"transfer":"unknown"},"audio":[{"track":0,"codec":"aac","sample_rate":44100,"channels":1,"title":null,"language":"eng"}]}}"#
+        assert std.json.encode(std.json.decode<Media>(text)?) == text
+        assert std.json.encode(Command.Undo) == r#"{"action":"undo"}"#
+        let settings = std.json.decode<ExportSettings>(r#"{"codec":"pro_res","width":2,"height":2,"rate":{"numerator":24,"denominator":1}}"#)?
+        assert settings == ExportSettings { codec: .ProRes, width: 2, height: 2, rate: sp.time.FrameRate.new(24, 1) }
+        assert std.json.encode(VideoCodec.H264) == "\"h264\""
+        assert std.json.encode(VideoCodec.Hevc) == "\"hevc\""
+    }
+}
+
+test "media files are known by their extension" {
+    provide { Native, std.sys.SystemEnv } {
+        find_ffmpeg()
+        assert is_media_file("C:\\clips\\A.MP4")
+        assert is_media_file("/music/song.flac")
+        assert !is_media_file("notes.txt")
+        assert !is_media_file("folder.mp4/readme")
+        assert !is_media_file("mp4")
+    }
+}
+
+test "a large picture converts for encoding as it is, to its last row" {
+    provide { Native, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemEnv } {
+        find_ffmpeg()
+        ready()?
+        // Darker toward the bottom, so a row out of place shows.
+        let picture = sp.imaging.Pixels.new(1920, 1080)
+        for i in 0..picture.data.len() { picture.data[i] = if i % 4 == 3 { 255 } else { (255 - i / 7680 / 5).to_u8() } }
+        let source = picture_frame(FORMAT_RGBA, 1920, 1080)?
+        defer Native.frame_free(mut source)
+        let stride = peek_i32(source + FRAME_STRIDES).to_u64()
+        for y in 0..1080u64 { Native.store_bytes(peek_address(source + FRAME_DATA) + y * stride, picture.data[y * 7680..(y + 1) * 7680], 7680) }
+        for output in [FORMAT_YUV420P, FORMAT_YUV422P10] {
+            let kept: Option<Scaler> = .None
+            let key = ScalerKey { format: FORMAT_RGBA, width: 1920, height: 1080, out_width: 1920, out_height: 1080, space: 0, range: RANGE_FULL, output }
+            let made = scale(mut kept, key, source)?
+            let across = peek_i32(made + FRAME_STRIDES).to_u64()
+            let row = Vec.filled(2u64, 0u8)
+            for y in 0..1080u64 {
+                Native.copy_bytes(mut row, peek_address(made + FRAME_DATA) + y * across, 2)
+                let shown = if output == FORMAT_YUV420P { row[0].to_f64() } else { (row[0].to_f64() + row[1].to_f64() * 256.0) / 4.0 }
+                assert std.f64.abs(shown - (16.0 + (255 - y / 5).to_f64() * 219.0 / 255.0)) < 2.0
+            }
+            Native.frame_free(mut made)
+            free_scaler(mut kept)
+        }
+    }
+}

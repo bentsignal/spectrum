@@ -1,11 +1,15 @@
 # Spectrum direction
 
-Spectrum is one native Rust creative app. It should bring photo editing,
+Spectrum is one native creative app. It should bring photo editing,
 layered composition, video editing, audio editing, and music making into one
 workspace while keeping each editor focused on its work. Spectrum began as two
 apps, Lumen (photos) and Prism (canvases); that split is gone. A user should
 find all their photos and creative work in Spectrum and use work from one
 editor in another without export and import steps.
+
+Spectrum was written in Rust until December 2026, then rewritten in Blood to look
+and work exactly the same, on macOS and Windows. The user decided on 2026-12-26 to
+keep Blood alone: no more Rust. It opens the libraries people already have.
 
 ## App-managed creative library
 
@@ -93,7 +97,7 @@ Decided 2026-10-13, designed as one piece ([plan](../tasks/video-and-animation.m
 
 ### Interface
 
-The desktop app is native GPUI. The user wants a switchable left or right
+The desktop app draws natively on each system. The user wants a switchable left or right
 sidebar holding the current mode's controls, content using the full window
 height, and no horizontal toolbars. [Workflow design](design/workflow.md)
 records preferences, review history, and unsettled choices. Interaction latency

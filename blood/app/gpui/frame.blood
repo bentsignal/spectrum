@@ -1,0 +1,411 @@
+namespace sp.app
+
+/// How text looks once everything it inherits is worked out.
+pub struct Type {
+    pub color: sp.window.Color = sp.window.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    pub size: f32 = REM
+    pub leading: Leading = .Times(1.618034)
+    pub weight: u16 = 400
+    pub family: str = ""
+    pub italic: bool = false
+    pub align: sp.flex.TextAlign = .Left
+    pub wrap: bool = true
+    pub ellipsis: bool = false
+    pub clamp: Option<u32> = .None
+    pub underline: bool = false
+}
+
+pub fn Type.line_height(t: Type) -> f32 {
+    match t.leading {
+        .Px(n) => n
+        .Times(n) => n * t.size
+    }
+}
+
+pub fn Type.font(t: Type) -> sp.window.Font { sp.window.Font { family: t.family.clone(), weight: t.weight, italic: t.italic } }
+
+priv fn Type.refine(mut t: Type, w: Words) {
+    if w.color is .Some(c) { t.color = c }
+    if w.size is .Some(n) { t.size = n }
+    if w.leading is .Some(l) { t.leading = l }
+    if w.weight is .Some(n) { t.weight = n }
+    if w.family is .Some(f) { t.family = f.clone() }
+    if w.italic is .Some(b) { t.italic = b }
+    if w.align is .Some(a) { t.align = a }
+    if w.wrap is .Some(b) { t.wrap = b }
+    if w.ellipsis is .Some(b) { t.ellipsis = b }
+    if w.clamp is .Some(n) { t.clamp = .Some(n) }
+    if w.underline is .Some(b) { t.underline = b }
+}
+
+/// An element in the frame on screen, with its place. A frame holds them in drawing order: an
+/// element, then all inside it, up to `end`.
+pub struct Spot {
+    pub node: Node
+    pub end: u32 = 0
+    pub leaf: u32 = 0
+    /// The name of its state between frames, or 0.
+    pub path: u64 = 0
+    pub words: Type
+    /// Its text, shaped a line at a time.
+    pub lines: Vec<sp.window.TextLine> = []
+    /// The rows they are drawn as, from the layout, and how high each is.
+    pub rows: Vec<sp.flex.Line> = []
+    pub tall: f32 = 0.0
+    pub at: sp.window.Rect = NOWHERE
+    /// What it can be drawn in, itself.
+    pub clip: sp.window.Rect = NOWHERE
+    /// What its children can be drawn in.
+    pub inner: sp.window.Rect = NOWHERE
+    pub hears: bool = false
+}
+
+pub const NOWHERE: sp.window.Rect = sp.window.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+/// A place the mouse can be over, in drawing order.
+@derive(Copy)
+pub struct Hitbox { pub spot: u32, pub at: sp.window.Rect, pub clip: sp.window.Rect, pub block: Block }
+
+@derive(std.Default)
+pub struct Frame {
+    pub spots: Vec<Spot> = []
+    pub hits: Vec<Hitbox> = []
+    /// Where drawing starts: the screen, then what is deferred, in the order it is drawn.
+    pub roots: Vec<Root> = []
+}
+
+@derive(Copy)
+pub struct Root { pub spot: u32, pub x: f32, pub y: f32, pub rank: i32 }
+
+/// Where something is scrolled to and how far it can go.
+pub struct Scroll {
+    /// At or below zero: how far the content is moved.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub max_x: f32 = 0.0
+    pub max_y: f32 = 0.0
+    pub at: sp.window.Rect = NOWHERE
+    /// Each child's place, as if nothing was scrolled.
+    pub kids: Vec<sp.window.Rect> = []
+    /// A child to bring into view in the next frame.
+    pub show: Option<u64> = .None
+    pub to_bottom: bool = false
+    pub seen: u64 = 0
+}
+
+/// The edges count, on every side, as in GPUI.
+pub fn contains(r: sp.window.Rect, x: f32, y: f32) -> bool { x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h }
+
+pub fn overlap(a: sp.window.Rect, b: sp.window.Rect) -> sp.window.Rect {
+    let x = std.f32.max(a.x, b.x)
+    let y = std.f32.max(a.y, b.y)
+    let w = std.f32.min(a.x + a.w, b.x + b.w) - x
+    let h = std.f32.min(a.y + a.h, b.y + b.h) - y
+    sp.window.Rect { x, y, w: std.f32.max(w, 0.0), h: std.f32.max(h, 0.0) }
+}
+
+/// Lays out `root` in a window of `w` by `h` and finds every element's place.
+pub fn Ui.lay_out(mut ui: Ui, move roots: Vec<El>, w: f32, h: f32) needs { sp.window.Native } {
+    ui.frame.spots.clear()
+    ui.frame.hits.clear()
+    ui.frame.roots.clear()
+    ui.turn += 1
+    let window = sp.window.Rect { x: 0.0, y: 0.0, w, h }
+    let first = true
+    for root in move roots {
+        let _ = ui.add_root(move root, 0.0, 0.0, if first { .Some((w, h)) } else { .None }, window)
+        first = false
+    }
+    ui.place_deferred(window)
+    ui.hide()
+}
+
+/// What is inside something hidden is hidden too.
+priv fn Ui.hide(mut ui: Ui) {
+    let i = 0u64
+    while i < ui.frame.spots.len() {
+        if !ui.frame.spots[i].node.skin.hidden { i += 1; continue }
+        let end = ui.frame.spots[i].end.to_u64()
+        for k in i..end { ui.frame.spots[k].node.skin.hidden = true }
+        i = end
+    }
+}
+
+/// Lays out an element of its own and places it. Without a size it takes what it needs.
+pub fn Ui.add_root(mut ui: Ui, move root: El, x: f32, y: f32, room: Option<(f32, f32)>, window: sp.window.Rect) -> u32 needs { sp.window.Native } {
+    let at = ui.frame.spots.len().to_u32()
+    ui.tree.clear()
+    let leaf = ui.add(move root, 0, Type {})
+    let (w, h) = match room {
+        .Some(r) => (sp.flex.Avail.Definite(r.0 * ui.scale), sp.flex.Avail.Definite(r.1 * ui.scale))
+        .None => (sp.flex.Avail.MinContent, sp.flex.Avail.MinContent)
+    }
+    ui.tree.compute(leaf, w, h)
+    ui.frame.roots.push(Root { spot: at, x, y, rank: -1 })
+    ui.settle(at)
+    ui.place(at, x, y, window)
+    at
+}
+
+/// Reads each spot's place from the layout, before the tree is used for something else.
+priv fn Ui.settle(mut ui: Ui, from: u32) {
+    let k = ui.scale
+    for i in from.to_u64()..ui.frame.spots.len() {
+        let b = ui.tree.at(ui.frame.spots[i].leaf)
+        ui.frame.spots[i].at = sp.window.Rect { x: b.x / k, y: b.y / k, w: b.w / k, h: b.h / k }
+        if ui.frame.spots[i].node.what is .Text(_) { ui.frame.spots[i].rows = ui.tree.lines(ui.frame.spots[i].leaf).to_vec() }
+    }
+}
+
+/// Adds an element and all inside it, giving back its place in the layout tree.
+priv fn Ui.add(mut ui: Ui, move e: El, parent: u64, move words: Type) -> u32 needs { sp.window.Native } {
+    let .Some(node) = (try e.n.pop()).ok() else { return ui.tree.leaf(sp.flex.Style {}) }
+    let kids = std.mem.take(mut node.kids)
+    let path = if node.id == 0 { 0u64 } else { mixed(parent, node.id) }
+    let below = if path == 0 { parent } else { path }
+    words.refine(node.words)
+    if node.active is .Some(c) && ui.active.contains(path) {
+        if c.color is .Some(color) { words.color = color }
+    }
+    if node.scroll == 0 && (node.style.overflow_x is .Scroll || node.style.overflow_y is .Scroll) { node.scroll = path }
+    let at = ui.frame.spots.len()
+    let style = scaled(node.style, ui.scale)
+    let lines = if node.what is .Text(s) { ui.text.lines(s, words) } else { [] }
+    let is_deferred = node.what is .Deferred(_)
+    if node.what is .Image { w, h, .. } { fit_picture(mut style, w, h, ui.scale) }
+    if node.what is .Anchored { .. } {
+        style.position = .Absolute
+        style.display = .Flex
+    }
+    if node.what is .Field(key) { style = scaled(ui.field_style(key, node.style, words), ui.scale) }
+    let said: Option<sp.flex.TextLeaf> = if node.what is .Text(s) { .Some(ui.text.leaf(s, words, lines, ui.scale)) } else { .None }
+    let tall = if said is .Some(t) { t.line_height } else { 0.0 }
+    ui.frame.spots.push(Spot { node, path, words: words.clone(), lines, tall })
+    let leaf = 0u32
+    if move said is .Some(t) {
+        leaf = ui.tree.text(sp.flex.Style {}, move t)
+    } else if is_deferred {
+        for k in move kids { leaf = ui.add(move k, below, words.clone()) }
+    } else {
+        let inside: Vec<u32> = Vec.with_capacity(kids.len())
+        for k in move kids { inside.push(ui.add(move k, below, words.clone())) }
+        leaf = if inside.is_empty() { ui.tree.leaf(style) } else { ui.tree.with_children(style, inside.view_of()) }
+    }
+    ui.frame.spots[at].leaf = leaf
+    ui.frame.spots[at].end = ui.frame.spots.len().to_u32()
+    leaf
+}
+
+/// GPUI's sizes for an image: what the style leaves open comes from the picture's own shape.
+priv fn fit_picture(mut s: sp.flex.Style, w: f32, h: f32, k: f32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    s.aspect = .Some(w / h)
+    if s.width is .Auto {
+        s.width = if s.height is .Px(n) { sp.flex.Len.Px(w * n / h) } else { sp.flex.Len.Px(w * k) }
+    }
+    if s.height is .Auto {
+        s.height = if s.width is .Px(n) { sp.flex.Len.Px(h * n / w) } else { sp.flex.Len.Px(h * k) }
+    }
+}
+
+priv fn scaled(s: sp.flex.Style, k: f32) -> sp.flex.Style {
+    if k == 1.0 { return s }
+    sp.flex.Style {
+        width: s.width.times(k), height: s.height.times(k)
+        min_width: s.min_width.times(k), min_height: s.min_height.times(k)
+        max_width: s.max_width.times(k), max_height: s.max_height.times(k)
+        inset: s.inset.times(k), margin: s.margin.times(k), padding: s.padding.times(k), border: s.border.times(k)
+        gap_x: s.gap_x.times(k), gap_y: s.gap_y.times(k), basis: s.basis.times(k)
+        ..s
+    }
+}
+
+priv fn sp.flex.Len.times(l: sp.flex.Len, k: f32) -> sp.flex.Len { if l is .Px(n) { .Px(n * k) } else { l } }
+
+priv fn sp.flex.Edges.times(e: sp.flex.Edges, k: f32) -> sp.flex.Edges {
+    sp.flex.Edges { top: e.top.times(k), right: e.right.times(k), bottom: e.bottom.times(k), left: e.left.times(k) }
+}
+
+priv fn length(l: sp.flex.Len, whole: f32) -> f32 {
+    match l {
+        .Px(n) => n
+        .Part(p) => p * whole
+        .Auto => 0.0
+    }
+}
+
+/// Places a spot and all inside it, `dx` and `dy` from where the layout put them, seen through `clip`.
+priv fn Ui.place(mut ui: Ui, i: u32, dx: f32, dy: f32, clip: sp.window.Rect) {
+    let n = i.to_u64()
+    let laid = ui.frame.spots[n].at
+    if ui.frame.spots[n].node.what is .Deferred(rank) {
+        ui.frame.roots.push(Root { spot: i, x: dx, y: dy, rank })
+        return
+    }
+    if ui.frame.spots[n].node.what is .Anchored { at, corner, offset, fit } {
+        let (mx, my) = ui.hang(i, laid.x + dx, laid.y + dy, at, corner, offset, fit)
+        ui.place_kids(i, dx + mx, dy + my, clip)
+        return
+    }
+    let at = sp.window.Rect { x: laid.x + dx, y: laid.y + dy, w: laid.w, h: laid.h }
+    let style = ui.frame.spots[n].node.style
+    let inner = match mask(style, ui.frame.spots[n].node.skin.border, at) {
+        .Some(m) => overlap(clip, m)
+        .None => clip
+    }
+    ui.frame.spots[n].at = at
+    ui.frame.spots[n].clip = clip
+    ui.frame.spots[n].inner = inner
+    let mark = ui.frame.spots[n].node.mark
+    if mark != 0 { ui.marks.insert(mark, at) }
+    if style.display is .None {
+        ui.frame.spots[n].node.skin.hidden = true
+        return
+    }
+    let hears = wants_mouse(ui.frame.spots[n].node)
+    ui.frame.spots[n].hears = hears
+    if hears { ui.frame.hits.push(Hitbox { spot: i, at, clip: inner, block: ui.frame.spots[n].node.block }) }
+    let key = ui.frame.spots[n].node.scroll
+    if key == 0 { ui.place_kids(i, dx, dy, inner); return }
+    let (sx, sy) = ui.scrolled(i, key, at, laid)
+    ui.place_kids(i, dx + sx, dy + sy, inner)
+}
+
+priv fn Ui.place_kids(mut ui: Ui, i: u32, dx: f32, dy: f32, clip: sp.window.Rect) {
+    let end = ui.frame.spots[i.to_u64()].end
+    let k = i + 1
+    while k < end {
+        ui.place(k, dx, dy, clip)
+        k = ui.frame.spots[k.to_u64()].end
+    }
+}
+
+/// Places what is deferred, once everything else is.
+pub fn Ui.place_deferred(mut ui: Ui, window: sp.window.Rect) {
+    ui.frame.roots.sort_by({ a, b => a.rank.cmp(b.rank) })
+    for r in 0..ui.frame.roots.len() {
+        let root = ui.frame.roots[r]
+        if root.rank < 0 { continue }
+        ui.place_kids(root.spot, root.x, root.y, window)
+    }
+}
+
+/// What an element's children are cut to, if anything.
+priv fn mask(s: sp.flex.Style, border: Option<sp.window.Color>, at: sp.window.Rect) -> Option<sp.window.Rect> {
+    if s.overflow_x is .Visible && s.overflow_y is .Visible { return .None }
+    let left = at.x
+    let top = at.y
+    let right = at.x + at.w
+    let bottom = at.y + at.h
+    if border is .Some(c) && c.a > 0.0 {
+        left += length(s.border.left, 0.0)
+        right -= length(s.border.right, 0.0)
+        top += length(s.border.top, 0.0)
+        bottom -= length(s.border.bottom, 0.0)
+    }
+    if s.overflow_x is .Visible { top = at.y; bottom = at.y + at.h }
+    if s.overflow_y is .Visible { left = at.x; right = at.x + at.w }
+    .Some(sp.window.Rect { x: left, y: top, w: right - left, h: bottom - top })
+}
+
+priv fn wants_mouse(n: Node) -> bool {
+    n.block != .No || n.skin.cursor.is_some() || n.scroll != 0 || n.hover.is_some() || n.on.len() > 0
+        || n.drag.is_some() || n.tooltip.len() > 0 || n.focus != .Nothing || n.over.is_some()
+}
+
+/// Settles where an element is scrolled to, now that what is in it is known.
+priv fn Ui.scrolled(mut ui: Ui, i: u32, key: u64, at: sp.window.Rect, laid: sp.window.Rect) -> (f32, f32) {
+    let style = ui.frame.spots[i.to_u64()].node.style
+    let end = ui.frame.spots[i.to_u64()].end
+    let kids: Vec<sp.window.Rect> = []
+    let low = (std.f32.MAX, std.f32.MAX)
+    let high = (0.0f32, 0.0f32)
+    let k = i + 1
+    while k < end {
+        let b = ui.frame.spots[k.to_u64()].at
+        low = (std.f32.min(low.0, b.x), std.f32.min(low.1, b.y))
+        high = (std.f32.max(high.0, b.x + b.w), std.f32.max(high.1, b.y + b.h))
+        kids.push(b)
+        k = ui.frame.spots[k.to_u64()].end
+    }
+    let content = if kids.is_empty() { (laid.w, laid.h) } else { (high.0 - low.0, high.1 - low.1) }
+    let pad_x = length(style.padding.left, at.w) + length(style.padding.right, at.w)
+    let pad_y = length(style.padding.top, at.h) + length(style.padding.bottom, at.h)
+    let s = ui.scrolls.remove(key) ?? Scroll {}
+    s.max_x = std.f32.max(hundredths(content.0 + pad_x - at.w), 0.0)
+    s.max_y = std.f32.max(hundredths(content.1 + pad_y - at.h), 0.0)
+    s.at = at
+    if s.show is .Some(which) && which < kids.len() {
+        s.reveal(kids[which], style)
+        s.show = .None
+    }
+    s.x = std.f32.min(std.f32.max(s.x, -s.max_x), 0.0)
+    s.y = if s.to_bottom { -s.max_y } else { std.f32.min(std.f32.max(s.y, -s.max_y), 0.0) }
+    s.to_bottom = false
+    s.kids = kids
+    s.seen = ui.turn
+    let moved = (s.x, s.y)
+    ui.scrolls.insert(key, s)
+    moved
+}
+
+/// Moves only as far as it takes to have `kid` in view, as GPUI's `scroll_to_item`.
+priv fn Scroll.reveal(mut s: Scroll, kid: sp.window.Rect, style: sp.flex.Style) {
+    if !(style.overflow_y is .Visible) {
+        if kid.y + s.y < s.at.y { s.y = s.at.y - kid.y } else if kid.y + kid.h + s.y > s.at.y + s.at.h { s.y = s.at.y + s.at.h - (kid.y + kid.h) }
+    }
+    if !(style.overflow_x is .Visible) {
+        if kid.x + s.x < s.at.x { s.x = s.at.x - kid.x } else if kid.x + kid.w + s.x > s.at.x + s.at.w { s.x = s.at.x + s.at.w - (kid.x + kid.w) }
+    }
+}
+
+priv fn hundredths(n: f32) -> f32 { (n * 100.0).round() / 100.0 }
+
+/// How far an anchored element's children move from where the layout put them.
+priv fn Ui.hang(mut ui: Ui, i: u32, x: f32, y: f32, at: Option<(f32, f32)>, corner: Corner, offset: (f32, f32), fit: Kept) -> (f32, f32) {
+    let end = ui.frame.spots[i.to_u64()].end
+    let low = (std.f32.MAX, std.f32.MAX)
+    let high = (0.0f32, 0.0f32)
+    let k = i + 1
+    while k < end {
+        let b = ui.frame.spots[k.to_u64()].at
+        low = (std.f32.min(low.0, b.x), std.f32.min(low.1, b.y))
+        high = (std.f32.max(high.0, b.x + b.w), std.f32.max(high.1, b.y + b.h))
+        k = ui.frame.spots[k.to_u64()].end
+    }
+    if i + 1 >= end { return (0.0, 0.0) }
+    let (w, h) = (high.0 - low.0, high.1 - low.1)
+    let origin = at ?? (x, y)
+    let want = cornered((origin.0 + offset.0, origin.1 + offset.1), corner, w, h)
+    if fit is .SwitchAnchor {
+        let c = corner
+        if want.x < 0.0 || want.x + w > ui.width {
+            let other = cornered(origin, c.across(), w, h)
+            if other.x >= 0.0 && other.x + w <= ui.width { c = c.across(); want = other }
+        }
+        if want.y < 0.0 || want.y + h > ui.height {
+            let other = cornered(origin, c.down(), w, h)
+            if other.y >= 0.0 && other.y + h <= ui.height { want = other }
+        }
+    }
+    let edge = if fit is .SnapWithin(n) { n } else { 0.0 }
+    if want.x + w > ui.width { want.x = ui.width - w - edge }
+    if want.x < 0.0 { want.x = edge }
+    if want.y + h > ui.height { want.y = ui.height - h - edge }
+    if want.y < 0.0 { want.y = edge }
+    ((want.x - x).round(), (want.y - y).round())
+}
+
+priv fn cornered(at: (f32, f32), c: Corner, w: f32, h: f32) -> sp.window.Rect {
+    let x = if c == .TopRight || c == .BottomRight { at.0 - w } else { at.0 }
+    let y = if c == .BottomLeft || c == .BottomRight { at.1 - h } else { at.1 }
+    sp.window.Rect { x, y, w, h }
+}
+
+priv fn Corner.across(c: Corner) -> Corner {
+    match c { .TopLeft => .TopRight, .TopRight => .TopLeft, .BottomLeft => .BottomRight, .BottomRight => .BottomLeft }
+}
+
+priv fn Corner.down(c: Corner) -> Corner {
+    match c { .TopLeft => .BottomLeft, .BottomLeft => .TopLeft, .TopRight => .BottomRight, .BottomRight => .TopRight }
+}

@@ -1,0 +1,182 @@
+/// Selections on the canvas: drawing them with the Marquee, the Ellipse select, the Lasso, and the
+/// Magic wand, and what can be done with one. Each change is a command, as the command line's `canvas
+/// selection`. `ants` draws them.
+namespace sp.app
+
+/// Shift adds to the selection, Alt takes away from it, and both keep what is in both.
+pub fn combine_mode(m: sp.window.Mods) -> sp.canvas.SelectionCombineMode {
+    if m.shift && m.alt { return .Intersect }
+    if m.shift { return .Add }
+    if m.alt { .Subtract } else { .Replace }
+}
+
+pub fn App.has_canvas_selection(a: App) -> bool { a.canvas.doc.selection.is_some() }
+
+/// Ends a drag that selects. A click without one drops the selection.
+priv fn finish_canvas_selection(mut a: App, t: Tool, start: (f32, f32), end: (f32, f32)) needs { Outside } {
+    let points = std.mem.take(mut a.canvas.points)
+    let mode = a.canvas.select_mode
+    let small = if t == .Lasso { points.len() < 3 } else { std.f32.abs(end.0 - start.0) < 1.0 && std.f32.abs(end.1 - start.1) < 1.0 }
+    if small {
+        if mode == .Replace { deselect(mut a) }
+        return
+    }
+    match try dragged_path(a.canvas.size(), t, start, end, points) {
+        .Ok(p) => canvas_commands(mut a, [.LassoSelection { points: p.clone(), mode, antialias: true }])
+        .Err(e) => a.say_error(e.message)
+    }
+    keep_ants_marching(mut a)
+}
+
+priv fn dragged_path(size: (f32, f32), t: Tool, start: (f32, f32), end: (f32, f32), points: [(f32, f32)]) -> sp.canvas.LassoPath fails { sp.base.Fault } {
+    if t == .Marquee { return sp.canvas.rectangle_lasso(kept_on(start, size), kept_on(end, size))? }
+    if t == .EllipseSelect { return sp.canvas.ellipse_lasso(point_of(start), point_of(end))? }
+    let out: Vec<sp.canvas.LassoPoint> = Vec.with_capacity(points.len())
+    for p in points { out.push(sp.canvas.LassoPoint.from_canvas(p.0, p.1)?) }
+    sp.canvas.LassoPath.new(move out)?
+}
+
+priv fn kept_on(p: (f32, f32), size: (f32, f32)) -> sp.imaging.Point { sp.imaging.Point.new(sp.imaging.clamp(p.0, 0.0, size.0), sp.imaging.clamp(p.1, 0.0, size.1)) }
+
+priv fn point_of(p: (f32, f32)) -> sp.imaging.Point { sp.imaging.Point.new(p.0, p.1) }
+
+/// What the Magic wand works out on another thread: the colors like the one at `x`, `y`.
+pub struct WandAsk {
+    pub x: u32
+    pub y: u32
+    pub tolerance: u8
+    pub contiguous: bool
+    pub mode: sp.canvas.SelectionCombineMode
+    pub selection: Option<sp.canvas.Selection>
+    /// The look of the canvas, and the canvas drawn flat. It is drawn there when there is none.
+    pub key: u64
+    pub flat: Option<sp.imaging.Pixels>
+    pub doc: sp.canvas.Document
+}
+
+/// The selection, and the flat canvas to keep.
+pub struct Wanded { pub selection: Option<sp.canvas.Selection>, pub key: u64, pub flat: sp.imaging.Pixels }
+
+/// Selects the colors like the one at a point.
+priv fn magic_wand(mut a: App, at: (f32, f32)) needs { Outside } {
+    if a.canvas.wand_busy || !a.canvas.loaded { return }
+    let (x, y) = (std.f32.floor(at.0), std.f32.floor(at.1))
+    if x < 0.0 || y < 0.0 || x >= a.canvas.doc.width.to_f32() || y >= a.canvas.doc.height.to_f32() {
+        // A click off the canvas drops the selection, as in Photoshop.
+        if a.canvas.select_mode == .Replace { deselect(mut a) }
+        return
+    }
+    if a.canvas.doc.width.to_u64() * a.canvas.doc.height.to_u64() > sp.canvas.MAX_COLOR_SELECTION_PIXELS {
+        a.say_error("the magic wand works on canvases up to ${sp.canvas.MAX_COLOR_SELECTION_PIXELS} pixels; crop or resize this one first")
+        return
+    }
+    a.canvas.wand_busy = true
+    let key = a.canvas.look_now()
+    let flat: Option<sp.imaging.Pixels> = .None
+    // It comes back with the answer.
+    let held = std.mem.take(mut a.canvas.flat)
+    if move held is .Some(f) { if f.0 == key { flat = .Some(f.1) } }
+    let tolerance = sp.imaging.clamp(std.f32.round(a.canvas_ui.tolerance), 0.0, 255.0).to_u8()
+    let ask = WandAsk {
+        x: x.to_u32(), y: y.to_u32(), tolerance, contiguous: a.canvas_ui.contiguous, mode: a.canvas.select_mode
+        selection: a.canvas.doc.selection.clone(), key, flat, doc: a.canvas.cut_out(0, a.canvas.doc.layers.len(), .None)
+    }
+    a.send(.Now, .Canvas(.Wand { token: a.canvas.token, ask }))
+}
+
+priv fn work_wand(root: str, move w: WandAsk, kept: sp.canvas.Pictures) -> Wanded needs { Away } fails { sp.base.Fault } {
+    let WandAsk { x, y, tolerance, contiguous, mode, selection, key, flat: had, doc } = move w
+    let flat = if move had is .Some(f) { f } else { draw_flat(root, move doc, kept)? }
+    let picked = sp.canvas.magic_wand_on(flat, x, y, tolerance, contiguous, true)?
+    Wanded { selection: sp.canvas.combine_selections(selection, picked, mode)?, key, flat }
+}
+
+priv fn wand_done(mut a: App, token: u64, move made: std.Result<Wanded, sp.base.Fault>) needs { Outside } {
+    if a.canvas.token != token { return }
+    a.canvas.wand_busy = false
+    match move made {
+        .Err(e) => a.say_error(e.message)
+        .Ok(w) => {
+            let Wanded { selection, key, flat } = move w
+            a.canvas.flat = .Some((key, flat))
+            canvas_commands(mut a, [.SetSelection { selection }])
+            keep_ants_marching(mut a)
+        }
+    }
+}
+
+/// Ctrl+A: selects the whole canvas.
+pub fn select_canvas(mut a: App) needs { Outside } {
+    if !a.canvas.loaded { return }
+    let (width, height) = (a.canvas.doc.width, a.canvas.doc.height)
+    canvas_commands(mut a, [.SetSelection { selection: .Some(.Rectangle { x: 0, y: 0, width, height }) }])
+    keep_ants_marching(mut a)
+}
+
+/// Ctrl+D.
+pub fn deselect(mut a: App) needs { Outside } { if a.has_canvas_selection() { canvas_commands(mut a, [.SetSelection { selection: .None }]) } }
+
+/// Ctrl+Shift+I: selects what is not selected.
+pub fn invert_selection(mut a: App) needs { Outside } {
+    if !a.canvas.loaded { return }
+    match try sp.canvas.inverted_selection(a.canvas.doc) {
+        .Ok(s) => canvas_commands(mut a, [.SetSelection { selection: .Some(s.clone()) }])
+        .Err(e) => a.say_error(e.message)
+    }
+    keep_ants_marching(mut a)
+}
+
+/// Fills the selection with the foreground color, as a new layer.
+priv fn fill_canvas_selection(mut a: App) needs { Outside } {
+    let color = a.canvas_ui.fore
+    if a.has_canvas_selection() { canvas_commands(mut a, [.FillSelection { color, name: .Some("Fill") }]) }
+}
+
+/// Delete with a selection: hides what it covers on the selected layer, or else on the topmost layer
+/// with something there. Images hide those pixels; other layers keep it in their mask and stay
+/// editable.
+pub fn delete_in_selection(mut a: App) needs { Outside } {
+    if !a.has_canvas_selection() { return }
+    for id in a.canvas.covered_layers() {
+        // Only trying tells whether there is something to hide.
+        let trial = a.canvas.doc.clone()
+        if (try sp.canvas.apply(mut trial, .HideSelection { id })).is_ok() { canvas_commands(mut a, [.HideSelection { id }]); return }
+    }
+    a.say_error("Nothing under the selection to hide.")
+}
+
+/// The layers the selection lies over: the selected one, then the rest from the top.
+priv fn CanvasState.covered_layers(c: CanvasState) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(s) = c.doc.selection else { return out }
+    let r = s.bounds()
+    let area = box_of(r.x.to_f32(), r.y.to_f32(), (r.x + r.width).to_f32(), (r.y + r.height).to_f32())
+    if c.selected is .Some(id) { if c.lies_over(id, area) { out.push(id) } }
+    for back in 0..c.doc.layers.len() {
+        let l = c.doc.layers[c.doc.layers.len() - 1 - back]
+        if l.visible && !l.locked && c.lies_over(l.id, area) { out.push(l.id) }
+    }
+    out
+}
+
+priv fn CanvasState.lies_over(c: CanvasState, id: u64, area: sp.canvas.Box) -> bool { if c.bounds.get_cloned(id) is .Some(b) { shared_box(b, area).is_some() } else { false } }
+
+priv fn crop_to_canvas_selection(mut a: App) needs { Outside } { if a.has_canvas_selection() { canvas_commands(mut a, [.CropToSelection]) } }
+
+test "Shift and Alt say how a new selection joins the old" {
+    assert combine_mode(sp.window.Mods {}) == .Replace
+    assert combine_mode(sp.window.Mods { shift: true }) == .Add
+    assert combine_mode(sp.window.Mods { alt: true }) == .Subtract
+    assert combine_mode(sp.window.Mods { shift: true, alt: true }) == .Intersect
+}
+
+test "Delete tries the selected layer first, then the others from the top" {
+    let c = CanvasState {}
+    c.doc.layers = [sp.canvas.Layer { id: 1 }, sp.canvas.Layer { id: 2 }, sp.canvas.Layer { id: 3 }]
+    c.bounds.insert(1, box_of(0.0, 0.0, 50.0, 50.0))
+    c.bounds.insert(2, box_of(0.0, 0.0, 50.0, 50.0))
+    c.bounds.insert(3, box_of(60.0, 0.0, 90.0, 50.0))
+    c.selected = .Some(1)
+    c.doc.selection = .Some(.Rectangle { x: 10, y: 10, width: 10, height: 10 })
+    assert c.covered_layers().view_of() == [1u64, 2, 1]
+}

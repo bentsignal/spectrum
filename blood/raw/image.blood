@@ -1,0 +1,170 @@
+namespace sp.raw
+
+/// A rectangle of pixels.
+@derive(std.Copy, std.Eq)
+pub struct Rect { pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+
+/// The part of `w` by `h` inside borders given as left, top, right, bottom.
+pub fn Rect.inside(w: u64, h: u64, b: [u64; 4]) -> Rect fails { sp.base.Fault } {
+    if b[0] > w || b[2] > w - b[0] || b[1] > h || b[3] > h - b[1] { fail misfit() }
+    Rect { x: b[0], y: b[1], w: w - b[0] - b[2], h: h - b[1] - b[3] }
+}
+
+/// A rectangle from DNG's order: top, left, bottom, right.
+pub fn Rect.between(top: u64, left: u64, bottom: u64, right: u64) -> Rect fails { sp.base.Fault } {
+    if right < left || bottom < top { fail misfit() }
+    Rect { x: left, y: top, w: right - left, h: bottom - top }
+}
+
+/// DNG's default crop, which some makers' own files hold too.
+pub fn Rect.default_crop(ifd: Ifd) -> Option<Rect> {
+    let .Some(p) = ifd.get(0xc61f) else { return .None }
+    let .Some(d) = ifd.get(0xc620) else { return .None }
+    .Some(Rect { x: p.uint(0), y: p.uint(1), w: d.uint(0), h: d.uint(1) })
+}
+
+/// Black levels: one, or a tile of them that repeats over the sensor, `cpp` numbers a pixel.
+@derive(std.Eq)
+pub struct Black { pub levels: Vec<f32>, pub width: u64, pub height: u64, pub cpp: u64 }
+
+pub fn Black.new(move levels: Vec<f32>, width: u64, height: u64, cpp: u64) -> Black fails { sp.base.Fault } {
+    if levels.len() != width * height * cpp { fail misfit() }
+    Black { levels: move levels, width, height, cpp }
+}
+
+/// The black level of a 2 by 2 filter.
+pub fn Black.four(b: [u32; 4]) -> Black {
+    Black { levels: [b[0].to_f32(), b[1].to_f32(), b[2].to_f32(), b[3].to_f32()], width: 2, height: 2, cpp: 1 }
+}
+
+/// The same level everywhere.
+pub fn Black.flat(level: u32, cpp: u64) -> Black { Black { levels: Vec.filled(cpp, level.to_f32()), width: 1, height: 1, cpp } }
+
+/// What a sample stands for: gray, one color of the sensor's filter, or all of a pixel's colors.
+@derive(std.Copy, std.Eq)
+pub enum Kind { Gray, Mosaic, Linear }
+
+/// What a sensor saw, undeveloped.
+pub struct RawImage {
+    pub camera: Camera
+    pub width: u64
+    pub height: u64
+    /// Samples per pixel.
+    pub cpp: u64
+    pub wb: [f32; 4]
+    pub white: Vec<u32>
+    pub black: Black
+    pub kind: Kind
+    pub cfa: Cfa
+    planes: Vec<u8>
+    pub active: Option<Rect>
+    pub crop: Option<Rect>
+    /// EXIF's orientation, 1 to 8.
+    pub orientation: u32 = 1
+    pub illuminant: u32
+    /// XYZ to camera, three numbers per camera color.
+    pub matrix: Vec<f32>
+    pub data: Vec<u16>
+    /// The samples when the file holds fractions; `data` is then empty.
+    pub floats: Vec<f32> = []
+}
+
+/// Samples as they come from a decoder: `width` counts samples, not pixels.
+pub struct Samples { pub width: u64, pub height: u64, pub data: Vec<u16> }
+
+/// Room for a sensor of this size, or none when only its description is wanted.
+pub fn Samples.new(width: u64, height: u64, dummy: bool) -> Samples fails { sp.base.Fault } {
+    check_size(width, height)?
+    Samples { width, height, data: if dummy { [] } else { Vec.filled(width * height, 0u16) } }
+}
+
+/// Refuses sizes no camera has, before memory is asked for.
+priv fn check_size(width: u64, height: u64) fails { sp.base.Fault } {
+    if width > 200_000 || height > 100_000 || width * height > 2_000_000_000 { fail misfit() }
+}
+
+const NO_WB: f32 = std.f32.from_bits(0x7fc0_0000)
+
+/// Puts an image together: the camera's own levels win over the file's, and with neither, black is
+/// measured from the sensor's covered edges.
+pub fn RawImage.new(
+    camera: Camera, move samples: Samples, cpp: u64, wb: [f32; 4], kind: Kind, move cfa: Cfa,
+    move black: Option<Black>, move white: Option<Vec<u32>>, dummy: bool,
+) -> RawImage fails { sp.base.Fault } {
+    let width = samples.width / cpp
+    let height = samples.height
+    let active: Option<Rect> = match camera.active { .Some(b) => .Some(Rect.inside(width, height, b)?), .None => .None }
+    let crop: Option<Rect> = match camera.crop { .Some(b) => .Some(Rect.inside(width, height, b)?), .None => .None }
+    let level = if camera.black is .Some(b) { Black.flat(b, cpp) }
+        else if black is .Some(b) && !camera.hint("invalid_blacklevel") { b.clone() }
+        else if dummy { Black.flat(0, 1) }
+        else { measured_black(camera, samples, cpp, active)? }
+    let top: Vec<u32> = if camera.white is .Some(w) { Vec.filled(cpp, w) }
+        else if white is .Some(w) { w.clone() }
+        else { fail misfit() }
+    RawImage {
+        camera: camera.clone(), width, height, cpp, wb, white: move top, black: move level, kind
+        cfa: move cfa, planes: plane_codes(camera.planes), active, crop
+        illuminant: camera.illuminant, matrix: camera.matrix.clone(), data: move samples.data
+    }
+}
+
+/// The usual case: one sample a pixel, under the camera's own filter.
+priv fn mosaic(camera: Camera, wb: [f32; 4], move black: Option<Black>, move white: Option<Vec<u32>>, move samples: Samples, dummy: bool) -> RawImage fails { sp.base.Fault } {
+    RawImage.new(camera, move samples, 1, wb, .Mosaic, Cfa.new(camera.cfa)?, move black, move white, dummy)?
+}
+
+/// Averages the covered rows and columns, per color of the filter.
+priv fn measured_black(camera: Camera, s: Samples, cpp: u64, active: Option<Rect>) -> Black fails { sp.base.Fault } {
+    let base = active ?? Rect { x: 0, y: 0, w: s.width, h: s.height }
+    let areas: Vec<Rect> = []
+    if cpp == 1 {
+        if camera.black_rows is .Some(r) { areas.push(Rect { x: base.x, y: r.0, w: base.w, h: r.1 }) }
+        if camera.black_columns is .Some(c) { areas.push(Rect { x: c.0, y: base.y, w: c.1, h: base.h }) }
+    }
+    let cfa = Cfa.new(camera.cfa)?
+    if areas.is_empty() || cfa.width == 0 { return Black.flat(0, cpp) }
+    if cfa.width != 2 || cfa.height != 2 { fail misfit() }
+    let sum: [f32; 4] = [0.0; 4]
+    let count: [u64; 4] = [0; 4]
+    for a in areas {
+        if a.x + a.w > s.width || a.y + a.h > s.height { fail misfit() }
+        for row in a.y..a.y + a.h {
+            let line: [u16] = s.data[row * s.width..(row + 1) * s.width]
+            for col in a.x..a.x + a.w {
+                let c = (row % 2) * 2 + col % 2
+                sum[c] += line[col].to_f32()
+                count[c] += 1
+            }
+        }
+    }
+    let levels: Vec<f32> = []
+    for c in 0..4u64 {
+        let v = sum[c] / count[c].to_f32()
+        // rawler keeps levels as 32-bit fractions, and gives up on those that need more.
+        if v.is_nan() || (v > 0.0 && v * 2147483648.0 != (v * 2147483648.0).floor()) { fail misfit() }
+        levels.push(v)
+    }
+    Black.new(move levels, 2, 2, 1)?
+}
+
+/// Whether an orientation swaps the axes, then flips across, then flips down.
+pub fn orientation_flips(o: u32) -> (bool, bool, bool) {
+    match o {
+        2 => (false, true, false)
+        3 => (false, true, true)
+        4 => (false, false, true)
+        5 => (true, false, false)
+        6 => (true, false, true)
+        7 => (true, true, true)
+        8 => (true, true, false)
+        _ => (false, false, false)
+    }
+}
+
+/// The orientation a directory gives, or 0 when it has none.
+pub fn Ifd.orientation(ifd: Ifd) -> u32 {
+    let .Some(e) = ifd.get(0x0112) else { return 0 }
+    let v = e.uint(0).to_u16().to_u32()
+    if v > 8 { 0 } else { v }
+}

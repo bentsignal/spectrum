@@ -1,0 +1,5 @@
+/// Time on Spectrum's timelines, in flicks, and exact frame rates.
+Package {
+    name: "sp.time"
+    deps: [Dep { name: "sp.base" }]
+}

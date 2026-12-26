@@ -1,0 +1,53 @@
+namespace sp.imaging
+
+/// A bright square with its own markings over a still, uneven background (as photographed scenes
+/// are), at `x`.
+priv fn scene(x: f32) -> Pixels {
+    let out = Pixels.new(192, 112)
+    for row in 0..112u32 {
+        for column in 0..192u32 {
+            let (px, py) = (column.to_f32(), row.to_f32())
+            let (sx, sy) = (px - x, py - 56.0)
+            let value = if std.f32.abs(sx) < 18.0 && std.f32.abs(sy) < 18.0 {
+                200.0 + std.f32.sin(sx * 0.4) * 25.0 + std.f32.cos(sy * 0.3) * 20.0
+            } else {
+                70.0 + std.f32.sin(px * 0.13 + py * 0.05) * 25.0 + std.f32.cos(py * 0.11) * 20.0 + std.f32.sin(px * py * 0.003) * 10.0
+            }
+            let byte = clamp(value, 0.0, 255.0).to_u8()
+            let at = out.at(column, row)
+            for c in 0..3u64 { out.data[at + c] = byte }
+            out.data[at + 3] = 255
+        }
+    }
+    out
+}
+
+/// Mean difference over the part of the frame the square crosses.
+priv fn scene_error(a: Pixels, b: Pixels) -> f32 {
+    let sum: f32 = 0.0
+    for y in 30..82u32 {
+        for x in 25..100u32 { sum += std.f32.abs(a.data[a.at(x, y)].to_f32() - b.data[b.at(x, y)].to_f32()) }
+    }
+    sum / 3900.0
+}
+
+test "motion draws the moment between frames" {
+    provide { std.tasks.PoolTasks } {
+        let (a, b, truth) = (scene(50.0), scene(74.0), scene(62.0))
+        let pair = MotionPair.new(a.clone(), b.clone())
+        // Following the motion lands the square where it was halfway; a blend shows two faint
+        // squares.
+        assert scene_error(pair.at(0.5), truth) < scene_error(blend(a, b, 0.5), truth) * 0.25
+        // The ends are the frames themselves.
+        assert scene_error(pair.at(0.0), a) < 1.0
+        assert scene_error(pair.at(1.0), b) < 1.0
+    }
+}
+
+test "just under a half rounds down" {
+    assert nearest_byte(0.49999997) == 0
+    assert nearest_byte(0.5) == 1
+    assert nearest_byte(254.5) == 255
+    assert nearest_byte(300.0) == 255
+    assert nearest_byte(-3.0) == 0
+}

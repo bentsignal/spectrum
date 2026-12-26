@@ -1,0 +1,58 @@
+namespace sp.assets
+
+/// Image documents: photos and the edits made to them.
+pub struct ImageModel {}
+
+impl sp.document.Model<sp.image.Image, sp.image.Command, sp.image.CommandOutput> for ImageModel {
+    fn application() -> str { "spectrum.image" }
+    fn noun() -> str { "image" }
+    fn apply(mut document: sp.image.Image, command: sp.image.Command) -> sp.image.CommandOutput fails { sp.base.Fault } {
+        document.apply(command)?
+    }
+    fn describe(output: sp.image.CommandOutput) -> str { output.message.clone() }
+    fn stepped(step: sp.document.Step) -> sp.image.CommandOutput {
+        match step {
+            .Undo => sp.image.CommandOutput.new("undo", "Went back one edit")
+            .Redo => sp.image.CommandOutput.new("redo", "Went forward one edit")
+        }
+    }
+    fn step(command: sp.image.Command) -> Option<sp.document.Step> {
+        match command { .Undo => .Some(.Undo), .Redo => .Some(.Redo), _ => .None }
+    }
+    fn files(document: sp.image.Image) -> Vec<sp.document.FileUse> {
+        [sp.document.FileUse { path: document.path.clone() }]
+    }
+    fn set_files(mut document: sp.image.Image, paths: Vec<str>) { document.path = paths[0].clone() }
+    fn loaded(mut document: sp.image.Image) fails { sp.base.Fault } { document.adjustments.sanitize() }
+}
+
+/// Canvas documents: layers, and the files they draw from. Applying their commands takes the text
+/// library, so they are read and changed through `read_canvas`, `canvas_at`, and `change_canvas`.
+pub struct CanvasModel {}
+
+impl sp.document.Model<sp.canvas.Document, sp.canvas.Command, sp.canvas.CommandOutput> for CanvasModel {
+    fn application() -> str { sp.canvas.APPLICATION }
+    fn noun() -> str { sp.canvas.NOUN }
+    fn describe(output: sp.canvas.CommandOutput) -> str { output.message.clone() }
+    fn stepped(step: sp.document.Step) -> sp.canvas.CommandOutput {
+        match step { .Undo => sp.canvas.undone(), .Redo => sp.canvas.redone() }
+    }
+    fn step(command: sp.canvas.Command) -> Option<sp.document.Step> {
+        match command { .Undo => .Some(.Undo), .Redo => .Some(.Redo), _ => .None }
+    }
+    fn transient(command: sp.canvas.Command) -> bool { command.is_transient() }
+    fn files(document: sp.canvas.Document) -> Vec<sp.document.FileUse> { file_uses(document.files()) }
+    fn set_files(mut document: sp.canvas.Document, paths: Vec<str>) { document.set_files(paths) }
+    fn command_files(command: sp.canvas.Command) -> Vec<sp.document.FileUse> { file_uses(command.files()) }
+    fn set_command_files(mut command: sp.canvas.Command, paths: Vec<str>) { command.set_files(paths) }
+    fn unreplayable(command: sp.canvas.Command) -> Option<sp.canvas.Command> {
+        if command.needs_snapshot() { .Some(command.stored()) } else { .None }
+    }
+    fn check_stored(command: sp.canvas.Command) fails { sp.base.Fault } { command.check_stored()? }
+}
+
+priv fn file_uses(files: Vec<sp.canvas.CanvasFile>) -> Vec<sp.document.FileUse> {
+    let out: Vec<sp.document.FileUse> = []
+    for f in files { out.push(sp.document.FileUse { path: f.path.clone(), sha256: f.sha256.clone() }) }
+    out
+}

@@ -1,0 +1,161 @@
+/// Projects group assets without owning them, and imports record which assets arrived together.
+namespace sp.library
+
+priv fn all_projects(mut x: Index) -> Vec<Project> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<Project> = []
+    for row in query(mut x, "SELECT id, name, created FROM projects ORDER BY name COLLATE NOCASE, id", [])?.rows {
+        out.push(Project { id: id_at(row, 0)?, name: text_at(row, 1)?, created: int_at(row, 2)?, assets: 0 })
+    }
+    for row in query(mut x, "SELECT project, COUNT(*) FROM project_assets WHERE asset NOT IN (SELECT asset FROM removed) GROUP BY project", [])?.rows {
+        let id = id_at(row, 0)?
+        let count = int_at(row, 1)?.to_u64()
+        for p in mut out { if p.id == id { p.assets = count } }
+    }
+    out
+}
+
+priv fn project_in(mut x: Index, id: sp.revisions.Id) -> Project needs { std.sys.Fs } fails { sp.base.Fault } {
+    for p in all_projects(mut x)? { if p.id == id { return p.clone() } }
+    fail sp.base.Fault.new("project not found")
+}
+
+priv fn project_name(name: str) -> str fails { sp.base.Fault } {
+    let trimmed = name.trim()
+    if trimmed.is_empty() { fail sp.base.Fault.new("project name cannot be empty") }
+    trimmed.clone()
+}
+
+priv fn check_unique(mut x: Index, name: str, except: Option<sp.revisions.Id>) needs { std.sys.Fs } fails { sp.base.Fault } {
+    for row in query(mut x, "SELECT id FROM projects WHERE name=?1 COLLATE NOCASE", [text(name)])?.rows {
+        let taken: Option<sp.revisions.Id> = .Some(id_at(row, 0)?)
+        if taken != except { fail sp.base.Fault.new("a project named \"$name\" already exists") }
+    }
+}
+
+pub fn Library.projects(l: Library) -> Vec<Project> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { reading(l) { mut x => try all_projects(mut x) }? }
+
+pub fn Library.project(l: Library, id: sp.revisions.Id) -> Project needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { reading(l) { mut x => try project_in(mut x, id) }? }
+
+pub fn Library.create_project(l: Library, name: str) -> Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let p = Project { id: sp.revisions.Id.new()?, name: project_name(name)?, created: now(), assets: 0 }
+    changing(l) { mut x => try add_project(mut x, p) }?
+    p
+}
+
+priv fn add_project(mut x: Index, p: Project) needs { std.sys.Fs } fails { sp.base.Fault } {
+    check_unique(mut x, p.name, .None)?
+    let _ = run(mut x, "INSERT INTO projects VALUES(?1,?2,?3)", [key(p.id), text(p.name), .Int(p.created)])?
+}
+
+pub fn Library.rename_project(l: Library, id: sp.revisions.Id, name: str) -> Project needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let wanted = project_name(name)?
+    changing(l) { mut x => try rename_project_in(mut x, id, wanted) }?
+}
+
+priv fn rename_project_in(mut x: Index, id: sp.revisions.Id, name: str) -> Project needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = project_in(mut x, id)?
+    check_unique(mut x, name, .Some(id))?
+    let _ = run(mut x, "UPDATE projects SET name=?2 WHERE id=?1", [key(id), text(name)])?
+    project_in(mut x, id)?
+}
+
+/// Deletes a project and its memberships. Its assets stay in the library.
+pub fn Library.delete_project(l: Library, id: sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    changing(l) { mut x => try delete_project_in(mut x, id) }?
+}
+
+priv fn delete_project_in(mut x: Index, id: sp.revisions.Id) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = project_in(mut x, id)?
+    let _ = run(mut x, "DELETE FROM projects WHERE id=?1", [key(id)])?
+}
+
+/// Adds assets to a project. Those already in it keep their place.
+pub fn Library.add_to_project(l: Library, project: sp.revisions.Id, assets: [sp.revisions.Id]) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let at = now()
+    let ids = assets.to_vec()
+    changing(l) { mut x => try add_members(mut x, project, ids, at) }?
+}
+
+priv fn add_members(mut x: Index, project: sp.revisions.Id, assets: Vec<sp.revisions.Id>, at: i64) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = project_in(mut x, project)?
+    for id in assets { let _ = live(mut x, id)? }
+    for id in assets { let _ = run(mut x, "INSERT OR IGNORE INTO project_assets VALUES(?1,?2,?3)", [key(project), key(id), .Int(at)])? }
+}
+
+/// Takes assets out of a project only. They stay in the library.
+pub fn Library.remove_from_project(l: Library, project: sp.revisions.Id, assets: [sp.revisions.Id]) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let ids = assets.to_vec()
+    changing(l) { mut x => try remove_members(mut x, project, ids) }?
+}
+
+priv fn remove_members(mut x: Index, project: sp.revisions.Id, assets: Vec<sp.revisions.Id>) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = project_in(mut x, project)?
+    for id in assets { let _ = run(mut x, "DELETE FROM project_assets WHERE project=?1 AND asset=?2", [key(project), key(id)])? }
+}
+
+/// A project's assets, most recently added first.
+pub fn Library.project_assets(l: Library, project: sp.revisions.Id) -> Vec<Asset> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try {
+        let _ = project_in(mut x, project)?
+        assets_of(mut x, project)?
+    } }?
+}
+
+priv fn assets_of(mut x: Index, project: sp.revisions.Id) -> Vec<Asset> needs { std.sys.Fs } fails { sp.base.Fault } {
+    assets_where(mut x, "JOIN project_assets m ON m.asset=a.id WHERE m.project=?1 AND $LIVE ORDER BY m.added DESC, a.name, a.id", [key(project)])?
+}
+
+/// When each asset joined a project, in Unix seconds.
+pub fn Library.project_added(l: Library, project: sp.revisions.Id) -> Vec<(sp.revisions.Id, i64)> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try added_to(mut x, project) }?
+}
+
+priv fn added_to(mut x: Index, project: sp.revisions.Id) -> Vec<(sp.revisions.Id, i64)> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<(sp.revisions.Id, i64)> = []
+    for row in query(mut x, "SELECT asset, added FROM project_assets WHERE project=?1", [key(project)])?.rows { out.push((id_at(row, 0)?, int_at(row, 1)?)) }
+    out
+}
+
+/// The projects an asset is in.
+pub fn Library.asset_projects(l: Library, asset: sp.revisions.Id) -> Vec<Project> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try projects_holding(mut x, asset) }?
+}
+
+priv fn projects_holding(mut x: Index, asset: sp.revisions.Id) -> Vec<Project> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let ids: Vec<sp.revisions.Id> = []
+    for row in query(mut x, "SELECT project FROM project_assets WHERE asset=?1", [key(asset)])?.rows { ids.push(id_at(row, 0)?) }
+    let out: Vec<Project> = []
+    for p in all_projects(mut x)? { if ids.contains(p.id) { out.push(p.clone()) } }
+    out
+}
+
+/// Records assets that were imported together.
+pub fn Library.record_import(l: Library, assets: [sp.revisions.Id]) -> ImportBatch needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let batch = ImportBatch { id: sp.revisions.Id.new()?, created: now(), assets: assets.to_vec() }
+    changing(l) { mut x => try add_import(mut x, batch) }?
+    batch
+}
+
+priv fn add_import(mut x: Index, batch: ImportBatch) needs { std.sys.Fs } fails { sp.base.Fault } {
+    for id in batch.assets { let _ = live(mut x, id)? }
+    let _ = run(mut x, "INSERT INTO imports VALUES(?1,?2)", [key(batch.id), .Int(batch.created)])?
+    for id in batch.assets { let _ = run(mut x, "INSERT INTO import_assets VALUES(?1,?2)", [key(id), key(batch.id)])? }
+}
+
+/// Every import, newest first.
+pub fn Library.imports(l: Library) -> Vec<ImportBatch> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    reading(l) { mut x => try all_imports(mut x) }?
+}
+
+priv fn all_imports(mut x: Index) -> Vec<ImportBatch> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<ImportBatch> = []
+    for row in query(mut x, "SELECT id, created FROM imports ORDER BY created DESC, id", [])?.rows {
+        out.push(ImportBatch { id: id_at(row, 0)?, created: int_at(row, 1)?, assets: [] })
+    }
+    for row in query(mut x, "SELECT batch, asset FROM import_assets ORDER BY asset", [])?.rows {
+        let batch = id_at(row, 0)?
+        let asset = id_at(row, 1)?
+        for b in mut out { if b.id == batch { b.assets.push(asset) } }
+    }
+    out
+}

@@ -1,0 +1,51 @@
+# Installs the newest stable release as a person has it, makes a library with
+# it, updates it to the packages this run built, and checks that the app opens
+# the same library with nothing changed (blood/screens/update.py).
+name: Update check
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: the version of the packages this run built
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update:
+    name: Update from stable (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macOS
+          - os: windows-latest
+            label: Windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: packages-${{ matrix.label }}
+          path: packages
+      - name: Install the ffmpeg command
+        run: if [ "$RUNNER_OS" = macOS ]; then brew install ffmpeg; else choco install ffmpeg --no-progress -y; fi
+      - name: Install stable, update it, and compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I blood/screens/update.py packages "${{ inputs.version }}" out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: update-${{ matrix.label }}
+          path: out
+          if-no-files-found: ignore

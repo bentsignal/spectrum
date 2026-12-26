@@ -1,0 +1,23 @@
+/// Ctrl+C and Ctrl+V on a canvas. The selected layer goes to the system's clipboard as Spectrum writes
+/// layers there, the same as the command line's `canvas layer-copy`, and pasting puts it above the
+/// selected one.
+namespace sp.app
+
+pub fn copy_layer(mut a: App) needs { Outside } {
+    if !a.canvas.is_open() || copy_picked_color(mut a) { return }
+    let .Some(id) = a.canvas.selected else { return }
+    match try layer_words(a.canvas.doc, id) {
+        .Ok(words) => a.ui.win.set_clipboard(words)
+        .Err(e) => a.say_error(e.message)
+    }
+}
+
+priv fn layer_words(d: sp.canvas.Document, id: u64) -> str needs { std.sys.Fs } fails { sp.base.Fault } { sp.canvas.LayerTransfer.of(d, id)?.to_text()? }
+
+pub fn paste_layer(mut a: App) needs { Outside } {
+    if !a.canvas.is_open() { return }
+    let .Some(words) = a.ui.win.clipboard() else { return }
+    // Other text is not a layer and says nothing.
+    let made = try sp.canvas.LayerTransfer.from_text(words)
+    if move made is .Ok(transfer) { canvas_commands(mut a, [.InsertLayer { transfer, index: .None }]) }
+}

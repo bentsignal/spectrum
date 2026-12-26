@@ -1,0 +1,267 @@
+/// Sound out: the system's default output through Windows' waveform audio or a Mac's Core Audio
+/// (speakers_mac.c), or one that only keeps time, for tests and computers with none.
+namespace sp.program
+
+@repr(C) @derive(Copy)
+priv struct WaveFormat {
+    /// Floats.
+    tag: u16 = 3
+    channels: u16 = 2
+    rate: u32 = 48000
+    bytes_a_second: u32 = 384000
+    block: u16 = 8
+    bits: u16 = 32
+    extra: u16 = 0
+}
+
+/// How many frames were heard: `kind` 2 asks for samples.
+@repr(C) @derive(Copy)
+priv struct WaveTime { kind: u32 = 2, value: u32 = 0, more: u32 = 0 }
+
+/// The system's sound output. A program provides it once, at its root.
+pub shareable extern service Wave {
+    @target(os = "windows")
+    priv fn open(mut device: u64, id: u32, format: WaveFormat, callback: u64, instance: u64, flags: u32) -> u32 = "waveOutOpen"
+    @target(os = "windows")
+    priv fn prepare(device: u64, header: u64, size: u32) -> u32 = "waveOutPrepareHeader"
+    @target(os = "windows")
+    priv fn unprepare(device: u64, header: u64, size: u32) -> u32 = "waveOutUnprepareHeader"
+    @target(os = "windows")
+    priv fn write(device: u64, header: u64, size: u32) -> u32 = "waveOutWrite"
+    @target(os = "windows")
+    priv fn position(device: u64, mut time: WaveTime, size: u32) -> u32 = "waveOutGetPosition"
+    @target(os = "windows")
+    priv fn reset(device: u64) -> u32 = "waveOutReset"
+    @target(os = "windows")
+    priv fn close(device: u64) -> u32 = "waveOutClose"
+    @target(os = "windows")
+    priv fn alloc(flags: u32, size: u64) -> u64 = "GlobalAlloc"
+    @target(os = "windows")
+    priv fn free(memory: u64) -> u64 = "GlobalFree"
+    @target(os = "macos")
+    priv fn mac_open(room: u64) -> u64 = "sp_speakers_open"
+    @target(os = "macos")
+    priv fn mac_free(device: u64) -> u64 = "sp_speakers_free"
+    @target(os = "macos")
+    priv fn mac_write(device: u64, @ptr from: [f32], frames: u64) = "sp_speakers_write"
+    @target(os = "macos")
+    priv fn mac_heard(device: u64) -> i64 = "sp_speakers_heard"
+    @target(os = "macos")
+    priv fn mac_reset(device: u64) = "sp_speakers_reset"
+    @target(os = "macos")
+    priv fn mac_close(device: u64) = "sp_speakers_close"
+    priv fn store_samples(to: u64, @ptr from: [f32], count: u64) = "memcpy"
+    priv fn store_u64(to: u64, mut from: u64, count: u64) = "memcpy"
+    priv fn load_u32(mut to: u32, from: u64, count: u64) = "memcpy"
+}
+
+/// Where sound goes.
+@derive(Copy, std.Eq)
+pub enum Output {
+    Speakers
+    /// Nowhere: played in step with the clock, for tests and measuring.
+    Silent
+}
+
+/// The system's default output.
+priv const ANY_DEVICE: u32 = 0xffffffff
+priv const ZEROED: u32 = 64
+/// A block's header: where the samples are, how many bytes, and flags at byte 24.
+priv const HEADER_SIZE: u32 = 48
+priv const FLAGS_AT: u64 = 24
+priv const DONE: u32 = 1
+/// Stereo frames in a block, and how many blocks wait at once: under a tenth of a second, so
+/// stopping and changing the volume are heard at once.
+priv const BLOCK_FRAMES: u64 = 512
+priv const BLOCKS: u64 = 8
+
+priv linear struct Speaker {
+    output: Output
+    device: u64
+    /// Headers in the system's memory, each followed by its samples, and whether it waits. A Mac
+    /// has none: its blocks wait in a ring beside the device.
+    blocks: Vec<(u64, bool)>
+    /// Frames handed over since playing began.
+    written: u64
+    /// When a silent output's first block came.
+    began_ns: u64
+    /// Frames heard when last asked.
+    last: u64
+    /// The device is gone, as headphones pulled out: nothing more is heard from it.
+    lost: bool
+}
+
+/// Opens the output. Without one, it is not `ready`.
+priv fn Speaker.open(output: Output) -> Speaker needs { Wave } {
+    let s = Speaker { output, device: 0, blocks: [], written: 0, began_ns: 0, last: 0, lost: false }
+    if output == .Silent { return s }
+    if std.os.target() is .MacOs { s.device = Wave.mac_open(BLOCKS * BLOCK_FRAMES) }
+    if std.os.target() is .Windows {
+        if Wave.open(mut s.device, ANY_DEVICE, WaveFormat {}, 0, 0, 0) != 0 {
+            s.device = 0
+            return s
+        }
+        for _ in 0..BLOCKS {
+            let at = Wave.alloc(ZEROED, HEADER_SIZE.to_u64() + BLOCK_FRAMES * 8)
+            if at == 0 { continue }
+            let samples = at + HEADER_SIZE.to_u64()
+            let bytes = BLOCK_FRAMES * 8
+            Wave.store_u64(at, mut samples, 8)
+            Wave.store_u64(at + 8, mut bytes, 8)
+            let _ = Wave.prepare(s.device, at, HEADER_SIZE)
+            s.blocks.push((at, false))
+        }
+    }
+    s
+}
+
+priv fn Speaker.ready(s: Speaker) -> bool {
+    if s.output == .Silent { return true }
+    if std.os.target() is .MacOs { s.device != 0 } else { s.blocks.len() > 0 }
+}
+
+/// A block free to fill, or none while all wait to be heard.
+priv fn Speaker.free_block(mut s: Speaker) -> Option<u64> needs { Wave, std.sys.Clock } {
+    if s.output == .Silent { return if s.written < s.heard() + BLOCKS * BLOCK_FRAMES { .Some(0) } else { .None } }
+    if std.os.target() is .MacOs { return if Wave.mac_free(s.device) >= BLOCK_FRAMES { .Some(0) } else { .None } }
+    for i in 0..s.blocks.len() {
+        let (at, waiting) = s.blocks[i]
+        let flags = 0u32
+        if waiting { Wave.load_u32(mut flags, at + FLAGS_AT, 4) }
+        if !waiting || flags & DONE != 0 {
+            s.blocks[i] = (at, false)
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Queues a block of `samples` in free block `i`.
+priv fn Speaker.play(mut s: Speaker, i: u64, samples: [f32]) needs { Wave, std.sys.Clock } {
+    if s.output == .Silent {
+        if s.written == 0 { s.began_ns = std.sys.Clock.now() }
+    } else if std.os.target() is .MacOs {
+        Wave.mac_write(s.device, samples, BLOCK_FRAMES)
+    } else if std.os.target() is .Windows {
+        let (at, _) = s.blocks[i]
+        Wave.store_samples(at + HEADER_SIZE.to_u64(), samples, BLOCK_FRAMES * 8)
+        if Wave.write(s.device, at, HEADER_SIZE) != 0 { s.lost = true; return }
+        s.blocks[i] = (at, true)
+    }
+    s.written += BLOCK_FRAMES
+}
+
+/// Frames heard since playing began.
+priv fn Speaker.heard(mut s: Speaker) -> u64 needs { Wave, std.sys.Clock } {
+    if s.output == .Silent {
+        if s.written == 0 { return 0 }
+        return std.num.min((std.sys.Clock.now() - s.began_ns) * 48 / 1000000, s.written)
+    }
+    if std.os.target() is .MacOs {
+        let heard = Wave.mac_heard(s.device)
+        if heard < 0 { s.lost = true } else { s.last = std.num.max(heard.to_u64(), s.last) }
+    }
+    if std.os.target() is .Windows {
+        let t = WaveTime {}
+        if s.device == 0 || Wave.position(s.device, mut t, 12) != 0 { s.lost = true; return s.last }
+        // Some drivers answer in bytes.
+        s.last = std.num.max(if t.kind == 4 { t.value.to_u64() / 8 } else { t.value.to_u64() }, s.last)
+    }
+    s.last
+}
+
+/// Stops at once, dropping what waits.
+priv fn Speaker.stop(mut s: Speaker) needs { Wave } {
+    if std.os.target() is .MacOs && s.device != 0 { Wave.mac_reset(s.device) }
+    if std.os.target() is .Windows && s.device != 0 { let _ = Wave.reset(s.device) }
+    for i in 0..s.blocks.len() { s.blocks[i] = (s.blocks[i].0, false) }
+    s.written = 0
+    s.last = 0
+}
+
+priv fn Speaker.close(move s: Speaker) needs { Wave } {
+    s.stop()
+    let Speaker { device, blocks, .. } = move s
+    if std.os.target() is .MacOs { Wave.mac_close(device) }
+    if std.os.target() is .Windows {
+        for (at, _) in blocks {
+            let _ = Wave.unprepare(device, at, HEADER_SIZE)
+            let _ = Wave.free(at)
+        }
+        if device != 0 { let _ = Wave.close(device) }
+    }
+}
+
+/// Keeps the output fed until nobody will ring `bell` again.
+priv fn play_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.sync.Channel<u8>, sound: std.sync.Channel<u8>, output: Output) needs { Wave, std.sys.Clock } {
+    let maker = sound.sink()
+    let speakers: Vec<Speaker> = Vec.new_linear()
+    let generation = 0u64
+    let playing = false
+    // Frames heard from outputs lost while this generation played.
+    let before = 0u64
+    // The generation no output could be opened for. The next one tries again.
+    let without: Option<u64> = .None
+    let piece: Vec<f32> = Vec.filled(BLOCK_FRAMES * 2, 0.0f32)
+    loop {
+        // An output left open keeps the sound hardware awake, so it closes after a while unused.
+        let woken = wait_for_bell(bell, if playing { .Some(5000000) } else if speakers.len() > 0 { .Some(OUTPUT_REST) } else { .None })
+        if woken == .Closed { break }
+        let (newest, plays) = std.sync.Shared.with_mutex(desk) { mut d => (d.generation, d.playing) }
+        if newest != generation {
+            if playing && speakers.len() > 0 { speakers[0].stop() }
+            generation = newest
+            playing = false
+            before = 0
+        }
+        if !plays {
+            if woken == .Rested && !playing { while speakers.try_pop() is .Some(s) { s.close() } }
+            continue
+        }
+        if without == .Some(generation) { continue }
+        if speakers.len() == 0 { speakers.push_linear(Speaker.open(output)) }
+        if !speakers[0].ready() {
+            while speakers.try_pop() is .Some(s) { s.close() }
+            without = .Some(generation)
+            playing = false
+            std.sync.Shared.with_mutex(desk) { mut d => if d.generation == generation { d.unavailable = true } }
+            continue
+        }
+        playing = true
+        while speakers[0].free_block() is .Some(i) {
+            if !next_block(desk, generation, mut piece) { break }
+            speakers[0].play(i, piece)
+            if speakers[0].lost { break }
+        }
+        let heard = before + speakers[0].heard()
+        let at = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(desk) { mut d =>
+            if d.generation == generation && (heard != d.heard || d.heard == 0) {
+                d.heard = heard
+                d.heard_ns = at
+            }
+        }
+        if speakers[0].lost {
+            // The sound goes on from the system's output now, without what the lost one had yet to play.
+            before += speakers[0].written
+            while speakers.try_pop() is .Some(s) { s.close() }
+        }
+        ring(maker)
+    }
+    std.sync.Sink.release(move maker)
+    speakers.drain_with { move s => s.close() }
+}
+
+/// How long an output stays open with nothing to play.
+priv const OUTPUT_REST: u64 = 10000000000
+
+/// Takes the next block to play, at the volume. False when it is not read yet.
+priv fn next_block(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, generation: u64, mut piece: [f32]) -> bool {
+    std.sync.Shared.with_mutex(desk) { mut d =>
+        let ready = d.waiting.len() - d.taken
+        if d.generation != generation || (ready < piece.len() && !d.ended) { return false }
+        for i in 0..piece.len() { piece[i] = if i < ready { d.waiting[d.taken + i] * d.volume } else { 0.0 } }
+        d.taken += std.num.min(ready, piece.len())
+        true
+    }
+}

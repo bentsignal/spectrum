@@ -1,0 +1,108 @@
+/// The shapes of sounds, read in the background. A timeline's are held while something plays; an open
+/// sound's own shape is not, or it would stay blank.
+namespace sp.program
+
+/// How finely a waveform is cut.
+@derive(Copy)
+pub enum Levels {
+    /// This many for its whole length, as to fill a view.
+    Count(u64)
+    /// This many for each second, as for a timeline that zooms.
+    PerSecond(u64)
+}
+
+/// Whose sound to read.
+pub struct WaveformAsk { pub asset: str, pub track: u64 = 0, pub levels: Levels = .PerSecond(50) }
+
+/// The loudest sample in each of its equal spans, from 0 to 1.
+pub struct Waveform { pub asset: str, pub track: u64, pub levels: Vec<f32> }
+
+priv struct WaveformDesk {
+    queue: Vec<WaveformAsk>
+    held: bool
+    stop: bool
+    ready: Vec<Waveform>
+    problems: Vec<sp.base.Fault>
+}
+
+pub fn WaveformDesk.new() -> WaveformDesk { WaveformDesk { queue: [], held: false, stop: false, ready: [], problems: [] } }
+
+/// Reads waveforms.
+pub linear struct Waveforms {
+    priv desk: Desk<WaveformDesk>
+    /// What was asked for before, so each is read once.
+    priv asked: std.Map<str, bool>
+}
+
+/// Reads a sound's levels, unless they were asked for before; `take` answers. The newest asked is
+/// read first.
+pub fn Waveforms.want(mut w: Waveforms, ask: WaveformAsk) {
+    let key = match ask.levels { .Count(n) => "${ask.asset} ${ask.track} $n", .PerSecond(n) => "${ask.asset} ${ask.track} $n/s" }
+    if w.asked.contains(key) { return }
+    w.asked.insert(move key, true)
+    Desk.ask(w.desk) { mut d => d.queue.push(ask.clone()) }
+}
+
+/// Drops everything asked and not answered yet, and reads anything again when asked.
+pub fn Waveforms.forget(mut w: Waveforms) {
+    w.asked = std.Map.new()
+    Desk.look(w.desk) { mut d =>
+        d.queue.clear()
+        d.stop = true
+    }
+}
+
+/// A waveform read since last asked.
+pub fn Waveforms.take(w: Waveforms) -> Option<Waveform> { Desk.look(w.desk) { mut d => d.ready.try_pop() } }
+
+/// Why sounds could not be read, each said once.
+pub fn Waveforms.take_problems(w: Waveforms) -> Vec<sp.base.Fault> { Desk.look(w.desk) { mut d => std.mem.replace(mut d.problems, []) } }
+
+/// Holds the reading, as while something plays, or lets it go on.
+pub fn Waveforms.hold(w: Waveforms, held: bool) { Desk.look(w.desk) { mut d => d.held = held } }
+
+pub fn Waveforms.close(move w: Waveforms) {
+    w.forget()
+    let Waveforms { desk, .. } = move w
+    Desk.close(move desk)
+}
+
+/// Whether to read on, waiting while it is held.
+priv fn may_read_on(desk: std.sync.Shared<std.sync.Mutex<WaveformDesk>>, bell: std.sync.Channel<u8>, holds: bool) -> bool {
+    loop {
+        let (held, stop) = std.sync.Shared.with_mutex(desk) { mut d => (d.held, d.stop) }
+        if stop || bell.is_closed() { return false }
+        if !held || !holds { return true }
+        let _ = wait_for_bell(bell, .Some(50000000))
+    }
+}
+
+priv fn read_levels(desk: std.sync.Shared<std.sync.Mutex<WaveformDesk>>, bell: std.sync.Channel<u8>, ask: WaveformAsk) -> Vec<f32> needs { sp.media.Native, Files } fails { sp.base.Fault } {
+    let path = Files.find(ask.asset, 0)?.path
+    let length = sp.media.probe(path)?.duration
+    let holds = ask.levels is .PerSecond(_)
+    let count = match ask.levels { .Count(n) => n, .PerSecond(n) => std.f64.ceil(length.seconds() * n.to_f64()).to_u64() }
+    sp.media.waveform_with(path, ask.track, length, std.num.max(count, 1)) { => may_read_on(desk, bell, holds) }?
+}
+
+/// Reads what is asked at `desk` until nobody will ring `bell` again.
+priv fn read_waveforms(desk: std.sync.Shared<std.sync.Mutex<WaveformDesk>>, bell: std.sync.Channel<u8>) needs { sp.media.Native, Files } {
+    while wait_for_bell(bell, .None) != .Closed {
+        loop {
+            let next = std.sync.Shared.with_mutex(desk) { mut d =>
+                d.stop = false
+                d.queue.try_pop()
+            }
+            let .Some(ask) = move next else { break }
+            let read = try read_levels(desk, bell, ask)
+            let held: Option<Vec<f32>> = .None
+            let problem: Option<sp.base.Fault> = .None
+            match move read { .Ok(levels) => { held = .Some(move levels) }, .Err(e) => { problem = .Some(move e) } }
+            std.sync.Shared.with_mutex(desk) { mut d =>
+                if d.stop { return }
+                if std.mem.take(mut held) is .Some(levels) { d.ready.push(Waveform { asset: ask.asset.clone(), track: ask.track, levels: move levels }) }
+                if problem is .Some(e) { d.problems.push(e.clone()) }
+            }
+        }
+    }
+}

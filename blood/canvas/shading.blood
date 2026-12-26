@@ -1,0 +1,91 @@
+namespace sp.canvas
+
+/// How brightly light and how darkly shade fall on a bevel, for each pixel.
+priv fn bevel_shading(b: BevelEmboss, tile: AlphaTile) -> (Vec<u8>, Vec<u8>) needs { std.tasks.Tasks } {
+    let w = tile.width
+    let h = tile.height
+    // The surface rises across the edge: it is the alpha blurred over the bevel's size.
+    let surface = tile.alpha.clone()
+    blur_alpha(mut surface, w, h, b.size)
+    let theta = radians(b.angle)
+    let phi = radians(b.altitude)
+    let (sin_theta, cos_theta) = std.f32.sin_cos(theta)
+    let (flat, cos_phi) = std.f32.sin_cos(phi)
+    let light_x = cos_theta * cos_phi
+    let light_y = -sin_theta * cos_phi
+    let sign: f32 = if b.up { 1.0 } else { -1.0 }
+    // Height in pixels for each step of the surface: the full rise takes `size`.
+    let rise = b.depth * std.f32.max(b.size, 1.0) / 255.0
+    // Light and shade side by side.
+    let both: Vec<u8> = Vec.filled(w * h * 2, 0u8)
+    std.tasks.par_for_chunks_mut(mut both, std.num.max(w * 2, 1)) { y, mut line =>
+        let up = if y == 0 { 0 } else { y - 1 }
+        let down = std.num.min(y + 1, h - 1)
+        for x in 0..w {
+            let a = tile.alpha[y * w + x]
+            let inside = a.to_f32() / 255.0
+            let coverage = match b.style {
+                .Inner => inside
+                .Outer => 1.0 - inside
+                .Emboss => 1.0
+                .Pillow => 1.0
+            }
+            if coverage <= 0.0 { continue }
+            let flip: f32 = if b.style is .Pillow && a < 128 { -1.0 } else { 1.0 }
+            let left = if x == 0 { 0 } else { x - 1 }
+            let right = std.num.min(x + 1, w - 1)
+            let dx = (surface[y * w + right].to_f32() - surface[y * w + left].to_f32()) / std.num.max(right - left, 1).to_f32()
+            let dy = (surface[down * w + x].to_f32() - surface[up * w + x].to_f32()) / std.num.max(down - up, 1).to_f32()
+            let nx = -dx * rise * sign * flip
+            let ny = -dy * rise * sign * flip
+            let shade = (nx * light_x + ny * light_y + flat) / std.f32.sqrt(nx * nx + ny * ny + 1.0)
+            if shade >= flat {
+                let lit = (shade - flat) / std.f32.max(1.0 - flat, 0.001)
+                line[x * 2] = round_byte(std.f32.min(lit, 1.0) * coverage * 255.0)
+            } else {
+                let dark = (flat - shade) / std.f32.max(flat, 0.001)
+                line[x * 2 + 1] = round_byte(std.f32.min(dark, 1.0) * coverage * 255.0)
+            }
+        }
+    }
+    let lit: Vec<u8> = Vec.filled(w * h, 0u8)
+    let dark: Vec<u8> = Vec.filled(w * h, 0u8)
+    for i in 0..w * h {
+        lit[i] = both[i * 2]
+        dark[i] = both[i * 2 + 1]
+    }
+    (move lit, move dark)
+}
+
+/// The shape moved both ways along the angle, blurred, and compared with itself.
+priv fn satin_pass(s: Satin, tile: AlphaTile) -> EffectPass needs { std.tasks.Tasks } {
+    let (sin, cos) = std.f32.sin_cos(radians(s.angle))
+    let dx = std.f32.round(cos * s.distance).to_i64()
+    let dy = std.f32.round(-sin * s.distance).to_i64()
+    let one = shifted(tile.alpha, tile.width, tile.height, dx, dy)
+    let other = shifted(tile.alpha, tile.width, tile.height, -dx, -dy)
+    blur_alpha(mut one, tile.width, tile.height, s.size)
+    blur_alpha(mut other, tile.width, tile.height, s.size)
+    for i in 0..one.len() {
+        let difference = if one[i] > other[i] { one[i] - other[i] } else { other[i] - one[i] }
+        one[i] = scaled_down(if s.invert { 255 - difference } else { difference }, tile.alpha[i])
+    }
+    EffectPass { color: s.color.bytes(), alpha: move one, mode: s.blend_mode }
+}
+
+/// The gradient across the layer's box, inside its shape.
+priv fn gradient_pass(g: GradientOverlay, tile: AlphaTile) -> EffectPass needs { std.tasks.Tasks } {
+    let sampler = g.gradient.sampler()
+    let w = std.f32.max(tile.extent.0, 1.0)
+    let h = std.f32.max(tile.extent.1, 1.0)
+    let colors: Vec<u8> = Vec.filled(tile.alpha.len() * 4, 0u8)
+    std.tasks.par_for_chunks_mut(mut colors, std.num.max(tile.width * 4, 1)) { row, mut line =>
+        let y = (tile.top + row.to_i64()).to_f32() + 0.5
+        for column in 0..tile.width {
+            let x = (tile.left + column.to_i64()).to_f32() + 0.5
+            let color = sampler.sample(sp.imaging.clamp(x, 0.0, w), sp.imaging.clamp(y, 0.0, h), w, h)
+            for c in 0..4u64 { line[column * 4 + c] = color[c] }
+        }
+    }
+    EffectPass { color: [255, 255, 255, 255], alpha: tile.alpha.clone(), mode: g.blend_mode, colors: move colors }
+}

@@ -1,0 +1,207 @@
+namespace sp.canvas
+
+/// Painted alpha pixels for each canvas pixel along an edge, so erased edges stay sharp on dense
+/// screens.
+priv const PAINTED_DENSITY: f32 = 2.0
+
+/// Where a layer's painted alpha lies on the canvas: its pixels stretch over the layer's box, from
+/// the top-left corner along both edges.
+@derive(Copy)
+pub struct MaskSpace { width: u32, height: u32, origin: sp.imaging.Point, across: sp.imaging.Point, down: sp.imaging.Point }
+
+pub fn MaskSpace.new(d: Document, id: u64) -> MaskSpace needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+    let layer = d.layers[d.layer_index(id)?]
+    let c = layer_geometry(d, layer)?.corners
+    let across = sp.imaging.Point.new(c[1].x - c[0].x, c[1].y - c[0].y)
+    let down = sp.imaging.Point.new(c[3].x - c[0].x, c[3].y - c[0].y)
+    let long = std.f32.hypot(across.x, across.y)
+    let tall = std.f32.hypot(down.x, down.y)
+    if long < 1.0 || tall < 1.0 { fail fault("layer $id is too small to erase from") }
+    let space = MaskSpace { width: 0, height: 0, origin: c[0], across, down }
+    if layer.vector_mask is .Some(mask) && mask.alpha is .Some(alpha) {
+        space.width = alpha.width
+        space.height = alpha.height
+        return space
+    }
+    let width = long * PAINTED_DENSITY
+    let height = tall * PAINTED_DENSITY
+    let fit = std.f32.sqrt(MAX_PAINTED_PIXELS.to_f32() / (width * height))
+    if fit < 1.0 {
+        width *= fit
+        height *= fit
+    }
+    space.width = std.f32.max(std.f32.floor(width), 1.0).to_u32()
+    space.height = std.f32.max(std.f32.floor(height), 1.0).to_u32()
+    space
+}
+
+/// The canvas point at the center of a mask pixel.
+pub fn MaskSpace.to_canvas(s: MaskSpace, x: u32, y: u32) -> sp.imaging.Point {
+    let u = (x.to_f32() + 0.5) / s.width.to_f32()
+    let v = (y.to_f32() + 0.5) / s.height.to_f32()
+    sp.imaging.Point.new(s.origin.x + s.across.x * u + s.down.x * v, s.origin.y + s.across.y * u + s.down.y * v)
+}
+
+/// Where a canvas point is on the mask.
+pub fn MaskSpace.to_mask(s: MaskSpace, p: sp.imaging.Point) -> sp.imaging.Point {
+    let det = s.across.x * s.down.y - s.across.y * s.down.x
+    let dx = p.x - s.origin.x
+    let dy = p.y - s.origin.y
+    let u = (dx * s.down.y - dy * s.down.x) / det
+    let v = (s.across.x * dy - s.across.y * dx) / det
+    sp.imaging.Point.new(u * s.width.to_f32(), v * s.height.to_f32())
+}
+
+/// Mask pixels for each canvas pixel, averaged over both edges.
+pub fn MaskSpace.density(s: MaskSpace) -> f32 {
+    let long = std.f32.hypot(s.across.x, s.across.y)
+    let tall = std.f32.hypot(s.down.x, s.down.y)
+    (s.width.to_f32() / long + s.height.to_f32() / tall) / 2.0
+}
+
+/// The mask pixels within `reach` of the box around some canvas points; nothing if it misses the layer.
+pub fn MaskSpace.region(s: MaskSpace, points: [sp.imaging.Point], reach: f32) -> Option<sp.imaging.PixelRegion> {
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for point in points {
+        let p = s.to_mask(point)
+        min = sp.imaging.Point.new(std.f32.min(min.x, p.x), std.f32.min(min.y, p.y))
+        max = sp.imaging.Point.new(std.f32.max(max.x, p.x), std.f32.max(max.y, p.y))
+    }
+    let left = std.f32.max(std.f32.floor(min.x - reach), 0.0).to_u32()
+    let top = std.f32.max(std.f32.floor(min.y - reach), 0.0).to_u32()
+    let right = std.num.min(std.f32.max(std.f32.ceil(max.x + reach), 0.0).to_u32(), s.width)
+    let bottom = std.num.min(std.f32.max(std.f32.ceil(max.y + reach), 0.0).to_u32(), s.height)
+    if right <= left || bottom <= top { return .None }
+    .Some(sp.imaging.PixelRegion { x: left, y: top, width: right - left, height: bottom - top })
+}
+
+/// How much of the canvas point under a mask pixel is selected.
+pub fn MaskSpace.selected(s: MaskSpace, selection: Selection, x: u32, y: u32) -> u8 {
+    let p = s.to_canvas(x, y)
+    if p.x < 0.0 || p.y < 0.0 { return 0 }
+    selection.alpha_at(p.x.to_u32(), p.y.to_u32())
+}
+
+/// Hides what the selection covers on layer `id`: in its pixels if it is an image, or in its mask.
+priv fn hide_selection(
+    mut d: Document, id: u64,
+) -> CommandOutput needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let layer = d.layers[d.layer_index(id)?]
+    if layer.locked { fail fault("layer $id is locked") }
+    if layer.kind is .Raster { .. } {
+        delete_selected_pixels(mut d, id)?
+        return done_to("hide_selection", "hid the selected pixels", id)
+    }
+    let .Some(selection) = d.selection.clone() else { fail fault("select something to hide first") }
+    if !shows_under(d, id, selection)? { fail fault("the selection does not cover any visible part of layer $id") }
+    let space = MaskSpace.new(d, id)?
+    let b = selection.bounds()
+    let x = b.x.to_f32()
+    let y = b.y.to_f32()
+    let right = x + b.width.to_f32()
+    let bottom = y + b.height.to_f32()
+    let corners = [
+        sp.imaging.Point.new(x, y), sp.imaging.Point.new(right, y),
+        sp.imaging.Point.new(x, bottom), sp.imaging.Point.new(right, bottom),
+    ]
+    let .Some(area) = space.region(corners, 1.0) else { fail fault("the selection does not cover layer $id") }
+    let coverage: Vec<u8> = Vec.with_capacity<u8>(area.width.to_u64() * area.height.to_u64())
+    for row in 0..area.height {
+        for column in 0..area.width { coverage.push(space.selected(selection, area.x + column, area.y + row)) }
+    }
+    take_away(mut d, id, space, area, coverage)?
+    done_to("hide_selection", "hid the selected part", id)
+}
+
+/// Whether any of the layer's own pixels, without its style, show under the selection.
+priv fn shows_under(d: Document, id: u64, selection: Selection) -> bool needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let layer = d.layers[d.layer_index(id)?].clone()
+    layer.visible = true
+    layer.opacity = 1.0
+    layer.clip_to_below = false
+    layer.blend_mode = .Normal
+    layer.style = LayerStyle {}
+    let alone = d.clone()
+    alone.layers = [move layer]
+    alone.background = CLEAR
+    let b = selection.bounds()
+    let width = std.num.min(b.width, if d.width > b.x { d.width - b.x } else { 0 })
+    let height = std.num.min(b.height, if d.height > b.y { d.height - b.y } else { 0 })
+    if width == 0 || height == 0 { return false }
+    let pixels = render_document_region(alone, 1.0, sp.imaging.PixelRegion { x: b.x, y: b.y, width, height })?
+    for y in 0..height {
+        for x in 0..width {
+            if pixels.data[pixels.at(x, y) + 3] > 0 && selection.alpha_at(b.x + x, b.y + y) > 0 { return true }
+        }
+    }
+    false
+}
+
+/// Erases a stroke drawn in canvas coordinates from layer `id`, inside the selection if there is one.
+priv fn erase_stroke(
+    mut d: Document, id: u64, stroke: BrushStroke,
+) -> CommandOutput needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    if d.layers[d.layer_index(id)?].locked { fail fault("layer $id is locked") }
+    let space = MaskSpace.new(d, id)?
+    let samples: Vec<BrushSample> = []
+    let points: Vec<sp.imaging.Point> = []
+    for s in stroke.samples {
+        let point = sp.imaging.Point.new(s.x, s.y)
+        points.push(point)
+        let p = space.to_mask(point)
+        samples.push(BrushSample { x: p.x, y: p.y, pressure: s.pressure })
+    }
+    let style = stroke.style
+    style.size = sp.imaging.clamp(style.size * space.density(), 1.0, 2048.0)
+    let local = BrushStroke.new(style, move samples)?
+    let .Some(area) = space.region(points, style.size / 2.0 + 1.0) else { fail fault("the stroke does not touch layer $id") }
+    let coverage = stroke_coverage(local, area)
+    if d.selection is .Some(selection) {
+        let i: u64 = 0
+        for row in 0..area.height {
+            for column in 0..area.width {
+                if coverage[i] != 0 {
+                    coverage[i] = multiply_alpha(coverage[i], space.selected(selection, area.x + column, area.y + row))
+                }
+                i += 1
+            }
+        }
+    }
+    take_away(mut d, id, space, area, coverage)?
+    done_to("erase_layer", "erased part of the layer", id)
+}
+
+/// Takes `coverage` over `area` out of the layer's painted alpha.
+priv fn take_away(
+    mut d: Document, id: u64, space: MaskSpace, area: sp.imaging.PixelRegion, coverage: [u8],
+) fails { sp.base.Fault } {
+    let any = false
+    for c in coverage {
+        if c != 0 {
+            any = true
+            break
+        }
+    }
+    if !any { fail fault("nothing to erase on layer $id there") }
+    let index = d.layer_index(id)?
+    let mask = match d.layers[index].vector_mask {
+        .Some(m) => m.clone()
+        .None => VectorMask.new(whole_box(), false)?
+    }
+    let size = space.width.to_u64() * space.height.to_u64()
+    let added = if mask.alpha.is_some() { 0 } else { size }
+    let alpha: Vec<u8> = match mask.alpha {
+        .Some(m) => m.alpha.bytes.clone()
+        .None => Vec.filled(size, 255u8)
+    }
+    for row in 0..area.height.to_u64() {
+        let taken = coverage[row * area.width.to_u64()..(row + 1) * area.width.to_u64()]
+        let first = (area.y.to_u64() + row) * space.width.to_u64() + area.x.to_u64()
+        for i in 0..taken.len { if taken[i] != 0 { alpha[first + i] = multiply_alpha(alpha[first + i], 255 - taken[i]) } }
+    }
+    d.validate_mask_budget(d.selection, added)?
+    mask.alpha = .Some(PixelMask.new(space.width, space.height, move alpha))
+    d.layers[index].vector_mask = .Some(move mask)
+    d.validate_mask_budget(d.selection, 0)?
+}

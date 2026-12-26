@@ -1,0 +1,181 @@
+namespace sp.raw
+
+// Samsung's SRW, with its three compressions.
+
+priv fn srw_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let exif = root.first_with(MAKER_NOTE) ?? { fail no_note() }
+    let read = exif.maker_note(d, true, [])?
+    let .Some(notes) = move read else { fail no_note() }
+    (move camera, move notes)
+}
+
+pub fn srw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (camera, notes) = srw_open(d, root)?
+    let raw = root.first_with(STRIPS) ?? { fail no_directory("StripOffsets") }
+    let width = raw.need(0x0100)?.uint(0)
+    let height = raw.need(0x0101)?.uint(0)
+    let src = some_rest(d, raw.need(STRIPS)?.uint(0))?
+    let way = raw.need(0x0103)?.u32(0)
+    let bits = raw.need(0x0102)?.u32(0)
+    let samples = match way {
+        32769 | 32770 => {
+            if way == 32770 && raw.get(0xa010) is .Some(e) {
+                let at = e.uint(0)
+                if at == 0 { fail misfit() }
+                srw_first(src, rest(d, at)?, width, height, dummy)?
+            }
+            else if bits == 14 { unpack(src, .Le14Low, width, height, width * 2, dummy)? }
+            else if bits != 12 { fail unsupported(camera, "SRW: Don't know how to handle bps $bits") }
+            else if way == 32769 { unpack(src, .Le12Low, width, height, width * 2, dummy)? }
+            else { unpack12(src, !camera.hint("little_endian"), width, height, dummy)? }
+        }
+        32772 => srw_second(src, width, height, dummy)?
+        32773 => srw_third(src, width, height, dummy)?
+        v => { fail unsupported(camera, "SRW: Don't know how to handle compression $v") }
+    }
+    let levels = notes.need(0xa021)?
+    let blacks = notes.need(0xa028)?
+    if levels.count != 4 || blacks.count != 4 { fail refused("SRW: RGGB Levels and Blacks don't have 4 elements") }
+    let wb: [f32; 4] = [NO_WB; 4]
+    for i in 0..3u64 {
+        let k: u64 = if i == 2 { 3 } else { i }
+        wb[i] = (levels.u32(k).to_f32() - blacks.u32(k).to_f32()) / 4096.0
+    }
+    mosaic(camera, wb, .Some(cfa_black(camera, [0; 4])?), .None, move samples, dummy)?
+}
+
+/// Rows in groups of 16 samples, each guessed from the row above or the samples to the left.
+@overflow(wrap)
+priv fn srw_first(src: [u8], rows: [u8], width: u64, height: u64, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    if width == 0 || height & 1 != 0 || rows.len() < height * 4 { fail misfit() }
+    for row in 0..height {
+        let len: [u32; 4] = [if row < 2 { 7 } else { 4 }; 4]
+        let p = Bits { order: .Little, at: le32(rows, row * 4).to_u64() }
+        let line = width * row
+        for col in 0..(width + 15) / 16 {
+            let at = line + col * 16
+            let above = p.take(src, 1) == 1
+            let ops: [u32; 4] = [0; 4]
+            for i in 0..4u64 { ops[i] = p.take(src, 2) }
+            for i in 0..4u64 {
+                match ops[i] { 3 => { len[i] = p.take(src, 4) }, 2 => { len[i] -= 1 }, 1 => { len[i] += 1 }, _ => () }
+                if len[i] > 32 { fail misfit() }
+            }
+            for i in 0..16u64 {
+                // The even samples come first, then the odd ones.
+                let c = (i & 7) * 2 + i / 8
+                let off = p.take_signed(src, len[i / 4])
+                if col * 16 + c >= width { continue }
+                let guess: i32 = 128
+                if above {
+                    let back: u64 = if c & 1 == 0 { 1 } else { 2 }
+                    guess = s.data[(if row >= back { row - back } else { 0 }) * width + col * 16 + c].to_i32()
+                } else if col > 0 { guess = s.data[at - 2 + (c & 1)].to_i32() }
+                s.data[at + c] = (guess + off).to_u16()
+            }
+        }
+        if p.over { fail cut_short() }
+    }
+    for row in 0..height / 2 {
+        let at = row * 2 * width
+        for col in 0..(width + 1) / 2 {
+            let v = s.data[at + col * 2 + 1]
+            s.data[at + col * 2 + 1] = s.data[at + width + col * 2]
+            s.data[at + width + col * 2] = v
+        }
+    }
+    move s
+}
+
+/// Steps in one fixed set of codes, as Pentax's.
+priv fn srw_second(src: [u8], width: u64, height: u64, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let codes: [(u32, u32); 14] = [(3, 4), (3, 7), (2, 6), (2, 5), (4, 3), (6, 0), (7, 9), (8, 10), (9, 11), (10, 12), (10, 13), (5, 1), (4, 8), (4, 2)]
+    pentax_unpack(src, Huff.listed(codes, 10)?, width, height, dummy)?
+}
+
+/// Groups of 16 samples guessed along a direction the group gives, with steps of varying scale.
+@overflow(wrap)
+priv fn srw_third(src: [u8], width: u64, height: u64, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    if width % 16 != 0 { fail misfit() }
+    let p = Bits { order: .Little }
+    let _ = p.take(src, 20)
+    let depth = p.take(src, 4) + 1
+    let _ = p.take(src, 24)
+    let _ = p.take(src, 32)
+    let _ = p.take(src, 4)
+    let flags = p.take(src, 4)
+    let _ = p.take(src, 26)
+    let start = p.take(src, 14).to_u16()
+    let most = (1i32 << depth.to_i32()) - 1
+    let from: u64 = 0
+    for row in 0..height {
+        from = (p.used() + 15) / 16 * 16
+        if from >= src.len() { fail cut_short() }
+        p = Bits { order: .Little, at: from }
+        let line = width * row
+        let way: u64 = 7
+        let scale: i32 = 0
+        let size: [[u32; 2]; 3] = [[if row < 2 { 7 } else { 4 }; 2]; 3]
+        for col in 0..width / 16 {
+            let at = line + col * 16
+            if flags & 4 == 0 && col & 3 == 0 {
+                match p.take(src, 2) { 0 => (), 1 => { scale -= 2 }, 2 => { scale += 2 }, _ => { scale = p.take(src, 12).to_i32() } }
+            }
+            if flags & 2 != 0 { way = if p.take(src, 1) != 0 { 3 } else { 7 } }
+            else if p.take(src, 1) == 0 { way = p.take(src, 3).to_u64() }
+            if way == 7 {
+                if col == 0 { for i in 0..16u64 { s.data[at + i] = start } }
+                else { for i in 0..16u64 { s.data[at + i] = s.data[at + i - 2] } }
+            } else {
+                if row < 2 { fail misfit() }
+                let slide: [i64; 7] = [-4, -2, -2, 0, 0, 2, 4]
+                let mean = way == 2 || way == 4
+                for i in 0..16u64 {
+                    // The nearest samples of this color are in one of the two rows above.
+                    let near = if (row + i) & 1 != 0 { at + i - 2 * width } else if i & 1 != 0 { at + i - width - 1 } else { at + i - width + 1 }
+                    let k = near.to_i64() + slide[way]
+                    if k < 0 { fail misfit() }
+                    let k = k.to_u64()
+                    s.data[at + i] = if mean { ((s.data[k].to_u32() + s.data[k + 2].to_u32() + 1) & 0xffff).to_u16() >> 1 } else { s.data[k] }
+                }
+            }
+            let len: [u32; 4] = [0; 4]
+            if flags & 1 != 0 || p.take(src, 1) == 0 {
+                let ops: [u32; 4] = [0; 4]
+                for i in 0..4u64 { ops[i] = p.take(src, 2) }
+                for i in 0..4u64 {
+                    let color = if row & 1 != 0 { i >> 1 } else { ((i >> 1) + 2) % 3 }
+                    len[i] = match ops[i] { 0 => size[color][0], 1 => size[color][0] + 1, 2 => size[color][0] - 1, _ => p.take(src, 4) }
+                    size[color][0] = size[color][1]
+                    size[color][1] = len[i]
+                    if len[i] > depth + 1 { fail misfit() }
+                }
+            }
+            for i in 0..16u64 {
+                let off = p.take_signed(src, len[i >> 2]) * (scale * 2 + 1) + scale
+                let to = at + ((i & 7) << 1) + (if row & 1 != 0 { 1 - (i >> 3) } else { i >> 3 })
+                let v = s.data[to].to_i32() + off
+                s.data[to] = if v < 0 { 0 } else if v > most { most.to_u16() } else { v.to_u16() }
+            }
+        }
+        if p.over { fail cut_short() }
+    }
+    move s
+}
+
+pub fn srw_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
+    let (camera, notes) = srw_open(d, root)?
+    let lens: Option<Lens> = .None
+    if notes.get(0xa003) is .Some(e) {
+        let q = LensQuery.camera(camera)
+        q.id = .Some((e.u16(0), 0))
+        q.mounts = ["NX-mount"]
+        lens = find_lens(q)
+    }
+    Notes { camera: move camera, exif: Exif.read(root), lens: move lens }
+}

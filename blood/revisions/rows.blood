@@ -1,0 +1,110 @@
+namespace sp.revisions
+
+const REVISION_COLUMNS: str = "id, track_id, change_set_id, parent_id, actor_id, actor_name, actor_kind, session_id, created_at_ms, application_version, label, command_count"
+
+priv fn blob(id: Id) -> bsqlite.OwnedVal { bsqlite.OwnedVal.blob(id.bytes()) }
+
+priv fn optional_text(text: Option<str>) -> bsqlite.OwnedVal {
+    match text { .Some(t) => bsqlite.OwnedVal.text(t), .None => .Null }
+}
+
+priv fn int(row: bsqlite.OutRow, at: u64) -> i64 fails { sp.base.Fault } {
+    let .Some(n) = row.vals[at].as_i64() else { fail corrupt("a number is missing") }
+    n
+}
+
+priv fn text(row: bsqlite.OutRow, at: u64) -> str fails { sp.base.Fault } {
+    let .Some(t) = row.vals[at].as_str() else { fail corrupt("a text is missing") }
+    t.clone()
+}
+
+priv fn bytes(row: bsqlite.OutRow, at: u64) -> Vec<u8> fails { sp.base.Fault } {
+    let .Some(b) = row.vals[at].as_blob() else { fail corrupt("bytes are missing") }
+    b.to_vec()
+}
+
+priv fn id_at(row: bsqlite.OutRow, at: u64) -> Id fails { sp.base.Fault } {
+    let .Some(b) = row.vals[at].as_blob() else { fail corrupt("an id is missing") }
+    let .Some(id) = Id.from_bytes(b) else { fail corrupt("an id has the wrong length") }
+    id
+}
+
+/// The actor in three columns from `at`: id, name, kind.
+priv fn actor_at(row: bsqlite.OutRow, at: u64) -> Actor fails { sp.base.Fault } {
+    let kind: ActorKind = match text(row, at + 2)? {
+        "human" => .Human, "agent" => .Agent, "system" => .System
+        _ => fail corrupt("invalid actor kind")
+    }
+    Actor { id: text(row, at)?, display_name: text(row, at + 1)?, kind }
+}
+
+priv fn revision_at(row: bsqlite.OutRow) -> Revision fails { sp.base.Fault } {
+    Revision {
+        id: id_at(row, 0)?, track_id: id_at(row, 1)?, change_set_id: id_at(row, 2)?
+        parent_id: if row.vals[3] is .Null { .None } else { .Some(id_at(row, 3)?) }
+        actor: actor_at(row, 4)?, session_id: id_at(row, 7)?, created_at_ms: int(row, 8)?
+        application_version: text(row, 9)?
+        label: if row.vals[10] is .Null { .None } else { .Some(text(row, 10)?) }
+        command_count: int(row, 11)?.to_u32()
+    }
+}
+
+/// A session in six columns: id, the actor's three, cursor, updated.
+priv fn session_at(row: bsqlite.OutRow) -> Session fails { sp.base.Fault } {
+    Session { id: id_at(row, 0)?, actor: actor_at(row, 1)?, cursor: id_at(row, 4)?, updated_at_ms: int(row, 5)? }
+}
+
+priv fn insert_revision(mut s: Store, r: Revision) needs { std.sys.Fs } fails { sp.base.Fault } {
+    run(mut s, "INSERT INTO revisions($REVISION_COLUMNS) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", [
+        blob(r.id), blob(r.track_id), blob(r.change_set_id)
+        match r.parent_id { .Some(parent) => blob(parent), .None => .Null }
+        bsqlite.OwnedVal.text(r.actor.id), bsqlite.OwnedVal.text(r.actor.display_name), bsqlite.OwnedVal.text(r.actor.kind.name())
+        blob(r.session_id), .Int(r.created_at_ms), bsqlite.OwnedVal.text(r.application_version)
+        optional_text(r.label), .Int(r.command_count.to_i64())
+    ])?
+}
+
+priv fn insert_payload(mut s: Store, table: str, revision: Id, p: Payload) needs { std.sys.Fs } fails { sp.base.Fault } {
+    run(mut s, "INSERT INTO $table(revision_id, family, version, capabilities_json, bytes, sha256) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [
+        blob(revision), bsqlite.OwnedVal.text(p.encoding.family), .Int(p.encoding.version.to_i64())
+        bsqlite.OwnedVal.text(std.json.encode(p.encoding.required_capabilities))
+        bsqlite.OwnedVal.blob(p.bytes), bsqlite.OwnedVal.blob(digest(p.bytes))
+    ])?
+}
+
+/// Keeps a file unless the store has it already.
+priv fn insert_file(mut s: Store, f: File) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT 1 FROM assets WHERE sha256 = ?1", [bsqlite.OwnedVal.blob(f.sha256)])?
+    if found.len() > 0 { return }
+    run(mut s, "INSERT INTO assets(sha256, media_type, byte_length, bytes) VALUES (?1, ?2, ?3, ?4)", [
+        bsqlite.OwnedVal.blob(f.sha256), bsqlite.OwnedVal.text(f.media_type), .Int(f.bytes.len().to_i64()), bsqlite.OwnedVal.blob(f.bytes)
+    ])?
+}
+
+priv fn insert_session(mut s: Store, id: Id, actor: Actor, cursor: Id, track: Id, at_ms: i64) needs { std.sys.Fs } fails { sp.base.Fault } {
+    run(mut s, "INSERT INTO sessions(id, actor_id, actor_name, actor_kind, cursor_revision_id, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [
+        blob(id), bsqlite.OwnedVal.text(actor.id), bsqlite.OwnedVal.text(actor.display_name), bsqlite.OwnedVal.text(actor.kind.name()), blob(cursor), .Int(at_ms)
+    ])?
+    insert_cursor(mut s, id, track, cursor, at_ms)?
+}
+
+priv fn insert_cursor(mut s: Store, session: Id, track: Id, cursor: Id, at_ms: i64) needs { std.sys.Fs } fails { sp.base.Fault } {
+    run(mut s, "INSERT INTO session_cursors(session_id, track_id, cursor_revision_id, updated_at_ms) VALUES (?1, ?2, ?3, ?4)",
+        [blob(session), blob(track), blob(cursor), .Int(at_ms)])?
+}
+
+priv fn check_actor(a: Actor) fails { sp.base.Fault } {
+    if a.id.trim().is_empty() || a.display_name.trim().is_empty() { fail invalid("actor id and display name are required") }
+}
+
+priv fn check_payload(p: Payload) fails { sp.base.Fault } {
+    if p.encoding.family.trim().is_empty() { fail invalid("payload encoding family is empty") }
+    for c in p.encoding.required_capabilities { if c.trim().is_empty() { fail invalid("payload capability is empty") } }
+}
+
+priv fn check_files(files: Vec<File>) fails { sp.base.Fault } {
+    for f in files {
+        if f.media_type.trim().is_empty() { fail invalid("asset media type is empty") }
+        if digest(f.bytes) != f.sha256 { fail invalid("a file does not match its content hash") }
+    }
+}

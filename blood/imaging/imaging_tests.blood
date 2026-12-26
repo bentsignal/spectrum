@@ -1,0 +1,105 @@
+namespace sp.imaging
+
+priv fn gray(v: u8) -> Pixels { Pixels.filled(8, 8, [v, v, v, 255]) }
+
+priv fn drawn(image: Pixels, a: Adjustments) -> Pixels needs { std.tasks.Tasks } { render(image, a, 0) }
+
+priv fn textured(width: u32, height: u32) -> Pixels {
+    let p = Pixels.new(width, height)
+    for y in 0..height {
+        for x in 0..width {
+            let i = p.at(x, y)
+            p.data[i] = (x * 7 % 256).to_u8()
+            p.data[i + 1] = (y * 5 % 256).to_u8()
+            p.data[i + 2] = ((x + y) % 256).to_u8()
+            p.data[i + 3] = 255
+        }
+    }
+    p
+}
+
+test "no adjustments leave every pixel alone" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let source = textured(16, 12)
+        assert drawn(source, Adjustments {}) == source
+    }
+}
+
+test "exposure brightens" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert drawn(gray(32), Adjustments { exposure: 1.0 }).pixel(0, 0)[0] == 64
+    }
+}
+
+test "the hsl mixer moves its own color" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let a = Adjustments {}
+        a.hsl.blue.saturation = -80.0
+        assert drawn(Pixels.filled(8, 8, [20, 90, 220, 255]), a).pixel(0, 0)[2] < 220
+    }
+}
+
+test "grading tints the midtones" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let a = Adjustments {}
+        a.color_grading.midtones = ColorGrade { hue: 30.0, saturation: 80.0, luminance: 0.0 }
+        let p = drawn(gray(110), a).pixel(0, 0)
+        assert p[0] > p[2]
+    }
+}
+
+test "a red curve changes red alone" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let a = Adjustments {}
+        a.curves.red = ToneCurve { points: [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 0.5 }] }
+        let p = drawn(gray(128), a).pixel(0, 0)
+        assert p[0] < p[1]
+        assert p[1] == p[2]
+    }
+}
+
+test "spot removal repairs dust" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let source = Pixels.filled(21, 21, [30, 30, 30, 255])
+        let i = source.at(10, 10)
+        for c in 0..3u64 { source.data[i + c] = 245 }
+        let a = Adjustments { spots: [SpotRemoval { x: 0.5, y: 0.5, radius: 0.12, opacity: 1.0 }] }
+        assert drawn(source, a).pixel(10, 10)[0] < 80
+    }
+}
+
+test "a turn and a crop change the size" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let a = Adjustments { rotation: 90, crop: .Some(CropRect { x: 0.0, y: 0.0, width: 0.5, height: 1.0 }) }
+        let p = drawn(Pixels.new(4, 2), a)
+        assert p.width == 1
+        assert p.height == 4
+        assert adjusted_size(4, 2, a) == (1, 4)
+    }
+}
+
+test "a drag repeats only the color work" {
+    let staged = StagedRender.new(textured(120, 80), 0)
+    let a = Adjustments { rotation: 90, straighten: 1.5, noise_reduction: 20.0, sharpening: 40.0, contrast: 20.0 }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        for step in 0..5u32 {
+            a.exposure = step.to_f32() * 0.05
+            assert staged.render(a) == render(staged.source, a, 0)
+        }
+        assert staged.preparations == 1
+        a.straighten = 3.0
+        let _ = staged.render(a)
+    }
+    assert staged.preparations == 2
+}
+
+test "previews keep the shape of the photo" {
+    let p = provide { std.tasks.Tasks = std.tasks.PoolTasks } { downscale(textured(1203, 801), 256) }
+    assert p.width == 256
+    assert p.height == 170
+}
+
+test "adjustments read back as they were written" {
+    let a = Adjustments { exposure: 0.4, crop: .Some(CropRect { x: 0.1, y: 0.0, width: 0.5, height: 1.0 }) }
+    assert std.json.decode<Adjustments>(std.json.encode(a))? == a
+}

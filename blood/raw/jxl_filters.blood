@@ -1,0 +1,169 @@
+namespace sp.raw
+
+// What JPEG XL does to samples after decoding: sharpening back what was blurred, smoothing that
+// keeps edges, and making thinned out planes whole. Sums are in the same order as in rawler's
+// decoder, so that results are the same to the last bit.
+
+/// A plane of samples: whole numbers as they were written, or shares of the most there is.
+pub struct JxlGrid { wide: u64, high: u64, ints: Vec<i32> = [], shares: Vec<f32> = [], real: bool = false }
+
+pub fn JxlGrid.new(wide: u64, high: u64) -> JxlGrid { JxlGrid { wide, high, shares: Vec.filled(wide * high, 0.0f32), real: true } }
+pub fn JxlGrid.of(move p: JxlPlane) -> JxlGrid {
+    let JxlPlane { wide, high, data } = p
+    JxlGrid { wide, high, ints: move data }
+}
+
+/// Turns whole numbers into shares.
+pub fn JxlGrid.to_shares(mut g: JxlGrid, depth: JxlDepth) needs { std.tasks.Tasks } {
+    if g.real { return }
+    let ints = std.mem.take(mut g.ints)
+    g.shares = Vec.filled(ints.len(), 0.0f32)
+    std.tasks.par_for_chunks_mut(mut g.shares, 65536) { i, mut part =>
+        for k in 0..part.len() { part[k] = depth.share(ints[i * 65536 + k]) }
+    }
+    g.real = true
+}
+
+/// The top left of a grid.
+pub fn JxlGrid.crop(mut g: JxlGrid, wide: u64, high: u64) { if g.wide != wide || g.high != high { g.crop_at(0, 0, wide, high) } }
+
+/// Another part of the same plane, with zeros where it has nothing.
+pub fn JxlGrid.crop_at(mut g: JxlGrid, left: i64, top: i64, wide: u64, high: u64) {
+    let ints: Vec<i32> = if g.real { [] } else { Vec.filled(wide * high, 0i32) }
+    let shares: Vec<f32> = if g.real { Vec.filled(wide * high, 0.0f32) } else { [] }
+    let from = std.num.max(-left, 0i64)
+    let to = std.num.min(wide.to_i64(), g.wide.to_i64() - left)
+    if to > from {
+        for y in 0..high {
+            let sy = y.to_i64() + top
+            if sy < 0 || sy >= g.high.to_i64() { continue }
+            let at = (sy * g.wide.to_i64() + left + from).to_u64()
+            let (n, start) = ((to - from).to_u64(), y * wide + from.to_u64())
+            if g.real { let _ = std.slice.copy_from(mut shares[start..start + n], g.shares[at..at + n]) }
+            else { let _ = std.slice.copy_from(mut ints[start..start + n], g.ints[at..at + n]) }
+        }
+    }
+    g.ints = move ints
+    g.shares = move shares
+    g.wide = wide
+    g.high = high
+}
+
+pub fn JxlGrid.to_copy(g: JxlGrid) -> JxlGrid { JxlGrid { wide: g.wide, high: g.high, ints: g.ints.clone(), shares: g.shares.clone(), real: g.real } }
+
+/// Undoes the slight blur the picture was written with, by mixing each sample with its neighbors.
+pub fn JxlGrid.sharpen(mut g: JxlGrid, by: [f32; 2]) needs { std.tasks.Tasks } {
+    let (w, h) = (g.wide, g.high)
+    let (side, corner) = (by[0], by[1])
+    let whole = 1.0 / (1.0 + side * 4.0 + corner * 4.0)
+    let d = std.mem.replace(mut g.shares, Vec.filled(w * h, 0.0f32))
+    std.tasks.par_for_chunks_mut(mut g.shares, w * 16) { part, mut out =>
+        for k in 0..out.len() / w {
+            let y = part * 16 + k
+            if y == 0 || y + 1 == h { sharpen_end_row(d, w, h, y, side, corner, whole, mut out[k * w..(k + 1) * w]) }
+            else { sharpen_row(d, w, y * w, side, corner, whole, mut out[k * w..(k + 1) * w]) }
+        }
+    }
+}
+
+priv fn sharpen_row(d: [f32], w: u64, at: u64, side: f32, corner: f32, whole: f32, mut out: [f32]) {
+    let (t, b) = (at - w, at + w)
+    if w == 1 {
+        out[0] = (d[at] + (d[t] + 2.0 * d[at] + d[b]) * side + (2.0 * (d[t] + d[b])) * corner) * whole
+        return
+    }
+    let e = w - 1
+    out[0] = (d[at] + (d[t] + d[at + 1] + d[at] + d[b]) * side + (d[t + 1] + d[t] + d[b + 1] + d[b]) * corner) * whole
+    let x: u64 = 1
+    let (s8, c8, w8) = (all8(side), all8(corner), all8(whole))
+    while x + 8 <= e {
+        let sides = std.simd.f32x8.load_slice(d, t + x) + std.simd.f32x8.load_slice(d, at + x - 1) + std.simd.f32x8.load_slice(d, at + x + 1) + std.simd.f32x8.load_slice(d, b + x)
+        let corners = std.simd.f32x8.load_slice(d, t + x - 1) + std.simd.f32x8.load_slice(d, t + x + 1) + std.simd.f32x8.load_slice(d, b + x - 1) + std.simd.f32x8.load_slice(d, b + x + 1)
+        std.simd.f32x8.store_slice((std.simd.f32x8.load_slice(d, at + x) + sides * s8 + corners * c8) * w8, mut out, x)
+        x += 8
+    }
+    while x < e {
+        out[x] = (d[at + x] + (d[t + x] + d[at + x - 1] + d[at + x + 1] + d[b + x]) * side + (d[t + x - 1] + d[t + x + 1] + d[b + x - 1] + d[b + x + 1]) * corner) * whole
+        x += 1
+    }
+    out[e] = (d[at + e] + (d[t + e] + d[at + e - 1] + d[at + e] + d[b + e]) * side + (d[t + e - 1] + d[t + e] + d[b + e - 1] + d[b + e]) * corner) * whole
+}
+
+/// The first and last rows. A plane of one row gets the weights rawler's decoder gives it, which
+/// are not what the format says.
+priv fn sharpen_end_row(d: [f32], w: u64, h: u64, y: u64, side: f32, corner: f32, whole: f32, mut out: [f32]) {
+    let c = y * w
+    let e = w - 1
+    if h == 1 {
+        if w == 1 { out[0] = d[0]; return }
+        let own = 1.0f32 + 2.0 + side
+        let near = side + 2.0 * corner
+        out[0] = (d[0] * (own + near) + d[1] * near) * whole
+        for x in 1..e { out[x] = (d[x] * own + (d[x - 1] + d[x + 1]) * near) * whole }
+        out[e] = (d[e] * (own + near) + d[e - 1] * near) * whole
+        return
+    }
+    let a = if y == 0 { w } else { c - w }
+    if w == 1 {
+        out[0] = (d[c] * (1.0 + 3.0 * side + 2.0 * corner) + d[a] * (side + 2.0 * corner)) * whole
+        return
+    }
+    let own = 1.0 + 2.0 * side + corner
+    out[0] = (d[c] * own + (d[a] + d[c + 1]) * (side + corner) + d[a + 1] * corner) * whole
+    for x in 1..e { out[x] = (d[c + x] + (d[a + x] + d[c + x - 1] + d[c + x] + d[c + x + 1]) * side + (d[a + x - 1] + d[a + x + 1] + d[c + x - 1] + d[c + x + 1]) * corner) * whole }
+    out[e] = (d[c + e] * own + (d[a + e] + d[c + e - 1]) * (side + corner) + d[a + e - 1] * corner) * whole
+}
+
+/// Makes a plane whole again that JPEG's way of thinning halved.
+pub fn JxlGrid.fatten(g: JxlGrid, halved: (u64, u64), wide: u64, high: u64) -> JxlGrid {
+    let out = JxlGrid.new(wide, high)
+    // Rows first, then between them from the bottom up, so that none is needed after it changed.
+    for y in 0..std.num.min(g.high, high) {
+        let row = y * g.wide
+        if halved.0 == 0 {
+            let _ = std.slice.copy_from(mut out.shares[y * wide..(y + 1) * wide], g.shares[row..row + wide])
+            continue
+        }
+        let before = g.shares[row]
+        for x in 0..g.wide {
+            if x * 2 >= wide { break }
+            let v = g.shares[row + x]
+            let after = g.shares[row + std.num.min(x + 1, g.wide - 1)]
+            out.shares[y * wide + x * 2] = 0.25 * before + 0.75 * v
+            if x * 2 + 1 < wide { out.shares[y * wide + x * 2 + 1] = 0.75 * v + 0.25 * after }
+            before = v
+        }
+    }
+    if halved.1 == 0 { return out }
+    let h = g.high
+    let below = out.shares[(h - 1) * wide..h * wide].to_vec()
+    for i in 0..h {
+        let y = h - 1 - i
+        for x in 0..wide {
+            let v = out.shares[y * wide + x]
+            let above = out.shares[(if y == 0 { 0 } else { y - 1 }) * wide + x]
+            let (lower, upper) = (0.25 * below[x] + 0.75 * v, 0.75 * v + 0.25 * above)
+            out.shares[y * 2 * wide + x] = upper
+            if y * 2 + 1 < high { out.shares[(y * 2 + 1) * wide + x] = lower }
+            below[x] = v
+        }
+    }
+    out
+}
+
+/// From JPEG's colors, blue difference, luma and red difference, to red, green and blue.
+pub fn from_ycc(mut g: Vec<JxlGrid>) {
+    for i in 0..g[0].shares.len() {
+        let (blue, y, red) = (g[0].shares[i], g[1].shares[i] + 128.0f32 / 255.0, g[2].shares[i])
+        g[0].shares[i] = one_rounding(red, 1.402, y)
+        g[1].shares[i] = one_rounding(blue, -0.114f32 * 1.772 / 0.587, one_rounding(red, -0.299f32 * 1.402 / 0.587, y))
+        g[2].shares[i] = one_rounding(blue, 1.772, y)
+    }
+}
+
+/// A row or column counted from outside the plane, as in a mirror at its edge.
+pub fn at_mirror(at: i64, size: u64) -> u64 {
+    let v = at
+    while v < 0 || v >= size.to_i64() { v = if v < 0 { -(v + 1) } else { size.to_i64() * 2 - (v + 1) } }
+    v.to_u64()
+}

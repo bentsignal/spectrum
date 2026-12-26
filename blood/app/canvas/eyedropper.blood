@@ -1,0 +1,139 @@
+/// The Eyedropper. While it is the tool, the canvas is kept drawn flat, so that a loupe can follow the
+/// pointer: the pixels around it magnified, the color under it, and its code in the format chosen in
+/// the pickers. A click takes the color as the foreground, with Alt as the background, and Ctrl+C
+/// copies the code. The Magic wand selects from the same flat canvas.
+namespace sp.app
+
+/// The loupe shows this many pixels across, each this wide.
+priv const LOUPE_SPAN: i64 = 11
+priv const LOUPE_CELL: f32 = 14.0
+
+/// Whether it is in use: as the tool, or for a color picker.
+pub fn App.is_eyedropping(a: App) -> bool { a.canvas.is_open() && (a.canvas.tool == .Eyedropper || a.is_sampling()) }
+
+/// What the canvas looks like drawn flat. Selecting does not change it. It is worked out once for each
+/// change.
+pub fn CanvasState.look_now(mut c: CanvasState) -> u64 {
+    if c.look is .Some((version, key)) { if version == c.version { return key } }
+    let b = c.doc.background
+    let h = mixed(c.doc.width.to_u64() << 32 | c.doc.height.to_u64(), b.r.to_u64() << 24 | b.g.to_u64() << 16 | b.b.to_u64() << 8 | b.a.to_u64())
+    h = mixed(h, c.art.outside)
+    for l in c.doc.layers {
+        h = mixed(h, look_of(l, l.transform, c.shared_edit))
+        h = mixed(h, l.transform.x.to_bits().to_u64() << 32 | l.transform.y.to_bits().to_u64())
+        h = mixed(h, (if l.visible { 1 } else { 0 }) + if l.clip_to_below { 2 } else { 0 })
+    }
+    c.look = .Some((c.version, h))
+    h
+}
+
+/// Draws the flat canvas for the loupe and the wand when there is none of the canvas as it is now.
+priv fn keep_flat(mut a: App) {
+    if !a.canvas.loaded || a.canvas.flat_busy || a.canvas.wand_busy { return }
+    if !a.is_eyedropping() && a.canvas.tool != .Wand { return }
+    let key = a.canvas.look_now()
+    if a.canvas.flat is .Some(f) && f.0 == key { return }
+    a.canvas.flat_busy = true
+    let doc = a.canvas.cut_out(0, a.canvas.doc.layers.len(), .None)
+    a.send(.Now, .Canvas(.Flat { token: a.canvas.token, key, doc }))
+}
+
+priv fn flat_drawn(mut a: App, token: u64, key: u64, move made: std.Result<sp.imaging.Pixels, sp.base.Fault>) needs { Outside } {
+    if a.canvas.token != token { return }
+    a.canvas.flat_busy = false
+    match move made {
+        .Err(e) => a.say_error(e.message)
+        .Ok(p) => {
+            a.canvas.flat = .Some((key, p))
+            // The canvas may have changed meanwhile.
+            keep_flat(mut a)
+        }
+    }
+}
+
+priv fn flat_pixel(p: sp.imaging.Pixels, x: i64, y: i64) -> Option<sp.imaging.Rgba> {
+    if x < 0 || y < 0 || x >= p.width.to_i64() || y >= p.height.to_i64() { return .None }
+    let c = p.pixel(x.to_u32(), y.to_u32())
+    .Some(sp.imaging.Rgba { r: c[0], g: c[1], b: c[2], a: c[3] })
+}
+
+/// The color under the pointer.
+priv fn App.color_under_pointer(a: App) -> Option<sp.imaging.Rgba> {
+    let .Some(p) = a.canvas.pointer else { return .None }
+    let .Some(f) = a.canvas.flat else { return .None }
+    flat_pixel(f.1, std.f32.floor(p.0).to_i64(), std.f32.floor(p.1).to_i64())
+}
+
+/// Takes the color at a point: at once from the flat canvas if that shows the canvas as it is now, or
+/// else as soon as it is drawn.
+priv fn pick_canvas_color(mut a: App, at: (f32, f32), background: bool) needs { Outside } {
+    if !a.canvas.loaded { return }
+    let (x, y) = (std.f32.floor(at.0), std.f32.floor(at.1))
+    if x < 0.0 || y < 0.0 || x >= a.canvas.doc.width.to_f32() || y >= a.canvas.doc.height.to_f32() { return }
+    let key = a.canvas.look_now()
+    let known: Option<sp.imaging.Rgba> = .None
+    if a.canvas.flat is .Some(f) { if f.0 == key { known = flat_pixel(f.1, x.to_i64(), y.to_i64()) } }
+    if known is .Some(c) { take_picked(mut a, c, background); return }
+    let doc = a.canvas.cut_out(0, a.canvas.doc.layers.len(), .None)
+    a.send(.Now, .Canvas(.Sample { token: a.canvas.token, doc, x: x.to_u32(), y: y.to_u32(), background }))
+}
+
+priv fn sample_canvas(root: str, move doc: sp.canvas.Document, x: u32, y: u32) -> sp.imaging.Rgba needs { Away } fails { sp.base.Fault } {
+    sp.assets.Service.open(root)?.resolve_canvas(mut doc)?
+    sp.canvas.sample_document_color(doc, x, y)?
+}
+
+/// A color from the canvas goes to the picker that asked for one, or else becomes the foreground or
+/// background color.
+priv fn take_picked(mut a: App, c: sp.imaging.Rgba, background: bool) needs { Outside } {
+    a.ui.stale = true
+    if !take_sampled(mut a, c) { set_default_color(mut a, c, background) }
+}
+
+/// A picker asks for a color: the next click on the canvas takes it, whatever the tool.
+pub fn start_sampling(mut a: App) needs { Outside } {
+    if !a.canvas.is_open() { let _ = stop_sampling(mut a); return }
+    keep_flat(mut a)
+    a.ui.stale = true
+}
+
+/// Ctrl+C with the Eyedropper copies the color's code. Says whether it did.
+priv fn copy_picked_color(mut a: App) -> bool needs { sp.window.Native } {
+    if a.canvas.tool != .Eyedropper { return false }
+    let .Some(c) = a.color_under_pointer() else { return false }
+    let code = color_code(a, c)
+    a.ui.win.set_clipboard(code)
+    true
+}
+
+/// The loupe beside the pointer, which is at `x`, `y` in the area the canvas shows in.
+priv fn loupe(a: App, x: f32, y: f32) -> Option<El> {
+    if !a.is_eyedropping() { return .None }
+    let .Some(c) = a.color_under_pointer() else { return .None }
+    let side = LOUPE_SPAN.to_f32() * LOUPE_CELL
+    let hints = div().flex().flex_col().gap(u(0.5)).text_xs().text_color(rgb(FAINT))
+        .child(div().say("Click: foreground color")).child(div().say("Option-click: background color")).child(div().say("⌘C: copy the code"))
+    .Some(div().absolute().left(x + 22.0).top(y + 22.0).w(side + 24.0).p(u(3.0)).flex().flex_col().gap(u(2.0))
+        .rounded_lg().bg(rgb(0x1a1a1a)).border_1().border_color(rgb(BORDER)).shadow_lg()
+        .child(canvas(.Canvas(.Loupe)).size(side))
+        .child(div().flex().items_center().gap(u(2.0))
+            .child(div().size(16.0).rounded_sm().border_1().border_color(rgb(BORDER)).bg(seen(sp.imaging.Rgba { a: 255, ..c })))
+            .child(div().text_sm().truncate().say(color_code(a, c))))
+        .child(hints))
+}
+
+/// The pixels around the pointer, with the one under it marked.
+priv fn paint_loupe(a: App, at: sp.window.Rect, mut pen: Pen) {
+    let .Some(p) = a.canvas.pointer else { return }
+    let .Some(f) = a.canvas.flat else { return }
+    let (x, y) = (std.f32.floor(p.0).to_i64(), std.f32.floor(p.1).to_i64())
+    let half = LOUPE_SPAN / 2
+    for row in 0..LOUPE_SPAN {
+        for column in 0..LOUPE_SPAN {
+            let cell = rect(at.x + column.to_f32() * LOUPE_CELL, at.y + row.to_f32() * LOUPE_CELL, LOUPE_CELL, LOUPE_CELL)
+            let c = flat_pixel(f.1, x + column - half, y + row - half) ?? sp.imaging.Rgba { r: 16, g: 16, b: 16, a: 255 }
+            pen.fill(cell, seen(sp.imaging.Rgba { a: 255, ..c }))
+            if row == half && column == half { pen.outline(cell, 1.0, white(1.0)) }
+        }
+    }
+}

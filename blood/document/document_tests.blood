@@ -1,0 +1,295 @@
+namespace sp.document
+
+@derive(std.Json, std.Eq)
+pub struct Notes { pub lines: Vec<str> = [], pub attachments: Vec<str> = [], pub selected: u64 = 0 }
+
+@derive(std.Json)
+pub enum Note { Write(str), Attach(str), Select(u64), Fail, Undo, Redo }
+
+pub struct NotesModel {}
+
+impl Model<Notes, Note, str> for NotesModel {
+    fn application() -> str { "spectrum.test-notes" }
+    fn noun() -> str { "note" }
+    fn apply(mut document: Notes, command: Note) -> str fails { sp.base.Fault } {
+        match command {
+            .Write(line) => document.lines.push(line.clone())
+            .Attach(path) => document.attachments.push(path.clone())
+            .Select(index) => { document.selected = index }
+            .Fail => fail sp.base.Fault.new("this edit fails")
+            .Undo | .Redo => fail sp.base.Fault.new("history is the document's")
+        }
+        "edited"
+    }
+    fn describe(output: str) -> str { output.clone() }
+    fn stepped(step: Step) -> str { if step == .Undo { "Undo" } else { "Redo" } }
+    fn step(command: Note) -> Option<Step> { match command { .Undo => .Some(.Undo), .Redo => .Some(.Redo), _ => .None } }
+    fn transient(command: Note) -> bool { command is .Select(_) }
+    fn files(document: Notes) -> Vec<FileUse> {
+        let out: Vec<FileUse> = []
+        for path in document.attachments { out.push(FileUse { path: path.clone() }) }
+        out
+    }
+    fn set_files(mut document: Notes, paths: Vec<str>) { document.attachments = paths.clone() }
+    fn command_files(command: Note) -> Vec<FileUse> {
+        if command is .Attach(path) { [FileUse { path: path.clone() }] } else { [] }
+    }
+    fn set_command_files(mut command: Note, paths: Vec<str>) {
+        if command is .Attach(_) { command = .Attach(paths[0].clone()) }
+    }
+}
+
+/// The same shape of document under another name.
+pub struct OtherModel {}
+
+impl Model<Notes, Note, str> for OtherModel {
+    fn application() -> str { "spectrum.test-other" }
+    fn noun() -> str { "other" }
+    fn apply(mut _document: Notes, _command: Note) -> str fails { sp.base.Fault } { "edited" }
+    fn describe(output: str) -> str { output.clone() }
+    fn stepped(_step: Step) -> str { "stepped" }
+    fn step(_command: Note) -> Option<Step> { .None }
+    fn files(_document: Notes) -> Vec<FileUse> { [] }
+    fn set_files(mut _document: Notes, _paths: Vec<str>) {}
+}
+
+priv fn person() -> sp.revisions.Actor { sp.revisions.Actor { id: "person:test", display_name: "Tester", kind: .Human } }
+priv fn robot() -> sp.revisions.Actor { sp.revisions.Actor { id: "agent:test", display_name: "Agent", kind: .Agent } }
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(text)
+    out
+}
+
+priv struct Notebook { path: str, me: sp.revisions.Id }
+
+priv fn notebook(dir: str) -> Notebook needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = sp.revisions.join(dir, "notes.spectrum")
+    let me = sp.revisions.Id.new()?
+    create(NotesModel {}, path, Notes {}, person(), me)?
+    Notebook { path, me }
+}
+
+priv fn mine(b: Notebook) -> Editor { .Joined { actor: person(), session: b.me } }
+
+priv fn act(b: Notebook, editor: Editor, commands: Vec<Note>) -> View<Notes> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    execute(NotesModel {}, b.path, editor, .None, commands, false)?.view
+}
+
+priv fn lines_of(b: Notebook, session: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    std.text.join(read_session(NotesModel {}, b.path, session)?.document.lines, " ")
+}
+
+test "edits and files survive reopening" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let photo = sp.revisions.join(tmp.path(), "photo.PNG")
+        std.sys.Fs.write(photo, bytes_of("pixels"))?
+        let v = act(b, mine(b), [.Write("first"), .Attach(photo.clone())])?
+        // The document refers to its own copy, not the original.
+        assert v.document.attachments[0] != photo
+        assert v.document.attachments[0].ends_with(".png")
+        std.sys.Fs.remove(photo)?
+        std.sys.Fs.remove(v.document.attachments[0])?
+        let again = read_session(NotesModel {}, b.path, b.me)?
+        assert again.document == v.document
+        let pixels = std.sys.Fs.read(again.document.attachments[0])?
+        assert pixels.len() == 6
+        assert v.can_undo && !v.can_redo
+    }
+}
+
+test "an unpacked copy that is no longer the file is made again" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let photo = sp.revisions.join(tmp.path(), "photo.png")
+        std.sys.Fs.write(photo, bytes_of("pixels"))?
+        let copy = act(b, mine(b), [.Attach(photo.clone())])?.document.attachments[0].clone()
+        assert std.sys.Fs.read_text(copy)? == "pixels"
+        // As long as before, with other bytes.
+        std.sys.Fs.remove(copy)?
+        std.sys.Fs.write(copy, bytes_of("poxels"))?
+        assert read_session(NotesModel {}, b.path, b.me)?.document.attachments[0] == copy
+        assert std.sys.Fs.read_text(copy)? == "pixels"
+        // The same while the document is edited.
+        std.sys.Fs.write(copy, bytes_of("pixel5"))?
+        let _ = act(b, mine(b), [.Attach(photo)])?
+        assert std.sys.Fs.read_text(copy)? == "pixels"
+        // A good copy is left as it is.
+        let before = std.sys.Fs.stat(copy)?
+        let _ = read_session(NotesModel {}, b.path, b.me)?
+        let after = std.sys.Fs.stat(copy)?
+        assert after.modified == before.modified && after.inode == before.inode
+    }
+}
+
+test "history undoes, redoes, and branches" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let v = act(b, mine(b), [.Write("a"), .Write("b"), .Undo])?
+        assert v.document.lines == ["a"]
+        assert v.can_redo
+        assert act(b, mine(b), [.Redo])?.document.lines == ["a", "b"]
+        assert act(b, mine(b), [.Undo])?.document.lines == ["a"]
+        // Editing from the past keeps the old future as a branch.
+        let v = act(b, mine(b), [.Write("c")])?
+        assert v.document.lines == ["a", "c"]
+        let h = history_of(NotesModel {}, b.path, b.me)?
+        assert h.revisions.len() == 4
+        assert h.current == v.revision
+        let nothing = try act(b, mine(b), [.Undo, .Undo, .Undo])
+        let .Err(e) = nothing else { return }
+        assert "$e" == "nothing to undo"
+        // Steps before the failing one stand.
+        assert lines_of(b, b.me)? == ""
+    }
+}
+
+test "a batch that fails changes nothing, one that works is one revision, and selecting is not history" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let lost: Vec<Note> = [.Write("lost"), .Fail]
+        let failed = try execute(NotesModel {}, b.path, mine(b), .None, lost, true)
+        assert failed is .Err(_)
+        assert lines_of(b, b.me)? == ""
+        assert act(b, mine(b), [.Select(3)])?.document.selected == 3
+        assert history_of(NotesModel {}, b.path, b.me)?.revisions.len() == 1
+        let two: Vec<Note> = [.Write("a"), .Write("b")]
+        let done = execute(NotesModel {}, b.path, mine(b), .None, two, true)?
+        assert done.outputs.len() == 2
+        let h = history_of(NotesModel {}, b.path, b.me)?
+        assert h.revisions.len() == 2
+        assert h.revisions[1].label == .Some("Applied 2 edits")
+        assert h.revisions[1].command_count == 2
+    }
+}
+
+test "long histories take snapshots and reopen exactly" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let many: Vec<Note> = []
+        for i in 0..230u64 { many.push(.Write("$i")) }
+        let expected = act(b, mine(b), many)?.document
+        assert read_session(NotesModel {}, b.path, b.me)?.document == expected
+        let at = cursor_of(NotesModel {}, b.path, b.me)?
+        let left = sp.revisions.read(b.path) { mut s => try { s.replay_plan(at, "spectrum.test-notes", 1, ["deflate"])?.steps.len() } }?
+        assert left == 30
+    }
+}
+
+test "other kinds of file are refused" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let found = try read_session(OtherModel {}, b.path, b.me)
+        let .Err(e) = found else {
+            assert false
+            return
+        }
+        assert "$e".ends_with("holds a spectrum.test-notes, not a other")
+        let missing = try document_at(NotesModel {}, b.path, sp.revisions.Id.new()?)
+        assert missing is .Err(_)
+    }
+}
+
+test "an agent branches from the person and never moves them" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let start = act(b, mine(b), [.Write("mine")])?.revision
+        let c = start_collaboration(NotesModel {}, b.path, person(), b.me, robot(), .Separate)?
+        assert c.base_revision == start
+        let helper = Editor.Existing { session: c.agent_session }
+        let theirs = act(b, helper, [.Write("agent")])?
+        assert theirs.document.lines == ["mine", "agent"]
+        // The person still sees, and keeps working on, their own line.
+        let seen = read_session(NotesModel {}, b.path, b.me)?
+        assert seen.revision == start
+        assert act(b, mine(b), [.Write("more")])?.document.lines == ["mine", "more"]
+        // Both futures remain, branching from where the agent started.
+        let children: u64 = 0
+        for r in history_of(NotesModel {}, b.path, b.me)?.revisions { if r.parent_id == .Some(start) { children += 1 } }
+        assert children == 2
+        // Jumping to the agent's work and editing there branches from it.
+        let after: Vec<Note> = [.Write("after agent")]
+        let v = execute(NotesModel {}, b.path, mine(b), .Some(theirs.revision), after, false)?.view
+        assert v.document.lines == ["mine", "agent", "after agent"]
+        assert lines_of(b, c.agent_session)? == "mine agent"
+    }
+}
+
+test "a person follows an agent until they edit" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let agent = Editor.Together { agent: robot(), person: person(), person_session: b.me }
+        let _ = act(b, agent, [.Write("one")])?
+        let _ = follow(NotesModel {}, b.path, b.me)?
+        assert lines_of(b, b.me)? == "one"
+        // The same agent session goes on, and the person keeps up.
+        let _ = act(b, agent, [.Write("two")])?
+        let _ = follow(NotesModel {}, b.path, b.me)?
+        assert lines_of(b, b.me)? == "one two"
+        assert history_of(NotesModel {}, b.path, b.me)?.sessions.len() == 2
+        let .Some(c) = following(NotesModel {}, b.path, b.me)? else {
+            assert false
+            return
+        }
+        // The person's own edit ends the following; later agent work stays apart.
+        let _ = act(b, mine(b), [.Write("mine")])?
+        let _ = act(b, .Existing { session: c.agent_session }, [.Write("three")])?
+        let _ = follow(NotesModel {}, b.path, b.me)?
+        assert lines_of(b, b.me)? == "one two mine"
+        assert following(NotesModel {}, b.path, b.me)?.is_none()
+    }
+}
+
+test "names stay with their revisions, and removing a document removes its caches" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let photo = sp.revisions.join(tmp.path(), "photo.png")
+        std.sys.Fs.write(photo, bytes_of("pixels"))?
+        let at = act(b, mine(b), [.Attach(photo.clone())])?.revision
+        name_revision(NotesModel {}, b.path, at, .Some("with photo"))?
+        assert history_of(NotesModel {}, b.path, b.me)?.name_of(at) == .Some("with photo")
+        remove(b.path)?
+        assert !sp.revisions.exists(b.path)
+        let cache = sp.revisions.join(tmp.path(), ".cache")
+        for entry in std.sys.Fs.list(cache)? { assert entry.name == "files" || entry.name.starts_with(".") }
+        assert std.sys.Fs.list(sp.revisions.join(cache, "files"))?.is_empty()
+    }
+}
+
+test "a document copied with its caches keeps saving" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-doc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let b = notebook(tmp.path())?
+        let _ = act(b, mine(b), [.Write("a"), .Write("b")])?
+        // Elsewhere, as a restored backup is: two copies side by side would share one working copy.
+        let folder = sp.revisions.join(tmp.path(), "copy")
+        std.sys.Fs.make_dir_all(folder)?
+        let copied = Notebook { path: sp.revisions.join(folder, "notes.spectrum"), me: b.me }
+        let _ = std.sys.Fs.copy_file(b.path, copied.path)?
+        assert act(copied, mine(copied), [.Write("c")])?.document.lines == ["a", "b", "c"]
+        assert lines_of(b, b.me)? == "a b"
+        std.sys.Fs.remove_tree(sp.revisions.join(folder, ".cache"))?
+        assert lines_of(copied, b.me)? == "a b c"
+    }
+}

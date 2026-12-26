@@ -1,0 +1,283 @@
+/// Shapes made of lines and curves, turned into triangles as GPUI's PathBuilder does through lyon.
+namespace sp.window
+
+/// Triangles in logical pixels, for `Scene.path`.
+pub struct Path { priv points: Vec<Vec2> = [], pub bounds: Rect = Rect {} }
+
+/// Where the path is; `move_to`, `line_to`, and the rest go on from there.
+pub struct PathBuilder {
+    priv steps: Vec<Step> = []
+    /// 0 fills the shape, anything else draws its outline this wide.
+    priv width: f32 = 0.0
+    priv dashes: Vec<f32> = []
+    priv place: Affine = Affine {}
+    priv first: Vec2 = Vec2 {}
+    priv now: Vec2 = Vec2 {}
+    priv open: bool = false
+}
+
+@derive(Copy)
+priv struct Affine { a: f32 = 1.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 1.0, x: f32 = 0.0, y: f32 = 0.0 }
+
+/// Where the shape's outlines cross, what lies inside an even number of them is left out.
+pub fn PathBuilder.fill() -> PathBuilder { PathBuilder {} }
+
+pub fn PathBuilder.stroke(width: f32) -> PathBuilder { PathBuilder { width } }
+
+/// How long the pieces of a stroke are and how long the gaps between them, in turn.
+pub fn PathBuilder.dash(mut b: PathBuilder, lengths: [f32]) {
+    b.dashes = []
+    for _ in 0..1 + lengths.len() % 2 { for n in lengths { b.dashes.push(n) } }
+}
+
+pub fn PathBuilder.move_to(mut b: PathBuilder, x: f32, y: f32) {
+    if b.open { b.steps.push(.End(false)) }
+    b.first = at(x, y)
+    b.now = b.first
+    b.open = true
+    b.steps.push(.Begin(b.first))
+}
+
+/// Starts a new outline where the last one started. True when `to` itself had to be the start.
+priv fn PathBuilder.begin(mut b: PathBuilder, to: Vec2) -> bool {
+    if b.open { return false }
+    if b.steps.is_empty() {
+        b.move_to(to.x, to.y)
+        return true
+    }
+    b.move_to(b.first.x, b.first.y)
+    false
+}
+
+priv fn PathBuilder.add(mut b: PathBuilder, s: Step) {
+    let .Some(to) = s.to() else { return }
+    if b.begin(to) { return }
+    b.now = to
+    b.steps.push(s)
+}
+
+pub fn PathBuilder.line_to(mut b: PathBuilder, x: f32, y: f32) { b.add(.Line(at(x, y))) }
+
+/// A curve to `x`, `y`, pulled toward the point `cx`, `cy`.
+pub fn PathBuilder.curve_to(mut b: PathBuilder, x: f32, y: f32, cx: f32, cy: f32) { b.add(.Quad { c: at(cx, cy), to: at(x, y) }) }
+
+/// A curve to `x`, `y`, leaving toward `ax`, `ay` and arriving from `bx`, `by`.
+pub fn PathBuilder.cubic_bezier_to(mut b: PathBuilder, x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) {
+    b.add(.Cubic { a: at(ax, ay), b: at(bx, by), to: at(x, y) })
+}
+
+/// Part of an ellipse to `x`, `y`, as in SVG. `rotation` is in degrees.
+pub fn PathBuilder.arc_to(mut b: PathBuilder, rx: f32, ry: f32, rotation: f32, large: bool, sweep: bool, x: f32, y: f32) {
+    let to = at(x, y)
+    if std.f32.abs(rx) <= 1.1920929e-7 || std.f32.abs(ry) <= 1.1920929e-7 || b.now == to {
+        b.add(.Line(to))
+        return
+    }
+    let arc = arc_between(b.now, to, at(rx, ry), rotation * (PI / 180.0), large, sweep)
+    let off = b.now.minus(arc.center)
+    if std.f32.abs(off.x) < 1.0e-6 && std.f32.abs(off.y) < 1.0e-6 { return }
+    let start = off.angle() - arc.turn
+    let from = arc.at(start)
+    if !b.open { b.move_to(from.x, from.y) } else if from.minus(b.now).square() > 0.01 { b.steps.push(.Line(from)) }
+    for s in arc_steps(arc, start) {
+        b.steps.push(s)
+        if s.to() is .Some(p) { b.now = p }
+    }
+}
+
+/// Joins the end of this outline to its start.
+pub fn PathBuilder.close(mut b: PathBuilder) {
+    if !b.open { return }
+    b.steps.push(.End(true))
+    b.now = b.first
+    b.open = false
+}
+
+/// These change the whole shape, in the order they are called.
+pub fn PathBuilder.translate(mut b: PathBuilder, x: f32, y: f32) {
+    b.place.x += x
+    b.place.y += y
+}
+
+pub fn PathBuilder.scale(mut b: PathBuilder, k: f32) {
+    let p = b.place
+    b.place = Affine { a: p.a * k, b: p.b * k, c: p.c * k, d: p.d * k, x: p.x * k, y: p.y * k }
+}
+
+/// Clockwise, in degrees, around the point 0, 0.
+pub fn PathBuilder.rotate(mut b: PathBuilder, degrees: f32) {
+    let p = b.place
+    let turn = degrees * (PI / 180.0)
+    let u = at(p.a, p.b).turned(turn)
+    let v = at(p.c, p.d).turned(turn)
+    let o = at(p.x, p.y).turned(turn)
+    b.place = Affine { a: u.x, b: u.y, c: v.x, d: v.y, x: o.x, y: o.y }
+}
+
+priv fn Affine.of(m: Affine, p: Vec2) -> Vec2 { at(p.x * m.a + p.y * m.c + m.x, p.x * m.b + p.y * m.d + m.y) }
+
+pub fn PathBuilder.build(move b: PathBuilder) -> Path {
+    if b.open { b.steps.push(.End(false)) }
+    let m = b.place
+    for i in 0..b.steps.len() {
+        b.steps[i] = match b.steps[i] {
+            .Begin(p) => Step.Begin(m.of(p))
+            .Line(p) => Step.Line(m.of(p))
+            .Quad { c, to } => Step.Quad { c: m.of(c), to: m.of(to) }
+            .Cubic { a, b: d, to } => Step.Cubic { a: m.of(a), b: m.of(d), to: m.of(to) }
+            .End(closed) => Step.End(closed)
+        }
+    }
+    let top: Option<Vec2> = .None
+    let points: Vec<Vec2> = if b.width <= 0.0 {
+        filled(b.steps, mut top)
+    } else if b.dashes.is_empty() {
+        stroked(b.steps, b.width)
+    } else {
+        stroked(dashed(b.steps, b.dashes), b.width)
+    }
+    let bounds = Rect {}
+    if points.len() > 0 {
+        let low = top ?? points[0]
+        let high = low
+        for p in points {
+            low = at(std.f32.min(low.x, p.x), std.f32.min(low.y, p.y))
+            high = at(std.f32.max(high.x, p.x), std.f32.max(high.y, p.y))
+        }
+        bounds = Rect { x: low.x, y: low.y, w: high.x - low.x, h: high.y - low.y }
+    }
+    Path { points, bounds }
+}
+
+/// The place along the whole path where a straight piece ends, which step it is part of, and how far
+/// along that step.
+@derive(Copy)
+priv struct Mark { far: f32, step: u64, t: f32 }
+
+/// Cuts a path into dashes. Lengths run on from one outline to the next.
+priv fn dashed(steps: [Step], dashes: [f32]) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let sum: f32 = 0.0
+    for d in dashes { sum += d }
+    let marks: Vec<Mark> = []
+    let starts: Vec<Vec2> = []
+    let now = Vec2 {}
+    let first = Vec2 {}
+    let far: f32 = 0.0
+    for i in 0..steps.len() {
+        starts.push(now)
+        match steps[i] {
+            .Begin(p) => {
+                first = p
+                marks.push(Mark { far, step: i, t: 1.0 })
+            }
+            .Line(p) => {
+                far += now.minus(p).length()
+                marks.push(Mark { far, step: i, t: 1.0 })
+            }
+            .Quad { c, to } => far = measured(quad_pieces(now, c, to, 0.01), now, far, i, mut marks)
+            .Cubic { a, b, to } => far = measured(cubic_pieces(now, a, b, to, 0.01), now, far, i, mut marks)
+            .End(true) => {
+                far += now.minus(first).length()
+                marks.push(Mark { far, step: i, t: 1.0 })
+            }
+            .End(false) => {}
+        }
+        if steps[i].to() is .Some(p) { now = p } else { now = first }
+    }
+    if sum <= 0.0 || far <= 0.0 { return out }
+    let from: f32 = 0.0
+    let n: u64 = 0
+    let on = 0u64
+    while from < far {
+        let to = std.f32.min(from + dashes[n % dashes.len()], far)
+        if n % 2 == 0 {
+            // GPUI passes these as fractions of the length, which rounds them.
+            let a = from / far * far
+            let b = std.f32.min(to / far * far, far)
+            if a < b { on = cut_out(steps, starts, marks, a, b, on, mut out) }
+        }
+        from = to
+        n += 1
+    }
+    out
+}
+
+priv fn measured(pieces: Vec<Piece>, start: Vec2, from: f32, step: u64, mut marks: Vec<Mark>) -> f32 {
+    let far = from
+    let now = start
+    for p in pieces {
+        far += now.minus(p.to).length()
+        marks.push(Mark { far, step, t: p.t })
+        now = p.to
+    }
+    far
+}
+
+/// The first mark at or past `d`, from `on` forward.
+priv fn mark_at(marks: [Mark], d: f32, on: u64) -> u64 {
+    if d == 0.0 { return 1 }
+    let i = std.num.max(on, 1)
+    while i + 1 < marks.len() && marks[i].far < d { i += 1 }
+    i
+}
+
+priv fn t_at(marks: [Mark], i: u64, d: f32) -> f32 {
+    let before = marks[i - 1]
+    let here = marks[i]
+    let length = here.far - before.far
+    if length == 0.0 { return 0.0 }
+    let t0 = if before.step == here.step { before.t } else { 0.0 }
+    t0 + (here.t - t0) * ((d - before.far) / length)
+}
+
+/// Adds the path between two distances, and returns the mark it ended at.
+priv fn cut_out(steps: [Step], starts: [Vec2], marks: [Mark], a: f32, b: f32, on: u64, mut out: Vec<Step>) -> u64 {
+    let i = mark_at(marks, a, on)
+    let j = mark_at(marks, b, i)
+    let one = marks[i].step
+    let two = marks[j].step
+    let drawing = false
+    for k in one..two + 1 {
+        let t0 = if k == one { t_at(marks, i, a) } else { 0.0 }
+        let t1 = if k == two { t_at(marks, j, b) } else { 1.0 }
+        let s = steps[k]
+        if s is .End(true) { s = .Line(outline_start(steps, k)) }
+        if s is .Begin(_) || s is .End(_) {
+            if drawing { out.push(.End(false)) }
+            drawing = false
+            continue
+        }
+        let (from, part) = if t0 == 0.0 && t1 == 1.0 { (starts[k], s) } else { part_of(starts[k], s, t0, t1) }
+        if !drawing { out.push(.Begin(from)) }
+        out.push(part)
+        drawing = true
+        if steps[k] is .End(true) {
+            out.push(.End(false))
+            drawing = false
+        }
+    }
+    if drawing { out.push(.End(false)) }
+    j
+}
+
+priv fn outline_start(steps: [Step], end: u64) -> Vec2 {
+    let i = end
+    while i > 0 {
+        i -= 1
+        if steps[i] is .Begin(p) { return p }
+    }
+    Vec2 {}
+}
+
+/// How much its triangles cover, those that lie over each other twice.
+pub fn Path.area(p: Path) -> f32 {
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i + 2 < p.points.len() {
+        let one = p.points[i + 1].minus(p.points[i]).cross(p.points[i + 2].minus(p.points[i])) / 2.0
+        sum += if one < 0.0 { -one } else { one }
+        i += 3
+    }
+    sum
+}

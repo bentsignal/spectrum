@@ -1,0 +1,272 @@
+namespace sp.raw
+
+// From a sensor's samples to a picture: levels, missing colors, white balance, the camera's color
+// matrix, and sRGB's curve, the steps of rawler's default development in the same order and the
+// same 32-bit arithmetic, so that every pixel comes out the same.
+
+const SRGB_TO_XYZ: [f32; 9] = [0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.0721750, 0.0193339, 0.1191920, 0.9503041]
+
+/// How colors leave the camera's space.
+priv struct Balance {
+    /// False when the camera's matrix is unknown: colors then stay as they are.
+    known: bool
+    wb: [f32; 4]
+    /// Three rows of four: camera colors to sRGB.
+    m: [f32; 12]
+}
+
+/// Develops a photo, before it is turned upright.
+pub fn develop(raw: RawImage) -> Picture needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let whole = Rect { x: 0, y: 0, w: raw.width, h: raw.height }
+    let samples = if raw.floats.is_empty() { raw.data.len() } else { raw.floats.len() }
+    if samples < raw.width * raw.height * raw.cpp || samples == 0 { fail misfit() }
+    let balance = balance_of(raw)
+    match raw.kind {
+        .Gray => { fail sp.base.Fault.new("photos of only one color cannot be developed yet") }
+        .Mosaic => {
+            if raw.cpp != 1 { fail misfit() }
+            let area = raw.active ?? whole
+            if !area.within(whole) || area.w < 8 || area.h < 8 { fail misfit() }
+            let out = shown_part(raw, area.w, area.h)?
+            let level = Level.of(raw)?
+            let cfa = raw.cfa.shift(area.x, area.y)
+            if raw.cfa.is_rgb() {
+                if cfa.is_bayer() { develop_bayer(raw, level, cfa, area, out, balance) }
+                else { develop_any(raw, level, cfa, area, out, balance) }
+            } else if raw.cfa.color_count() == 4 && raw.planes.len() == 4 {
+                let full = four_colors(raw, level, cfa, area)?
+                finish(full, 4, area.w, out, balance)
+            } else { fail sp.base.Fault.new("the sensor's color filter is not known") }
+        }
+        .Linear => {
+            if raw.cpp != 1 && raw.cpp != 3 && raw.cpp != 4 { fail misfit() }
+            if raw.cpp == 1 { balance.known = false }
+            let out = shown_part(raw, raw.width, raw.height)?
+            let full = leveled(raw)?
+            finish(full, raw.cpp, raw.width, out, balance)
+        }
+    }
+}
+
+/// How many colors a photo is developed to: 1 for gray, else 3, or 4 when the camera's four are not
+/// known and stay as they are.
+pub fn RawImage.colors(raw: RawImage) -> u64 {
+    let parts = if raw.kind == .Linear { raw.cpp } else if raw.cfa.is_rgb() { 3 } else { 4 }
+    if parts == 4 && balance_of(raw).known { 3 } else { parts }
+}
+
+pub fn Rect.within(r: Rect, o: Rect) -> bool {
+    r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h
+}
+
+/// The part of a developed picture of this size that is kept.
+priv fn shown_part(raw: RawImage, width: u64, height: u64) -> Rect fails { sp.base.Fault } {
+    let whole = Rect { x: 0, y: 0, w: width, h: height }
+    let crop = raw.crop ?? (raw.active ?? { return whole })
+    // Without an active area rawler measures the crop from itself, so it starts at the corner.
+    let from = raw.active ?? crop
+    if crop.x < from.x || crop.y < from.y || crop.w > from.w || crop.h > from.h { fail misfit() }
+    if crop.w == width && crop.h == height { return whole }
+    let out = Rect { x: crop.x - from.x, y: crop.y - from.y, w: crop.w, h: crop.h }
+    if !out.within(whole) || out.w == 0 || out.h == 0 { fail misfit() }
+    out
+}
+
+/// Black and range for each place in a tile of 2 by 2.
+@derive(std.Copy)
+pub struct Level { black: [f32; 4], range: [f32; 4], width: u64, height: u64 }
+
+pub fn Level.of(raw: RawImage) -> Level fails { sp.base.Fault } {
+    let l = Level { black: [0.0; 4], range: [0.0; 4], width: raw.width, height: raw.height }
+    if raw.black.levels.is_empty() || raw.white.is_empty() { fail misfit() }
+    for i in 0..4u64 {
+        l.black[i] = raw.black.levels[if raw.black.levels.len() == 4 { i } else { 0 }]
+        l.range[i] = raw.white[if raw.white.len() == 4 { i } else { 0 }].to_f32() - l.black[i]
+    }
+    l
+}
+
+/// Scales `to.len()` samples from column `x` of row `y` on.
+pub fn Level.row(l: Level, raw: RawImage, x: u64, y: u64, mut to: [f32]) {
+    let base = y * l.width + x
+    let n = to.len()
+    if raw.floats.is_empty() {
+        let from: [u16] = raw.data[base..base + n]
+        for i in 0..n { to[i] = from[i].to_f32() }
+    } else {
+        let from: [f32] = raw.floats[base..base + n]
+        for i in 0..n { to[i] = from[i] }
+    }
+    // An odd last row or column is left as it is, as in rawler.
+    if y >= l.height / 2 * 2 { return }
+    let last = l.width / 2 * 2
+    let k = y % 2 * 2
+    let (b0, r0) = (l.black[k + x % 2], l.range[k + x % 2])
+    let (b1, r1) = (l.black[k + 1 - x % 2], l.range[k + 1 - x % 2])
+    let i: u64 = 0
+    while i + 1 < n && x + i + 1 < last {
+        to[i] = raised(to[i] - b0) / r0
+        to[i + 1] = raised(to[i + 1] - b1) / r1
+        i += 2
+    }
+    if i < n && x + i < last { to[i] = raised(to[i] - b0) / r0 }
+}
+
+@inline(always)
+priv fn raised(v: f32) -> f32 { if v.to_bits() >= 0x8000_0000 { 0.0 } else { v } }
+
+/// All samples of a photo that has every color at every pixel, scaled.
+priv fn leveled(raw: RawImage) -> Vec<f32> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let n = raw.white.len()
+    if raw.black.levels.len() != n || n == 0 { fail misfit() }
+    let line = raw.width * raw.cpp
+    let count = line * raw.height
+    let out: Vec<f32> = Vec.filled(count, 0.0f32)
+    let whole = count / n * n
+    std.tasks.par_for_chunks_mut(mut out, line) { row, mut to =>
+        for i in 0..to.len() {
+            let at = row * line + i
+            let v = if raw.floats.is_empty() { raw.data[at].to_f32() } else { raw.floats[at] }
+            let c = at % n
+            to[i] = if at < whole { raised(v - raw.black.levels[c]) / (raw.white[c].to_f32() - raw.black.levels[c]) } else { v }
+        }
+    }
+    move out
+}
+
+priv fn balance_of(raw: RawImage) -> Balance {
+    let b = Balance { known: false, wb: [1.0; 4], m: [0.0; 12] }
+    if !raw.wb[0].is_nan() { b.wb = raw.wb }
+    let n = raw.matrix.len() / 3
+    if n == 0 || raw.matrix.len() % 3 != 0 || n > 4 { return b }
+    b.known = true
+    let cam: [f32; 12] = [0.0; 12]
+    for i in 0..n { for j in 0..3u64 { for k in 0..3u64 { cam[i * 3 + j] += raw.matrix[i * 3 + k] * SRGB_TO_XYZ[k * 3 + j] } } }
+    // Each camera color answers white with 1.
+    for i in 0..4u64 {
+        let sum = 0.0f32 + cam[i * 3] + cam[i * 3 + 1] + cam[i * 3 + 2]
+        for j in 0..3u64 { cam[i * 3 + j] = if sum != 0.0 { cam[i * 3 + j] / sum } else { 0.0 } }
+    }
+    b.m = inverted(cam)
+    b
+}
+
+/// The least-squares inverse of four rows of three, as three rows of four.
+priv fn inverted(m: [f32; 12]) -> [f32; 12] {
+    let w: [f32; 18] = [0.0; 18]
+    for i in 0..3u64 {
+        w[i * 6 + i + 3] = 1.0
+        for j in 0..3u64 { for k in 0..4u64 { w[i * 6 + j] += m[k * 3 + i] * m[k * 3 + j] } }
+    }
+    for i in 0..3u64 {
+        let by = w[i * 6 + i]
+        for j in 0..6u64 { w[i * 6 + j] = w[i * 6 + j] / by }
+        for k in 0..3u64 {
+            if k != i {
+                let times = w[k * 6 + i]
+                for j in 0..6u64 { w[k * 6 + j] -= w[i * 6 + j] * times }
+            }
+        }
+    }
+    let out: [f32; 12] = [0.0; 12]
+    for i in 0..4u64 { for j in 0..3u64 { for k in 0..3u64 { out[j * 4 + i] += w[j * 6 + k + 3] * m[i * 3 + k] } } }
+    out
+}
+
+/// Turns light into the steps a screen shows.
+@derive(std.Copy)
+pub struct Steps { first: [u8; 1025] }
+
+pub fn Steps.new() -> Steps {
+    let s = Steps { first: [0; 1025] }
+    let code: u64 = 0
+    for i in 0..1025u64 {
+        let v = i.to_f32() / 1024.0
+        while code < 255 && v.to_bits() >= GAMMA_STEPS[code] { code += 1 }
+        s.first[i] = code.to_u8()
+    }
+    s
+}
+
+/// The step for `v`, which is not negative; what is not a number is black.
+@inline(always)
+@overflow(wrap)
+pub fn Steps.of(s: Steps, v: f32) -> u8 {
+    if !(v > 0.0) { return 0 }
+    if v >= 1.0 { return 255 }
+    let code = s.first[(v * 1024.0).to_u32().to_u64()].to_u64()
+    let bits = v.to_bits()
+    while code < 255 && bits >= GAMMA_STEPS[code] { code += 1 }
+    code.to_u8()
+}
+
+/// Writes one pixel from camera colors.
+@inline(always)
+priv fn put_pixel(b: Balance, s: Steps, c0: f32, c1: f32, c2: f32, c3: f32, four: bool, mut out: [u8], at: u64) {
+    let (r, g, l) = (c0, c1, c2)
+    if b.known {
+        let (x, y, z) = (c0 * b.wb[0], c1 * b.wb[1], c2 * b.wb[2])
+        r = b.m[0] * x + b.m[1] * y + b.m[2] * z
+        g = b.m[4] * x + b.m[5] * y + b.m[6] * z
+        l = b.m[8] * x + b.m[9] * y + b.m[10] * z
+        if four {
+            let w = c3 * b.wb[3]
+            r += b.m[3] * w
+            g += b.m[7] * w
+            l += b.m[11] * w
+        }
+        if r < 0.0 { r = 0.0 }
+        if g < 0.0 { g = 0.0 }
+        if l < 0.0 { l = 0.0 }
+        let most = larger(larger(r, g), l)
+        if most > 1.0 {
+            let mean = (r * r + g * g + l * l).sqrt() / 3.0f32.sqrt()
+            r = (r / most + mean) / 2.0
+            g = (g / most + mean) / 2.0
+            l = (l / most + mean) / 2.0
+        }
+    }
+    out[at] = s.of(r)
+    out[at + 1] = s.of(g)
+    out[at + 2] = s.of(l)
+    out[at + 3] = if four && !b.known { s.of(c3) } else { 255 }
+}
+
+/// The larger of two; a number wins over what is not one.
+@inline(always)
+priv fn larger(a: f32, b: f32) -> f32 { if a.is_nan() || a < b { b } else { a } }
+
+/// Colors, crops, and brightens samples that have all their colors, `parts` a pixel.
+priv fn finish(full: Vec<f32>, parts: u64, width: u64, out: Rect, b: Balance) -> Picture needs { std.tasks.Tasks } {
+    let rgba: Vec<u8> = Vec.filled(out.w * out.h * 4, 255u8)
+    let s = Steps.new()
+    std.tasks.par_for_chunks_mut(mut rgba, out.w * 4) { row, mut to =>
+        let from: [f32] = full[((out.y + row) * width + out.x) * parts..((out.y + row) * width + out.x + out.w) * parts]
+        for i in 0..out.w {
+            let at = i * parts
+            if parts == 1 { put_pixel(b, s, from[at], from[at], from[at], 0.0, false, mut to, i * 4); continue }
+            put_pixel(b, s, from[at], from[at + 1], from[at + 2], if parts == 4 { from[at + 3] } else { 0.0 }, parts == 4, mut to, i * 4)
+        }
+    }
+    Picture { width: out.w, height: out.h, rgba: move rgba }
+}
+
+/// Turns a picture upright, by EXIF's orientation.
+pub fn upright(move p: Picture, orientation: u32) -> Picture needs { std.tasks.Tasks } {
+    let (swap, across, down) = orientation_flips(orientation)
+    if !swap && !across && !down { return move p }
+    let (w, h) = (p.width, p.height)
+    let out: Vec<u8> = Vec.filled(p.rgba.len(), 0u8)
+    let from: [u8] = p.rgba
+    let line = if swap { h } else { w }
+    std.tasks.par_for_chunks_mut(mut out, line * 4) { row, mut to =>
+        for i in 0..line {
+            let (x, y) = if swap { (row, i) } else { (i, row) }
+            if across { x = w - 1 - x }
+            if down { y = h - 1 - y }
+            let v = std.bytes.load_u32_le(from, (y * w + x) * 4)
+            std.bytes.store_u32_le_slice(mut to, i * 4, v)
+        }
+    }
+    Picture { width: line, height: if swap { w } else { h }, rgba: move out }
+}

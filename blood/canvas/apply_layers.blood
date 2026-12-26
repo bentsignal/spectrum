@@ -1,0 +1,200 @@
+namespace sp.canvas
+
+/// Puts a new layer on top, selects it, and returns its id.
+priv fn add_at(mut d: Document, name: Option<str>, fallback: str, move kind: LayerKind, x: f32, y: f32) -> u64 fails { sp.base.Fault } {
+    require_finite("x", x)?
+    require_finite("y", y)?
+    d.add_layer(Layer { name: (name ?? fallback).clone(), transform: Transform { x, y }, kind: move kind })
+}
+
+/// Puts a layer at `index`, or on top when that is past the end.
+priv fn put_layer(mut d: Document, index: u64, move layer: Layer) {
+    // The index is held to the end of the list, so this cannot fail.
+    d.layers.insert(std.num.min(index, d.layers.len()), move layer) catch { _ => {} }
+}
+
+priv fn add_raster(mut d: Document, path: str, name: Option<str>, x: f32, y: f32) -> u64 needs { std.sys.Fs } fails { sp.base.Fault } {
+    require_finite("x", x)?
+    require_finite("y", y)?
+    let resolved = std.sys.Fs.resolve(path) catch { e => fail sp.base.io(e, "could not open raster layer $path") }
+    let _ = raster_dimensions(resolved)?
+    let fallback = file_stem(resolved)
+    add_at(mut d, name, fallback, LayerKind.Raster { path: move resolved }, x, y)?
+}
+
+/// The index of an unlocked layer.
+priv fn unlocked(d: Document, id: u64) -> u64 fails { sp.base.Fault } {
+    let i = d.layer_index(id)?
+    if d.layers[i].locked { fail fault("layer $id is locked") }
+    i
+}
+
+/// The index of a layer whose size can become `size`: a pixel mask only fits the size it was made at.
+priv fn resizable_shape(d: Document, id: u64, size: (u32, u32)) -> u64 fails { sp.base.Fault } {
+    let i = d.layer_index(id)?
+    if d.layers[i].pixel_mask is .Some(mask) && (mask.width != size.0 || mask.height != size.1) {
+        fail fault("resize pixel-masked layer $id with its transform instead of changing shape dimensions")
+    }
+    i
+}
+
+priv fn replace_path(mut d: Document, id: u64, geometry: PathGeometry) -> CommandOutput fails { sp.base.Fault } {
+    if d.layers[d.layer_index(id)?].pixel_mask.is_some() { fail fault("path layers cannot carry pixel masks") }
+    let i = unlocked(d, id)?
+    let .Path { color, .. } = d.layers[i].kind else { fail fault("layer $id is not a path layer") }
+    if !geometry.closed { d.layers[i].shape_fill = .None }
+    d.layers[i].kind = .Path { geometry: geometry.clone(), color }
+    done_to("replace_path", "updated path geometry", id)
+}
+
+/// Fails when the document has no room for another such layer's strokes and masks.
+priv fn check_room(d: Document, layer: Layer) fails { sp.base.Fault } {
+    let extra: u64 = 0
+    if layer.kind is .Paint { program } {
+        d.validate_paint_budget(.None, .Some(program.clone()))?
+        extra += program.clip_bytes()
+    }
+    if layer.pixel_mask is .Some(mask) { extra += mask.alpha.bytes.len() }
+    d.validate_mask_budget(d.selection, extra)?
+}
+
+priv fn duplicate_layer(mut d: Document, id: u64) -> CommandOutput fails { sp.base.Fault } {
+    let i = d.layer_index(id)?
+    let layer = d.layers[i].clone()
+    check_room(d, layer)?
+    layer.id = d.allocate_id()
+    layer.name = "${layer.name} copy"
+    layer.transform.x += 16.0
+    layer.transform.y += 16.0
+    let made = layer.id
+    put_layer(mut d, i + 1, move layer)
+    d.selected = .Some(made)
+    d.validate_mask_budget(d.selection, 0)?
+    done_to("duplicate_layer", "duplicated layer", made)
+}
+
+/// The commands that set one thing on one layer.
+priv fn set_on_layer(mut d: Document, command: Command) -> CommandOutput needs { std.sys.Fs } fails { sp.base.Fault } {
+    match command {
+        .SetVisibility { id, visible } => {
+            d.layers[d.layer_index(id)?].visible = visible
+            done_to("set_visibility", "updated visibility", id)
+        }
+        .SetLocked { id, locked } => {
+            d.layers[d.layer_index(id)?].locked = locked
+            done_to("set_locked", "updated layer lock", id)
+        }
+        .SetOpacity { id, opacity } => {
+            require_finite("opacity", opacity)?
+            d.layers[d.layer_index(id)?].opacity = sp.imaging.clamp(opacity, 0.0, 1.0)
+            done_to("set_opacity", "updated opacity", id)
+        }
+        .SetBlendMode { id, blend_mode } => {
+            d.layers[d.layer_index(id)?].blend_mode = blend_mode
+            done_to("set_blend_mode", "updated blend mode", id)
+        }
+        .SetDissolveSeed { id, seed } => {
+            d.layers[d.layer_index(id)?].dissolve_seed = seed
+            done_to("set_dissolve_seed", "updated dissolve seed", id)
+        }
+        .SetTransform { id, transform } => {
+            transform.validate()?
+            d.layers[unlocked(d, id)?].transform = transform.sanitized()
+            done_to("set_transform", "transformed layer", id)
+        }
+        .SetRotation { id, degrees } => {
+            require_finite("rotation", degrees)?
+            d.layers[unlocked(d, id)?].transform.rotation = whole_turns_off(degrees)
+            done_to("set_rotation", "rotated layer", id)
+        }
+        .AdjustLayer { id, patch } => {
+            let i = d.layer_index(id)?
+            let adjustments = d.layers[i].adjustments.clone()
+            sp.imaging.AdjustmentPatch.apply_to(patch.clone(), mut adjustments)
+            validate_adjustments(adjustments)?
+            d.layers[i].adjustments = move adjustments
+            done_to("adjust_layer", "adjusted layer", id)
+        }
+        .SetLayerAdjustments { id, adjustments } => {
+            let tidy = adjustments.sanitized()
+            validate_adjustments(tidy)?
+            d.layers[d.layer_index(id)?].adjustments = move tidy
+            done_to("set_layer_adjustments", "set layer adjustments", id)
+        }
+        .ResetLayerAdjustments { id } => {
+            d.layers[d.layer_index(id)?].adjustments = sp.imaging.Adjustments {}
+            done_to("reset_layer_adjustments", "reset layer adjustments", id)
+        }
+        .SetMask { id, mask } => {
+            mask.validate()?
+            d.layers[d.layer_index(id)?].mask = mask.sanitized()
+            done_to("set_mask", "updated layer mask", id)
+        }
+        .SetVectorMask { id, mask } => {
+            if mask is .Some(m) { m.validate()? }
+            d.layers[unlocked(d, id)?].vector_mask = mask.clone()
+            done_to("set_vector_mask", "updated vector mask", id)
+        }
+        .SetShapeStroke { id, stroke } => {
+            require_finite("shape stroke width", stroke.width)?
+            let i = d.layer_index(id)?
+            if !d.layers[i].kind.is_shape() { fail fault("layer $id is not a shape layer") }
+            d.layers[i].stroke = stroke.sanitized()
+            done_to("set_shape_stroke", "updated shape stroke", id)
+        }
+        .SetLayerStyle { id, style } => {
+            style.validate()?
+            d.layers[unlocked(d, id)?].style = style.clone().sanitized()
+            done_to("set_layer_style", "updated layer style", id)
+        }
+        .SetShapeFill { id, fill } => {
+            if fill is .Some(.Gradient(g)) { g.validate()? }
+            let i = unlocked(d, id)?
+            if !d.layers[i].kind.is_shape() { fail fault("layer $id is not a shape layer") }
+            if d.layers[i].kind.is_open_path() && fill.is_some() { fail fault("open path layers cannot have a shape fill") }
+            d.layers[i].shape_fill = if fill is .Some(.Gradient(g)) { .Some(.Gradient(sp.imaging.Gradient.canonicalized(g.clone()))) } else { .None }
+            done_to("set_shape_fill", "updated shape fill", id)
+        }
+        .RasterizeShape { id, path, scale } => rasterize_shape(mut d, id, path, scale)?
+        .SetClipping { id, enabled } => {
+            d.layers[d.layer_index(id)?].clip_to_below = enabled
+            done_to("set_clipping", "updated clipping", id)
+        }
+        _ => fail fault("this canvas command is not known")
+    }
+}
+
+/// An angle from 0 up to 360.
+priv fn whole_turns_off(degrees: f32) -> f32 {
+    let left = degrees % 360.0
+    if left < 0.0 { left + 360.0 } else { left }
+}
+
+/// Swaps a shape for a picture of it, which must be the shape's size at `scale`.
+priv fn rasterize_shape(mut d: Document, id: u64, path: str, scale: f32) -> CommandOutput needs { std.sys.Fs } fails { sp.base.Fault } {
+    require_finite("rasterization scale", scale)?
+    if scale <= 0.0 { fail fault("rasterization scale must be positive") }
+    let i = d.layer_index(id)?
+    let .Some(shape) = shape_dimensions(d.layers[i]) else { fail fault("layer is not a parametric shape") }
+    let origin = if path_bounds(d.layers[i]) is .Some(bounds) { bounds.origin } else { 0.0f32 }
+    let resolved = std.sys.Fs.resolve(path) catch { e => fail sp.base.io(e, "could not open rasterized shape $path") }
+    let made = raster_dimensions(resolved)?
+    let expected = (scaled_dimension(shape.0, scale), scaled_dimension(shape.1, scale))
+    if made.0 != expected.0 || made.1 != expected.1 {
+        let times = "$scale"
+        if times.ends_with(".0") { times = times[0..times.len() - 2].clone() }
+        fail fault("rasterized shape is ${made.0}x${made.1}, expected ${expected.0}x${expected.1} at ${times}x")
+    }
+    let t = d.layers[i].transform
+    t.x += origin * t.scale_x
+    t.y += origin * t.scale_y
+    t.scale_x /= scale
+    t.scale_y /= scale
+    d.layers[i].transform = t
+    d.layers[i].kind = .Raster { path: move resolved }
+    d.layers[i].stroke = ShapeStroke {}
+    d.layers[i].shape_fill = .None
+    d.layers[i].pixel_mask = .None
+    d.layers[i].vector_mask = .None
+    done_to("rasterize_shape", "rasterized shape layer", id)
+}

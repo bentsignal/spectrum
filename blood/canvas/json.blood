@@ -1,0 +1,17 @@
+namespace sp.canvas
+
+// Large parts of a document are written field by field, because deriving would mean copying their
+// pixels into a separate struct first.
+priv fn put_field<T: std.Json>(mut out: [u8], mut at: u64, name: str, value: T) {
+    std.json.put(mut out, mut at, ",\"$name\":")
+    std.Json.to_json(value, mut out, mut at)
+}
+
+priv fn put_first_field<T: std.Json>(mut out: [u8], mut at: u64, name: str, value: T) {
+    std.json.put(mut out, mut at, "{\"$name\":")
+    std.Json.to_json(value, mut out, mut at)
+}
+
+priv fn put_some<T: std.Json>(mut out: [u8], mut at: u64, name: str, value: Option<T>) {
+    if value is .Some(x) { put_field(mut out, mut at, name, x) }
+}

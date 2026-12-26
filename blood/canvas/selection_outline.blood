@@ -1,0 +1,353 @@
+namespace sp.canvas
+
+pub const MAX_SELECTION_OUTLINE_EDGES: u64 = 65536
+priv const MAX_COARSE_CELLS: u64 = MAX_SELECTION_OUTLINE_EDGES / 4
+/// Pixels selected at least this much are inside the outline.
+priv const SELECTED_FROM: u8 = 128
+
+/// The outline of a selection's mask: every closed loop, or too many edges to trace.
+pub enum MaskOutline { Exact(Vec<Vec<sp.imaging.Point>>), Complex }
+
+/// A line of the marching ants, on screen.
+@derive(Copy, std.Eq)
+pub struct OutlineLine { pub start: sp.imaging.Point, pub end: sp.imaging.Point }
+
+/// Marching ants for one moment: a dark line under light dashes.
+pub struct AntsFrame { pub contrast: Vec<OutlineLine>, pub light: Vec<OutlineLine> }
+
+/// One pixel side between selected and not, walked with the selection on its right.
+@derive(Copy)
+priv struct MaskEdge { start: (u32, u32), end: (u32, u32), direction: u8 }
+
+/// The loops around a mask that covers `bounds` of the canvas.
+pub fn selection_mask_outline(bounds: sp.imaging.PixelRegion, alpha: [u8]) -> MaskOutline {
+    if !fits(bounds, alpha) { return .Exact([]) }
+    let whole = sp.imaging.PixelRegion { x: 0, y: 0, width: bounds.width, height: bounds.height }
+    let .Some(edges) = mask_edges(bounds.width, bounds.height, whole, alpha) else { return .Complex }
+    let loops: Vec<Vec<sp.imaging.Point>> = []
+    for ring in trace_loops(edges) {
+        let placed: Vec<sp.imaging.Point> = []
+        for p in ring { placed.push(on_canvas(bounds, p)) }
+        loops.push(move placed)
+    }
+    .Exact(move loops)
+}
+
+/// The outline of the part of a complex mask in `view`, in the mask's pixels: every edge when they
+/// are few enough, otherwise marks for blocks that are partly selected.
+pub fn complex_selection_mask_outline(
+    bounds: sp.imaging.PixelRegion, alpha: [u8], view: sp.imaging.PixelRegion,
+) -> Vec<Vec<sp.imaging.Point>> {
+    if !fits(bounds, alpha) { return [] }
+    let x = std.num.min(view.x, bounds.width)
+    let y = std.num.min(view.y, bounds.height)
+    let right = std.num.min(view.x.to_u64() + view.width.to_u64(), bounds.width.to_u64()).to_u32()
+    let bottom = std.num.min(view.y.to_u64() + view.height.to_u64(), bounds.height.to_u64()).to_u32()
+    if right <= x || bottom <= y { return [] }
+    let seen = sp.imaging.PixelRegion { x, y, width: right - x, height: bottom - y }
+    if mask_edges(bounds.width, bounds.height, seen, alpha) is .Some(edges) {
+        let out: Vec<Vec<sp.imaging.Point>> = []
+        for e in edges { out.push([on_canvas(bounds, e.start), on_canvas(bounds, e.end)]) }
+        return out
+    }
+    coarse_outline(bounds, alpha, seen)
+}
+
+/// The marching ants along `paths`, scaled and moved to the screen, inside `clip`. `phase` moves
+/// the dashes, each `dash` long.
+pub fn marching_ants(
+    paths: [Vec<sp.imaging.Point>], scale: f32, offset: sp.imaging.Point, clip: Box, phase: f32, dash: f32,
+) -> AntsFrame {
+    let frame = AntsFrame { contrast: [], light: [] }
+    let cycle = dash * 2.0
+    if !std.f32.is_finite(cycle) || cycle <= 0.0 { return frame }
+    for path in paths {
+        let walked = 0.0f32
+        for i in 1..path.len() {
+            let start = sp.imaging.Point.new(offset.x + path[i - 1].x * scale, offset.y + path[i - 1].y * scale)
+            let end = sp.imaging.Point.new(offset.x + path[i].x * scale, offset.y + path[i].y * scale)
+            let length = std.f32.hypot(end.x - start.x, end.y - start.y)
+            if !std.f32.is_finite(length) || length <= 1.1920929e-7 { continue }
+            if visible_part(start, end, clip) is .Some((from, to)) {
+                frame.contrast.push(part_of(start, end, from, to))
+                let at = walked + from * length
+                let last = walked + to * length
+                while at < last {
+                    let place = remainder(at + phase, cycle)
+                    let lit = place < dash
+                    let run = if lit { dash - place } else { cycle - place }
+                    let next = std.f32.min(at + std.f32.max(run, 0.01), last)
+                    if lit {
+                        let a = sp.imaging.clamp((at - walked) / length, 0.0, 1.0)
+                        let b = sp.imaging.clamp((next - walked) / length, 0.0, 1.0)
+                        frame.light.push(part_of(start, end, a, b))
+                    }
+                    // Far along a path a dash can be too short to move `at`; stop instead of looping.
+                    if next <= at { break }
+                    at = next
+                }
+            }
+            walked += length
+        }
+    }
+    frame
+}
+
+priv fn remainder(v: f32, by: f32) -> f32 {
+    if v >= 0.0 && v < by { return v }
+    // The same as `%`, without a call to the C library: these are all exact where the quotient is small.
+    let r = if v > 0.0 && v / by < 16777216.0 {
+        let (whole, part) = (v.to_f64(), by.to_f64())
+        let left = whole - part * (whole / part).to_u64().to_f64()
+        if left < 0.0 { left += part }
+        if left >= part { left -= part }
+        left.to_f32()
+    } else {
+        v % by
+    }
+    if r < 0.0 { r + by } else { r }
+}
+
+priv fn part_of(a: sp.imaging.Point, b: sp.imaging.Point, from: f32, to: f32) -> OutlineLine {
+    OutlineLine {
+        start: sp.imaging.Point.new(a.x + (b.x - a.x) * from, a.y + (b.y - a.y) * from)
+        end: sp.imaging.Point.new(a.x + (b.x - a.x) * to, a.y + (b.y - a.y) * to)
+    }
+}
+
+/// How far along a line it enters and leaves `clip`, from 0 to 1.
+priv fn visible_part(start: sp.imaging.Point, end: sp.imaging.Point, clip: Box) -> Option<(f32, f32)> {
+    let lower = 0.0f32
+    let upper = 1.0f32
+    let sides: [(f32, f32, f32, f32); 2] = [
+        (start.x, end.x - start.x, clip.min.x, clip.max.x),
+        (start.y, end.y - start.y, clip.min.y, clip.max.y),
+    ]
+    for (origin, along, low, high) in sides {
+        if std.f32.abs(along) <= 1.1920929e-7 {
+            if origin < low || origin > high { return .None }
+            continue
+        }
+        let first = (low - origin) / along
+        let second = (high - origin) / along
+        lower = std.f32.max(lower, std.f32.min(first, second))
+        upper = std.f32.min(upper, std.f32.max(first, second))
+        if lower > upper { return .None }
+    }
+    .Some((sp.imaging.clamp(lower, 0.0, 1.0), sp.imaging.clamp(upper, 0.0, 1.0)))
+}
+
+priv fn fits(bounds: sp.imaging.PixelRegion, alpha: [u8]) -> bool {
+    bounds.width != 0 && bounds.height != 0 && bounds.width.to_u64() * bounds.height.to_u64() == alpha.len
+}
+
+priv fn is_selected(alpha: [u8], width: u32, x: u32, y: u32) -> bool {
+    alpha[y.to_u64() * width.to_u64() + x.to_u64()] >= SELECTED_FROM
+}
+
+/// How many sides `mask_edges` finds, or some number over the limit.
+priv fn count_edges(width: u32, height: u32, view: sp.imaging.PixelRegion, alpha: [u8]) -> u64 {
+    let w = width.to_u64()
+    let (left, right) = (view.x.to_u64(), (view.x + view.width).to_u64())
+    let count: u64 = 0
+    for y in view.y.to_u64()..(view.y + view.height).to_u64() {
+        let line = alpha[y * w..(y + 1) * w]
+        let row = line[left..right]
+        count += if y == 0 { selected_in(row) } else { selected_beside(row, alpha[(y - 1) * w + left..(y - 1) * w + right]) }
+        count += if y + 1 == height.to_u64() { selected_in(row) } else { selected_beside(row, alpha[(y + 1) * w + left..(y + 1) * w + right]) }
+        count += selected_beside(row[1..row.len], row[0..row.len - 1]) + selected_beside(row[0..row.len - 1], row[1..row.len])
+        if row[0] >= SELECTED_FROM && (left == 0 || line[left - 1] < SELECTED_FROM) { count += 1 }
+        if row[row.len - 1] >= SELECTED_FROM && (right == w || line[right] < SELECTED_FROM) { count += 1 }
+        if count > MAX_SELECTION_OUTLINE_EDGES { break }
+    }
+    count
+}
+
+/// How many pixels are selected where the one next to them, in `beside`, is not.
+@overflow(wrap)
+priv fn selected_beside(row: [u8], beside: [u8]) -> u64 {
+    let count: u32 = 0
+    for i in 0..std.num.min(row.len, beside.len) { count += ((row[i] & (255 - beside[i])) / SELECTED_FROM).to_u32() }
+    count.to_u64()
+}
+
+/// The sides between selected pixels and the rest, or `None` when there are too many.
+priv fn mask_edges(width: u32, height: u32, view: sp.imaging.PixelRegion, alpha: [u8]) -> Option<Vec<MaskEdge>> {
+    let count = count_edges(width, height, view, alpha)
+    if count > MAX_SELECTION_OUTLINE_EDGES { return .None }
+    let edges: Vec<MaskEdge> = Vec.with_capacity(count)
+    let w = width.to_u64()
+    for y in view.y..view.y + view.height {
+        let row = alpha[y.to_u64() * w..(y.to_u64() + 1) * w]
+        for x in view.x..view.x + view.width {
+            if row[x.to_u64()] < SELECTED_FROM { continue }
+            if y == 0 || !is_selected(alpha, width, x, y - 1) {
+                edges.push(MaskEdge { start: (x, y), end: (x + 1, y), direction: 0 })
+            }
+            if x + 1 == width || !is_selected(alpha, width, x + 1, y) {
+                edges.push(MaskEdge { start: (x + 1, y), end: (x + 1, y + 1), direction: 1 })
+            }
+            if y + 1 == height || !is_selected(alpha, width, x, y + 1) {
+                edges.push(MaskEdge { start: (x + 1, y + 1), end: (x, y + 1), direction: 2 })
+            }
+            if x == 0 || !is_selected(alpha, width, x - 1, y) {
+                edges.push(MaskEdge { start: (x, y + 1), end: (x, y), direction: 3 })
+            }
+        }
+    }
+    .Some(move edges)
+}
+
+/// Joins edges into closed loops. Where two loops touch at a corner, each turns right first.
+priv fn trace_loops(edges: [MaskEdge]) -> Vec<Vec<(u32, u32)>> {
+    // At most two edges leave a corner.
+    let leaving: Map<u64, (u64, Option<u64>)> = Map.new()
+    for i in 0..edges.len {
+        let key = corner_key(edges[i].start)
+        let both: (u64, Option<u64>) = if (try leaving.get(key)).ok() is .Some((first, _)) { (first, .Some(i)) } else { (i, .None) }
+        leaving.insert(key, both)
+    }
+    let used: Vec<bool> = Vec.filled(edges.len, false)
+    let loops: Vec<Vec<(u32, u32)>> = []
+    for first in 0..edges.len {
+        if used[first] { continue }
+        let start = edges[first].start
+        let points: Vec<(u32, u32)> = [start]
+        let at = first
+        while !used[at] {
+            used[at] = true
+            points.push(edges[at].end)
+            if edges[at].end == start { break }
+            let .Some((a, b)) = (try leaving.get(corner_key(edges[at].end))).ok() else { break }
+            let next: Option<u64> = if used[a] { .None } else { .Some(a) }
+            if b is .Some(other) && !used[other] {
+                let from = edges[at].direction
+                if used[a] || turn_rank(from, edges[other].direction) < turn_rank(from, edges[a].direction) { next = .Some(other) }
+            }
+            let .Some(chosen) = next else { break }
+            at = chosen
+        }
+        let ring = without_straight_points(points)
+        if ring.len() >= 4 && ring[0] == ring[ring.len() - 1] { loops.push(move ring) }
+    }
+    loops
+}
+
+priv fn corner_key(p: (u32, u32)) -> u64 { p.1.to_u64() * 0x100000000 + p.0.to_u64() }
+
+/// Right turns come first, then straight on, then left.
+priv fn turn_rank(previous: u8, next: u8) -> u8 {
+    match (next + 4 - previous) % 4 {
+        1 => 0
+        0 => 1
+        3 => 2
+        _ => 3
+    }
+}
+
+priv fn without_straight_points(points: [(u32, u32)]) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    for i in 0..points.len {
+        if i > 0 && i + 1 < points.len {
+            let a = points[i - 1]
+            let b = points[i]
+            let c = points[i + 1]
+            if (a.0 == b.0 && b.0 == c.0) || (a.1 == b.1 && b.1 == c.1) { continue }
+        }
+        out.push(points[i])
+    }
+    out
+}
+
+@derive(Copy, std.Eq)
+priv enum BlockFill { Empty, Full, Mixed }
+
+/// An outline of blocks of pixels: the sides of wholly selected blocks, and a diamond in each
+/// partly selected one.
+priv fn coarse_outline(bounds: sp.imaging.PixelRegion, alpha: [u8], view: sp.imaging.PixelRegion) -> Vec<Vec<sp.imaging.Point>> {
+    let pixels = view.width.to_u64() * view.height.to_u64()
+    let per_cell = (pixels + MAX_COARSE_CELLS - 1) / MAX_COARSE_CELLS
+    let span = std.num.max(std.f64.ceil(std.f64.sqrt(per_cell.to_f64())).to_u32(), 1)
+    while blocks(view.width, span).to_u64() * blocks(view.height, span).to_u64() > MAX_COARSE_CELLS { span += 1 }
+    let columns = blocks(view.width, span)
+    let rows = blocks(view.height, span)
+    let cells: Vec<BlockFill> = []
+    for row in 0..rows {
+        for column in 0..columns {
+            let b = block(view, span, column, row)
+            let count: u64 = 0
+            for y in b.y..b.y + b.height {
+                let start = y.to_u64() * bounds.width.to_u64() + b.x.to_u64()
+                count += selected_in(alpha[start..start + b.width.to_u64()])
+            }
+            let every = b.width.to_u64() * b.height.to_u64()
+            cells.push(if count == 0 { BlockFill.Empty } else if count == every { BlockFill.Full } else { BlockFill.Mixed })
+        }
+    }
+    let paths: Vec<Vec<sp.imaging.Point>> = []
+    let across = columns.to_u64()
+    for row in 0..rows {
+        for column in 0..columns {
+            let i = row.to_u64() * across + column.to_u64()
+            let b = block(view, span, column, row)
+            if cells[i] == .Mixed { paths.push(diamond(bounds, b)) }
+            if cells[i] != .Full { continue }
+            let right = b.x + b.width
+            let bottom = b.y + b.height
+            let a = on_canvas(bounds, (b.x, b.y))
+            let c = on_canvas(bounds, (right, bottom))
+            let top_right = on_canvas(bounds, (right, b.y))
+            let bottom_left = on_canvas(bounds, (b.x, bottom))
+            if if row > 0 { cells[i - across] != .Full } else { view.y == 0 } { paths.push([a, top_right]) }
+            if if column + 1 < columns { cells[i + 1] != .Full } else { right == bounds.width } { paths.push([top_right, c]) }
+            if if row + 1 < rows { cells[i + across] != .Full } else { bottom == bounds.height } { paths.push([c, bottom_left]) }
+            if if column > 0 { cells[i - 1] != .Full } else { view.x == 0 } { paths.push([bottom_left, a]) }
+        }
+    }
+    paths
+}
+
+@overflow(wrap)
+priv fn selected_in(alpha: [u8]) -> u64 {
+    let count: u32 = 0
+    for a in alpha { count += (a / SELECTED_FROM).to_u32() }
+    count.to_u64()
+}
+
+priv fn blocks(length: u32, span: u32) -> u32 { (length + span - 1) / span }
+
+priv fn block(view: sp.imaging.PixelRegion, span: u32, column: u32, row: u32) -> sp.imaging.PixelRegion {
+    let x = view.x + column * span
+    let y = view.y + row * span
+    sp.imaging.PixelRegion {
+        x
+        y
+        width: std.num.min(span, view.x + view.width - x)
+        height: std.num.min(span, view.y + view.height - y)
+    }
+}
+
+priv fn diamond(bounds: sp.imaging.PixelRegion, b: sp.imaging.PixelRegion) -> Vec<sp.imaging.Point> {
+    let left = b.x.to_f32()
+    let top = b.y.to_f32()
+    let right = (b.x + b.width).to_f32()
+    let bottom = (b.y + b.height).to_f32()
+    let ox = bounds.x.to_f32()
+    let oy = bounds.y.to_f32()
+    let cx = ox + (left + right) * 0.5
+    let cy = oy + (top + bottom) * 0.5
+    let inset_x = b.width.to_f32() * 0.2
+    let inset_y = b.height.to_f32() * 0.2
+    let first = sp.imaging.Point.new(cx, oy + (top + inset_y))
+    [
+        first,
+        sp.imaging.Point.new(ox + (right - inset_x), cy),
+        sp.imaging.Point.new(cx, oy + (bottom - inset_y)),
+        sp.imaging.Point.new(ox + (left + inset_x), cy),
+        first,
+    ]
+}
+
+priv fn on_canvas(bounds: sp.imaging.PixelRegion, p: (u32, u32)) -> sp.imaging.Point {
+    sp.imaging.Point.new(bounds.x.to_f32() + p.0.to_f32(), bounds.y.to_f32() + p.1.to_f32())
+}

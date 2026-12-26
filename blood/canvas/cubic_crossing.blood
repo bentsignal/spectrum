@@ -1,0 +1,295 @@
+namespace sp.canvas
+
+// Where a cubic crosses a horizontal or vertical line, solved in f64. The answer places the cut
+// that tiles make in a curve, so the order of its fallbacks follows tiny-skia too.
+
+priv const TINY: f64 = 2.220446049250313e-16
+priv const SMALL: f64 = 1.1920928955078125e-7
+
+@inline priv fn is_tiny(v: f64) -> bool { std.f64.abs(v) < TINY }
+@inline priv fn is_tiny_beside(v: f64, other: f64) -> bool { v == 0.0 || std.f64.abs(v) < std.f64.abs(other * SMALL) }
+
+/// Whether two values are within 16 steps of each other as f32.
+priv fn nearly_same(a: f64, b: f64) -> bool {
+    let limit = 3.402823466e38f32.to_f64()
+    if std.f64.abs(a) < limit && std.f64.abs(b) < limit {
+        let x = float_order(a.to_f32())
+        let y = float_order(b.to_f32())
+        return x < y + 16 && y < x + 16
+    }
+    std.f64.abs(a - b) / std.f64.max(std.f64.abs(a), std.f64.abs(b)) < SMALL * 16.0
+}
+
+/// The bits of a float as a number that grows with it.
+priv fn float_order(v: f32) -> i64 {
+    let bits = std.f32.to_bits(v)
+    let size = (bits & 2147483647).to_i64()
+    if bits > 2147483647 { -size } else { size }
+}
+
+/// Up to three solutions.
+@derive(Copy)
+pub struct Solutions {
+    count: u64 = 0
+    at: [f64; 3] = [0.0, 0.0, 0.0]
+}
+
+pub fn Solutions.add(mut s: Solutions, v: f64) {
+    s.at[s.count] = v
+    s.count += 1
+}
+
+priv fn solve_linear(b: f64, c: f64) -> Solutions {
+    let s = Solutions {}
+    if is_tiny(b) {
+        if c == 0.0 { s.add(0.0) }
+    } else {
+        s.add(-c / b)
+    }
+    s
+}
+
+priv fn solve_quadratic(a: f64, b: f64, c: f64) -> Solutions {
+    if a == 0.0 { return solve_linear(b, c) }
+    let p = b / (2.0 * a)
+    let q = c / a
+    if is_tiny(a) && (std.f64.abs(p) > 1.0 / SMALL || std.f64.abs(q) > 1.0 / SMALL) { return solve_linear(b, c) }
+    let p2 = p * p
+    let s = Solutions {}
+    if !nearly_same(p2, q) && p2 < q { return s }
+    let root = if p2 > q { std.f64.sqrt(p2 - q) } else { 0.0 }
+    s.add(root - p)
+    if !nearly_same(root - p, -root - p) { s.add(-root - p) }
+    s
+}
+
+/// Cube root the way tiny-skia finds it: a guess from the bits, then three rounds of Halley.
+priv fn cube_root(v: f64) -> f64 {
+    let d = std.f64.abs(v)
+    if d < 1.6940658945086007e-21 { return 0.0 }
+    let high = (std.f64.to_bits(d) >> 32).to_u32() / 3 + 715094163
+    let a = std.f64.from_bits(high.to_u64() << 32)
+    for _ in 0..3 {
+        let a3 = a * a * a
+        a = a * (a3 + d + d) / (a3 + a3 + d)
+    }
+    if v < 0.0 { -a } else { a }
+}
+
+priv fn solve_cubic(a: f64, b: f64, c: f64, d: f64) -> Solutions {
+    if is_tiny(a) && is_tiny_beside(a, b) && is_tiny_beside(a, c) && is_tiny_beside(a, d) { return solve_quadratic(b, c, d) }
+    if is_tiny_beside(d, a) && is_tiny_beside(d, b) && is_tiny_beside(d, c) {
+        let s = solve_quadratic(a, b, c)
+        for i in 0..s.count { if is_tiny(s.at[i]) { return s } }
+        s.add(0.0)
+        return s
+    }
+    if is_tiny(a + b + c + d) {
+        let s = solve_quadratic(a, a + b, -d)
+        for i in 0..s.count { if nearly_same(s.at[i], 1.0) { return s } }
+        s.add(1.0)
+        return s
+    }
+    let inverse = 1.0 / a
+    let e = b * inverse
+    let f = c * inverse
+    let g = d * inverse
+    let e2 = e * e
+    let q = (e2 - f * 3.0) / 9.0
+    let r = (2.0 * e2 * e - 9.0 * e * f + 27.0 * g) / 54.0
+    let q3 = q * q * q
+    let below = r * r - q3
+    let third = e / 3.0
+    let s = Solutions {}
+    if below < 0.0 {
+        let pi = 3.141592653589793f64
+        let theta = std.f64.acos(std.f64.max(std.f64.min(1.0, r / std.f64.sqrt(q3)), -1.0))
+        let k = -2.0 * std.f64.sqrt(q)
+        s.add(k * std.f64.cos(theta / 3.0) - third)
+        let second = k * std.f64.cos((theta + 2.0 * pi) / 3.0) - third
+        if !nearly_same(s.at[0], second) { s.add(second) }
+        let last = k * std.f64.cos((theta - 2.0 * pi) / 3.0) - third
+        if !nearly_same(s.at[0], last) && (s.count == 1 || !nearly_same(s.at[1], last)) { s.add(last) }
+        return s
+    }
+    let h = cube_root(std.f64.abs(r) + std.f64.sqrt(below))
+    if r > 0.0 { h = -h }
+    if h != 0.0 { h += q / h }
+    s.add(h - third)
+    if nearly_same(h - third, q3) {
+        let other = -h / 2.0 - third
+        if !nearly_same(s.at[0], other) { s.add(other) }
+    }
+    s
+}
+
+/// The solutions from 0 to 1, without repeats.
+priv fn in_unit(s: Solutions) -> Solutions {
+    let kept = Solutions {}
+    for i in 0..s.count {
+        let v = s.at[i]
+        if v > -TINY && v < 1.0 + TINY { add_new(mut kept, std.f64.max(std.f64.min(1.0, v), 0.0)) }
+    }
+    kept
+}
+
+priv fn add_new(mut s: Solutions, v: f64) {
+    for i in 0..s.count { if is_tiny(s.at[i] - v) { return } }
+    if s.count < 3 { s.add(v) }
+}
+
+/// A cubic in f64.
+@derive(Copy)
+priv struct WideCubic { x: [f64; 4], y: [f64; 4] }
+
+priv fn cubic_at(v: [f64; 4], t: f64) -> f64 {
+    if t == 0.0 { return v[0] }
+    if t == 1.0 { return v[3] }
+    let u = 1.0 - t
+    let u2 = u * u
+    let t2 = t * t
+    u2 * u * v[0] + 3.0 * u2 * t * v[1] + 3.0 * u * t2 * v[2] + t2 * t * v[3]
+}
+
+/// Where the cubic reaches `target` along an axis, best answer first.
+priv fn crossings(c: WideCubic, vertical: bool, target: f64) -> Solutions {
+    let v = if vertical { c.y } else { c.x }
+    let a = v[3]
+    let b = v[2] * 3.0
+    let e = v[1] * 3.0
+    let d = v[0]
+    a -= d - e + b
+    b += 3.0 * d - 2.0 * e
+    e -= 3.0 * d
+    let raw = solve_cubic(a, b, e, d - target)
+    let found = in_unit(raw)
+    for i in 0..raw.count {
+        let s = raw.at[i]
+        if !(s < 1.0 + TINY) && s <= 1.00005 {
+            add_new(mut found, 1.0)
+        } else if !(s > -TINY) && s >= -0.00005 {
+            add_new(mut found, 0.0)
+        }
+    }
+    for i in 0..found.count {
+        if !is_tiny(cubic_at(v, found.at[i]) - target) { return searched_crossings(c, vertical, target) }
+    }
+    found
+}
+
+/// Finds crossings by halving between the places where the cubic turns or bends.
+priv fn searched_crossings(c: WideCubic, vertical: bool, target: f64) -> Solutions {
+    let v = if vertical { c.y } else { c.x }
+    let turns = in_unit(solve_quadratic(v[3] - v[0] + 3.0 * (v[1] - v[2]), 2.0 * (v[0] - v[1] - v[1] + v[2]), v[1] - v[0]))
+    let ax = c.x[1] - c.x[0]
+    let ay = c.y[1] - c.y[0]
+    let bx = c.x[2] - 2.0 * c.x[1] + c.x[0]
+    let by = c.y[2] - 2.0 * c.y[1] + c.y[0]
+    let cx = c.x[3] + 3.0 * (c.x[1] - c.x[2]) - c.x[0]
+    let cy = c.y[3] + 3.0 * (c.y[1] - c.y[2]) - c.y[0]
+    let bends = in_unit(solve_quadratic(bx * cy - by * cx, ax * cy - ay * cx, ax * by - ay * bx))
+    let stops: Vec<f64> = []
+    for i in 0..turns.count { stops.push(turns.at[i]) }
+    for i in 0..bends.count { stops.push(bends.at[i]) }
+    stops.push(0.0)
+    std.slice.sort_f64(mut stops)
+    stops.push(1.0)
+    let found = Solutions {}
+    for i in 0..stops.len() - 1 {
+        if stops[i] == stops[i + 1] { continue }
+        if search(c, v, stops[i], stops[i + 1], target) is .Some(t) {
+            if found.count == 3 { return Solutions {} }
+            found.add(t)
+        }
+    }
+    found
+}
+
+priv fn search(c: WideCubic, v: [f64; 4], min: f64, max: f64, target: f64) -> Option<f64> {
+    let t = (min + max) / 2.0
+    let step = (t - min) / 2.0
+    let at = (cubic_at(c.x, t), cubic_at(c.y, t))
+    let off = cubic_at(v, t) - target
+    loop {
+        let before = std.f64.max(min, t - step)
+        if stands_still(c, before, at) { return .None }
+        let less = cubic_at(v, before) - target
+        let last = step
+        step /= 2.0
+        if (if off > 0.0 { off > less } else { off < less }) {
+            t = before
+        } else {
+            let after = t + last
+            if after > max || stands_still(c, after, at) { return .None }
+            let more = cubic_at(v, after) - target
+            if (if off > 0.0 { off <= more } else { off >= more }) { continue }
+            t = after
+        }
+        at = (cubic_at(c.x, t), cubic_at(c.y, t))
+        off = cubic_at(v, t) - target
+        if is_tiny(off) { return .Some(t) }
+    }
+}
+
+/// Rust compares without the size of the difference here: any drop counts as standing still.
+priv fn stands_still(c: WideCubic, t: f64, at: (f64, f64)) -> bool {
+    cubic_at(c.x, t) - at.0 < SMALL / 2.0 && cubic_at(c.y, t) - at.1 < SMALL / 2.0
+}
+
+/// Splits a one-way cubic where it reaches `target` along an axis.
+priv fn split_at_line(c: [Pt; 4], vertical: bool, target: f32) -> [Pt; 7] {
+    let wide = WideCubic {
+        x: [c[0].x.to_f64(), c[1].x.to_f64(), c[2].x.to_f64(), c[3].x.to_f64()]
+        y: [c[0].y.to_f64(), c[1].y.to_f64(), c[2].y.to_f64(), c[3].y.to_f64()]
+    }
+    let found = crossings(wide, vertical, target.to_f64())
+    if found.count == 0 {
+        let v = [c[0].along(vertical), c[1].along(vertical), c[2].along(vertical), c[3].along(vertical)]
+        return split_cubic(c, closest_reach(v, target))
+    }
+    let x = split_wide(wide.x, found.at[0])
+    let y = split_wide(wide.y, found.at[0])
+    let made: [Pt; 7] = [ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, ZERO]
+    for i in 0..7 { made[i] = pt(x[i].to_f32(), y[i].to_f32()) }
+    made
+}
+
+priv fn split_wide(v: [f64; 4], t: f64) -> [f64; 7] {
+    if t == 0.5 {
+        return [
+            v[0], (v[0] + v[1]) / 2.0, (v[0] + 2.0 * v[1] + v[2]) / 4.0, (v[0] + 3.0 * (v[1] + v[2]) + v[3]) / 8.0,
+            (v[1] + 2.0 * v[2] + v[3]) / 4.0, (v[2] + v[3]) / 2.0, v[3],
+        ]
+    }
+    let ab = v[0] + (v[1] - v[0]) * t
+    let bc = v[1] + (v[2] - v[1]) * t
+    let cd = v[2] + (v[3] - v[2]) * t
+    let abc = ab + (bc - ab) * t
+    let bcd = bc + (cd - bc) * t
+    [v[0], ab, abc, abc + (bcd - abc) * t, bcd, cd, v[3]]
+}
+
+/// Where a one-way cubic comes closest to `target`, by halving.
+priv fn closest_reach(v: [f32; 4], target: f32) -> f32 {
+    let d = v[0]
+    let a = v[3] + 3.0 * (v[1] - v[2]) - d
+    let b = 3.0 * (v[2] - v[1] - v[1] + d)
+    let c = 3.0 * (v[1] - d)
+    let goal = target - d
+    let t = 0.5f32
+    let best = t
+    let step = 0.25f32
+    let closest = 3.402823466e38f32
+    loop {
+        let reached = ((a * t + b) * t + c) * t
+        let off = std.f32.abs(reached - goal)
+        if closest > off {
+            closest = off
+            best = t
+        }
+        let last = t
+        t += if reached < goal { step } else { -step }
+        step *= 0.5
+        if !(closest > 0.25 && last != t) { return best }
+    }
+}

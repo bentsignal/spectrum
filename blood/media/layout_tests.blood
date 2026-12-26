@@ -1,0 +1,79 @@
+namespace sp.media
+
+/// Every field offset and constant in `layout.blood`, by its name in C.
+priv fn layout() -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    let fields: Vec<(str, str, u64)> = [
+        ("AVFormatContext", "iformat", FORMAT_INPUT), ("AVFormatContext", "oformat", FORMAT_OUTPUT)
+        ("AVFormatContext", "pb", FORMAT_IO), ("AVFormatContext", "nb_streams", FORMAT_STREAM_COUNT)
+        ("AVFormatContext", "streams", FORMAT_STREAMS), ("AVFormatContext", "duration", FORMAT_DURATION)
+        ("AVInputFormat", "name", INPUT_NAME), ("AVOutputFormat", "flags", OUTPUT_FLAGS)
+        ("AVStream", "codecpar", STREAM_PARAMETERS), ("AVStream", "time_base", STREAM_TIME_BASE)
+        ("AVStream", "start_time", STREAM_START), ("AVStream", "duration", STREAM_DURATION)
+        ("AVStream", "nb_frames", STREAM_FRAMES), ("AVStream", "disposition", STREAM_DISPOSITION)
+        ("AVStream", "metadata", STREAM_METADATA), ("AVStream", "avg_frame_rate", STREAM_AVERAGE_RATE)
+        ("AVStream", "r_frame_rate", STREAM_RATE)
+        ("AVCodecParameters", "codec_type", PARAMETERS_KIND), ("AVCodecParameters", "codec_id", PARAMETERS_CODEC)
+        ("AVCodecParameters", "coded_side_data", PARAMETERS_SIDE_DATA)
+        ("AVCodecParameters", "nb_coded_side_data", PARAMETERS_SIDE_DATA_COUNT)
+        ("AVCodecParameters", "format", PARAMETERS_FORMAT), ("AVCodecParameters", "width", PARAMETERS_WIDTH)
+        ("AVCodecParameters", "height", PARAMETERS_HEIGHT), ("AVCodecParameters", "framerate", PARAMETERS_FRAME_RATE)
+        ("AVCodecParameters", "color_range", PARAMETERS_RANGE), ("AVCodecParameters", "color_primaries", PARAMETERS_PRIMARIES)
+        ("AVCodecParameters", "color_trc", PARAMETERS_TRANSFER), ("AVCodecParameters", "color_space", PARAMETERS_SPACE)
+        ("AVCodecParameters", "ch_layout", PARAMETERS_CHANNELS), ("AVCodecParameters", "sample_rate", PARAMETERS_SAMPLE_RATE)
+        ("AVPacketSideData", "data", SIDE_DATA_BYTES), ("AVPacketSideData", "size", SIDE_DATA_SIZE)
+        ("AVPacket", "pts", PACKET_PTS), ("AVPacket", "stream_index", PACKET_STREAM), ("AVPacket", "duration", PACKET_DURATION)
+        ("AVFrame", "data", FRAME_DATA), ("AVFrame", "linesize", FRAME_STRIDES), ("AVFrame", "extended_data", FRAME_PLANES)
+        ("AVFrame", "width", FRAME_WIDTH), ("AVFrame", "height", FRAME_HEIGHT), ("AVFrame", "nb_samples", FRAME_SAMPLES)
+        ("AVFrame", "format", FRAME_FORMAT), ("AVFrame", "pts", FRAME_PTS), ("AVFrame", "sample_rate", FRAME_SAMPLE_RATE)
+        ("AVFrame", "color_range", FRAME_RANGE), ("AVFrame", "colorspace", FRAME_SPACE)
+        ("AVFrame", "best_effort_timestamp", FRAME_BEST_TIME), ("AVFrame", "ch_layout", FRAME_CHANNELS)
+        ("AVFrame", "hw_frames_ctx", FRAME_HARDWARE), ("AVCodecContext", "hw_device_ctx", CONTEXT_DEVICE)
+        ("AVPixFmtDescriptor", "flags", PIXEL_FLAGS), ("AVPixFmtDescriptor", "log2_chroma_h", PIXEL_COLOR_ROWS)
+        ("AVPixFmtDescriptor", "comp[0].depth", PIXEL_DEPTH)
+        ("AVDictionaryEntry", "value", DICT_VALUE)
+        ("AVChannelLayout", "nb_channels", 4), ("AVChannelLayout", "u.mask", 8), ("AVChannelLayout", "opaque", 16)
+    ]
+    for (record, field, at) in fields { out.push(("offsetof($record, $field)", at.to_i64())) }
+    let sizes: Vec<(str, i64)> = [
+        ("sizeof(AVChannelLayout)", 24), ("sizeof(AVRational)", 8), ("sizeof(((AVFrame *)0)->format)", 4)
+        ("sizeof(((AVStream *)0)->nb_frames)", 8), ("sizeof(((AVPacketSideData *)0)->size)", 8)
+        ("LIBAVUTIL_VERSION_MAJOR", 61), ("LIBAVCODEC_VERSION_MAJOR", 63), ("LIBAVFORMAT_VERSION_MAJOR", 63)
+        ("LIBSWSCALE_VERSION_MAJOR", 10), ("LIBSWRESAMPLE_VERSION_MAJOR", 7)
+        ("AVMEDIA_TYPE_VIDEO", KIND_VIDEO.to_i64()), ("AVMEDIA_TYPE_AUDIO", KIND_AUDIO.to_i64())
+        ("AV_CODEC_ID_MPEG1VIDEO", CODEC_MPEG1.to_i64()), ("AV_HWDEVICE_TYPE_D3D11VA", DEVICE_D3D11.to_i64()), ("AV_HWDEVICE_TYPE_VIDEOTOOLBOX", DEVICE_VIDEOTOOLBOX.to_i64())
+        ("AV_CODEC_ID_MPEG2VIDEO", CODEC_MPEG2.to_i64()), ("AV_CODEC_ID_AAC", CODEC_AAC.to_i64())
+        ("AV_PIX_FMT_YUV420P", FORMAT_YUV420P.to_i64()), ("AV_PIX_FMT_NV12", FORMAT_NV12.to_i64())
+        ("AV_PIX_FMT_RGBA", FORMAT_RGBA.to_i64()), ("AV_PIX_FMT_BGRA", FORMAT_BGRA.to_i64())
+        ("AV_PIX_FMT_YUV422P10LE", FORMAT_YUV422P10.to_i64())
+        ("AV_SAMPLE_FMT_FLT", SAMPLES_FLOAT.to_i64()), ("AV_SAMPLE_FMT_FLTP", SAMPLES_FLOAT_PLANAR.to_i64())
+        ("AVERROR_EOF", ERROR_END.to_i64()), ("AVERROR(EAGAIN)", ERROR_AGAIN.to_i64()), ("AVERROR_INVALIDDATA", ERROR_DATA.to_i64())
+        ("AV_PKT_DATA_DISPLAYMATRIX", DISPLAY_MATRIX.to_i64()), ("AV_DISPOSITION_ATTACHED_PIC", ATTACHED_PICTURE.to_i64())
+        ("AVFMT_GLOBALHEADER", GLOBAL_HEADER_FORMAT.to_i64()), ("AV_PIX_FMT_FLAG_RGB", PIXEL_IS_RGB)
+        ("AVCOL_SPC_RGB", SPACE_RGB.to_i64()), ("AVCOL_SPC_BT709", SPACE_BT709.to_i64()), ("AVCOL_SPC_UNSPECIFIED", SPACE_UNKNOWN.to_i64())
+        ("AVCOL_RANGE_MPEG", RANGE_VIDEO.to_i64()), ("AVCOL_RANGE_JPEG", RANGE_FULL.to_i64()), ("FF_QP2LAMBDA", QUALITY_UNIT), ("AVDISCARD_NONREF", DISCARD_UNUSED)
+        ("SWS_BILINEAR", SCALE_BILINEAR), ("SWS_FULL_CHR_H_INT", SCALE_FULL_CHROMA), ("SWS_ACCURATE_RND", SCALE_ACCURATE)
+        ("SWS_CS_ITU709", MATRIX_BT709.to_i64()), ("SWS_CS_ITU601", MATRIX_BT601.to_i64())
+        ("AVIO_FLAG_WRITE", 2), ("AVSEEK_FLAG_ANY | AVSEEK_FLAG_BACKWARD", 5), ("AV_LOG_ERROR", LOG_ERRORS.to_i64()), ("AV_LOG_QUIET", LOG_QUIET.to_i64())
+    ]
+    for (name, value) in sizes { out.push((name.clone(), value)) }
+    out
+}
+
+test "field offsets and constants match FFmpeg's own headers" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let folder = std.r#test.TempDir.with_prefix("sp_layout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let source = "#include <errno.h>\n#include <stddef.h>\n#include <libavcodec/avcodec.h>\n#include <libavformat/avformat.h>\n#include <libavutil/dict.h>\n#include <libavutil/hwcontext.h>\n#include <libavutil/pixdesc.h>\n#include <libswscale/swscale.h>\n#include <libswresample/swresample.h>\n"
+        for (name, value) in layout() { source.push("_Static_assert(($name) == $value, \"$name\");\n") }
+        let path = folder.join("layout.c")?
+        let bytes = zero_ended(source)
+        bytes.truncate(source.len)
+        std.sys.Fs.write(path, bytes)?
+        let command = std.sys.command("clang")
+        for argument in ["-fsyntax-only", "-I${std.sys.Env.var("FFMPEG_DIR") ?? ""}/include", path] { std.sys.arg(mut command, argument) }
+        let done = std.sys.Process.run_status(command)?
+        assert std.text.from_utf8_lossy(done.stderr) == ""
+        assert done.status is std.sys.Exit.Code { code: 0 }
+    }
+}

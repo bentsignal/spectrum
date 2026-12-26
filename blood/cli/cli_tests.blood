@@ -1,0 +1,244 @@
+namespace sp.cli
+
+/// Runs a command on the library at `root` and returns its answer.
+priv fn ask(root: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let line: Vec<str> = ["--library", root.clone()]
+    for word in words { line.push(word.clone()) }
+    let a = read_arguments(line) catch { u => fail sp.base.Fault.new(u.message) }
+    run(a)?
+}
+
+/// Runs an editor command on `asset`.
+priv fn ask_on(root: str, domain: str, asset: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let line: Vec<str> = [domain.clone(), "--asset", asset.clone()]
+    for word in words { line.push(word.clone()) }
+    ask(root, line)?
+}
+
+/// The part of an answer at a path such as `assets.0.id`: text plain, anything else as JSON.
+priv fn at(json: str, path: str) -> str fails { sp.base.Fault } {
+    let value = std.json.Value.parse(json) catch { _ => fail sp.base.Fault.new("not JSON: $json") }
+    for step in std.text.split(path, ".") { value = member(value, step)? }
+    if value is .Str { value: text } { return text.clone() }
+    let out = ""
+    lay_out(value, true, 0, mut out)
+    out
+}
+
+priv fn member(value: std.json.Value, name: str) -> std.json.Value fails { sp.base.Fault } {
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() { if keys[i] == name { return values[i].clone() } }
+        }
+        .List { items } => {
+            let i = std.num.parse_u64(name) catch { _ => fail sp.base.Fault.new("not an index: $name") }
+            if i < items.len() { return items[i].clone() }
+        }
+        _ => ()
+    }
+    fail sp.base.Fault.new("there is no $name")
+}
+
+priv fn size_at(json: str, path: str) -> u64 fails { sp.base.Fault } {
+    let value = std.json.Value.parse(json) catch { _ => fail sp.base.Fault.new("not JSON: $json") }
+    if !path.is_empty() { for step in std.text.split(path, ".") { value = member(value, step)? } }
+    match value { .Object { keys, .. } => keys.len(), .List { items } => items.len(), _ => fail sp.base.Fault.new("$path is neither a list nor an object") }
+}
+
+priv fn picture(dir: str, name: str, width: u32, height: u32, color: [u8; 4]) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let path = sp.revisions.join(dir, name)
+    let bytes = sp.image.encode(sp.imaging.Pixels.filled(width, height, color), .Png, 100)?
+    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "test") }
+    path
+}
+
+test "schemas are given without creating a library, and editor commands need an asset" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = sp.revisions.join(tmp.path(), "absent")
+        let all = ask(root, ["schema"])?
+        for domain in ["images", "canvas"] {
+            assert size_at(all, domain)? > 0
+            assert size_at(ask(root, [domain.clone(), "schema"])?, "")? > 0
+        }
+        assert !sp.revisions.exists(root)
+        for domain in ["images", "canvas"] {
+            let .Err(e) = try ask(root, [domain.clone(), "inspect"]) else { fail sp.base.Fault.new("inspected nothing") }
+            assert std.text.contains(e.message, "--asset")
+        }
+        assert !sp.revisions.exists(root)
+    }
+}
+
+test "commands edit, export, and keep canvases current" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = sp.revisions.join(tmp.path(), "library")
+        let image = at(ask(root, ["images", "import", picture(tmp.path(), "original.png", 16, 16, [50, 60, 70, 255])?])?, "assets.0.id")?
+        let canvas = at(ask(root, ["canvas", "new", "Test", "--width", "16", "--height", "16"])?, "id")?
+        let _ = ask(root, ["canvas", "place", canvas.clone(), image.clone()])?
+        let before = at(ask(root, ["canvas", "--asset", canvas.clone(), "sample", "8", "8"])?, "color")?
+        let _ = ask(root, ["images", "--asset", image.clone(), "edit", "--exposure", "1"])?
+        assert at(ask(root, ["canvas", "--asset", canvas.clone(), "sample", "8", "8"])?, "color")? != before
+        assert at(ask(root, ["images", "--asset", image.clone(), "inspect"])?, "image.adjustments.exposure")? == "1.0"
+        let _ = ask(root, ["images", "--asset", image.clone(), "crop", "--width", "0.5"])?
+        let _ = ask(root, ["images", "--asset", image.clone(), "undo"])?
+        assert size_at(ask(root, ["images", "--asset", image.clone(), "history"])?, "revisions")? == 3
+        assert at(ask(root, ["images", "--asset", image.clone(), "inspect"])?, "image.adjustments.crop")? == "null"
+        let _ = ask(root, ["canvas", "--asset", canvas.clone(), "add-text", "Hello"])?
+        assert size_at(ask(root, ["canvas", "--asset", canvas.clone(), "inspect"])?, "document.layers")? == 2
+        let small = sp.revisions.join(tmp.path(), "export.jpg")
+        let _ = ask(root, ["images", "export", image.clone(), small.clone(), "--quality", "80", "--max-size", "8"])?
+        let read = sp.image.decode(std.sys.Fs.read(small)?)?
+        assert read.width == 8 && read.height == 8
+        assert (try ask(root, ["canvas", "--asset", image.clone(), "inspect"])) is .Err(_)
+        assert (try ask(root, ["images", "--asset", canvas.clone(), "inspect"])) is .Err(_)
+        assert (try ask(root, ["images", "--asset", image.clone(), "list"])) is .Err(_)
+        assert (try ask(root, ["images", "export", image.clone(), sp.revisions.join(root, "overwrite.png")])) is .Err(_)
+    }
+}
+
+test "imports are batches, and projects group assets without owning them" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = sp.revisions.join(tmp.path(), "library")
+        let grey: [u8; 4] = [90, 90, 90, 255]
+        let trip = ask(root, ["images", "import", picture(tmp.path(), "a.png", 4, 4, grey)?, picture(tmp.path(), "b.png", 4, 4, grey)?, "--new-project", "Trip"])?
+        let project = at(trip, "project")?
+        assert size_at(trip, "assets")? == 2
+        assert at(ask(root, ["images", "import", picture(tmp.path(), "c.png", 4, 4, grey)?])?, "project")? == "null"
+        assert size_at(ask(root, ["library", "--unassigned"])?, "assets")? == 1
+        assert size_at(ask(root, ["imports"])?, "")? == 2
+        assert at(ask(root, ["projects", "remove", project.clone(), at(trip, "assets.0.id")?])?, "project.assets")? == "1"
+        let canvas = at(ask(root, ["canvas", "new", "Poster", "--project", project.clone()])?, "id")?
+        assert at(ask(root, ["projects", "show", project.clone()])?, "assets.0.id")? == canvas
+        assert (try ask(root, ["projects", "create", "trip"])) is .Err(_)
+        assert (try ask(root, ["images", "import", sp.revisions.join(tmp.path(), "missing.png"), "--new-project", "Broken"])) is .Err(_)
+        assert size_at(ask(root, ["projects", "list"])?, "")? == 1
+        let _ = ask(root, ["projects", "delete", project.clone()])?
+        assert size_at(ask(root, ["library", "--unassigned"])?, "assets")? == 4
+    }
+}
+
+test "agents work together by default, or separately in their own session" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = sp.revisions.join(tmp.path(), "library")
+        let image = at(ask(root, ["images", "import", picture(tmp.path(), "photo.png", 8, 8, [90, 90, 90, 255])?])?, "assets.0.id")?
+        let _ = ask(root, ["images", "--asset", image.clone(), "edit", "--exposure", "1"])?
+        let started = ask(root, ["agent", "start", image.clone(), "--mode", "separate", "--name", "Helper"])?
+        let session = at(started, "session")?
+        assert at(started, "mode")? == "separate"
+        let _ = ask(root, ["images", "--asset", image.clone(), "--session", session.clone(), "edit", "--exposure", "2"])?
+        assert at(ask(root, ["--session", session.clone(), "images", "--asset", image.clone(), "inspect"])?, "image.adjustments.exposure")? == "2.0"
+        assert at(ask(root, ["images", "--asset", image.clone(), "inspect"])?, "image.adjustments.exposure")? == "1.0"
+        assert at(ask(root, ["agent", "status", image.clone(), "--session", session.clone()])?, "mode")? == "separate"
+        let sessions = at(ask(root, ["images", "--asset", image.clone(), "history"])?, "sessions")?
+        assert std.text.contains(sessions, "\"Helper\"") && std.text.contains(sessions, "\"You\"")
+    }
+}
+
+test "deleted images wait in the trash, and canvases draw placeholders" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = sp.revisions.join(tmp.path(), "library")
+        let imported = ask(root, ["images", "import", picture(tmp.path(), "red.png", 40, 30, [255, 0, 0, 255])?, "--new-project", "Trip"])?
+        let image = at(imported, "assets.0.id")?
+        let canvas = at(ask(root, ["canvas", "new", "Poster", "--width", "40", "--height", "30"])?, "id")?
+        let _ = ask(root, ["canvas", "place", canvas.clone(), image.clone()])?
+        let look: Vec<str> = ["canvas", "--asset", canvas.clone(), "sample", "20", "15"]
+        assert at(ask(root, look.clone())?, "color")? == "ff0000ff"
+        let deleted = ask(root, ["delete", image.clone()])?
+        assert at(deleted, "projects.0.name")? == "Trip" && at(deleted, "dependents.0.id")? == canvas
+        let placeholder = at(ask(root, look.clone())?, "color")?
+        assert placeholder != "ff0000ff"
+        assert size_at(ask(root, ["trash", "list"])?, "")? == 1
+        let _ = ask(root, ["trash", "restore", image.clone()])?
+        assert at(ask(root, look.clone())?, "color")? == "ff0000ff"
+        let _ = ask(root, ["delete", image.clone()])?
+        let document = sp.revisions.join(root, at(imported, "assets.0.document")?)
+        assert sp.revisions.exists(document)
+        let _ = ask(root, ["trash", "empty"])?
+        assert !sp.revisions.exists(document)
+        assert at(ask(root, look.clone())?, "color")? == placeholder
+        assert at(ask(root, ["copy", canvas.clone()])?, "kind")? == "canvas"
+    }
+}
+
+/// Names, search, previews, and jumps on one asset of either kind, which has had two edits.
+priv fn check_history(root: str, domain: str, asset: str, edit: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let history = ask_on(root, domain, asset, ["history"])?
+    assert size_at(history, "revisions")? == 3 && size_at(history, "names")? == 0
+    let first = at(history, "revisions.1.id")?
+    // The first line of work begins at the first revision, so a name given on it goes there.
+    let start = at(history, "revisions.0.id")?
+    let current = at(history, "current")?
+    let _ = ask_on(root, domain, asset, ["history-name", first.clone(), "Warm look"])?
+    let named = ask_on(root, domain, asset, ["history"])?
+    assert size_at(named, "revisions")? == 3 && at(named, "current")? == current && at(named, "names.$start")? == "Warm look"
+    assert at(ask_on(root, domain, asset, ["history", "--search", "warm"])?, "matches.0")? == start
+    assert size_at(ask_on(root, domain, asset, ["history", "--search", "no such"])?, "matches")? == 0
+    let _ = ask_on(root, domain, asset, ["history-name", first.clone(), "--clear"])?
+    assert size_at(ask_on(root, domain, asset, ["history"])?, "names")? == 0
+    assert (try ask_on(root, domain, asset, ["history-name", first.clone()])) is .Err(_)
+    let shown = at(ask_on(root, domain, asset, ["history-preview", first.clone(), "--size", "32"])?, "path")?
+    let bytes = std.sys.Fs.read(shown) catch { e => fail sp.base.io(e, "test") }
+    let read = sp.image.decode(bytes)?
+    assert read.width <= 32 && read.height <= 32
+    assert at(ask_on(root, domain, asset, ["history"])?, "current")? == current
+
+    // An agent starts where the person is. The person goes back, branches, and joins it again.
+    let started = ask(root, ["agent", "start", asset.clone(), "--mode", "separate", "--name", "Helper"])?
+    let session = at(started, "session")?
+    let _ = ask_on(root, domain, asset, ["history-jump", first.clone()])?
+    assert at(ask_on(root, domain, asset, ["history"])?, "current")? == first
+    let _ = ask_on(root, domain, asset, edit)?
+    let side = at(ask_on(root, domain, asset, ["history"])?, "current")?
+    let _ = ask_on(root, domain, asset, ["history-name", side.clone(), "Side"])?
+    let _ = ask_on(root, domain, asset, ["history-name", first.clone(), "Main"])?
+    let both = ask_on(root, domain, asset, ["history"])?
+    assert at(both, "names.$side")? == "Side" && at(both, "names.$start")? == "Main" && size_at(both, "names")? == 2
+    let _ = ask_on(root, domain, asset, ["history-jump", "--to-session", session.clone()])?
+    assert at(ask_on(root, domain, asset, ["history"])?, "current")? == at(started, "base_revision")?
+}
+
+test "image and canvas revisions are named, searched, previewed, and joined" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = sp.revisions.join(tmp.path(), "library")
+        let image = at(ask(root, ["images", "import", picture(tmp.path(), "photo.png", 48, 32, [90, 120, 150, 255])?])?, "assets.0.id")?
+        let _ = ask(root, ["images", "--asset", image.clone(), "edit", "--exposure", "1"])?
+        let _ = ask(root, ["images", "--asset", image.clone(), "edit", "--contrast", "20"])?
+        check_history(root, "images", image, ["edit", "--exposure", "2"])?
+        let canvas = at(ask(root, ["canvas", "new", "Board", "--width", "64", "--height", "48"])?, "id")?
+        let _ = ask(root, ["canvas", "--asset", canvas.clone(), "add-text", "Hello"])?
+        let _ = ask(root, ["canvas", "--asset", canvas.clone(), "add-text", "Again"])?
+        check_history(root, "canvas", canvas, ["add-text", "Branch"])?
+    }
+}
+
+test "a magic wand's selection hides pixels without changing the layer's picture" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = sp.revisions.join(tmp.path(), "library")
+        let canvas = at(ask(root, ["canvas", "new", "Board", "--width", "60", "--height", "40", "--background", "00000000"])?, "id")?
+        let _ = ask_on(root, "canvas", canvas, ["add-image", picture(tmp.path(), "blue.png", 60, 40, [0, 0, 255, 255])?])?
+        let _ = ask_on(root, "canvas", canvas, ["add-rectangle", "--width", "20", "--height", "20", "--color", "ff0000"])?
+        let _ = ask_on(root, "canvas", canvas, ["selection", "magic-wand", "50", "30", "--tolerance", "0", "--no-antialias"])?
+        let source = at(ask_on(root, "canvas", canvas, ["inspect"])?, "document.layers.0.kind.path")?
+        let _ = ask_on(root, "canvas", canvas, ["selection", "delete", "1"])?
+        assert at(ask_on(root, "canvas", canvas, ["sample", "50", "30"])?, "color")? == "00000000"
+        assert at(ask_on(root, "canvas", canvas, ["sample", "5", "5"])?, "color")? == "ff0000ff"
+        assert at(ask_on(root, "canvas", canvas, ["inspect"])?, "document.layers.0.kind.path")? == source
+        let _ = ask_on(root, "canvas", canvas, ["rasterize-shape", "2"])?
+        assert at(ask_on(root, "canvas", canvas, ["inspect"])?, "document.layers.1.kind.type")? == "raster"
+        assert at(ask_on(root, "canvas", canvas, ["sample", "5", "5"])?, "color")? == "ff0000ff"
+    }
+}

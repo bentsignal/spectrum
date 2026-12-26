@@ -1,0 +1,127 @@
+/// The tree on screen: where it is panned and zoomed to, and what presses on it do.
+namespace sp.app
+
+/// A column (one step) and a row (one branch) at zoom 1.
+pub const TREE_COLUMN: f32 = 44.0
+pub const TREE_ROW: f32 = 40.0
+priv const TREE_MIN_ZOOM: f32 = 0.05
+priv const TREE_MAX_ZOOM: f32 = 6.0
+/// Columns at least this wide show previews instead of dots.
+priv const TREE_CARDS_FROM: f32 = 96.0
+/// How much of the tree stays on screen, however far it is panned.
+priv const TREE_KEPT: f32 = 60.0
+/// How far a press moves before it pans.
+priv const TREE_PAN_FROM: f32 = 3.0
+
+/// A press on the tree: where, the pan then, and whether it moved.
+@derive(Copy)
+pub struct TreePress { pub x: f32, pub y: f32, pub pan: (f32, f32), pub moved: bool = false }
+
+/// Where a revision's dot is, from the view's top left.
+pub fn HistoryView.place_of(h: HistoryView, n: HistoryNode) -> (f32, f32) {
+    (h.pan.0 + n.depth.to_f32() * TREE_COLUMN * h.zoom, h.pan.1 + n.row.to_f32() * TREE_ROW * h.zoom)
+}
+
+pub fn HistoryView.shows_cards(h: HistoryView) -> bool { TREE_COLUMN * h.zoom >= TREE_CARDS_FROM }
+
+/// How far a revision's dot reaches from its middle.
+pub fn revision_radius(zoom: f32) -> f32 { std.f32.min(std.f32.max(4.5 * std.f32.sqrt(zoom), 2.0), 9.0) }
+
+/// The size of a revision's preview when zoomed in.
+pub fn revision_card_size(zoom: f32) -> (f32, f32) { (TREE_COLUMN * zoom * 0.84, TREE_ROW * zoom * 0.84) }
+
+/// Puts a revision in the middle of the view.
+pub fn center_on_revision(mut a: App, id: sp.revisions.Id) {
+    let .Some(s) = a.history.shown else { return }
+    let .Some(at) = s.layout.find(id) else { return }
+    let (depth, row) = (s.layout.nodes[at].depth.to_f32(), s.layout.nodes[at].row.to_f32())
+    let view = a.ui.at("history")
+    // Before it was ever drawn, a likely size.
+    let (w, h) = if view.w < 1.0 { (800.0f32, 600.0f32) } else { (view.w, view.h) }
+    let zoom = a.history.zoom
+    a.history.pan = (w / 2.0 - depth * TREE_COLUMN * zoom, h / 2.0 - row * TREE_ROW * zoom)
+}
+
+/// Looks at a revision from `zoom`, in the middle of the view.
+pub fn zoom_on_revision(mut a: App, id: sp.revisions.Id, zoom: f32) {
+    a.history.zoom = std.f32.min(std.f32.max(zoom, TREE_MIN_ZOOM), TREE_MAX_ZOOM)
+    center_on_revision(mut a, id)
+    request_visible_previews(mut a)
+}
+
+/// Keeps part of the tree on screen.
+priv fn clamp_tree(mut a: App) {
+    let view = a.ui.at("history")
+    let .Some(s) = a.history.shown else { return }
+    let wide = s.layout.depth.to_f32() * TREE_COLUMN * a.history.zoom
+    let tall = if s.layout.rows > 0 { (s.layout.rows - 1).to_f32() * TREE_ROW * a.history.zoom } else { 0.0 }
+    let (x, y) = a.history.pan
+    a.history.pan = (tree_kept_on(x, wide, view.w), tree_kept_on(y, tall, view.h))
+}
+
+pub fn tree_kept_on(at: f32, long: f32, room: f32) -> f32 {
+    let least = TREE_KEPT - long
+    std.f32.max(std.f32.min(at, std.f32.max(room - TREE_KEPT, least)), least)
+}
+
+/// The wheel pans and zooms the tree, as on a canvas.
+pub fn turn_tree(mut a: App, mut ev: Ev) needs { Outside } {
+    ev.stop = true
+    let now = a.ui.now
+    let .Some(t) = a.history.gestures.read(ev, now) else { return }
+    let pan = a.history.pan
+    if t.gesture == .Pan {
+        a.history.pan = (pan.0 + t.dx, pan.1 + t.dy)
+    } else {
+        let zoom = std.f32.min(std.f32.max(a.history.zoom * t.factor, TREE_MIN_ZOOM), TREE_MAX_ZOOM)
+        // About the pointer: the point under it stays under it.
+        let view = a.ui.at("history")
+        let (x, y) = (ev.x - view.x, ev.y - view.y)
+        let ratio = zoom / a.history.zoom
+        a.history.pan = (x - (x - pan.0) * ratio, y - (y - pan.1) * ratio)
+        a.history.zoom = zoom
+    }
+    clamp_tree(mut a)
+    request_visible_previews(mut a)
+}
+
+pub fn press_tree(mut a: App, ev: Ev) {
+    let pan = a.history.pan
+    a.history.pressed = .Some(TreePress { x: ev.x, y: ev.y, pan })
+}
+
+pub fn drag_tree(mut a: App, ev: Ev) {
+    if ev.held != .Some(.Left) { return }
+    let .Some(p) = a.history.pressed else { return }
+    let (dx, dy) = (ev.x - p.x, ev.y - p.y)
+    if !p.moved && std.f32.hypot(dx, dy) < TREE_PAN_FROM { return }
+    a.history.pressed = .Some(TreePress { moved: true, ..p })
+    a.history.pan = (p.pan.0 + dx, p.pan.1 + dy)
+    clamp_tree(mut a)
+}
+
+/// A click, which is a press that did not move, goes to the revision under it.
+pub fn release_tree(mut a: App, ev: Ev) needs { Outside } {
+    let .Some(p) = std.mem.take(mut a.history.pressed) else { return }
+    if p.moved { request_visible_previews(mut a); return }
+    if a.revision_at(ev.x, ev.y) is .Some(id) { go_to_revision(mut a, id) }
+}
+
+/// The revision drawn under a place in the window, if any.
+priv fn App.revision_at(a: App, x: f32, y: f32) -> Option<sp.revisions.Id> {
+    let .Some(s) = a.history.shown else { return .None }
+    let view = a.ui.at("history")
+    let zoom = a.history.zoom
+    let reach = if a.history.shows_cards() { revision_card_size(zoom).0 / 2.0 } else { std.f32.max(revision_radius(zoom), 8.0) }
+    let best: Option<sp.revisions.Id> = .None
+    let nearest = std.f32.MAX
+    for n in s.layout.nodes {
+        let (nx, ny) = a.history.place_of(n)
+        let far = std.f32.hypot(nx - (x - view.x), ny - (y - view.y))
+        if far <= reach && far < nearest {
+            nearest = far
+            best = .Some(n.id)
+        }
+    }
+    best
+}

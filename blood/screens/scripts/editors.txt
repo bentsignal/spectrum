@@ -1,0 +1,56 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+shot overview
+open image 9b10e54f-242f-4056-a216-0564843d9f66
+wait 1500
+shot photo-1
+key ctrl-2
+wait 700
+shot photo-2
+key ctrl-3
+wait 700
+shot photo-3
+key ctrl-4
+wait 1200
+shot photo-4
+key ctrl-1
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+shot canvas-1
+key ctrl-2
+wait 700
+shot canvas-2
+key ctrl-3
+wait 700
+shot canvas-3
+key ctrl-4
+wait 1200
+shot canvas-4
+key ctrl-5
+wait 700
+shot canvas-5
+key ctrl-1
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+shot video-1
+key ctrl-2
+wait 700
+shot video-2
+key ctrl-3
+wait 700
+shot video-3
+key ctrl-4
+wait 700
+shot video-4
+key ctrl-5
+wait 700
+shot video-5
+key ctrl-6
+wait 1200
+shot video-6
+open footage dc2fde82-86b8-4301-8300-07daad53e5b5
+wait 1500
+shot footage
+open audio 3a28d0d8-1cf8-4e6a-8400-7ca69c71e5b2
+wait 1500
+shot audio

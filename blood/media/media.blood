@@ -1,0 +1,56 @@
+/// Imported footage and audio, as a library document. The file itself is too large to embed in a
+/// revision file: it lives once in the library's media store, named by its content, and the
+/// document records which file it is and what it holds.
+namespace sp.media
+
+pub const APPLICATION: str = "spectrum.media"
+pub const NOUN: str = "media"
+
+/// Imported footage or audio.
+@derive(std.Eq, std.Json)
+pub struct Media {
+    /// The file in the library's media store, `<sha256>.<extension>`.
+    pub file: str
+    /// The name the file had when it was imported.
+    pub original_name: str
+    pub bytes: u64
+    pub info: MediaInfo
+}
+
+/// Imported media has no edits yet; its history records the import.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(tag: "action", rename_all: "snake_case")
+pub enum Command { Undo, Redo }
+
+@derive(std.Eq, std.Json)
+pub struct CommandOutput {
+    pub ok: bool
+    pub action: str
+    pub message: str
+}
+
+/// What stepping through history reports: one edit back for undo, forward for redo.
+pub fn stepped(undo: bool) -> CommandOutput {
+    if undo {
+        CommandOutput { ok: true, action: "undo", message: "Went back one edit" }
+    } else {
+        CommandOutput { ok: true, action: "redo", message: "Went forward one edit" }
+    }
+}
+
+/// Whether a file's name ends like footage or audio Spectrum offers to import. Probing decides;
+/// this only filters file pickers and folders.
+pub fn is_media_file(path: str) -> bool {
+    let bytes: [u8] = path
+    let dot = bytes.len()
+    while dot > 0 && bytes[dot - 1] != '.' {
+        if bytes[dot - 1] == '/' || bytes[dot - 1] == '\\' { return false }
+        dot -= 1
+    }
+    if dot == 0 { return false }
+    match path[dot..].lower() {
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "mts" | "m2ts" | "mxf" | "mpg" | "mpeg" | "ts" | "flv" => true
+        "wmv" | "3gp" | "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "oga" | "opus" | "aif" | "aiff" | "wma" | "alac" => true
+        _ => false
+    }
+}

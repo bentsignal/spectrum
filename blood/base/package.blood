@@ -1,0 +1,4 @@
+/// What every Spectrum package shares: the error, file identity, and paths.
+Package {
+    name: "sp.base"
+}

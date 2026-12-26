@@ -1,0 +1,302 @@
+/// Asset grids with multi-selection, shared by Home and project overviews.
+namespace sp.app
+
+/// Width of an asset card.
+pub const CARD_WIDTH: f32 = 196.0
+priv const GAP: f32 = 16.0
+priv const PADDING: f32 = 24.0
+/// How long a new thumbnail takes to fade in.
+pub const FADE: i64 = 180 * MS
+
+pub enum GridMsg {
+    Click(sp.revisions.Id)
+    Menu(sp.revisions.Id)
+    Restore(Vec<sp.revisions.Id>)
+    Rename(sp.revisions.Id)
+    AddTo(Vec<sp.revisions.Id>)
+    CopyEdits(sp.revisions.Id)
+    PasteEdits(Vec<sp.revisions.Id>)
+    RemoveFrom(Vec<sp.revisions.Id>)
+    AskDelete(Vec<sp.revisions.Id>)
+    StartBox
+    MoveBox
+    EndBox
+    Scroll
+    AllKinds
+    Kind(sp.library.AssetKind)
+    OnlyKind(sp.library.AssetKind)
+    ToggleKind(sp.library.AssetKind)
+    KindMenu(sp.library.AssetKind)
+    SortMenu
+    Sort(u64)
+}
+
+pub fn grid_update(mut a: App, move m: GridMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Click(id) => click_asset(mut a, id, ev)
+        .Menu(id) => asset_menu(mut a, id)
+        .Restore(ids) => change(mut a) { mut s => try restore_all(s, ids) }
+        .Rename(id) => {
+            let name = a.asset_name(id)
+            open_rename(mut a, "Rename asset", name, .Asset(id))
+        }
+        .AddTo(ids) => open_add_to_project(mut a, ids)
+        .CopyEdits(id) => copy_edits(mut a, .Some(id))
+        .PasteEdits(ids) => paste_edits(mut a, .Some(ids))
+        .RemoveFrom(ids) => { if a.place is .Project(p) { change(mut a) { mut s => try s.service.remove_from_project(p, ids.view_of()) } } }
+        .AskDelete(ids) => confirm_delete(mut a, ids)
+        .StartBox => start_marquee(mut a, ev.x, ev.y, ev.mods.shift || ev.mods.secondary())
+        .MoveBox => { if ev.held == .Some(.Left) { move_marquee(mut a, ev.x, ev.y) } }
+        .EndBox => a.marquee = .None
+        .Scroll => autoscroll(mut a)
+        .AllKinds => a.hidden_kinds.clear()
+        .Kind(k) => { if ev.mods.secondary() || ev.mods.shift { toggle_kind(mut a, k) } else { only_kind(mut a, k) } }
+        .OnlyKind(k) => only_kind(mut a, k)
+        .ToggleKind(k) => toggle_kind(mut a, k)
+        .KindMenu(k) => kind_menu(mut a, k)
+        .SortMenu => {
+            let m = menu()
+            for i in 0..SORTS.len() { m = m.checked(SORTS[i].clone(), i == a.sort, .Grid(.Sort(i))) }
+            open_menu(mut a, m, .Under(named("sort")))
+        }
+        .Sort(i) => a.sort = i
+    }
+}
+
+/// Width of a centered block of `item`-wide columns that fits in `room`.
+pub fn block_width(room: f32, item: f32) -> f32 {
+    let columns = std.f32.max(((room + GAP) / (item + GAP)).floor(), 1.0)
+    columns * item + (columns - 1.0) * GAP
+}
+
+/// Entries after search, kind filters, and sorting, in display order: their places in the store.
+pub fn App.visible(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(s) = a.store else { return out }
+    let query = a.ui.value(.Search).lower()
+    for i in 0..s.entries.len() {
+        let e = s.entries[i].asset
+        if !a.hidden_kinds.contains(e.kind) && e.name.lower().contains(query) { out.push(i) }
+    }
+    let names: Vec<str> = Vec.with_capacity(s.entries.len())
+    for e in s.entries { names.push(e.asset.name.lower()) }
+    match a.sort {
+        1 => out.sort_by({ x, y => names[x].cmp(names[y]) })
+        2 => out.sort_by({ x, y =>
+            let first = s.entries[x].asset.kind.name().cmp(s.entries[y].asset.kind.name())
+            if first is .Equal { names[x].cmp(names[y]) } else { first }
+        })
+        _ => out.sort_by({ x, y =>
+            let first = s.entries[y].added.cmp(s.entries[x].added)
+            if first is .Equal { names[x].cmp(names[y]) } else { first }
+        })
+    }
+    out
+}
+
+pub fn App.visible_ids(a: App) -> Vec<sp.revisions.Id> {
+    let out: Vec<sp.revisions.Id> = []
+    if a.store is .Some(s) { for i in a.visible() { out.push(s.entries[i].asset.id) } }
+    out
+}
+
+pub fn select_all(mut a: App) {
+    if a.place == .Home && a.mode == .Projects {
+        a.project_selection.clear()
+        if a.store is .Some(s) { for p in s.projects { a.project_selection.push(p.id) } }
+    } else { a.selection = a.visible_ids() }
+    a.ui.stale = true
+}
+
+pub fn clear_selection(mut a: App) {
+    a.selection.clear()
+    a.anchor = .None
+    a.project_selection.clear()
+    a.project_anchor = .None
+    a.ui.stale = true
+}
+
+/// Takes assets out of the grid at once, before the engine finishes.
+pub fn hide_assets(mut a: App, ids: Vec<sp.revisions.Id>) {
+    if a.store is .Some(_) {
+        let s = std.mem.take(mut a.store)
+        if move s is .Some(store) {
+            store.entries.retain({ e => !ids.contains(e.asset.id) })
+            a.store = .Some(store)
+        }
+    }
+    a.selection.retain({ id => !ids.contains(id) })
+}
+
+/// Click selects one, Shift extends from the anchor, Ctrl toggles.
+priv fn click_asset(mut a: App, id: sp.revisions.Id, ev: Ev) needs { Outside } {
+    if ev.clicks == 2 && !ev.mods.shift && !ev.mods.secondary() { open_asset(mut a, id); return }
+    if ev.mods.shift && a.anchor.is_some() {
+        let order = a.visible_ids()
+        if between(order, a.anchor, id) is .Some(range) { a.selection = range }
+        return
+    }
+    if ev.mods.secondary() { flip(mut a.selection, id) } else { a.selection = [id] }
+    a.anchor = .Some(id)
+}
+
+priv fn open_asset(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    if a.place == .Home { return }
+    let open: Option<Open> = .None
+    if a.store is .Some(s) {
+        for e in s.entries {
+            if e.asset.id != id || e.purge_after.is_some() { continue }
+            open = match e.asset.kind {
+                .Image => .Some(.Image(id))
+                .Canvas => .Some(.Canvas(id))
+                .Footage | .Audio => .Some(.Media(id))
+                .Video => .Some(.Video(id))
+                _ => .None
+            }
+        }
+    }
+    if open is .Some(o) { open_item(mut a, o) }
+}
+
+pub fn asset_grid(a: App, room: f32) -> El {
+    let .Some(store) = a.store else { return empty("Spectrum could not open your library", a.closed.clone()) }
+    let pending = pending_cards(a)
+    if store.entries.is_empty() && pending.is_empty() {
+        let (detail, offers) = match a.view {
+            .Unassigned => ("Every asset belongs to a project.", false)
+            .Trash => ("Deleted assets stay here for 30 days.", false)
+            .All => ("Import images, or drop them here.", true)
+            .Project(_) => ("Import images into this project, or drop them here.", true)
+        }
+        let e = empty("No assets", detail)
+        if offers { e = e.child(button("empty-import").icon(.Plus).label("Import assets").on_click(.Library(.ChooseImport)).el()) }
+        return e
+    }
+    let order = a.visible()
+    if order.is_empty() && pending.is_empty() { return empty("No matches", "Try another search or filter.") }
+    let cards = pending
+    for i in order { cards.push(card(a, store, store.entries[i])) }
+    let block = block_width(room - PADDING * 2.0, CARD_WIDTH + 8.0)
+    let e = div().id("grid-wrap").mark("grid").relative().size_full().overflow_hidden()
+        .on_mouse_down(.Left, .Grid(.StartBox)).on_mouse_move(.Grid(.MoveBox)).on_release(.Left, .Grid(.EndBox))
+        .child(div().id("library-grid").size_full().overflow_y_scroll().track_scroll("grid").px(PADDING).pt(u(2.0)).pb(u(8.0))
+            .child(div().w(block).mx_auto().flex().flex_wrap().gap_x(GAP).gap_y(u(6.0)).children(cards)))
+    if a.marquee_area() is .Some(box) {
+        let grid = a.ui.at("grid")
+        e = e.child(div().absolute().left(box.x - grid.x).top(box.y - grid.y).w(box.w).h(box.h).rounded_sm()
+            .bg(white(0.06)).border_1().border_color(white(0.35)))
+    }
+    e
+}
+
+/// The ring around a card's picture, which shows when it is selected or pointed at.
+pub fn picked_ring(selected: bool) -> El {
+    let e = div().p(2.0).rounded(11.0).border_2()
+    if selected { e.border_color(rgb(0xd6d6d6)) } else { e.border_color(CLEAR).hover(Change { border: .Some(rgb(0x2e2e2e)) }) }
+}
+
+priv fn card(a: App, s: Store, e: Entry) -> El {
+    let id = e.asset.id
+    let detail = kind_label(e.asset.kind)
+    if e.purge_after is .Some(at) {
+        let days = std.num.max((at - a.ui.wall + 86399) / 86400, 0)
+        detail = if days == 1 { "1 day left" } else { "$days days left" }
+    } else if a.copy_progress(id) is .Some(share) {
+        // Footage being readied for smooth playback.
+        detail = "Footage · Preparing ${percent(share)}%"
+    }
+    div().id_for("card", "$id").child(
+        div().id_for("asset", "$id").mark_of("card", id_mark(id)).relative().w(CARD_WIDTH + 8.0).flex().flex_col().gap(u(2.0))
+            .on_mouse_down(.Left, .Stop).on_click(.Grid(.Click(id))).on_mouse_down(.Right, .Grid(.Menu(id)))
+            .child(picked_ring(a.selection.contains(id)).child(frame(a.ui.now, s.thumbs.get_cloned(id), CARD_WIDTH, CARD_WIDTH * 0.75)))
+            .child(div().px(u(1.0)).flex().flex_col()
+                .child(div().text_sm().truncate().say(e.asset.name.clone()))
+                .child(div().text_xs().text_color(rgb(FAINT)).say(detail))))
+}
+
+pub fn id_mark(id: sp.revisions.Id) -> u64 { named("$id") }
+
+pub fn percent(share: f32) -> str { fixed(share * 100.0, 0) }
+
+/// What a card calls its asset's kind.
+pub fn kind_label(k: sp.library.AssetKind) -> str {
+    match k { .Image => "Image", .Canvas => "Canvas", .Footage => "Footage", .Audio => "Audio", .Video => "Video", .Music => "Music" }
+}
+
+/// Placeholder cards for files still being imported into the current view.
+priv fn pending_cards(a: App) -> Vec<El> {
+    let out: Vec<El> = []
+    for p in a.pending_imports {
+        let shown = match a.view {
+            .All => true
+            .Unassigned => p.project.is_none()
+            .Project(id) => p.project == .Some(id)
+            .Trash => false
+        }
+        if !shown { continue }
+        for i in 0..p.names.len() {
+            let share = p.share(i)
+            let picture = div().p(4.0).relative().child(frame(a.ui.now, .None, CARD_WIDTH, CARD_WIDTH * 0.75))
+            let status = "Importing…"
+            if share is .Some(n) {
+                status = "Importing… ${percent(n)}%"
+                picture = picture.child(div().absolute().left(10.0).right(10.0).bottom(10.0).h(3.0).rounded_full().bg(rgb(BORDER))
+                    .child(div().h_full().rounded_full().bg(rgb(TEXT)).w_part(n)))
+            }
+            out.push(div().id_of("pending", mixed(p.token, i)).w(CARD_WIDTH + 8.0).flex().flex_col().gap(u(2.0)).child(picture)
+                .child(div().px(u(1.0)).flex().flex_col()
+                    .child(div().text_sm().truncate().say(p.names[i].clone()))
+                    .child(div().text_xs().text_color(rgb(FAINT)).say(status))))
+        }
+    }
+    out
+}
+
+/// A thumbnail in a frame of the given size, cropped to fill.
+pub fn frame(now: i64, thumb: Option<Thumb>, w: f32, h: f32) -> El {
+    let e = div().w(w).h(h).rounded(7.0).overflow_hidden().bg(rgb(SURFACE))
+    let .Some(t) = thumb else { return e }
+    match t {
+        .Loading => e
+        .Failed => e.flex().items_center().justify_center().text_xs().text_color(rgb(FAINT)).say("No preview")
+        .Ready { image, w: iw, h: ih, since } => {
+            let picture = img(image, iw, ih).size_full().rounded(7.0).object_fit(.Fill)
+            // Only pictures that just finished fade in, so going back to a view does not flicker.
+            if now - since < FADE { picture = picture.opacity(eased((now - since).to_f32() / FADE.to_f32())) }
+            e.child(picture)
+        }
+    }
+}
+
+/// GPUI's ease_in_out.
+pub fn eased(t: f32) -> f32 { if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0) * (-2.0 * t + 2.0) / 2.0 } }
+
+/// Right-click menu. It acts on the whole selection when the asset is part of it, otherwise on that
+/// asset alone.
+priv fn asset_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let ids: Vec<sp.revisions.Id> = if a.selection.contains(id) { a.selection.clone() } else { [id] }
+    let n = ids.len()
+    let noun = if n == 1 { "asset" } else { "$n assets" }
+    let m = menu().min_w(280.0)
+    if a.view == .Trash {
+        open_menu(mut a, m.described("Restore $noun", "Returns it to its projects and canvases.", TEXT, .Grid(.Restore(ids))), .Pointer)
+        return
+    }
+    if n == 1 { m = m.item("Export…", .Export(.Ask(id))).item("Rename…", .Grid(.Rename(id))) }
+    m = m.item("Add to project…", .Grid(.AddTo(ids.clone())))
+    let images: Vec<sp.revisions.Id> = []
+    if a.store is .Some(s) { for i in ids { if s.is_image(i) { images.push(i) } } }
+    if !images.is_empty() {
+        m = m.separator()
+        if n == 1 { m = m.item("Copy edits", .Grid(.CopyEdits(id))) }
+        if a.copied_edits.is_some() {
+            let label = if images.len() == 1 { "Paste edits" } else { "Paste edits onto ${images.len()} images" }
+            m = m.described(label, "Replaces their edits, crop included.", TEXT, .Grid(.PasteEdits(images)))
+        }
+    }
+    if a.place is .Project(_) { m = m.described("Remove $noun from project", "They stay in your library.", TEXT, .Grid(.RemoveFrom(ids.clone()))) }
+    m = m.separator().described("Delete $noun", "Moves to the trash. Spectrum deletes permanently after 30 days.", DANGER, .Grid(.AskDelete(ids)))
+    open_menu(mut a, m, .Pointer)
+}
+
+priv fn restore_all(s: Store, ids: Vec<sp.revisions.Id>) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { for id in ids { let _ = s.service.restore(id)? } }

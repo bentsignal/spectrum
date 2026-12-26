@@ -1,0 +1,608 @@
+/// Playing footage, audio, and edits. The playhead runs on the sound's clock when there is sound,
+/// so pictures stay in sync; the picture thread works ahead, and each pass of the app's loop shows
+/// the newest frame due.
+///
+/// The app calls `step` once a pass and, when `take_frame` has a new frame, shows it. Everything
+/// else here answers at once: files are read and frames made on the engine's threads.
+namespace sp.program
+
+/// How long to wait for the sound before the picture runs on its own.
+priv const SOUND_GRACE: u64 = 400000000
+/// Frames the picture may trail the sound before decoding skips ahead.
+priv const CATCH_UP: i64 = 4
+/// How long a quickly made paused frame waits before a careful one replaces it: long enough that
+/// a scrub never waits for the original.
+priv const SHARP_AFTER: u64 = 120000000
+
+/// The shape of what plays.
+@derive(Copy, std.Eq)
+pub struct Timing {
+    pub rate: sp.time.FrameRate
+    pub frames: i64
+    pub duration: sp.time.Time
+    /// Whether it has a picture; audio has none.
+    pub picture: bool
+}
+
+pub fn Timing.of_media(info: sp.media.MediaInfo) -> Timing {
+    if info.video is .Some(video) {
+        return Timing { rate: video.rate, frames: video.frames.to_i64(), duration: info.duration, picture: true }
+    }
+    Timing { rate: sp.time.FrameRate.new(30, 1), frames: 0, duration: info.duration, picture: false }
+}
+
+/// A video's playhead can rest one frame past its last, where the next clip would go.
+pub fn Timing.of_video(video: sp.video.Video) -> Timing {
+    let duration = video.duration()
+    Timing { rate: video.rate, frames: if duration.flicks == 0 { 1 } else { frame_count(video) + 1 }, duration, picture: true }
+}
+
+/// Footage or audio to play.
+pub struct Clip {
+    /// The asset's id.
+    pub asset: str
+    pub path: str
+    /// Its playback copy, if it is made.
+    pub copy: Option<str>
+    pub info: sp.media.MediaInfo
+}
+
+/// A frame to show.
+pub struct Frame {
+    pub picture: sp.imaging.Pixels
+    pub index: i64
+    /// Drawn as carefully as it can be: footage's own pixels rather than its playback copy's.
+    pub sharp: bool
+}
+
+/// What happened while playing, for measuring; nothing is noted unless `measure` is on.
+@derive(Copy, std.Eq)
+pub enum Event {
+    /// Milliseconds from asking for a paused frame to having it.
+    FrameToScreen(f64)
+    /// The same for its careful version.
+    Sharp(f64)
+    /// Frames the picture trailed the playhead, each time the app looked.
+    Behind(i64)
+    /// Frames passed over between two shown.
+    Skipped(i64)
+    /// Decoding fell so far behind that it skipped ahead.
+    CaughtUp
+    /// Playback showed a frame rendered ahead.
+    Rendered
+}
+
+pub linear struct Player {
+    priv pictures: Desk<PictureDesk>
+    /// Draws paused footage from the original when the picture comes from a playback copy.
+    priv originals: Desk<PictureDesk>
+    priv sound: Desk<SoundDesk>
+    /// The asset open, or empty.
+    priv asset: str
+    priv timing: Timing
+    /// Where the playhead is while paused, or where playback started.
+    priv anchor: sp.time.Time
+    /// Shuttle speed: 0 paused; 1, 2, 4, 8 forward; negative backward.
+    priv speed: i64
+    priv started_ns: u64
+    priv generation: u64
+    /// The frame on screen, and the newest request it answers: an older still never replaces it.
+    priv shown: Option<i64>
+    priv shown_generation: u64
+    priv sharp: bool
+    /// When to draw the paused frame again with care, and for which request.
+    priv sharp_due: Option<(u64, u64)>
+    /// The request whose careful frame is being made.
+    priv sharpening: Option<u64>
+    priv copied: bool
+    /// Paused frames show quickly first, then again made with care once the playhead rests (an
+    /// edit's slow motion follows its motion).
+    priv refines: bool
+    priv sounds: bool
+    priv track: u64
+    priv muted: bool
+    priv volume: f32
+    priv size: u32
+    priv hardware: Option<str>
+    /// A playback copy finished while this footage was open.
+    priv arrived: Option<Clip>
+    priv fresh: Option<Frame>
+    priv problems: Vec<sp.base.Fault>
+    /// When recent stills were asked for, by generation.
+    priv asked: Vec<(u64, u64)>
+    /// Plays over and over, from In to Out where they are set.
+    pub looping: bool
+    pub in_point: Option<sp.time.Time>
+    pub out_point: Option<sp.time.Time>
+    /// Notes `events` as it plays.
+    pub measure: bool
+    pub events: Vec<Event>
+}
+
+pub fn Player.new(move pictures: Desk<PictureDesk>, move originals: Desk<PictureDesk>, move sound: Desk<SoundDesk>) -> Player {
+    Player {
+        pictures: move pictures, originals: move originals, sound: move sound
+        asset: "", timing: Timing { rate: sp.time.FrameRate.new(30, 1), frames: 0, duration: sp.time.Time.zero(), picture: false }
+        anchor: sp.time.Time.zero(), speed: 0, started_ns: 0, generation: 0, shown: .None, shown_generation: 0
+        sharp: false, sharp_due: .None, sharpening: .None, copied: false, refines: false, sounds: false, track: 0, muted: false, volume: 1.0
+        size: 1280, hardware: .None, arrived: .None, fresh: .None, problems: [], asked: []
+        looping: false, in_point: .None, out_point: .None, measure: false, events: []
+    }
+}
+
+pub fn Player.close(move p: Player) {
+    Desk.ask(p.sound) { mut d =>
+        SoundDesk.restart(mut d, .None)
+        d.closed = true
+    }
+    let Player { pictures, originals, sound, .. } = move p
+    Desk.close(move pictures)
+    Desk.close(move originals)
+    Desk.close(move sound)
+}
+
+// Opening.
+
+/// Opens footage or audio and shows its first frame. The picture comes from footage's playback
+/// copy when it has one (fast to scrub, play backward, and play on any computer), and a paused
+/// frame is then drawn again from the original.
+pub fn Player.open_clip(mut p: Player, clip: Clip) needs { std.sys.Clock } { p.open_clip_at(clip, sp.time.Time.zero()) }
+
+priv fn Player.open_clip_at(mut p: Player, clip: Clip, at: sp.time.Time) needs { std.sys.Clock } {
+    p.begin(clip.asset, Timing.of_media(clip.info))
+    p.sounds = clip.info.audio.len() > 0
+    if clip.info.video is .Some(video) {
+        p.copied = clip.copy is .Some(_)
+        let scene: Scene = if clip.copy is .Some(copy) {
+            // The copy's frames are turned as the original's are.
+            .Footage { path: copy.clone(), rotation: .Some(video.rotation) }
+        } else { .Footage { path: clip.path.clone(), rotation: .None } }
+        p.set_scene(scene, false)
+        if p.copied { Desk.ask(p.originals) { mut d => d.scene = .Some(.Footage { path: clip.path.clone(), rotation: .None }); d.edited = false } }
+    }
+    if p.sounds { Desk.ask(p.sound) { mut d => d.scene = .Some(.File { path: clip.path.clone() }); d.edited = false } }
+    p.show(at)
+}
+
+/// Opens an edit and shows its first frame.
+pub fn Player.open_video(mut p: Player, asset: str, video: sp.video.Video) needs { std.sys.Clock } {
+    p.begin(asset, Timing.of_video(video))
+    p.refines = true
+    p.sounds = true
+    p.set_scene(.Edit { video: video.clone() }, false)
+    Desk.ask(p.sound) { mut d => d.scene = .Some(.Edit { video: video.clone() }); d.edited = false }
+    p.show(sp.time.Time.zero())
+}
+
+/// Shows and plays a newer version of the open edit, as after a command, keeping the playhead and
+/// what plays.
+pub fn Player.update_video(mut p: Player, video: sp.video.Video) needs { std.sys.Clock } {
+    p.timing = Timing.of_video(video)
+    p.set_scene(.Edit { video: video.clone() }, true)
+    Desk.ask(p.sound) { mut d =>
+        // One not taken up yet may still be a different edit.
+        let opening = d.scene is .Some(_) && !d.edited
+        d.scene = .Some(.Edit { video: video.clone() })
+        d.edited = !opening
+    }
+    if p.speed != 0 {
+        let speed = p.speed
+        p.play(speed)
+    } else {
+        let at = p.anchor
+        p.show(at)
+    }
+}
+
+/// Finds an asset's file again: its playback copy is made, or an image or canvas was edited. Open
+/// footage switches to its copy where it is, once paused.
+pub fn Player.asset_changed(mut p: Player, asset: str) needs { std.sys.Clock } {
+    Desk.ask(p.pictures) { mut d => d.changed.push(asset.clone()) }
+    if p.refines && p.speed == 0 {
+        let at = p.anchor
+        p.show(at)
+    }
+}
+
+/// The open footage's playback copy is made.
+pub fn Player.copy_ready(mut p: Player, clip: Clip) { if clip.asset == p.asset && !p.copied { p.arrived = .Some(clip.clone()) } }
+
+/// Closes what is open.
+pub fn Player.close_asset(mut p: Player) needs { std.sys.Clock } {
+    p.begin("", Timing { rate: sp.time.FrameRate.new(30, 1), frames: 0, duration: sp.time.Time.zero(), picture: false })
+    p.set_scene(.Nothing, false)
+    Desk.ask(p.originals) { mut d => d.scene = .Some(.Nothing); d.edited = false; clear_frames(mut d) }
+    Desk.ask(p.sound) { mut d => d.scene = .Some(.Nothing); d.edited = false }
+}
+
+/// Forgets what was open.
+priv fn Player.begin(mut p: Player, asset: str, timing: Timing) needs { std.sys.Clock } {
+    p.pause_clock()
+    p.asset = asset.clone()
+    p.timing = timing
+    p.anchor = sp.time.Time.zero()
+    p.shown = .None
+    // Frames still being made of what was open are not of this.
+    p.shown_generation = p.generation
+    p.sharp = false
+    p.sharp_due = .None
+    p.copied = false
+    p.refines = false
+    p.sounds = false
+    p.track = 0
+    p.hardware = .None
+    p.arrived = .None
+    p.fresh = .None
+    p.problems.clear()
+    p.in_point = .None
+    p.out_point = .None
+    p.asked.clear()
+}
+
+priv fn Player.set_scene(p: Player, scene: Scene, edited: bool) {
+    let held: Option<Scene> = .Some(scene.clone())
+    Desk.ask(p.pictures) { mut d =>
+        let opening = d.scene is .Some(_) && !d.edited
+        d.scene = std.mem.take(mut held)
+        d.edited = edited && !opening
+        if d.edited { clear_playing(mut d) } else { clear_frames(mut d) }
+    }
+}
+
+/// Drops what was made ahead to play. A paused frame that waits still shows, so the picture follows
+/// a drag even when the next move comes before the app's loop does.
+priv fn clear_playing(mut d: PictureDesk) { if d.frames.len() > 0 && !d.frames[0].still { clear_frames(mut d) } }
+
+priv fn clear_frames(mut d: PictureDesk) { while d.frames.try_pop() is .Some(old) { d.spent.push(old) } }
+
+// What is showing.
+
+/// The asset open, or empty.
+pub fn Player.open_asset(p: Player) -> str { p.asset.clone() }
+pub fn Player.timing(p: Player) -> Timing { p.timing }
+pub fn Player.playing(p: Player) -> bool { p.speed != 0 }
+/// 0 paused; 1, 2, 4, 8 forward; negative backward.
+pub fn Player.speed(p: Player) -> i64 { p.speed }
+pub fn Player.has_sound(p: Player) -> bool { p.sounds }
+pub fn Player.uses_copy(p: Player) -> bool { p.copied }
+pub fn Player.sound_track(p: Player) -> u64 { p.track }
+pub fn Player.is_muted(p: Player) -> bool { p.muted }
+pub fn Player.volume(p: Player) -> f32 { p.volume }
+/// The number of the frame on screen.
+pub fn Player.shown_index(p: Player) -> Option<i64> { p.shown }
+/// Whether the frame on screen is as careful as it can be.
+pub fn Player.shows_sharp(p: Player) -> bool { p.sharp }
+/// The hardware decoding the original, such as "Direct3D 11", once a frame from it shows.
+pub fn Player.hardware(p: Player) -> Option<str> { p.hardware.clone() }
+
+/// Whether the frame on screen is the one last asked for: a scrub has caught up.
+pub fn Player.settled(p: Player) -> bool { p.speed == 0 && p.shown_generation == p.generation && p.shown is .Some(_) }
+
+/// Whether the app's loop should come back soon rather than wait for input: it plays, or a frame
+/// is on its way.
+pub fn Player.busy(p: Player) -> bool {
+    p.speed != 0 || p.sharp_due is .Some(_) || p.sharpening == .Some(p.generation) || p.fresh is .Some(_) || p.problems.len() > 0 || (p.timing.picture && p.shown_generation != p.generation)
+}
+
+/// Why the picture is missing something: once for each asset of what is open, though every frame
+/// may lack it.
+pub fn Player.take_problem(mut p: Player) -> Option<sp.base.Fault> { p.problems.try_remove(0) }
+
+/// The last frame's start, where playback stops.
+pub fn Player.end(p: Player) -> sp.time.Time {
+    if p.timing.picture { p.timing.rate.time_of(std.num.max(p.timing.frames, 1) - 1) } else { p.timing.duration }
+}
+
+/// Where the playhead is now.
+pub fn Player.now(p: Player) -> sp.time.Time needs { std.sys.Clock } {
+    if p.speed == 0 { return p.anchor }
+    let now_ns = std.sys.Clock.now()
+    let since = now_ns - p.started_ns
+    let elapsed = since
+    if p.sounds && p.speed == 1 {
+        let (heard, unavailable) = Desk.look(p.sound) { mut d => (SoundDesk.heard_for(d, now_ns), d.unavailable) }
+        if !unavailable { elapsed = heard ?? since.saturating_sub(SOUND_GRACE) }
+    }
+    let moved = sp.time.Time.from_seconds(elapsed.to_f64() / 1000000000.0 * p.speed.to_f64())
+    p.clamped(p.anchor.plus(moved))
+}
+
+priv fn Player.clamped(p: Player, time: sp.time.Time) -> sp.time.Time { sp.time.Time.of(std.num.clamp(time.flicks, 0, p.end().flicks)) }
+
+// Moving.
+
+/// Shows the frame at `time`, pausing: from a scrub bar, Home and End, or a typed time.
+pub fn Player.seek(mut p: Player, time: sp.time.Time) needs { std.sys.Clock } { p.show(time) }
+
+/// Steps `frames` frames from the playhead, pausing.
+pub fn Player.step_frames(mut p: Player, frames: i64) needs { std.sys.Clock } {
+    let rate = p.timing.rate
+    p.show(rate.time_of(rate.frame_at(p.now()) + frames))
+}
+
+/// Plays, or pauses.
+pub fn Player.toggle_play(mut p: Player) needs { std.sys.Clock } { p.play(if p.speed != 0 { 0 } else { 1 }) }
+
+/// J and L: each press doubles the speed in that direction, up to 8 times; 0 (K) pauses.
+pub fn Player.shuttle(mut p: Player, direction: i64) needs { std.sys.Clock } {
+    let same = direction != 0 && (p.speed > 0) == (direction > 0) && p.speed != 0
+    p.play(if same { std.num.clamp(p.speed * 2, -8, 8) } else { direction })
+}
+
+/// Plays at shuttle `speed` from the playhead, or pauses there when it is 0.
+pub fn Player.play(mut p: Player, speed: i64) needs { std.sys.Clock } {
+    let from = p.now()
+    let (first, last) = p.span()
+    if speed > 0 && (from >= p.end() || (p.looping && (from >= last || from < first))) { from = first }
+    if speed < 0 && p.looping && (from <= first || from > last) { from = last }
+    p.pause_clock()
+    if speed == 0 { return p.show(from) }
+    p.anchor = from
+    p.speed = speed
+    p.started_ns = std.sys.Clock.now()
+    p.decode_from(from)
+    if speed == 1 && p.sounds {
+        let track = p.track
+        Desk.ask(p.sound) { mut d => SoundDesk.restart(mut d, .Some((from, track))) }
+    }
+}
+
+/// Where looping goes around: In to Out where they are set, or all of it.
+priv fn Player.span(p: Player) -> (sp.time.Time, sp.time.Time) {
+    if !p.looping { return (sp.time.Time.zero(), p.end()) }
+    let first = if p.in_point is .Some(t) { p.clamped(t) } else { sp.time.Time.zero() }
+    let last = if p.out_point is .Some(t) { p.clamped(t) } else { p.end() }
+    if last <= first { (sp.time.Time.zero(), p.end()) } else { (first, last) }
+}
+
+/// Asks for frames from `from` on at the current speed, keeping the clock and the sound running.
+priv fn Player.decode_from(mut p: Player, from: sp.time.Time) { p.request(Ask { from, step: p.speed, size: p.size, generation: 0, fine: false }) }
+
+priv fn Player.request(mut p: Player, ask: Ask) {
+    p.generation += 1
+    p.sharp_due = .None
+    if !p.timing.picture { return }
+    let generation = p.generation
+    Desk.ask(p.pictures) { mut d =>
+        if ask.step == 0 { clear_playing(mut d) } else { clear_frames(mut d) }
+        d.ask = .Some(Ask { from: ask.from, step: ask.step, size: ask.size, generation, fine: ask.fine })
+    }
+}
+
+priv fn Player.show(mut p: Player, time: sp.time.Time) needs { std.sys.Clock } {
+    p.pause_clock()
+    p.anchor = p.clamped(time)
+    if p.asked.len() >= 64 { let _ = p.asked.try_remove(0) }
+    p.asked.push((p.generation + 1, std.sys.Clock.now()))
+    p.request(Ask { from: p.anchor, step: 0, size: p.size, generation: 0, fine: !p.refines })
+}
+
+priv fn Player.pause_clock(mut p: Player) needs { std.sys.Clock } {
+    if p.speed == 0 { return }
+    p.anchor = p.now()
+    p.speed = 0
+    p.silence()
+}
+
+priv fn Player.silence(p: Player) { Desk.ask(p.sound) { mut d => SoundDesk.restart(mut d, .None) } }
+
+/// I: In at the playhead, dropping an Out at or before it.
+pub fn Player.set_in(mut p: Player) needs { std.sys.Clock } {
+    let now = p.now()
+    p.in_point = .Some(now)
+    if p.out_point is .Some(out) && out <= now { p.out_point = .None }
+}
+
+/// O: Out at the playhead, dropping an In at or after it.
+pub fn Player.set_out(mut p: Player) needs { std.sys.Clock } {
+    let now = p.now()
+    p.out_point = .Some(now)
+    if p.in_point is .Some(start) && start >= now { p.in_point = .None }
+}
+
+pub fn Player.clear_in_out(mut p: Player) {
+    p.in_point = .None
+    p.out_point = .None
+}
+
+// Sound and size.
+
+/// Picks the sound track that plays.
+pub fn Player.choose_track(mut p: Player, track: u64) needs { std.sys.Clock } {
+    p.track = track
+    if p.speed == 1 { p.play(1) }
+}
+
+pub fn Player.set_muted(mut p: Player, muted: bool) {
+    p.muted = muted
+    p.apply_volume()
+}
+
+/// From 0 to 1.
+pub fn Player.set_volume(mut p: Player, volume: f32) {
+    p.volume = sp.imaging.clamp(volume, 0.0, 1.0)
+    p.apply_volume()
+}
+
+priv fn Player.apply_volume(p: Player) {
+    let volume = if p.muted { 0.0f32 } else { p.volume }
+    Desk.look(p.sound) { mut d => d.volume = volume }
+}
+
+/// The longest edge frames are made at: the room they show in, in device pixels.
+pub fn Player.set_size(mut p: Player, long: u32) needs { std.sys.Clock } {
+    let size = std.num.clamp(long, 320, 8192)
+    if size == p.size { return }
+    p.size = size
+    if !p.timing.picture { return }
+    if p.speed != 0 {
+        let speed = p.speed
+        p.play(speed)
+    } else {
+        let at = p.anchor
+        p.show(at)
+    }
+}
+
+pub fn Player.size(p: Player) -> u32 { p.size }
+
+// The app's loop.
+
+/// Runs the player one pass: takes what the engine finished, and moves on while playing. Returns
+/// whether anything the app shows may have changed.
+pub fn Player.step(mut p: Player) -> bool needs { std.sys.Clock } {
+    if p.arrived is .Some(_) && p.speed == 0 {
+        let clip = std.mem.take(mut p.arrived)
+        let (at, track, start, end) = (p.anchor, p.track, p.in_point, p.out_point)
+        if clip is .Some(c) {
+            p.open_clip_at(c, at)
+            // Only the file changed.
+            p.track = track
+            p.in_point = start
+            p.out_point = end
+        }
+    }
+    let before = p.shown_generation
+    p.take_stills()
+    p.take_original()
+    p.ask_for_sharp()
+    let changed = p.shown_generation != before || p.fresh is .Some(_)
+    p.advance() || changed
+}
+
+/// The frame to show now, once: nothing while the one on screen is right.
+pub fn Player.take_frame(mut p: Player) -> Option<Frame> { std.mem.take(mut p.fresh) }
+
+priv fn Player.replace(mut p: Player, move made: Made, sharp: bool) {
+    p.shown = .Some(made.index)
+    p.sharp = sharp
+    p.fresh = .Some(Frame { picture: move made.picture, index: made.index, sharp })
+}
+
+/// Milliseconds since a paused frame was asked for.
+priv fn Player.waited(p: Player, generation: u64) -> Option<f64> needs { std.sys.Clock } {
+    for (asked, at) in p.asked { if asked == generation { return .Some((std.sys.Clock.now() - at).to_f64() / 1000000.0) } }
+    .None
+}
+
+/// Takes finished paused frames. During a scrub each shows as it comes unless a newer one already
+/// has, so the picture follows the drag.
+priv fn Player.take_stills(mut p: Player) needs { std.sys.Clock } {
+    let (made, problems, gave_up) = Desk.look(p.pictures) { mut d =>
+        let made: Option<Made> = .None
+        if d.frames.len() > 0 && d.frames[d.frames.len() - 1].still { made = d.frames.try_pop() }
+        (made, std.mem.replace(mut d.problems, []), std.mem.take(mut d.gave_up))
+    }
+    for e in problems { p.problems.push(e.clone()) }
+    // Nothing more comes for it.
+    if gave_up == .Some(p.generation) && p.speed == 0 {
+        p.sharpening = .None
+        p.shown_generation = p.generation
+    }
+    let .Some(still) = move made else { return }
+    if still.fine && p.refines {
+        // The careful version of the frame on screen.
+        p.sharpening = .None
+        if still.generation == p.generation && p.speed == 0 { p.replace(move still, true) }
+        return
+    }
+    if still.generation <= p.shown_generation { return }
+    let generation = still.generation
+    if p.measure && p.waited(generation) is .Some(ms) { p.events.push(.FrameToScreen(ms)) }
+    p.shown_generation = generation
+    if !p.copied { p.hardware = still.hardware.clone() }
+    let sharp = !p.copied && !p.refines
+    p.replace(move still, sharp)
+    if !sharp && generation == p.generation { p.sharp_due = .Some((generation, std.sys.Clock.now() + SHARP_AFTER)) }
+}
+
+/// Takes a paused frame drawn again from the original.
+priv fn Player.take_original(mut p: Player) needs { std.sys.Clock } {
+    if !p.copied { return }
+    let (made, problems, gave_up) = Desk.look(p.originals) { mut d => (d.frames.try_pop(), std.mem.replace(mut d.problems, []), std.mem.take(mut d.gave_up)) }
+    for e in problems { p.problems.push(e.clone()) }
+    if gave_up == .Some(p.generation) { p.sharpening = .None }
+    let .Some(still) = move made else { return }
+    if still.generation != p.generation || p.speed != 0 { return }
+    if p.measure && p.waited(still.generation) is .Some(ms) { p.events.push(.Sharp(ms)) }
+    p.sharpening = .None
+    p.hardware = still.hardware.clone()
+    p.replace(move still, true)
+}
+
+/// Asks for the paused frame again, made with care, once the picture has rested.
+priv fn Player.ask_for_sharp(mut p: Player) needs { std.sys.Clock } {
+    let .Some((generation, due)) = p.sharp_due else { return }
+    if generation != p.generation || p.speed != 0 { p.sharp_due = .None; return }
+    if std.sys.Clock.now() < due { return }
+    p.sharp_due = .None
+    // Playing to the end leaves a video's last frame on screen, with the playhead just past it.
+    let from = p.anchor
+    if p.shown is .Some(shown) && shown != p.timing.rate.frame_at(from) { from = p.timing.rate.time_of(shown) }
+    p.sharpening = .Some(generation)
+    let ask = Ask { from, step: 0, size: p.size, generation, fine: true }
+    if p.copied { Desk.ask(p.originals) { mut d => d.ask = .Some(ask) } } else { Desk.ask(p.pictures) { mut d => d.ask = .Some(ask) } }
+}
+
+/// Shows the newest frame due while playing, and stops or goes around at either end. Returns
+/// whether it still plays.
+priv fn Player.advance(mut p: Player) -> bool needs { std.sys.Clock } {
+    if p.speed == 0 { return false }
+    let now = p.now()
+    let forward = p.speed > 0
+    let (first, last) = p.span()
+    if p.looping && (if forward { now > last || now >= p.end() } else { now <= first }) {
+        p.anchor = if forward { first } else { last }
+        let speed = p.speed
+        p.speed = 0
+        p.silence()
+        p.play(speed)
+        return true
+    }
+    if !p.timing.picture {
+        if (forward && now >= p.end()) || (!forward && now <= sp.time.Time.zero()) { p.pause_clock(); return false }
+        return true
+    }
+    let due = p.timing.rate.frame_at(now)
+    let generation = p.generation
+    let (newest, left) = Desk.look(p.pictures) { mut d =>
+        // Frames wait in the order they are due; those passed over are freed by the picture thread.
+        let count = 0u64
+        while count < d.frames.len() && !d.frames[count].still && (if forward { d.frames[count].index <= due } else { d.frames[count].index >= due }) { count += 1 }
+        let newest: Option<Made> = .None
+        for k in 0..count {
+            if d.frames.try_remove(0) is .Some(frame) { if k + 1 == count { newest = .Some(move frame) } else { d.spent.push(move frame) } }
+        }
+        (newest, d.frames.len())
+    }
+    if newest is .Some(_) { Desk.wake(p.pictures) }
+    if p.speed.abs() == 1 {
+        let behind = 0i64
+        if newest is .Some(frame) {
+            behind = (due - frame.index).abs()
+            if p.measure && p.shown is .Some(shown) { p.events.push(.Skipped(std.num.max((frame.index - shown).abs() - 1, 0))) }
+        } else if p.shown is .Some(shown) { behind = (due - shown).abs() }
+        if p.measure { p.events.push(.Behind(behind)) }
+        // Too slow to show every frame: skip ahead and stay in sync, once the last skip has shown
+        // a frame.
+        if behind > CATCH_UP && left == 0 && p.shown_generation == p.generation {
+            if p.measure { p.events.push(.CaughtUp) }
+            let lead = p.timing.rate.time_of(due + (if forward { 2 } else { -2 }))
+            p.decode_from(p.clamped(lead))
+            generation = p.generation
+        }
+    }
+    if move newest is .Some(frame) {
+        if p.measure && frame.rendered { p.events.push(.Rendered) }
+        p.shown_generation = std.num.max(frame.generation, p.shown_generation)
+        p.replace(move frame, !p.copied && !p.refines)
+    }
+    let finished = if forward { now >= p.end() } else { now <= sp.time.Time.zero() }
+    if finished && left == 0 {
+        p.pause_clock()
+        // At rest, the last frame deserves care too.
+        if p.copied || p.refines { p.sharp_due = .Some((p.generation, std.sys.Clock.now() + SHARP_AFTER)) }
+        return false
+    }
+    true
+}

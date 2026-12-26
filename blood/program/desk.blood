@@ -1,0 +1,48 @@
+/// How the app's thread and the engine's threads talk: a desk holds what was last asked and what
+/// is ready, behind a lock held only for a moment, and a bell wakes the thread working at it.
+namespace sp.program
+
+/// The app's end of a desk. The thread at the other end stops when every one is let go.
+priv linear struct Desk<T: std.Portable> { state: std.sync.Shared<std.sync.Mutex<T>>, bell: std.sync.Sink<u8> }
+
+/// Changes what is on the desk, then rings the bell.
+@inline
+pub fn Desk.ask<T: std.Portable, R>(d: Desk<T>, change: (mut T) -> R) -> R {
+    let result = std.sync.Shared.with_mutex(d.state, change)
+    ring(d.bell)
+    result
+}
+
+/// Looks at or takes what is on the desk, without waking anyone.
+@inline
+pub fn Desk.look<T: std.Portable, R>(d: Desk<T>, change: (mut T) -> R) -> R {
+    std.sync.Shared.with_mutex(d.state, change)
+}
+
+pub fn Desk.wake<T: std.Portable>(d: Desk<T>) { ring(d.bell) }
+
+/// Wakes a worker, unless a ring already waits for it.
+priv fn ring(bell: std.sync.Sink<u8>) { let _ = bell.try_send(1) }
+
+pub fn Desk.close<T: std.Portable>(move d: Desk<T>) {
+    let Desk { state, bell } = move d
+    std.sync.Sink.release(move bell)
+    std.sync.Shared.release_mutex(move state)
+}
+
+@derive(Copy, std.Eq)
+priv enum Woken {
+    Rung
+    /// Nobody rang for as long as was given.
+    Rested
+    /// Nobody will ring again.
+    Closed
+}
+
+/// Waits for the bell, at most `most_ns` when it is given.
+priv fn wait_for_bell(bell: std.sync.Channel<u8>, most_ns: Option<u64>) -> Woken {
+    if most_ns is .Some(time) {
+        return match bell.recv_timeout(time) { .Ok(_) => .Rung, .Err(.Timeout) => .Rested, .Err(.Closed) => .Closed }
+    }
+    if (try bell.recv()) is .Err(_) { .Closed } else { .Rung }
+}

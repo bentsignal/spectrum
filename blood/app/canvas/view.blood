@@ -1,0 +1,203 @@
+/// The canvas in the main area: its layers' pictures put together, and over them what belongs to the
+/// tools: guides, marching ants, the brush, the shape being drawn, and the selected layer's outline
+/// with its handles. `input` is what the pointer does here.
+namespace sp.app
+
+@derive(Copy)
+pub enum CanvasPaint {
+    /// The Move tool's mark, on its button.
+    Arrow
+    /// The canvas itself.
+    Board
+    /// What the tools draw over it.
+    Tools
+    /// What is over the loupe: a gradient's line and the handle that turns a layer.
+    Handles
+    Loupe
+}
+
+pub fn paint_board(a: App, p: CanvasPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {
+    match p {
+        .Arrow => paint_arrow(at, mut pen)
+        .Board => paint_pictures(a, at, mut pen)
+        .Tools => {
+            let b = a.board(at)
+            paint_guides(a, b, mut pen)
+            paint_ants(a, b, at, mut pen)
+            paint_brush(a, b, mut pen)
+            paint_pen(a, b, mut pen)
+            if a.canvas.tool == .Crop && a.canvas.creating is .Some((from, to)) { paint_crop(from, to, b.rect(), b.scale, mut pen) }
+        }
+        .Handles => {
+            paint_gradient_line(a, a.board(at), mut pen)
+            if a.turned_from() is .Some(top) { paint_rotate_handle(top, mut pen) }
+        }
+        .Loupe => paint_loupe(a, at, mut pen)
+    }
+}
+
+pub fn canvas_main(a: App) -> El {
+    let c = a.canvas
+    let view = a.canvas_view()
+    // Places from here on are within the area the canvas shows in.
+    let b = a.board(view)
+    let left = b.x - view.x
+    let top = b.y - view.y
+    let edge: Option<sp.window.Rect> = .None
+    if c.selected is .Some(id) && a.bounds_now(id) is .Some(now) { edge = .Some(Board { x: left, y: top, ..b }.box(now)) }
+    let area = div().id("canvas-area").mark("canvas-area").relative().size_full().overflow_hidden()
+    if canvas_cursor(a) is .Some(shape) { area = area.cursor(shape) }
+    area = area.on(.Down(.Left), .Canvas(.Down)).on(.Down(.Middle), .Canvas(.MiddleDown)).on(.Up(.Middle), .Canvas(.MiddleUp))
+        .on(.Wheel, .Canvas(.Wheel)).on(.Move, .Canvas(.Move)).on(.Up(.Left), .Canvas(.Up)).on(.UpOut(.Left), .Canvas(.Up))
+    if !a.shows_canvas() { area = area.flex().items_center().justify_center().text_sm().text_color(rgb(FAINT)).say("Rendering…") }
+    area = area.child(canvas(.Canvas(.Board)).absolute().size_full())
+    if c.editing.is_some() && edge is .Some(e) { area = area.child(text_editor(a, e)) }
+    if c.creating is .Some((from, to)) && c.tool is .Box | .Circle {
+        let e = Board { x: left, y: top, ..b }.box(dragged_box(from, to))
+        let shape = div().absolute().left(e.x).top(e.y).w(e.w).h(e.h).border_1().border_color(white(0.9))
+        area = area.child(if c.tool == .Circle { shape.rounded_full() } else { shape })
+    }
+    area = area.child(canvas(.Canvas(.Tools)).absolute().size_full())
+    if c.pointer is .Some(p) { area = area.maybe(loupe(a, left + p.0 * b.scale, top + p.1 * b.scale)) }
+    area = area.child(canvas(.Canvas(.Handles)).absolute().size_full())
+    if edge is .Some(e) { area = area.child(div().absolute().left(e.x - 1.0).top(e.y - 1.0).w(e.w + 2.0).h(e.h + 2.0).border_1().border_color(white(0.9))) }
+    if c.drag is .Some(d) && c.turned_to(d) is .Some(t) && c.index_of(d.id) is .Some(i) {
+        let (r, scale) = a.canvas_rect()
+        area = area.child(rotate_readout(c.doc.layers[i].transform.rotation, t.rotation, r.x - view.x + d.now.0 * scale, r.y - view.y + d.now.1 * scale))
+    }
+    if edge is .Some(e) {
+        for (x, y) in [(e.x, e.y), (e.x + e.w, e.y), (e.x, e.y + e.h), (e.x + e.w, e.y + e.h)] {
+            area = area.child(div().absolute().left(x - 4.5).top(y - 4.5).size(9.0).rounded_sm().bg(rgb(0xf4f4f4)).border_1().border_color(rgb(0x2a2a2a)))
+        }
+    }
+    div().size_full().p(u(4.0)).pb(24.0).on(.Down(.Left), .Canvas(.Around)).child(area)
+}
+
+/// The pointer's shape over the canvas, or the usual arrow.
+priv fn canvas_cursor(a: App) -> Option<sp.window.Cursor> {
+    let c = a.canvas
+    if c.hover_guide is .Some(o) { return .Some(if o == .Vertical { .ResizeColumn } else { .ResizeRow }) }
+    if c.panning.is_some() { return .Some(.Grabbing) }
+    if c.space_held { return .Some(.Grab) }
+    if a.is_sampling() { return .Some(.Crosshair) }
+    // The brush draws its own pointer, in step with its outline.
+    if c.tool.paints() { return .Some(.None) }
+    if c.tool == .Move { .None } else { .Some(.Crosshair) }
+}
+
+/// The text being edited, in a field under its layer.
+priv fn text_editor(a: App, layer: sp.window.Rect) -> El {
+    div().absolute().left(layer.x).top(layer.y + layer.h + 10.0).w(std.f32.max(layer.w, 260.0)).rounded_md().shadow_lg()
+        .child(field(a.ui, .Text, FieldLook {})).on(.Down(.Left), .Stop)
+}
+
+/// Whether there is a picture of the canvas to show.
+priv fn App.shows_canvas(a: App) -> bool { a.canvas.loaded && (stackable(a.canvas.doc) || a.shown_split().is_some() || a.canvas.art.whole.is_some()) }
+
+/// The split, while its layer moves or the whole is behind it, with the rectangle of its layer from
+/// the canvas's corner.
+priv fn App.shown_split(a: App) -> Option<([sp.window.ImageId; 2], Hung, Hung)> {
+    let c = a.canvas
+    let .Some(s) = c.art.split else { return .None }
+    let moving = if c.drag is .Some(d) { d.id == s.layer } else { false }
+    let painted = c.live.is_some() && c.patching && c.live_layer() == s.layer
+    if !moving && !painted && !c.settling { return .None }
+    let .Some(below) = s.below else { return .None }
+    let .Some(alone) = s.alone else { return .None }
+    let .Some(above) = s.above else { return .None }
+    .Some(([below.image, above.image], below, alone))
+}
+
+priv fn paint_pictures(a: App, at: sp.window.Rect, mut pen: Pen) {
+    let c = a.canvas
+    if !c.loaded { return }
+    let b = a.board(at)
+    if stackable(c.doc) {
+        let layers = a.stack(b.scale, b.pixel)
+        pen.within(b.settled(b.rect())) { mut p =>
+            p.fill(b.settled(b.rect()), seen(c.doc.background))
+            paint_stack(c, b, layers, mut p)
+        }
+        return
+    }
+    if a.shown_split() is .Some((sides, whole, alone)) {
+        let .Some(s) = c.art.split else { return }
+        let .Some(now) = a.bounds_now(s.layer) else { return }
+        let to = place_split_layer(alone, now, b.scale, b.pixel)
+        pen.image(whole_place(whole, b), NO_CORNERS, sides[0])
+        // Cut to the canvas, as the finished picture will be.
+        pen.within(b.settled(b.rect())) { mut p => paint_stack(c, b, [Placed { layer: s.layer, image: alone.image, at: to }], mut p) }
+        pen.image(whole_place(whole, b), NO_CORNERS, sides[1])
+        return
+    }
+    let .Some(whole) = c.art.whole else { return }
+    pen.image(whole_place(whole, b), NO_CORNERS, whole.image)
+    // Over it, the sharp part on screen.
+    if c.art.part is .Some(part) {
+        let to = place_picture(part, c.area(), b.scale, b.pixel)
+        pen.image(b.settled(b.moved(to)), NO_CORNERS, part.image)
+    }
+    if c.art.patch is .Some(p) && p.fresh { pen.within(b.settled(b.rect())) { mut p => paint_stack(c, b, [], mut p) } }
+}
+
+/// Where a picture of the whole canvas goes: pixel for pixel when it is drawn at the size on screen, or
+/// else stretched until one for that size is there.
+priv fn whole_place(s: Hung, b: Board) -> sp.window.Rect {
+    let wide = s.wide / b.pixel
+    if std.f32.abs(wide - b.w) <= 2.0 / b.pixel { rect(b.x, b.y, wide, s.tall / b.pixel) } else { b.settled(b.rect()) }
+}
+
+/// The layers' pictures. The one being painted on shows everywhere but in the stroke's patch, and the
+/// patch there.
+priv fn paint_stack(c: CanvasState, b: Board, layers: [Placed], mut pen: Pen) {
+    let patch: Option<(sp.window.Rect, sp.window.Rect)> = .None
+    let of = 0u64
+    if c.art.patch is .Some(p) {
+        of = p.layer
+        if c.place_patch(p, b.scale) is .Some((whole, part)) { patch = .Some((b.settled(b.moved(whole)), b.settled(b.moved(part)))) }
+    }
+    let image: Option<sp.window.ImageId> = if c.art.patch is .Some(p) { .Some(p.image) } else { .None }
+    // Pictures of a layer come one after another; the patch goes over the last of them.
+    let last = layers.len()
+    for i in 0..layers.len() { if layers[i].layer == of { last = i } }
+    for i in 0..layers.len() {
+        let l = layers[i]
+        let to = b.settled(b.moved(l.at))
+        if l.layer == of && patch is .Some((_, part)) {
+            let right = part.x + part.w
+            let bottom = part.y + part.h
+            let all = b.settled(b.rect())
+            let around = [
+                rect(all.x, all.y, all.w, part.y - all.y)
+                rect(all.x, bottom, all.w, all.y + all.h - bottom)
+                rect(all.x, part.y, part.x - all.x, part.h)
+                rect(right, part.y, all.x + all.w - right, part.h)
+            ]
+            for strip in around { if strip.w > 0.0 && strip.h > 0.0 { pen.within(strip) { mut p => p.image(to, NO_CORNERS, l.image) } } }
+        } else if l.clip is .Some(cut) {
+            pen.within(b.settled(b.moved(cut))) { mut p => p.image(to, NO_CORNERS, l.image) }
+        } else {
+            pen.image(to, NO_CORNERS, l.image)
+        }
+        if i == last && patch is .Some((whole, part)) && image is .Some(id) { pen.within(part) { mut p => p.image(whole, NO_CORNERS, id) } }
+    }
+    // A new Paint layer has no picture yet: the patch is all of it.
+    if last == layers.len() && patch is .Some((whole, part)) && image is .Some(id) { pen.within(part) { mut p => p.image(whole, NO_CORNERS, id) } }
+}
+
+/// A place counted from the canvas's corner, on screen.
+pub fn Board.moved(b: Board, r: sp.window.Rect) -> sp.window.Rect { rect(b.x + r.x, b.y + r.y, r.w, r.h) }
+
+/// The gradient being dragged out, as a line with a dot at each end.
+priv fn paint_gradient_line(a: App, b: Board, mut pen: Pen) {
+    if a.canvas.tool != .Gradient { return }
+    let .Some((from, to)) = a.canvas.creating else { return }
+    paint_line(b.at(from), b.at(to), 1.5, white(0.9), mut pen)
+    for end in [b.at(from), b.at(to)] {
+        let dot = sp.window.PathBuilder.fill()
+        dot.move_to(end.0 + 3.5, end.1)
+        dot.arc_to(3.5, 3.5, 0.0, false, true, end.0 - 3.5, end.1)
+        dot.arc_to(3.5, 3.5, 0.0, false, true, end.0 + 3.5, end.1)
+        pen.path(dot.build(), white(0.95))
+    }
+}

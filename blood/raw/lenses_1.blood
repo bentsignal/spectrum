@@ -1,0 +1,904 @@
+namespace sp.raw
+
+/// Lenses, part 1 of 2. Made from rawler 0.7.2's data; see `lenses.blood`.
+priv const LENSES_1: str = r#"	61569 0			e-mount	Laowa	FFII 10mm F2.8 C&D Dreamer	10 1 10 1	28 10 28 10	
+	32789 0			e-mount	Samyang	AF 50mm F1.4	50 1 50 1	14 10 14 10	
+	32790 0			e-mount	Samyang	AF 14mm F2.8	14 1 14 1	28 10 28 10	
+	32794 0			e-mount	Samyang	AF 24mm F2.8	24 1 24 1	28 10 28 10	
+	32794 0			e-mount	Samyang	AF 35mm F2.8	35 1 35 1	28 10 28 10	
+	32823 0			e-mount	Samyang	AF 85mm F1.4	85 1 85 1	14 10 14 10	
+	51504 0			e-mount	Samyang	AF 50mm F1.4	50 1 50 1	14 10 14 10	
+	51505 0			e-mount	Samyang	AF 14mm F2.8	14 1 14 1	28 10 28 10	
+	51505 0			e-mount	Samyang	AF 35mm F2.8	35 1 35 1	28 10 28 10	
+	51507 0			e-mount	Samyang	AF 35mm F1.4	35 1 35 1	14 10 14 10	
+	51508 0			e-mount	Samyang	AF 45mm F1.8	45 1 45 1	18 10 18 10	
+	51510 0			e-mount	Samyang	AF 18mm F2.8	18 1 18 1	28 10 28 10	
+	51510 0			e-mount	Samyang	AF 35mm F1.8	35 1 35 1	18 10 18 10	
+	51512 0			e-mount	Samyang	AF 75mm F1.8	75 1 75 1	18 10 18 10	
+	51513 0			e-mount	Samyang	AF 35mm F1.8	35 1 35 1	18 10 18 10	
+	51514 0			e-mount	Samyang	AF 24mm F1.8	24 1 24 1	18 10 18 10	
+	51515 0			e-mount	Samyang	AF 12mm F2.0	12 1 12 1	20 10 20 10	
+	51516 0			e-mount	Samyang	AF 24-70mm F2.8	24 1 70 1	28 10 28 10	
+	51517 0			e-mount	Samyang	AF 50mm F1.4 II	50 1 50 1	14 10 14 10	
+	51518 0			e-mount	Samyang	Samyang AF 135mm F1.8	135 1 135 1	18 10 18 10	
+	50480 0			e-mount	Sigma	30mm F1.4 DC DN | C	30 1 30 1	14 10 14 10	
+	50481 0			e-mount	Sigma	50mm F1.4 DG HSM | A	50 1 50 1	14 10 14 10	
+	50482 0			e-mount	Sigma	18-300mm F3.5-6.3 DC MACRO OS HSM | C + MC-11	18 1 300 1	35 10 63 10	
+	50483 0			e-mount	Sigma	18-35mm F1.8 DC HSM | A + MC-11	18 1 35 1	18 10 18 10	
+	50484 0			e-mount	Sigma	24-35mm F2 DG HSM | A + MC-11	24 1 35 1	2 1 2 1	
+	50485 0			e-mount	Sigma	24mm F1.4 DG HSM | A + MC-11	24 1 24 1	14 10 14 10	
+	50486 0			e-mount	Sigma	150-600mm F5-6.3 DG OS HSM | C + MC-11	150 1 600 1	5 1 63 10	
+	50487 0			e-mount	Sigma	20mm F1.4 DG HSM | A + MC-11	20 1 20 1	14 10 14 10	
+	50488 0			e-mount	Sigma	35mm F1.4 DG HSM | A	35 1 35 1	14 10 14 10	
+	50489 0			e-mount	Sigma	150-600mm F5-6.3 DG OS HSM | S + MC-11	150 1 600 1	5 1 63 10	
+	50490 0			e-mount	Sigma	120-300mm F2.8 DG OS HSM | S + MC-11	120 1 300 1	28 10 28 10	
+	50492 0			e-mount	Sigma	24-105mm F4 DG OS HSM | A + MC-11	24 1 105 1	4 1 4 1	
+	50493 0			e-mount	Sigma	17-70mm F2.8-4 DC MACRO OS HSM | C + MC-11	17 1 70 1	28 10 4 1	
+	50495 0			e-mount	Sigma	50-100mm F1.8 DC HSM | A + MC-11	50 1 100 1	18 10 18 10	
+	50499 0			e-mount	Sigma	85mm F1.4 DG HSM | A	85 1 85 1	14 10 14 10	
+	50501 0			e-mount	Sigma	100-400mm F5-6.3 DG OS HSM | C + MC-11	100 1 400 1	5 1 63 10	
+	50503 0			e-mount	Sigma	16mm F1.4 DC DN | C	16 1 16 1	14 10 14 10	
+	50507 0			e-mount	Sigma	105mm F1.4 DG HSM | A	105 1 105 1	14 10 14 10	
+	50508 0			e-mount	Sigma	56mm F1.4 DC DN | C	56 1 56 1	14 10 14 10	
+	50512 0			e-mount	Sigma	70-200mm F2.8 DG OS HSM | S + MC-11	70 1 200 1	28 10 28 10	
+	50513 0			e-mount	Sigma	70mm F2.8 DG MACRO | A	70 1 70 1	28 10 28 10	
+	50514 0			e-mount	Sigma	45mm F2.8 DG DN | C	45 1 45 1	28 10 28 10	
+	50515 0			e-mount	Sigma	35mm F1.2 DG DN | A	35 1 35 1	12 10 12 10	
+	50516 0			e-mount	Sigma	14-24mm F2.8 DG DN | A	14 1 24 1	28 10 28 10	
+	50517 0			e-mount	Sigma	24-70mm F2.8 DG DN | A	24 1 70 1	28 10 28 10	
+	50518 0			e-mount	Sigma	100-400mm F5-6.3 DG DN OS | C	100 1 400 1	5 1 63 10	
+	50521 0			e-mount	Sigma	85mm F1.4 DG DN | A	85 1 85 1	14 10 14 10	
+	50522 0			e-mount	Sigma	105mm F2.8 DG DN MACRO | A	105 1 105 1	28 10 28 10	
+	50523 0			e-mount	Sigma	65mm F2 DG DN | C	65 1 65 1	2 1 2 1	
+	50524 0			e-mount	Sigma	35mm F2 DG DN | C	35 1 35 1	2 1 2 1	
+	50525 0			e-mount	Sigma	24mm F3.5 DG DN | C	24 1 24 1	35 10 35 10	
+	50526 0			e-mount	Sigma	28-70mm F2.8 DG DN | C	28 1 70 1	28 10 28 10	
+	50527 0			e-mount	Sigma	150-600mm F5-6.3 DG DN OS | S	150 1 600 1	5 1 63 10	
+	50528 0			e-mount	Sigma	35mm F1.4 DG DN | A	35 1 35 1	14 10 14 10	
+	50529 0			e-mount	Sigma	90mm F2.8 DG DN | C	90 1 90 1	28 10 28 10	
+	50530 0			e-mount	Sigma	24mm F2 DG DN | C	24 1 24 1	2 1 2 1	
+	50531 0			e-mount	Sigma	18-50mm F2.8 DC DN | C	18 1 50 1	28 10 28 10	
+	50532 0			e-mount	Sigma	20mm F2 DG DN | C	20 1 20 1	2 1 2 1	
+	50533 0			e-mount	Sigma	16-28mm F2.8 DG DN | C	16 1 28 1	28 10 28 10	
+	50534 0			e-mount	Sigma	20mm F1.4 DG DN | A	20 1 20 1	14 10 14 10	
+	50535 0			e-mount	Sigma	24mm F1.4 DG DN | A	24 1 24 1	14 10 14 10	
+	50536 0			e-mount	Sigma	60-600mm F4.5-6.3 DG DN OS | S	60 1 600 1	45 10 63 10	
+	50537 0			e-mount	Sigma	50mm F2 DG DN | C	50 1 50 1	2 1 2 1	
+	50538 0			e-mount	Sigma	17mm F4 DG DN | C	17 1 17 1	4 1 4 1	
+	50539 0			e-mount	Sigma	50mm F1.4 DG DN | A	50 1 50 1	14 10 14 10	
+	50540 0			e-mount	Sigma	14mm F1.4 DG DN | A	14 1 14 1	14 10 14 10	
+	50543 0			e-mount	Sigma	70-200mm F2.8 DG DN OS | S	70 1 200 1	28 10 28 10	
+	50544 0			e-mount	Sigma	23mm F1.4 DC DN | C	23 1 23 1	14 10 14 10	
+	50545 0			e-mount	Sigma	24-70mm F2.8 DG DN II | A	24 1 70 1	28 10 28 10	
+	50546 0			e-mount	Sigma	500mm F5.6 DG DN OS | S	500 1 500 1	56 10 56 10	
+	50547 0			e-mount	Sigma	10-18mm F2.8 DC DN | C	10 1 18 1	28 10 28 10	
+	50548 0			e-mount	Sigma	15mm F1.4 DG DN DIAGONAL FISHEYE | A	15 1 15 1	14 10 14 10	
+	50549 0			e-mount	Sigma	50mm F1.2 DG DN | A	50 1 50 1	12 10 12 10	
+	50550 0			e-mount	Sigma	28-105mm F2.8 DG DN | A	28 1 105 1	28 10 28 10	
+	50551 0			e-mount	Sigma	28-45mm F1.8 DG DN | A	28 1 45 1	18 10 18 10	
+	50553 0			e-mount	Sigma	300-600mm F4 DG OS | S	300 1 600 1	4 1 4 1	
+	32784 0			e-mount	Sony	E 16mm F2.8	16 1 16 1	28 10 28 10	
+	32785 0			e-mount	Sony	E 18-55mm F3.5-5.6 OSS	18 1 55 1	35 10 56 10	
+	32786 0			e-mount	Sony	E 55-210mm F4.5-6.3 OSS	55 1 210 1	45 10 63 10	
+	32787 0			e-mount	Sony	E 18-200mm F3.5-6.3 OSS	18 1 200 1	35 10 63 10	
+	32788 0			e-mount	Sony	E 30mm F3.5 Macro	30 1 30 1	35 10 35 10	
+	32789 0			e-mount	Sony	E 24mm F1.8 ZA	24 1 24 1	18 10 18 10	
+	32790 0			e-mount	Sony	E 50mm F1.8 OSS	50 1 50 1	18 10 18 10	
+	32791 0			e-mount	Sony	E 16-70mm F4 ZA OSS	16 1 70 1	4 1 4 1	
+	32792 0			e-mount	Sony	E 10-18mm F4 OSS	10 1 18 1	4 1 4 1	
+	32793 0			e-mount	Sony	E PZ 16-50mm F3.5-5.6 OSS	16 1 50 1	35 10 56 10	
+	32794 0			e-mount	Sony	FE 35mm F2.8 ZA	35 1 35 1	28 10 28 10	
+	32795 0			e-mount	Sony	FE 24-70mm F4 ZA OSS	24 1 70 1	4 1 4 1	
+	32796 0			e-mount	Sony	FE 85mm F1.8	85 1 85 1	18 10 18 10	
+	32797 0			e-mount	Sony	E 18-200mm F3.5-6.3 OSS LE	18 1 200 1	35 10 63 10	
+	32798 0			e-mount	Sony	E 20mm F2.8	20 1 20 1	28 10 28 10	
+	32799 0			e-mount	Sony	E 35mm F1.8 OSS	35 1 35 1	18 10 18 10	
+	32800 0			e-mount	Sony	E PZ 18-105mm F4 G OSS	18 1 105 1	4 1 4 1	
+	32801 0			e-mount	Sony	FE 12-24mm F4 G	12 1 24 1	4 1 4 1	
+	32802 0			e-mount	Sony	FE 90mm F2.8 Macro G OSS	90 1 90 1	28 10 28 10	
+	32803 0			e-mount	Sony	E 18-50mm F4-5.6	18 1 50 1	4 1 56 10	
+	32804 0			e-mount	Sony	FE 24mm F1.4 GM	24 1 24 1	14 10 14 10	
+	32805 0			e-mount	Sony	FE 24-105mm F4 G OSS	24 1 105 1	4 1 4 1	
+	32807 0			e-mount	Sony	E PZ 18-200mm F3.5-6.3 OSS	18 1 200 1	35 10 63 10	
+	32808 0			e-mount	Sony	FE 55mm F1.8 ZA	55 1 55 1	18 10 18 10	
+	32810 0			e-mount	Sony	FE 70-200mm F4 G OSS	70 1 200 1	4 1 4 1	
+	32811 0			e-mount	Sony	FE 16-35mm F4 ZA OSS	16 1 35 1	4 1 4 1	
+	32812 0			e-mount	Sony	FE 50mm F2.8 Macro	50 1 50 1	28 10 28 10	
+	32813 0			e-mount	Sony	FE 28-70mm F3.5-5.6 OSS	28 1 70 1	35 10 56 10	
+	32814 0			e-mount	Sony	FE 35mm F1.4 ZA	35 1 35 1	14 10 14 10	
+	32815 0			e-mount	Sony	FE 24-240mm F3.5-6.3 OSS	24 1 240 1	35 10 63 10	
+	32816 0			e-mount	Sony	FE 28mm F2	28 1 28 1	2 1 2 1	
+	32817 0			e-mount	Sony	FE PZ 28-135mm F4 G OSS	28 1 135 1	4 1 4 1	
+	32819 0			e-mount	Sony	FE 100mm F2.8 STF GM OSS	100 1 100 1	28 10 28 10	
+	32820 0			e-mount	Sony	E PZ 18-110mm F4 G OSS	18 1 110 1	4 1 4 1	
+	32821 0			e-mount	Sony	FE 24-70mm F2.8 GM	24 1 70 1	28 10 28 10	
+	32822 0			e-mount	Sony	FE 50mm F1.4 ZA	50 1 50 1	14 10 14 10	
+	32823 0			e-mount	Sony	FE 85mm F1.4 GM	85 1 85 1	14 10 14 10	
+	32824 0			e-mount	Sony	FE 50mm F1.8	50 1 50 1	18 10 18 10	
+	32826 0			e-mount	Sony	FE 21mm F2.8 (SEL28F20 + SEL075UWC)	21 1 21 1	28 10 28 10	
+	32827 0			e-mount	Sony	FE 16mm F3.5 Fisheye (SEL28F20 + SEL057FEC)	16 1 16 1	35 10 35 10	
+	32828 0			e-mount	Sony	FE 70-300mm F4.5-5.6 G OSS	70 1 300 1	45 10 56 10	
+	32829 0			e-mount	Sony	FE 100-400mm F4.5-5.6 GM OSS	100 1 400 1	45 10 56 10	
+	32830 0			e-mount	Sony	FE 70-200mm F2.8 GM OSS	70 1 200 1	28 10 28 10	
+	32831 0			e-mount	Sony	FE 16-35mm F2.8 GM	16 1 35 1	28 10 28 10	
+	32848 0			e-mount	Sony	FE 400mm F2.8 GM OSS	400 1 400 1	28 10 28 10	
+	32849 0			e-mount	Sony	E 18-135mm F3.5-5.6 OSS	18 1 135 1	35 10 56 10	
+	32850 0			e-mount	Sony	FE 135mm F1.8 GM	135 1 135 1	18 10 18 10	
+	32851 0			e-mount	Sony	FE 200-600mm F5.6-6.3 G OSS	200 1 600 1	56 10 63 10	
+	32852 0			e-mount	Sony	FE 600mm F4 GM OSS	600 1 600 1	4 1 4 1	
+	32853 0			e-mount	Sony	E 16-55mm F2.8 G	16 1 55 1	28 10 28 10	
+	32854 0			e-mount	Sony	E 70-350mm F4.5-6.3 G OSS	70 1 350 1	45 10 63 10	
+	32855 0			e-mount	Sony	FE C 16-35mm T3.1 G	16 1 35 1	31 10 31 10	
+	32858 0			e-mount	Sony	FE 35mm F1.8	35 1 35 1	18 10 18 10	
+	32859 0			e-mount	Sony	FE 20mm F1.8 G	20 1 20 1	18 10 18 10	
+	32860 0			e-mount	Sony	FE 12-24mm F2.8 GM	12 1 24 1	28 10 28 10	
+	32862 0			e-mount	Sony	FE 50mm F1.2 GM	50 1 50 1	12 10 12 10	
+	32863 0			e-mount	Sony	FE 14mm F1.8 GM	14 1 14 1	18 10 18 10	
+	32864 0			e-mount	Sony	FE 28-60mm F4-5.6	28 1 60 1	4 1 56 10	
+	32865 0			e-mount	Sony	FE 35mm F1.4 GM	35 1 35 1	14 10 14 10	
+	32866 0			e-mount	Sony	FE 24mm F2.8 G	24 1 24 1	28 10 28 10	
+	32867 0			e-mount	Sony	FE 40mm F2.5 G	40 1 40 1	25 10 25 10	
+	32868 0			e-mount	Sony	FE 50mm F2.5 G	50 1 50 1	25 10 25 10	
+	32874 0			e-mount	Sony	FE 70-200mm F2.8 GM OSS II	70 1 200 1	28 10 28 10	
+	32875 0			e-mount	Sony	FE 24-70mm F2.8 GM II	24 1 70 1	28 10 28 10	
+	32876 0			e-mount	Sony	E 11mm F1.8	11 1 11 1	18 10 18 10	
+	32877 0			e-mount	Sony	E 15mm F1.4 G	15 1 15 1	14 10 14 10	
+	32878 0			e-mount	Sony	FE 20-70mm F4 G	20 1 70 1	4 1 4 1	
+	32879 0			e-mount	Sony	FE 50mm F1.4 GM	50 1 50 1	14 10 14 10	
+	32880 0			e-mount	Sony	FE 16mm F1.8 G	16 1 16 1	18 10 18 10	
+	32881 0			e-mount	Sony	FE 24-50mm F2.8 G	24 1 50 1	28 10 28 10	
+	32882 0			e-mount	Sony	FE 16-25mm F2.8 G	16 1 25 1	28 10 28 10	
+	32884 0			e-mount	Sony	FE 70-200mm F4 Macro G OSS II	70 1 200 1	4 1 4 1	
+	32885 0			e-mount	Sony	FE 16-35mm F2.8 GM II	16 1 35 1	28 10 28 10	
+	32886 0			e-mount	Sony	FE 300mm F2.8 GM OSS	300 1 300 1	28 10 28 10	
+	32887 0			e-mount	Sony	E PZ 16-50mm F3.5-5.6 OSS II	16 1 50 1	35 10 56 10	
+	32888 0			e-mount	Sony	FE 85mm F1.4 GM II	85 1 85 1	4 1 4 1	
+	32889 0			e-mount	Sony	FE 28-70mm F2 GM	28 1 70 1	2 1 2 1	
+	32890 0			e-mount	Sony	FE 400-800mm F6.3-8 G OSS	400 1 800 1	63 10 8 1	
+	32891 0			e-mount	Sony	FE 50-150mm F2 GM	50 1 150 1	2 1 2 1	
+	32893 0			e-mount	Sony	FE 100mm F2.8 Macro GM OSS	100 1 100 1	28 10 28 10	
+	33093 0			e-mount	Sony	FE 100mm F2.8 Macro GM OSS + 1.4X Teleconverter	100 1 100 1	28 10 28 10	
+	33094 0			e-mount	Sony	FE 100mm F2.8 Macro GM OSS + 2X Teleconverter	100 1 100 1	28 10 28 10	
+	33072 0			e-mount	Sony	FE 70-200mm F2.8 GM OSS + 1.4X Teleconverter	70 1 200 1	28 10 28 10	
+	33073 0			e-mount	Sony	FE 70-200mm F2.8 GM OSS + 2X Teleconverter	70 1 200 1	28 10 28 10	
+	33076 0			e-mount	Sony	FE 100mm F2.8 STF GM OSS (macro mode)	100 1 100 1	28 10 28 10	
+	33077 0			e-mount	Sony	FE 100-400mm F4.5-5.6 GM OSS + 1.4X Teleconverter	100 1 400 1	45 10 56 10	
+	33078 0			e-mount	Sony	FE 100-400mm F4.5-5.6 GM OSS + 2X Teleconverter	100 1 400 1	45 10 56 10	
+	33079 0			e-mount	Sony	FE 400mm F2.8 GM OSS + 1.4X Teleconverter	400 1 400 1	28 10 28 10	
+	33080 0			e-mount	Sony	FE 400mm F2.8 GM OSS + 2X Teleconverter	400 1 400 1	28 10 28 10	
+	33081 0			e-mount	Sony	FE 200-600mm F5.6-6.3 G OSS + 1.4X Teleconverter	200 1 600 1	56 10 63 10	
+	33082 0			e-mount	Sony	FE 200-600mm F5.6-6.3 G OSS + 2X Teleconverter	200 1 600 1	56 10 63 10	
+	33083 0			e-mount	Sony	FE 600mm F4 GM OSS + 1.4X Teleconverter	600 1 600 1	4 1 4 1	
+	33084 0			e-mount	Sony	FE 600mm F4 GM OSS + 2X Teleconverter	600 1 600 1	4 1 4 1	
+	33085 0			e-mount	Sony	FE 70-200mm F2.8 GM OSS II + 1.4X Teleconverter	70 1 200 1	28 10 28 10	
+	33086 0			e-mount	Sony	FE 70-200mm F2.8 GM OSS II + 2X Teleconverter	70 1 200 1	28 10 28 10	
+	33087 0			e-mount	Sony	FE 70-200mm F4 Macro G OSS II + 1.4X Teleconverter	70 1 200 1	4 1 4 1	
+	33088 0			e-mount	Sony	FE 70-200mm F4 Macro G OSS II + 2X Teleconverter	70 1 200 1	4 1 4 1	
+	33089 0			e-mount	Sony	FE 300mm F2.8 GM OSS + 1.4X Teleconverter	300 1 300 1	28 10 28 10	
+	33090 0			e-mount	Sony	FE 300mm F2.8 GM OSS + 2X Teleconverter	300 1 300 1	28 10 28 10	
+	33091 0			e-mount	Sony	FE 400-800mm F6.3-8 G OSS + 1.4X Teleconverter	400 1 800 1	63 10 8 1	
+	33092 0			e-mount	Sony	FE 400-800mm F6.3-8 G OSS + 2X Teleconverter	400 1 800 1	63 10 8 1	
+	49457 0			e-mount	Tamron	28-75mm F2.8 Di III RXD	28 1 75 1	28 10 28 10	
+	49458 0			e-mount	Tamron	17-28mm F2.8 Di III RXD	17 1 28 1	28 10 28 10	
+	49459 0			e-mount	Tamron	35mm F2.8 Di III OSD M1:2	35 1 35 1	28 10 28 10	
+	49460 0			e-mount	Tamron	24mm F2.8 Di III OSD M1:2	24 1 24 1	28 10 28 10	
+	49461 0			e-mount	Tamron	20mm F2.8 Di III OSD M1:2	20 1 20 1	28 10 28 10	
+	49462 0			e-mount	Tamron	70-180mm F2.8 Di III VXD	70 1 180 1	28 10 28 10	
+	49463 0			e-mount	Tamron	28-200mm F2.8-5.6 Di III RXD	28 1 200 1	28 10 56 10	
+	49464 0			e-mount	Tamron	70-300mm F4.5-6.3 Di III RXD	70 1 300 1	45 10 63 10	
+	49465 0			e-mount	Tamron	17-70mm F2.8 Di III-A VC RXD	17 1 70 1	28 10 28 10	
+	49466 0			e-mount	Tamron	150-500mm F5-6.7 Di III VC VXD	150 1 500 1	5 1 67 10	
+	49467 0			e-mount	Tamron	11-20mm F2.8 Di III-A RXD	11 1 20 1	28 10 28 10	
+	49468 0			e-mount	Tamron	18-300mm F3.5-6.3 Di III-A VC VXD	18 1 300 1	35 10 63 10	
+	49469 0			e-mount	Tamron	35-150mm F2-F2.8 Di III VXD	35 1 150 1	2 1 0 1	
+	49470 0			e-mount	Tamron	28-75mm F2.8 Di III VXD G2	28 1 75 1	28 10 28 10	
+	49471 0			e-mount	Tamron	50-400mm F4.5-6.3 Di III VC VXD	50 1 400 1	45 10 63 10	
+	49472 0			e-mount	Tamron	20-40mm F2.8 Di III VXD	20 1 40 1	28 10 28 10	
+	49473 0			e-mount	Tamron	Tamron 17-50mm F4 Di III VXD2	17 1 50 1	4 1 4 1	
+	49473 0			e-mount	Tokina	atx-m 85mm F1.8 FE	85 1 85 1	18 10 18 10	
+	49712 0			e-mount	Tokina	FiRIN 20mm F2 FE AF	20 1 20 1	2 1 2 1	
+	49713 0			e-mount	Tokina	FiRIN 100mm F2.8 FE MACRO	100 1 100 1	28 10 28 10	
+	49714 0			e-mount	Tokina	atx-m 11-18mm F2.8 E	11 1 18 1	28 10 28 10	
+	32796 0			e-mount	Viltrox	PFU RBMH 85mm F1.8	85 1 85 1	18 10 18 10	
+	49473 0			e-mount	Viltrox	23mm F1.4 E	23 1 23 1	14 10 14 10	
+	49473 0			e-mount	Viltrox	56mm F1.4 E	56 1 56 1	14 10 14 10	
+	49474 0			e-mount	Viltrox	13mm F1.4 E	13 1 13 1	14 10 14 10	
+	49474 0			e-mount	Viltrox	16mm F1.8 FE	16 1 16 1	18 10 18 10	
+	49474 0			e-mount	Viltrox	23mm F1.4 E	23 1 23 1	14 10 14 10	
+	49474 0			e-mount	Viltrox	24mm F1.8 FE	24 1 24 1	18 10 18 10	
+	49474 0			e-mount	Viltrox	28mm F1.8 FE	28 1 28 1	18 10 18 10	
+	49474 0			e-mount	Viltrox	33mm F1.4 E	33 1 33 1	14 10 14 10	
+	49474 0			e-mount	Viltrox	35mm F1.8 FE	35 1 35 1	18 10 18 10	
+	49474 0			e-mount	Viltrox	50mm F1.8 FE	50 1 50 1	18 10 18 10	
+	49474 0			e-mount	Viltrox	75mm F1.2 E	75 1 75 1	12 10 12 10	
+	49474 0			e-mount	Viltrox	20mm F2.8 FE	20 1 20 1	28 10 28 10	
+	49474 0			e-mount	Viltrox	AF 135/1.8 LAB FE	135 1 135 1	18 10 18 10	
+	61761 0			e-mount	Viltrox	28mm F4.5 FE	28 1 28 1	45 10 45 10	
+	50992 0			e-mount	Voigtlander	SUPER WIDE-HELIAR 15mm F4.5 III	15 1 15 1	45 10 45 10	
+	50993 0			e-mount	Voigtlander	HELIAR-HYPER WIDE 10mm F5.6	10 1 10 1	56 10 56 10	
+	50994 0			e-mount	Voigtlander	ULTRA WIDE-HELIAR 12mm F5.6 III	12 1 12 1	56 10 56 10	
+	50995 0			e-mount	Voigtlander	MACRO APO-LANTHAR 65mm F2 Aspherical	65 1 65 1	2 1 2 1	
+	50996 0			e-mount	Voigtlander	NOKTON 40mm F1.2 Aspherical	40 1 40 1	12 10 12 10	
+	50997 0			e-mount	Voigtlander	NOKTON classic 35mm F1.4	35 1 35 1	14 10 14 10	
+	50998 0			e-mount	Voigtlander	MACRO APO-LANTHAR 110mm F2.5	110 1 110 1	25 10 25 10	
+	50999 0			e-mount	Voigtlander	COLOR-SKOPAR 21mm F3.5 Aspherical	21 1 21 1	35 10 35 10	
+	51000 0			e-mount	Voigtlander	NOKTON 50mm F1.2 Aspherical	50 1 50 1	12 10 12 10	
+	51001 0			e-mount	Voigtlander	NOKTON 21mm F1.4 Aspherical	21 1 21 1	14 10 14 10	
+	51002 0			e-mount	Voigtlander	APO-LANTHAR 50mm F2 Aspherical	50 1 50 1	2 1 2 1	
+	51003 0			e-mount	Voigtlander	NOKTON 35mm F1.2 Aspherical SE	35 1 35 1	12 10 12 10	
+	51006 0			e-mount	Voigtlander	APO-LANTHAR 35mm F2 Aspherical	35 1 35 1	2 1 2 1	
+	51007 0			e-mount	Voigtlander	NOKTON 50mm F1 Aspherical	50 1 50 1	1 1 1 1	
+	51008 0			e-mount	Voigtlander	NOKTON 75mm F1.5 Aspherical	75 1 75 1	15 10 15 10	
+	51009 0			e-mount	Voigtlander	NOKTON 28mm F1.5 Aspherical	28 1 28 1	15 10 15 10	
+	49201 0			e-mount	Zeiss	Touit 12mm F2.8	12 1 12 1	28 10 28 10	
+	49202 0			e-mount	Zeiss	Touit 32mm F1.8	32 1 32 1	18 10 18 10	
+	49203 0			e-mount	Zeiss	Touit 50mm F2.8 Macro	50 1 50 1	28 10 28 10	
+	49216 0			e-mount	Zeiss	Batis 25mm F2	25 1 25 1	2 1 2 1	
+	49217 0			e-mount	Zeiss	Batis 85mm F1.8	85 1 85 1	18 10 18 10	
+	49218 0			e-mount	Zeiss	Batis 18mm F2.8	18 1 18 1	28 10 28 10	
+	49219 0			e-mount	Zeiss	Batis 135mm F2.8	135 1 135 1	28 10 28 10	
+	49220 0			e-mount	Zeiss	Batis 40mm F2 CF	40 1 40 1	2 1 2 1	
+	49232 0			e-mount	Zeiss	Loxia 50mm F2	50 1 50 1	2 1 2 1	
+	49233 0			e-mount	Zeiss	Loxia 35mm F2	35 1 35 1	2 1 2 1	
+	49234 0			e-mount	Zeiss	Loxia 21mm F2.8	21 1 21 1	28 10 28 10	
+	49235 0			e-mount	Zeiss	Loxia 85mm F2.4	85 1 85 1	24 10 24 10	
+	49236 0			e-mount	Zeiss	Loxia 25mm F2.4	25 1 25 1	24 10 24 10	
+	51072 0			e-mount	Zeiss	Otus ML 50mm F1.4	50 1 50 1	14 10 14 10	
+	51073 0			e-mount	Zeiss	Otus ML 85mm F1.4	85 1 85 1	14 10 14 10	
+	1 0			ef-mount	Canon	EF 50mm f/1.8	50 1 50 1	18 10 18 10	
+	2 0			ef-mount	Canon	EF 28mm f/2.8	28 1 28 1	28 10 28 10	
+	3 0			ef-mount	Canon	EF 135mm f/2.8 Soft	135 1 135 1	28 10 28 10	
+	4 0			ef-mount	Canon	EF 35-105mm f/3.5-4.5	35 1 105 1	35 10 45 10	
+	5 0			ef-mount	Canon	EF 35-70mm f/3.5-4.5	35 1 70 1	35 10 45 10	
+	6 0			ef-mount	Canon	EF 28-70mm f/3.5-4.5	28 1 70 1	35 10 45 10	
+	7 0			ef-mount	Canon	EF 100-300mm f/5.6L	100 1 300 1	56 10 56 10	
+	8 0			ef-mount	Canon	EF 100-300mm f/5.6	100 1 300 1	56 10 56 10	
+	8 0			ef-mount	Canon	EF 70-210mm f/4	70 1 210 1	4 1 4 1	
+	10 0			ef-mount	Canon	EF 50mm f/2.5 Macro	50 1 50 1	25 10 25 10	
+	11 0			ef-mount	Canon	EF 35mm f/2	35 1 35 1	2 1 2 1	
+	13 0			ef-mount	Canon	EF 15mm f/2.8 Fisheye	15 1 15 1	28 10 28 10	
+	14 0			ef-mount	Canon	EF 50-200mm f/3.5-4.5L	50 1 200 1	35 10 45 10	
+	15 0			ef-mount	Canon	EF 50-200mm f/3.5-4.5	50 1 200 1	35 10 45 10	
+	16 0			ef-mount	Canon	EF 35-135mm f/3.5-4.5	35 1 135 1	35 10 45 10	
+	17 0			ef-mount	Canon	EF 35-70mm f/3.5-4.5A	35 1 70 1	35 10 45 10	
+	18 0			ef-mount	Canon	EF 28-70mm f/3.5-4.5	28 1 70 1	35 10 45 10	
+	20 0			ef-mount	Canon	EF 100-200mm f/4.5A	100 1 200 1	45 10 45 10	
+	21 0			ef-mount	Canon	EF 80-200mm f/2.8L	80 1 200 1	28 10 28 10	
+	22 0			ef-mount	Canon	EF 20-35mm f/2.8L	20 1 35 1	28 10 28 10	
+	23 0			ef-mount	Canon	EF 35-105mm f/3.5-4.5	35 1 105 1	35 10 45 10	
+	24 0			ef-mount	Canon	EF 35-80mm f/4-5.6 Power Zoom	35 1 80 1	4 1 56 10	
+	25 0			ef-mount	Canon	EF 35-80mm f/4-5.6 Power Zoom	35 1 80 1	4 1 56 10	
+	26 0			ef-mount	Canon	EF 100mm f/2.8 Macro	100 1 100 1	28 10 28 10	
+	27 0			ef-mount	Canon	EF 35-80mm f/4-5.6	35 1 80 1	4 1 56 10	
+	28 0			ef-mount	Canon	EF 80-200mm f/4.5-5.6	80 1 200 1	45 10 56 10	
+	29 0			ef-mount	Canon	EF 50mm f/1.8 II	50 1 50 1	18 10 18 10	
+	30 0			ef-mount	Canon	EF 35-105mm f/4.5-5.6	35 1 105 1	45 10 56 10	
+	31 0			ef-mount	Canon	EF 75-300mm f/4-5.6	75 1 300 1	4 1 56 10	
+	32 0			ef-mount	Canon	EF 24mm f/2.8	24 1 24 1	28 10 28 10	
+	35 0			ef-mount	Canon	EF 35-80mm f/4-5.6	35 1 80 1	4 1 56 10	
+	36 0			ef-mount	Canon	EF 38-76mm f/4.5-5.6	38 1 76 1	45 10 56 10	
+	37 0			ef-mount	Canon	EF 35-80mm f/4-5.6	35 1 80 1	4 1 56 10	
+	38 0			ef-mount	Canon	EF 80-200mm f/4.5-5.6 II	80 1 200 1	45 10 56 10	
+	39 0			ef-mount	Canon	EF 75-300mm f/4-5.6	75 1 300 1	4 1 56 10	
+	40 0			ef-mount	Canon	EF 28-80mm f/3.5-5.6	28 1 80 1	35 10 56 10	
+	41 0			ef-mount	Canon	EF 28-90mm f/4-5.6	28 1 90 1	4 1 56 10	
+	42 0			ef-mount	Canon	EF 28-200mm f/3.5-5.6	28 1 200 1	35 10 56 10	
+	43 0			ef-mount	Canon	EF 28-105mm f/4-5.6	28 1 105 1	4 1 56 10	
+	44 0			ef-mount	Canon	EF 90-300mm f/4.5-5.6	90 1 300 1	45 10 56 10	
+	45 0			ef-mount	Canon	EF-S 18-55mm f/3.5-5.6 [II]	18 1 55 1	35 10 56 10	
+	46 0			ef-mount	Canon	EF 28-90mm f/4-5.6	28 1 90 1	4 1 56 10	
+EF-S18-55mm f/3.5-5.6 IS	48 0			ef-mount	Canon	EF-S 18-55mm f/3.5-5.6 IS	18 1 55 1	35 10 56 10	
+	49 0			ef-mount	Canon	EF-S 55-250mm f/4-5.6 IS	55 1 250 1	4 1 56 10	
+	50 0			ef-mount	Canon	EF-S 18-200mm f/3.5-5.6 IS	18 1 200 1	35 10 56 10	
+	51 0			ef-mount	Canon	EF-S 18-135mm f/3.5-5.6 IS	18 1 135 1	35 10 56 10	
+	52 0			ef-mount	Canon	EF-S 18-55mm f/3.5-5.6 IS II	18 1 55 1	35 10 56 10	
+	53 0			ef-mount	Canon	EF-S 18-55mm f/3.5-5.6 III	18 1 55 1	35 10 56 10	
+	54 0			ef-mount	Canon	EF-S 55-250mm f/4-5.6 IS II	55 1 250 1	4 1 56 10	
+	80 0			ef-mount	Canon	TS-E 50mm f/2.8L Macro	50 1 50 1	28 10 28 10	
+	81 0			ef-mount	Canon	TS-E 90mm f/2.8L Macro	90 1 90 1	28 10 28 10	
+	82 0			ef-mount	Canon	TS-E 135mm f/4L Macro	135 1 135 1	4 1 4 1	
+	94 0			ef-mount	Canon	TS-E 17mm f/4L	17 1 17 1	4 1 4 1	
+	95 0			ef-mount	Canon	TS-E 24mm f/3.5L II	24 1 24 1	35 10 35 10	
+	124 0			ef-mount	Canon	MP-E 65mm f/2.8 1-5x Macro Photo	65 1 65 1	28 10 28 10	
+	125 0			ef-mount	Canon	TS-E 24mm f/3.5L	24 1 24 1	35 10 35 10	
+	126 0			ef-mount	Canon	TS-E 45mm f/2.8	45 1 45 1	28 10 28 10	
+	127 0			ef-mount	Canon	TS-E 90mm f/2.8	90 1 90 1	28 10 28 10	
+	129 0			ef-mount	Canon	EF 300mm f/2.8L USM	300 1 300 1	28 10 28 10	
+	130 0			ef-mount	Canon	EF 50mm f/1.0L USM	50 1 50 1	10 10 10 10	
+	131 0			ef-mount	Canon	EF 28-80mm f/2.8-4L USM	28 1 80 1	28 10 4 1	
+	132 0			ef-mount	Canon	EF 1200mm f/5.6L USM	1200 1 1200 1	56 10 56 10	
+	134 0			ef-mount	Canon	EF 600mm f/4L IS USM	600 1 600 1	4 1 4 1	
+	135 0			ef-mount	Canon	EF 200mm f/1.8L USM	200 1 200 1	18 10 18 10	
+	136 0			ef-mount	Canon	EF 300mm f/2.8L USM	300 1 300 1	28 10 28 10	
+	137 0			ef-mount	Canon	EF 85mm f/1.2L USM	85 1 85 1	12 10 12 10	
+	138 0			ef-mount	Canon	EF 28-80mm f/2.8-4L	28 1 80 1	28 10 4 1	
+	139 0			ef-mount	Canon	EF 400mm f/2.8L USM	400 1 400 1	28 10 28 10	
+	140 0			ef-mount	Canon	EF 500mm f/4.5L USM	500 1 500 1	45 10 45 10	
+	141 0			ef-mount	Canon	EF 500mm f/4.5L USM	500 1 500 1	45 10 45 10	
+	142 0			ef-mount	Canon	EF 300mm f/2.8L IS USM	300 1 300 1	28 10 28 10	
+	143 0			ef-mount	Canon	EF 500mm f/4L IS USM	500 1 500 1	4 1 4 1	
+	144 0			ef-mount	Canon	EF 35-135mm f/4-5.6 USM	35 1 135 1	4 1 56 10	
+	145 0			ef-mount	Canon	EF 100-300mm f/4.5-5.6 USM	100 1 300 1	45 10 56 10	
+	146 0			ef-mount	Canon	EF 70-210mm f/3.5-4.5 USM	70 1 210 1	35 10 45 10	
+	147 0			ef-mount	Canon	EF 35-135mm f/4-5.6 USM	35 1 135 1	4 1 56 10	
+	148 0			ef-mount	Canon	EF 28-80mm f/3.5-5.6 USM	28 1 80 1	35 10 56 10	
+	149 0			ef-mount	Canon	EF 100mm f/2 USM	100 1 100 1	2 1 2 1	
+	150 0			ef-mount	Canon	EF 14mm f/2.8L USM	14 1 14 1	28 10 28 10	
+	151 0			ef-mount	Canon	EF 200mm f/2.8L USM	200 1 200 1	28 10 28 10	
+	152 0			ef-mount	Canon	EF 300mm f/4L IS USM	300 1 300 1	4 1 4 1	
+	153 0			ef-mount	Canon	EF 35-350mm f/3.5-5.6L USM	35 1 350 1	35 10 56 10	
+	154 0			ef-mount	Canon	EF 20mm f/2.8 USM	20 1 20 1	28 10 28 10	
+EF85mm f/1.8 USM	155 0			ef-mount	Canon	EF 85mm f/1.8 USM	85 1 85 1	18 10 18 10	
+	156 0			ef-mount	Canon	EF 28-105mm f/3.5-4.5 USM	28 1 105 1	35 10 45 10	
+	160 0			ef-mount	Canon	EF 20-35mm f/3.5-4.5 USM	20 1 35 1	35 10 45 10	
+	161 0			ef-mount	Canon	EF 28-70mm f/2.8L USM	28 1 70 1	28 10 28 10	
+	162 0			ef-mount	Canon	EF 200mm f/2.8L USM	200 1 200 1	28 10 28 10	
+	163 0			ef-mount	Canon	EF 300mm f/4L	300 1 300 1	4 1 4 1	
+	164 0			ef-mount	Canon	EF 400mm f/5.6L	400 1 400 1	56 10 56 10	
+	165 0			ef-mount	Canon	EF 70-200mm f/2.8L USM	70 1 200 1	28 10 28 10	
+	166 0			ef-mount	Canon	EF 70-200mm f/2.8L USM + 1.4x	70 1 200 1	28 10 28 10	
+	167 0			ef-mount	Canon	EF 70-200mm f/2.8L USM + 2x	70 1 200 1	28 10 28 10	
+	168 0			ef-mount	Canon	EF 28mm f/1.8 USM	28 1 28 1	18 10 18 10	
+	169 0			ef-mount	Canon	EF 17-35mm f/2.8L USM	17 1 35 1	28 10 28 10	
+	170 0			ef-mount	Canon	EF 200mm f/2.8L II USM	200 1 200 1	28 10 28 10	
+	171 0			ef-mount	Canon	EF 300mm f/4L USM	300 1 300 1	4 1 4 1	
+	172 0			ef-mount	Canon	EF 400mm f/5.6L USM	400 1 400 1	56 10 56 10	
+	173 0			ef-mount	Canon	EF 180mm Macro f/3.5L USM	180 1 180 1	35 10 35 10	
+	174 0			ef-mount	Canon	EF 135mm f/2L USM	135 1 135 1	2 1 2 1	
+	175 0			ef-mount	Canon	EF 400mm f/2.8L USM	400 1 400 1	28 10 28 10	
+EF24-85mm f/3.5-4.5 USM	176 0			ef-mount	Canon	EF 24-85mm f/3.5-4.5 USM	24 1 85 1	35 10 45 10	
+	177 0			ef-mount	Canon	EF 300mm f/4L IS USM	300 1 300 1	4 1 4 1	
+	178 0			ef-mount	Canon	EF 28-135mm f/3.5-5.6 IS	28 1 135 1	35 10 56 10	
+	179 0			ef-mount	Canon	EF 24mm f/1.4L USM	24 1 24 1	14 10 14 10	
+	180 0			ef-mount	Canon	EF 35mm f/1.4L USM	35 1 35 1	14 10 14 10	
+	181 0			ef-mount	Canon	EF 100-400mm f/4.5-5.6L IS USM + 1.4x	100 1 400 1	45 10 56 10	
+	182 0			ef-mount	Canon	EF 100-400mm f/4.5-5.6L IS USM + 2x	100 1 400 1	45 10 56 10	
+	183 0			ef-mount	Canon	EF 100-400mm f/4.5-5.6L IS USM	100 1 400 1	45 10 56 10	
+	184 0			ef-mount	Canon	EF 400mm f/2.8L USM + 2x	400 1 400 1	28 10 28 10	
+	185 0			ef-mount	Canon	EF 600mm f/4L IS USM	600 1 600 1	4 1 4 1	
+	186 0			ef-mount	Canon	EF 70-200mm f/4L USM	70 1 200 1	4 1 4 1	
+	187 0			ef-mount	Canon	EF 70-200mm f/4L USM + 1.4x	70 1 200 1	4 1 4 1	
+	188 0			ef-mount	Canon	EF 70-200mm f/4L USM + 2x	70 1 200 1	4 1 4 1	
+	189 0			ef-mount	Canon	EF 70-200mm f/4L USM + 2.8x	70 1 200 1	4 1 4 1	
+	190 0			ef-mount	Canon	EF 100mm f/2.8 Macro USM	100 1 100 1	28 10 28 10	
+	191 0			ef-mount	Canon	EF 400mm f/4 DO IS	400 1 400 1	4 1 4 1	
+	193 0			ef-mount	Canon	EF 35-80mm f/4-5.6 USM	35 1 80 1	4 1 56 10	
+	194 0			ef-mount	Canon	EF 80-200mm f/4.5-5.6 USM	80 1 200 1	45 10 56 10	
+	195 0			ef-mount	Canon	EF 35-105mm f/4.5-5.6 USM	35 1 105 1	45 10 56 10	
+	196 0			ef-mount	Canon	EF 75-300mm f/4-5.6 USM	75 1 300 1	4 1 56 10	
+	197 0			ef-mount	Canon	EF 75-300mm f/4-5.6 IS USM	75 1 300 1	4 1 56 10	
+EF50mm f/1.4 USM	198 0			ef-mount	Canon	EF 50mm f/1.4 USM	50 1 50 1	14 10 14 10	
+	199 0			ef-mount	Canon	EF 28-80mm f/3.5-5.6 USM	28 1 80 1	35 10 56 10	
+	200 0			ef-mount	Canon	EF 75-300mm f/4-5.6 USM	75 1 300 1	4 1 56 10	
+	201 0			ef-mount	Canon	EF 28-80mm f/3.5-5.6 USM	28 1 80 1	35 10 56 10	
+	202 0			ef-mount	Canon	EF 28-80mm f/3.5-5.6 USM IV	28 1 80 1	35 10 56 10	
+	208 0			ef-mount	Canon	EF 22-55mm f/4-5.6 USM	22 1 55 1	4 1 56 10	
+	209 0			ef-mount	Canon	EF 55-200mm f/4.5-5.6	55 1 200 1	45 10 56 10	
+	210 0			ef-mount	Canon	EF 28-90mm f/4-5.6 USM	28 1 90 1	4 1 56 10	
+	211 0			ef-mount	Canon	EF 28-200mm f/3.5-5.6 USM	28 1 200 1	35 10 56 10	
+	212 0			ef-mount	Canon	EF 28-105mm f/4-5.6 USM	28 1 105 1	4 1 56 10	
+	213 0			ef-mount	Canon	EF 90-300mm f/4.5-5.6 USM	90 1 300 1	45 10 56 10	
+	214 0			ef-mount	Canon	EF-S 18-55mm f/3.5-5.6 USM	18 1 55 1	35 10 56 10	
+	215 0			ef-mount	Canon	EF 55-200mm f/4.5-5.6 II USM	55 1 200 1	45 10 56 10	
+	224 0			ef-mount	Canon	EF 70-200mm f/2.8L IS USM	70 1 200 1	28 10 28 10	
+	225 0			ef-mount	Canon	EF 70-200mm f/2.8L IS USM + 1.4x	70 1 200 1	28 10 28 10	
+	226 0			ef-mount	Canon	EF 70-200mm f/2.8L IS USM + 2x	70 1 200 1	28 10 28 10	
+	227 0			ef-mount	Canon	EF 70-200mm f/2.8L IS USM + 2.8x	70 1 200 1	28 10 28 10	
+	228 0			ef-mount	Canon	EF 28-105mm f/3.5-4.5 USM	28 1 105 1	35 10 45 10	
+EF16-35mm f/2.8L USM	229 0			ef-mount	Canon	EF 16-35mm f/2.8L USM	16 1 35 1	28 10 28 10	
+	230 0			ef-mount	Canon	EF 24-70mm f/2.8L USM	24 1 70 1	28 10 28 10	
+	231 0			ef-mount	Canon	EF 17-40mm f/4L USM	17 1 40 1	4 1 4 1	
+	232 0			ef-mount	Canon	EF 70-300mm f/4.5-5.6 DO IS USM	70 1 300 1	45 10 56 10	
+	233 0			ef-mount	Canon	EF 28-300mm f/3.5-5.6L IS USM	28 1 300 1	35 10 56 10	
+	234 0			ef-mount	Canon	EF-S 17-85mm f/4-5.6 IS USM	17 1 85 1	4 1 56 10	
+	235 0			ef-mount	Canon	EF-S 10-22mm f/3.5-4.5 USM	10 1 22 1	35 10 45 10	
+	236 0			ef-mount	Canon	EF-S 60mm f/2.8 Macro USM	60 1 60 1	28 10 28 10	
+	237 0			ef-mount	Canon	EF 24-105mm f/4L IS USM	24 1 105 1	4 1 4 1	
+	238 0			ef-mount	Canon	EF 70-300mm f/4-5.6 IS USM	70 1 300 1	4 1 56 10	
+	239 0			ef-mount	Canon	EF 85mm f/1.2L II USM	85 1 85 1	12 10 12 10	
+EF-S17-55mm f/2.8 IS USM	240 0			ef-mount	Canon	EF-S 17-55mm f/2.8 IS USM	17 1 55 1	28 10 28 10	
+	241 0			ef-mount	Canon	EF 50mm f/1.2L USM	50 1 50 1	12 10 12 10	
+	242 0			ef-mount	Canon	EF 70-200mm f/4L IS USM	70 1 200 1	4 1 4 1	
+	243 0			ef-mount	Canon	EF 70-200mm f/4L IS USM + 1.4x	70 1 200 1	4 1 4 1	
+	244 0			ef-mount	Canon	EF 70-200mm f/4L IS USM + 2x	70 1 200 1	4 1 4 1	
+	245 0			ef-mount	Canon	EF 70-200mm f/4L IS USM + 2.8x	70 1 200 1	4 1 4 1	
+EF16-35mm f/2.8L II USM	246 0			ef-mount	Canon	EF 16-35mm f/2.8L II USM	16 1 35 1	28 10 28 10	
+	247 0			ef-mount	Canon	EF 14mm f/2.8L II USM	14 1 14 1	28 10 28 10	
+	248 0			ef-mount	Canon	EF 200mm f/2L IS USM	200 1 200 1	2 1 2 1	
+	249 0			ef-mount	Canon	EF 800mm f/5.6L IS USM	800 1 800 1	56 10 56 10	
+	250 0			ef-mount	Canon	EF 24mm f/1.4L II USM	24 1 24 1	14 10 14 10	
+EF70-200mm f/2.8L IS II USM	251 0			ef-mount	Canon	EF 70-200mm f/2.8L IS II USM	70 1 200 1	28 10 28 10	
+	251 0			ef-mount	Canon	EF 70-200mm f/2.8L IS III USM	70 1 200 1	28 10 28 10	
+	252 0			ef-mount	Canon	EF 70-200mm f/2.8L IS II USM + 1.4x	70 1 200 1	28 10 28 10	
+	252 0			ef-mount	Canon	EF 70-200mm f/2.8L IS III USM + 1.4x	70 1 200 1	28 10 28 10	
+	253 0			ef-mount	Canon	EF 70-200mm f/2.8L IS II USM + 2x	70 1 200 1	28 10 28 10	
+	253 0			ef-mount	Canon	EF 70-200mm f/2.8L IS III USM + 2x	70 1 200 1	28 10 28 10	
+	254 0			ef-mount	Canon	EF 100mm f/2.8L Macro IS USM	100 1 100 1	28 10 28 10	
+	488 0			ef-mount	Canon	EF-S 15-85mm f/3.5-5.6 IS USM	15 1 85 1	35 10 56 10	
+	489 0			ef-mount	Canon	EF 70-300mm f/4-5.6L IS USM	70 1 300 1	4 1 56 10	
+	490 0			ef-mount	Canon	EF 8-15mm f/4L Fisheye USM	8 1 15 1	4 1 4 1	
+	491 0			ef-mount	Canon	EF 300mm f/2.8L IS II USM	300 1 300 1	28 10 28 10	
+EF400mm f/2.8L IS II USM	492 0			ef-mount	Canon	EF 400mm f/2.8L IS II USM	400 1 400 1	28 10 28 10	
+	493 0			ef-mount	Canon	EF 500mm f/4L IS II USM	500 1 500 1	4 1 4 1	
+	493 0			ef-mount	Canon	EF 24-105mm f/4L IS USM	24 1 105 1	4 1 4 1	
+	494 0			ef-mount	Canon	EF 600mm f/4L IS II USM	600 1 600 1	4 1 4 1	
+EF24-70mm f/2.8L II USM	495 0			ef-mount	Canon	EF 24-70mm f/2.8L II USM	24 1 70 1	28 10 28 10	
+	496 0			ef-mount	Canon	EF 200-400mm f/4L IS USM	200 1 400 1	4 1 4 1	
+	499 0			ef-mount	Canon	EF 200-400mm f/4L IS USM + 1.4x	200 1 400 1	4 1 4 1	
+	502 0			ef-mount	Canon	EF 28mm f/2.8 IS USM	28 1 28 1	28 10 28 10	
+	503 0			ef-mount	Canon	EF 24mm f/2.8 IS USM	24 1 24 1	28 10 28 10	
+EF24-70mm f/4L IS USM	504 0			ef-mount	Canon	EF 24-70mm f/4L IS USM	24 1 70 1	4 1 4 1	
+	505 0			ef-mount	Canon	EF 35mm f/2 IS USM	35 1 35 1	2 1 2 1	
+	506 0			ef-mount	Canon	EF 400mm f/4 DO IS II USM	400 1 400 1	4 1 4 1	
+EF16-35mm f/4L IS USM	507 0			ef-mount	Canon	EF 16-35mm f/4L IS USM	16 1 35 1	4 1 4 1	
+	508 0			ef-mount	Canon	EF 11-24mm f/4L USM	11 1 24 1	4 1 4 1	
+EF100-400mm f/4.5-5.6L IS II USM	747 0			ef-mount	Canon	EF 100-400mm f/4.5-5.6L IS II USM	100 1 400 1	45 10 56 10	
+	748 0			ef-mount	Canon	EF 100-400mm f/4.5-5.6L IS II USM + 1.4x	100 1 400 1	45 10 56 10	
+	750 0			ef-mount	Canon	EF 35mm f/1.4L II USM	35 1 35 1	14 10 14 10	
+EF16-35mm f/2.8L III USM	751 0			ef-mount	Canon	EF 16-35mm f/2.8L III USM	16 1 35 1	28 10 28 10	
+	752 0			ef-mount	Canon	EF 24-105mm f/4L IS II USM	24 1 105 1	4 1 4 1	
+	753 0			ef-mount	Canon	EF 85mm f/1.4L IS USM	85 1 85 1	14 10 14 10	
+	754 0			ef-mount	Canon	EF 70-200mm f/4L IS II USM	70 1 200 1	4 1 4 1	
+	757 0			ef-mount	Canon	EF 400mm f/2.8L IS III USM	400 1 400 1	28 10 28 10	
+	758 0			ef-mount	Canon	EF 600mm f/4L IS III USM	600 1 600 1	4 1 4 1	
+EF-S18-135mm f/3.5-5.6 IS STM	4142 0			ef-mount	Canon	EF-S 18-135mm f/3.5-5.6 IS STM	18 1 135 1	35 10 56 10	
+	4143 0			ef-mount	Canon	EF-M 18-55mm f/3.5-5.6 IS STM	18 1 55 1	35 10 56 10	
+	4144 0			ef-mount	Canon	EF 40mm f/2.8 STM	40 1 40 1	28 10 28 10	
+EF-M22mm f/2 STM	4145 0			ef-mount	Canon	EF-M 22mm f/2 STM	22 1 22 1	2 1 2 1	
+	4146 0			ef-mount	Canon	EF-S 18-55mm f/3.5-5.6 IS STM	18 1 55 1	35 10 56 10	
+EF-M11-22mm f/4-5.6 IS STM	4147 0			ef-mount	Canon	EF-M 11-22mm f/4-5.6 IS STM	11 1 22 1	4 1 56 10	
+	4148 0			ef-mount	Canon	EF-S 55-250mm f/4-5.6 IS STM	55 1 250 1	4 1 56 10	
+EF-M55-200mm f/4.5-6.3 IS STM	4149 0			ef-mount	Canon	EF-M 55-200mm f/4.5-6.3 IS STM	55 1 200 1	45 10 63 10	
+	4150 0			ef-mount	Canon	EF-S 10-18mm f/4.5-5.6 IS STM	10 1 18 1	45 10 56 10	
+	4152 0			ef-mount	Canon	EF 24-105mm f/3.5-5.6 IS STM	24 1 105 1	35 10 56 10	
+EF-M15-45mm f/3.5-6.3 IS STM	4153 0			ef-mount	Canon	EF-M 15-45mm f/3.5-6.3 IS STM	15 1 45 1	35 10 63 10	
+EF-S24mm f/2.8 STM	4154 0			ef-mount	Canon	EF-S 24mm f/2.8 STM	24 1 24 1	28 10 28 10	
+	4155 0			ef-mount	Canon	EF-M 28mm f/3.5 Macro IS STM	28 1 28 1	35 10 35 10	
+EF50mm f/1.8 STM	4156 0			ef-mount	Canon	EF 50mm f/1.8 STM	50 1 50 1	18 10 18 10	
+EF-M18-150mm f/3.5-6.3 IS STM	4157 0			ef-mount	Canon	EF-M 18-150mm f/3.5-6.3 IS STM	18 1 150 1	35 10 63 10	
+	4158 0			ef-mount	Canon	EF-S 18-55mm f/4-5.6 IS STM	18 1 55 1	4 1 56 10	
+EF-M32mm f/1.4 STM	4159 0			ef-mount	Canon	EF-M 32mm f/1.4 STM	32 1 32 1	14 10 14 10	
+	4160 0			ef-mount	Canon	EF-S 35mm f/2.8 Macro IS STM	35 1 35 1	28 10 28 10	
+	36910 0			ef-mount	Canon	EF 70-300mm f/4-5.6 IS II USM	70 1 300 1	4 1 56 10	
+EF-S18-135mm f/3.5-5.6 IS USM	36912 0			ef-mount	Canon	EF-S 18-135mm f/3.5-5.6 IS USM	18 1 135 1	35 10 56 10	
+	61491 0			ef-mount	Canon	CN-E 14mm T3.1 L F	14 1 14 1	31 10 31 10	
+	61492 0			ef-mount	Canon	CN-E 24mm T1.5 L F	24 1 24 1	15 10 15 10	
+	61494 0			ef-mount	Canon	CN-E 85mm T1.3 L F	85 1 85 1	13 10 13 10	
+	61495 0			ef-mount	Canon	CN-E 135mm T2.2 L F	135 1 135 1	22 10 22 10	
+	61496 0			ef-mount	Canon	CN-E 35mm T1.5 L F	35 1 35 1	15 10 15 10	
+	26 0			ef-mount	Cosina	100mm f/3.5 Macro AF	100 1 100 1	35 10 35 1	
+	60 0			ef-mount	Irix	11mm f/4	11 1 11 1	4 1 4 1	
+	103 0			ef-mount	Rokinon	SP 14mm f/2.4	14 1 14 1	24 10 24 10	
+	103 0			ef-mount	Rokinon	AF 14mm f/2.8 EF	14 1 14 1	28 10 28 10	
+	106 0			ef-mount	Rokinon	SP / Samyang XP 35mm f/1.2	35 1 35 1	12 10 12 10	
+	239 0			ef-mount	Rokinon	SP 85mm f/1.2	85 1 85 1	12 10 12 10	
+	103 0			ef-mount	Samyang	AF 14mm f/2.8 EF	14 1 14 1	28 10 28 10	
+	2 0			ef-mount	Sigma	24mm f/2.8 Super Wide II	24 1 24 1	28 10 28 10	
+	4 0			ef-mount	Sigma	UC Zoom 35-135mm f/4-5.6	35 1 135 1	4 1 56 10	
+	6 0			ef-mount	Sigma	18-50mm f/3.5-5.6 DC	18 1 50 1	35 10 56 10	
+	6 0			ef-mount	Sigma	18-125mm f/3.5-5.6 DC IF ASP	18 1 125 1	35 10 56 10	
+	6 0			ef-mount	Sigma	28-80mm f/3.5-5.6 II Macro	28 1 80 1	35 10 56 10	
+	6 0			ef-mount	Sigma	28-300mm f/3.5-6.3 DG Macro	28 1 300 1	35 10 63 10	
+	8 0			ef-mount	Sigma	70-300mm f/4-5.6 [APO] DG Macro	70 1 300 1	4 1 56 10	
+	9 0			ef-mount	Sigma	55-200mm f/4-5.6 DC	55 1 200 1	4 1 56 10	
+	10 0			ef-mount	Sigma	50mm f/2.8 EX	50 1 50 1	28 10 28 10	
+	10 0			ef-mount	Sigma	28mm f/1.8	28 1 28 1	18 10 18 10	
+	10 0			ef-mount	Sigma	105mm f/2.8 Macro EX	105 1 105 1	28 10 28 10	
+	10 0			ef-mount	Sigma	70mm f/2.8 EX DG Macro EF	70 1 70 1	28 10 28 10	
+	32 0			ef-mount	Sigma	15mm f/2.8 EX Fisheye	15 1 15 1	28 10 28 10	
+	112 0			ef-mount	Sigma	28mm f/1.5 FF High-speed Prime	28 1 28 1	15 10 15 10	
+	112 0			ef-mount	Sigma	40mm f/1.5 FF High-speed Prime	40 1 40 1	15 10 15 10	
+	112 0			ef-mount	Sigma	105mm f/1.5 FF High-speed Prime	105 1 105 1	15 10 15 10	
+	131 0			ef-mount	Sigma	8mm f/3.5 EX DG Circular Fisheye	8 1 8 1	35 10 35 10	
+	131 0			ef-mount	Sigma	17-35mm f/2.8-4 EX DG Aspherical HSM	17 1 35 1	28 10 4 1	
+	131 0			ef-mount	Sigma	17-70mm f/2.8-4.5 DC Macro	17 1 70 1	28 10 45 10	
+	131 0			ef-mount	Sigma	APO 50-150mm f/2.8 [II] EX DC HSM	50 1 150 1	28 10 28 10	
+	131 0			ef-mount	Sigma	APO 120-300mm f/2.8 EX DG HSM	120 1 300 1	28 10 28 10	
+	131 0			ef-mount	Sigma	4.5mm f/2.8 EX DC HSM Circular Fisheye	45 10 45 1	28 10 28 10	
+	131 0			ef-mount	Sigma	70-200mm f/2.8 APO EX HSM	70 1 200 1	28 10 28 10	
+	131 0			ef-mount	Sigma	28-70mm f/2.8-4 DG	28 1 70 1	28 10 4 1	
+	137 0			ef-mount	Sigma	18-50mm f/2.8-4.5 DC OS HSM	18 1 50 1	28 10 45 10	
+	137 0			ef-mount	Sigma	50-200mm f/4-5.6 DC OS HSM	50 1 200 1	4 1 56 10	
+	137 0			ef-mount	Sigma	18-250mm f/3.5-6.3 DC OS HSM	18 1 250 1	35 10 63 10	
+	137 0			ef-mount	Sigma	24-70mm f/2.8 IF EX DG HSM	24 1 70 1	28 10 28 10	
+	137 0			ef-mount	Sigma	18-125mm f/3.8-5.6 DC OS HSM	18 1 125 1	38 10 56 10	
+	137 0			ef-mount	Sigma	17-70mm f/2.8-4 DC Macro OS HSM | C	17 1 70 1	28 10 4 1	
+	137 0			ef-mount	Sigma	17-50mm f/2.8 OS HSM	17 1 50 1	28 10 28 10	
+	137 0			ef-mount	Sigma	18-200mm f/3.5-6.3 DC OS HSM [II]	18 1 200 1	35 10 63 10	
+	137 0			ef-mount	Sigma	8-16mm f/4.5-5.6 DC HSM	8 1 16 1	45 10 56 10	
+	137 0			ef-mount	Sigma	10-20mm f/3.5 EX DC HSM	10 1 20 1	35 10 35 10	
+	137 0			ef-mount	Sigma	18-35mm f/1.8 DC HSM	18 1 35 1	18 10 18 10	
+	137 0			ef-mount	Sigma	12-24mm f/4.5-5.6 DG HSM II	12 1 24 1	45 10 56 10	
+	137 0			ef-mount	Sigma	70-300mm f/4-5.6 DG OS	70 1 300 1	4 1 56 10	
+	143 0			ef-mount	Sigma	17-70mm f/2.8-4 DC Macro OS HSM	17 1 70 1	28 10 4 1	
+	150 0			ef-mount	Sigma	20mm EX f/1.8	20 1 20 1	18 10 18 10	
+30mm F1.4 DC HSM | Art 013	150 0			ef-mount	Sigma	30mm f/1.4 DC HSM | A	30 1 30 1	14 10 14 10	
+	150 0			ef-mount	Sigma	24mm f/1.8 DG Macro EX	24 1 24 1	18 10 18 10	
+	150 0			ef-mount	Sigma	28mm f/1.8 DG Macro EX	28 1 28 1	18 10 18 10	
+	150 0			ef-mount	Sigma	18-35mm f/1.8 DC HSM | A	18 1 35 1	18 10 18 10	
+	152 0			ef-mount	Sigma	12-24mm f/4.5-5.6 EX DG ASPHERICAL HSM	12 1 24 1	45 10 56 10	
+	152 0			ef-mount	Sigma	14mm f/2.8 EX Aspherical HSM	14 1 14 1	28 10 28 10	
+	152 0			ef-mount	Sigma	10-20mm f/4-5.6	10 1 20 1	4 1 56 10	
+	152 0			ef-mount	Sigma	100-300mm f/4	100 1 300 1	4 1 4 1	
+	152 0			ef-mount	Sigma	300-800mm f/5.6 APO EX DG HSM	300 1 800 1	56 10 56 10	
+	153 0			ef-mount	Sigma	50-500mm f/4-6.3 APO HSM EX	50 1 500 1	4 1 63 10	
+	155 0			ef-mount	Sigma	14mm f/1.8 DG HSM | A	14 1 14 1	18 10 18 10	
+	161 0			ef-mount	Sigma	24-70mm f/2.8 EX	24 1 70 1	28 10 28 10	
+	161 0			ef-mount	Sigma	28-70mm f/2.8 EX	28 1 70 1	28 10 28 10	
+	161 0			ef-mount	Sigma	24-60mm f/2.8 EX DG	24 1 60 1	28 10 28 10	
+	168 0			ef-mount	Sigma	50-100mm f/1.8 DC HSM | A	50 1 100 1	18 10 18 10	
+	169 0			ef-mount	Sigma	18-200mm f/3.5-6.3 DC OS	18 1 200 1	35 10 63 10	
+	169 0			ef-mount	Sigma	15-30mm f/3.5-4.5 EX DG Aspherical	15 1 30 1	35 10 45 10	
+	169 0			ef-mount	Sigma	18-50mm f/2.8 Macro	18 1 50 1	28 10 28 10	
+	169 0			ef-mount	Sigma	50mm f/1.4 EX DG HSM	50 1 50 1	14 10 14 10	
+	169 0			ef-mount	Sigma	85mm f/1.4 EX DG HSM	85 1 85 1	14 10 14 10	
+	169 0			ef-mount	Sigma	30mm f/1.4 EX DC HSM	30 1 30 1	14 10 14 10	
+	169 0			ef-mount	Sigma	35mm f/1.4 DG HSM	35 1 35 1	14 10 14 10	
+	169 0			ef-mount	Sigma	35mm f/1.5 FF High-Speed Prime | 017	35 1 35 1	15 10 15 10	
+	169 0			ef-mount	Sigma	70mm f/2.8 Macro EX DG	70 1 70 1	28 10 28 10	
+	170 0			ef-mount	Sigma	300mm f/2.8 APO EX DG HSM	300 1 300 1	28 10 28 10	
+	170 0			ef-mount	Sigma	800mm f/5.6 APO EX DG HSM	800 1 800 1	56 10 56 10	
+	172 0			ef-mount	Sigma	150-600mm f/5-6.3 DG OS HSM | S	150 1 600 1	5 1 63 10	
+	172 0			ef-mount	Sigma	500mm f/4.5 APO EX DG HSM	500 1 500 1	45 10 45 10	
+	173 0			ef-mount	Sigma	180mm EX HSM Macro f/3.5	180 1 180 1	35 10 35 10	
+	173 0			ef-mount	Sigma	APO Macro 150mm f/2.8 EX DG HSM	150 1 150 1	28 10 28 10	
+	173 0			ef-mount	Sigma	10mm f/2.8 EX DC Fisheye	10 1 10 1	28 10 28 10	
+	173 0			ef-mount	Sigma	15mm f/2.8 EX DG Diagonal Fisheye	15 1 15 1	28 10 28 10	
+	174 0			ef-mount	Sigma	70-200mm f/2.8 EX DG APO OS HSM	70 1 200 1	28 10 28 10	
+	174 0			ef-mount	Sigma	50-500mm f/4.5-6.3 APO DG OS HSM	50 1 500 1	45 10 63 10	
+	174 0			ef-mount	Sigma	150-500mm f/5-6.3 APO DG OS HSM	150 1 500 1	5 1 63 10	
+	174 0			ef-mount	Sigma	APO 50-150mm f/2.8 EX DC OS HSM	50 1 150 1	28 10 28 10	
+	174 0			ef-mount	Sigma	APO 120-300mm f/2.8 EX DG OS HSM	120 1 300 1	28 10 28 10	
+	174 0			ef-mount	Sigma	120-300mm f/2.8 DG OS HSM S013	120 1 300 1	28 10 28 10	
+	174 0			ef-mount	Sigma	120-400mm f/4.5-5.6 APO DG OS HSM	120 1 400 1	45 10 56 10	
+	174 0			ef-mount	Sigma	200-500mm f/2.8 APO EX DG	200 1 500 1	28 10 28 10	
+50mm F1.4 DG HSM | Art 014	180 0			ef-mount	Sigma	50mm f/1.4 DG HSM | A	50 1 50 1	14 10 14 10	
+	180 0			ef-mount	Sigma	24mm f/1.4 DG HSM | A	24 1 24 1	14 10 14 10	
+	180 0			ef-mount	Sigma	24mm f/1.5 FF High-Speed Prime | 017	24 1 24 1	15 10 15 10	
+	180 0			ef-mount	Sigma	50mm f/1.5 FF High-Speed Prime | 017	50 1 50 1	15 10 15 10	
+	180 0			ef-mount	Sigma	85mm f/1.5 FF High-Speed Prime | 017	85 1 85 1	15 10 15 10	
+	180 0			ef-mount	Sigma	20mm f/1.4 DG HSM | A	20 1 20 1	14 10 14 10	
+	181 0			ef-mount	Sigma	150-600mm f/5-6.3 DG OS HSM | S + 1.4x	150 1 600 1	5 1 63 10	
+	182 0			ef-mount	Sigma	150-600mm f/5-6.3 DG OS HSM | S + 2x	150 1 600 1	5 1 63 10	
+	183 0			ef-mount	Sigma	150mm f/2.8 EX DG OS HSM APO Macro	150 1 150 1	28 10 28 10	
+	183 0			ef-mount	Sigma	105mm f/2.8 EX DG OS HSM Macro	105 1 105 1	28 10 28 10	
+	183 0			ef-mount	Sigma	180mm f/2.8 EX DG OS HSM APO Macro	180 1 180 1	28 10 28 10	
+150-600mm F5-6.3 DG OS HSM | Contemporary 015	183 0			ef-mount	Sigma	150-600mm f/5-6.3 DG OS HSM | C	150 1 600 1	5 1 63 10	
+	183 0			ef-mount	Sigma	150-600mm f/5-6.3 DG OS HSM | S	150 1 600 1	5 1 63 10	
+	183 0			ef-mount	Sigma	100-400mm f/5-6.3 DG OS HSM	100 1 400 1	5 1 63 10	
+	183 0			ef-mount	Sigma	180mm f/3.5 APO Macro EX DG IF HSM	180 1 180 1	35 10 35 10	
+	191 0			ef-mount	Sigma	500mm f/4 DG OS HSM	500 1 500 1	4 1 4 1	
+18-300mm F3.5-6.3 DC MACRO OS HSM | Contemporary 014	197 0			ef-mount	Sigma	18-300mm f/3.5-6.3 DC MACRO OS HSM | C	18 1 300 1	35 10 63 10	
+	231 0			ef-mount	Sigma	12-24mm f/4 DG HSM A016	12 1 24 1	4 1 4 1	
+	240 0			ef-mount	Sigma	17-50mm f/2.8 EX DC OS HSM	17 1 50 1	28 10 28 10	
+	248 0			ef-mount	Sigma	24-35mm f/2 DG HSM | A	24 1 35 1	2 1 2 1	
+	248 0			ef-mount	Sigma	135mm f/2 FF High-Speed Prime | 017	135 1 135 1	2 1 2 1	
+	248 0			ef-mount	Sigma	24-35mm f/2.2 FF Zoom | 017	24 1 35 1	22 10 22 10	
+	248 0			ef-mount	Sigma	135mm f/1.8 DG HSM A017	135 1 135 1	18 10 18 10	
+	250 0			ef-mount	Sigma	20mm f/1.4 DG HSM | A	20 1 20 1	14 10 14 10	
+	250 0			ef-mount	Sigma	20mm f/1.5 FF High-Speed Prime | 017	20 1 20 1	15 10 15 10	
+	250 0			ef-mount	Sigma	85mm f/1.4 DG HSM A016	85 1 85 1	14 10 14 10	
+	255 0			ef-mount	Sigma	24-105mm f/4 DG OS HSM | A	24 1 105 1	4 1 4 1	
+	255 0			ef-mount	Sigma	180mm f/2.8 EX DG OS HSM APO Macro	180 1 180 1	28 10 28 10	
+	368 0			ef-mount	Sigma	14-24mm f/2.8 DG HSM | A	14 1 24 1	28 10 28 10	
+20mm F1.4 DG HSM | Art 015	368 0			ef-mount	Sigma	20mm f/1.4 DG HSM | A	20 1 20 1	14 10 14 10	
+	368 0			ef-mount	Sigma	50mm f/1.4 DG HSM | A	50 1 50 1	14 10 14 10	
+	368 0			ef-mount	Sigma	40mm f/1.4 DG HSM | A	40 1 40 1	14 10 14 10	
+	368 0			ef-mount	Sigma	60-600mm f/4.5-6.3 DG OS HSM | S	60 1 600 1	45 10 63 10	
+	368 0			ef-mount	Sigma	28mm f/1.4 DG HSM | A	28 1 28 1	14 10 14 10	
+150-600mm F5-6.3 DG OS HSM | Sports 014	368 0			ef-mount	Sigma	150-600mm f/5-6.3 DG OS HSM | S	150 1 600 1	5 1 63 10	
+	368 0			ef-mount	Sigma	85mm f/1.4 DG HSM | A	85 1 85 1	14 10 14 10	
+	368 0			ef-mount	Sigma	105mm f/1.4 DG HSM	105 1 105 1	14 10 14 10	
+	368 0			ef-mount	Sigma	14-24mm f/2.8 DG HSM	14 1 24 1	28 10 28 10	
+	368 0			ef-mount	Sigma	35mm f/1.4 DG HSM | A	35 1 35 1	14 10 14 10	
+	368 0			ef-mount	Sigma	70mm f/2.8 DG Macro	70 1 70 1	28 10 28 10	
+	368 0			ef-mount	Sigma	18-35mm f/1.8 DC HSM | A	18 1 35 1	18 10 18 10	
+	495 0			ef-mount	Sigma	24-70mm f/2.8 DG OS HSM | A	24 1 70 1	28 10 28 10	
+	624 0			ef-mount	Sigma	70-200mm f/2.8 DG OS HSM | S	70 1 200 1	28 10 28 10	
+	624 0			ef-mount	Sigma	150-600mm f/5-6.3 | C	150 1 600 1	5 1 63 10	
+	1136 0			ef-mount	Sigma	24-70mm f/2.8 DG OS HSM | A	24 1 70 1	28 10 28 10	
+	4208 0			ef-mount	Sigma	56mm f/1.4 DC DN | C	56 1 56 1	14 10 14 10	
+	4208 0			ef-mount	Sigma	30mm F1.4 DC DN | C	30 1 30 1	14 10 14 10	
+	26 0			ef-mount	Tamron	SP AF 90mm f/2.8 Di Macro	90 1 90 1	28 10 28 10	
+	26 0			ef-mount	Tamron	SP AF 180mm f/3.5 Di Macro	180 1 180 1	35 10 35 10	
+	28 0			ef-mount	Tamron	SP AF 28-105mm f/2.8 LD Aspherical IF	28 1 105 1	28 10 28 10	
+	28 0			ef-mount	Tamron	SP AF 28-75mm f/2.8 XR Di LD Aspherical [IF] Macro	28 1 75 1	28 10 28 10	
+	28 0			ef-mount	Tamron	AF 70-300mm f/4.5-5.6 Di LD 1:2 Macro Zoom	70 1 300 1	45 10 56 10	
+	28 0			ef-mount	Tamron	AF 70-300mm f/4-5.6 Di LD 1:2 Macro	70 1 300 1	4 1 56 10	
+	28 0			ef-mount	Tamron	AF Aspherical 28-200mm f/3.8-5.6	28 1 200 1	38 10 56 10	
+	31 0			ef-mount	Tamron	SP AF 300mm f/2.8 LD IF	300 1 300 1	28 10 28 10	
+	42 0			ef-mount	Tamron	AF 28-300mm f/3.5-6.3 XR Di VC LD Aspherical [IF] Macro (A20)	28 1 300 1	35 10 63 10	
+	117 0			ef-mount	Tamron	35-150mm f/2.8-4.0 Di VC OSD (A043)	35 1 150 1	28 10 40 10	
+	117 0			ef-mount	Tamron	SP 35mm f/1.4 Di USD (F045)	35 1 35 1	14 10 14 10	
+	127 0			ef-mount	Tamron	18-200mm f/3.5-6.3 Di II VC (B018)	18 1 200 1	35 10 63 10	
+	136 0			ef-mount	Tamron	SP 15-30mm f/2.8 Di VC USD (A012)	15 1 30 1	28 10 28 10	
+	137 0			ef-mount	Tamron	AF 18-270mm f/3.5-6.3 Di II VC PZD (B008)	18 1 270 1	35 10 63 10	
+	137 0			ef-mount	Tamron	SP 17-50mm f/2.8 XR Di II VC (B005)	17 1 50 1	28 10 28 10	
+	137 0			ef-mount	Tamron	SP 60mm f/2 Macro Di II (G005)	60 1 60 1	2 1 2 1	
+	137 0			ef-mount	Tamron	SP 24-70mm f/2.8 Di VC USD	24 1 70 1	28 10 28 10	
+	153 0			ef-mount	Tamron	AF 28-300mm f/3.5-6.3 XR LD Aspherical [IF] Macro	28 1 300 1	35 10 63 10	
+	153 0			ef-mount	Tamron	AF 18-200mm f/3.5-6.3 XR Di II LD Aspherical [IF] Macro (A14)	18 1 200 1	35 10 63 10	
+	153 0			ef-mount	Tamron	18-250mm f/3.5-6.3 Di II LD Aspherical [IF] Macro	18 1 250 1	35 10 63 10	
+	156 0			ef-mount	Tamron	SP 70-300mm f/4-5.6 Di VC USD (A005)	70 1 300 1	4 1 56 10	
+	156 0			ef-mount	Tamron	SP AF 28-105mm f/2.8 LD Aspherical IF (176D)	28 1 105 1	28 10 28 10	
+	160 0			ef-mount	Tamron	AF 19-35mm f/3.5-4.5	19 1 35 1	35 10 45 10	
+	161 0			ef-mount	Tamron	AF 17-50mm f/2.8 Di-II LD Aspherical	17 1 50 1	28 10 28 10	
+	161 0			ef-mount	Tamron	90mm f/2.8	90 1 90 1	28 10 28 10	
+	161 0			ef-mount	Tamron	SP AF 17-35mm f/2.8-4 Di LD Aspherical IF (A05)	17 1 35 1	28 10 4 1	
+TAMRON 17-35mm F/2.8-4 Di OSD A037				ef-mount	Tamron	17-35mm F/2.8-4 Di OSD A037	17 1 35 1	28 10 40 10	
+TAMRON 28-300mm F/3.5-6.3 Di VC PZD A010				ef-mount	Tamron	28-300mm f/3.5-6.3 Di VC PZD	28 1 300 1	35 10 63 10	
+	161 0			ef-mount	Tamron	SP AF 28-75mm f/2.8 XR Di LD Aspherical [IF] Macro	28 1 75 1	28 10 28 10	
+	213 0			ef-mount	Tamron	SP 150-600mm f/5-6.3 Di VC USD (A011)	150 1 600 1	5 1 63 10	
+	213 0			ef-mount	Tamron	16-300mm f/3.5-6.3 Di II VC PZD Macro (B016)	16 1 300 1	35 10 63 10	
+	213 0			ef-mount	Tamron	SP 35mm f/1.8 Di VC USD (F012)	35 1 35 1	18 10 18 10	
+	213 0			ef-mount	Tamron	SP 45mm f/1.8 Di VC USD (F013)	45 1 45 1	18 10 18 10	
+	217 0			ef-mount	Tamron	AF 18-270mm f/3.5-6.3 Di II VC PZD	18 1 270 1	35 10 63 10	
+	253 0			ef-mount	Tamron	SP 70-200mm f/2.8 Di VC USD G2 (A025) + 2x	70 1 200 1	28 10 28 10	
+TAMRON SP 90mm F/2.8 Di VC USD MACRO1:1 F004	254 0			ef-mount	Tamron	SP 90mm F/2.8 Di VC USD Macro 1:1 F004	90 1 90 1	28 10 28 10	
+	255 0			ef-mount	Tamron	SP 70-200mm f/2.8 Di VC USD	70 1 200 1	28 10 28 10	
+	491 0			ef-mount	Tamron	SP 70-200mm f/2.8 Di VC USD G2 (A025)	70 1 200 1	28 10 28 10	
+	491 0			ef-mount	Tamron	18-400mm f/3.5-6.3 Di II VC HLD (B028)	18 1 400 1	35 10 63 10	
+	491 0			ef-mount	Tamron	100-400mm f/4.5-6.3 Di VC USD (A035)	100 1 400 1	45 10 63 10	
+	491 0			ef-mount	Tamron	70-210mm f/4 Di VC USD (A034)	70 1 210 1	4 1 4 1	
+	491 0			ef-mount	Tamron	70-210mm f/4 Di VC USD (A034) + 1.4x	70 1 210 1	4 1 4 1	
+	491 0			ef-mount	Tamron	SP 24-70mm f/2.8 Di VC USD G2 (A032)	24 1 70 1	28 10 28 10	
+	502 0			ef-mount	Tamron	35mm f/1.8 Di VC USD (F012)	35 1 35 1	18 10 18 10	
+TAMRON 10-24mm F/3.5-4.5 Di II VC HLD B023	508 0			ef-mount	Tamron	10-24mm f/3.5-4.5 Di II VC HLD (B023)	10 1 24 1	35 10 45 10	
+	747 0			ef-mount	Tamron	SP 150-600mm f/5-6.3 Di VC USD G2	150 1 600 1	5 1 63 10	
+	748 0			ef-mount	Tamron	100-400mm f/4.5-6.3 Di VC USD A035E + 1.4x	100 1 400 1	45 10 63 10	
+	748 0			ef-mount	Tamron	70-210mm f/4 Di VC USD (A034) + 2x	70 1 210 1	4 1 4 1	
+	749 0			ef-mount	Tamron	100-400mm f/4.5-6.3 Di VC USD A035E + 2x	100 1 400 1	45 10 63 10	
+	750 0			ef-mount	Tamron	SP 85mm f/1.8 Di VC USD (F016)	85 1 85 1	18 10 18 10	
+	750 0			ef-mount	Tamron	SP 45mm f/1.8 Di VC USD (F013)	45 1 45 1	18 10 18 10	
+	4143 0			ef-mount	Tamron	18-200mm f/3.5-6.3 Di III VC	18 1 200 1	35 10 63 10	
+	6 0			ef-mount	Tokina	AF 193-2 19-35mm f/3.5-4.5	19 1 35 1	35 10 45 10	
+	8 0			ef-mount	Tokina	AT-X 242 AF 24-200mm f/3.5-5.6	24 1 200 1	35 10 56 10	
+	22 0			ef-mount	Tokina	AT-X 280 AF Pro 28-80mm f/2.8 Aspherical	28 1 80 1	28 10 28 10	
+	37 0			ef-mount	Tamron	70-200mm f/2.8 Di LD IF Macro	70 1 200 1	28 10 28 10	
+	37 0			ef-mount	Tamron	AF 28-300mm f/3.5-6.3 XR Di VC LD Aspherical [IF] Macro (A20)	28 1 300 1	35 10 63 10	
+	37 0			ef-mount	Tamron	SP AF 17-50mm f/2.8 XR Di II VC LD Aspherical [IF]	17 1 50 1	28 10 28 10	
+	37 0			ef-mount	Tamron	AF 18-270mm f/3.5-6.3 Di II VC LD Aspherical [IF] Macro	18 1 270 1	35 10 63 10	
+	160 0			ef-mount	Tokina	AT-X 124 AF Pro DX 12-24mm f/4	12 1 24 1	4 1 4 1	
+	160 0			ef-mount	Tokina	AT-X 107 AF DX 10-17mm f/3.5-4.5 Fisheye	10 1 17 1	35 10 45 10	
+	160 0			ef-mount	Tokina	AT-X 116 AF Pro DX 11-16mm f/2.8	11 1 16 1	28 10 28 10	
+	160 0			ef-mount	Tokina	AT-X 11-20 F2.8 PRO DX Aspherical 11-20mm f/2.8	11 1 20 1	28 10 28 10	
+	161 0			ef-mount	Tokina	AT-X 24-70mm f/2.8 PRO FX (IF)	24 1 70 1	28 10 28 10	
+	180 0			ef-mount	Tokina	Opera 50mm f/1.4 FF	50 1 50 1	14 10 14 10	
+	234 0			ef-mount	Tokina	AT-X 12-28 PRO DX 12-28mm f/4	12 1 28 1	4 1 4 1	
+	250 0			ef-mount	Tokina	Opera 16-28mm f/2.8 FF	16 1 28 1	28 10 28 10	
+LAOWA 100mm F2.8 CA-Dreamer Macro 2x	173 0			ef-mount	Venus	Laowa 100mm F2.8 2X Ultra Macro APO	100 1 100 1	28 10 28 10	
+	26 0			ef-mount	Voigtlander	APO Lanthar 125mm F2.5 SL Macro	125 1 125 1	25 10 25 10	
+	33 0			ef-mount	Voigtlander	Ultron 40mm f/2 SLII Aspherical	40 1 40 1	2 1 2 1	
+	33 0			ef-mount	Voigtlander	Color Skopar 20mm f/3.5 SLII Aspherical	20 1 20 1	35 10 35 10	
+	33 0			ef-mount	Voigtlander	APO-Lanthar 90mm f/3.5 SLII Close Focus	90 1 90 1	35 10 35 10	
+	198 0			ef-mount	Yongnuo	YN 35mm f/2	35 1 35 1	2 1 2 1	
+	220 0			ef-mount	Yongnuo	YN 50mm f/1.8	50 1 50 1	18 10 18 10	
+	26 0			ef-mount	Carl Zeiss	Planar T* 50mm f/1.4	50 1 50 1	14 10 14 10	
+	26 0			ef-mount	Carl Zeiss	Planar T 85mm f/1.4 ZE	85 1 85 1	14 10 14 10	
+	27 0			ef-mount	Carl Zeiss	Distagon T* 28mm f/2 ZF	28 1 28 1	2 1 2 1	
+	33 0			ef-mount	Carl Zeiss	Distagon T* 15mm f/2.8 ZE	15 1 15 1	28 10 28 10	
+	33 0			ef-mount	Carl Zeiss	Distagon T* 18mm f/3.5 ZE	18 1 18 1	35 10 35 10	
+	33 0			ef-mount	Carl Zeiss	Distagon T* 21mm f/2.8 ZE	21 1 21 1	28 10 28 10	
+	33 0			ef-mount	Carl Zeiss	Distagon T* 25mm f/2 ZE	25 1 25 1	2 1 2 1	
+	33 0			ef-mount	Carl Zeiss	Distagon T* 28mm f/2 ZE	28 1 28 1	2 1 2 1	
+	33 0			ef-mount	Carl Zeiss	Distagon T* 35mm f/2 ZE	35 1 35 1	2 1 2 1	
+	33 0			ef-mount	Carl Zeiss	Distagon T* 35mm f/1.4 ZE	35 1 35 1	14 10 14 10	
+	33 0			ef-mount	Carl Zeiss	Planar T* 50mm f/1.4 ZE	50 1 50 1	14 10 14 10	
+	33 0			ef-mount	Carl Zeiss	Makro-Planar T* 50mm f/2 ZE	50 1 50 1	2 1 2 1	
+	33 0			ef-mount	Carl Zeiss	Makro-Planar T* 100mm f/2 ZE	100 1 100 1	2 1 2 1	
+	33 0			ef-mount	Carl Zeiss	Apo-Sonnar T* 135mm f/2 ZE	135 1 135 1	2 1 2 1	
+	47 0			ef-mount	Zeiss	Milvus 35mm f/2	35 1 35 1	2 1 2 1	
+	47 0			ef-mount	Zeiss	Milvus 50mm f/2 Makro	50 1 50 1	2 1 2 1	
+	47 0			ef-mount	Zeiss	Milvus 135mm f/2 ZE	135 1 135 1	2 1 2 1	
+	154 0			ef-mount	Zeiss	Milvus 21mm f/2.8	21 1 21 1	28 10 28 10	
+	154 0			ef-mount	Zeiss	Milvus 15mm f/2.8 ZE	15 1 15 1	28 10 28 10	
+	154 0			ef-mount	Zeiss	Milvus 18mm f/2.8 ZE	18 1 18 1	28 10 28 10	
+	174 0			ef-mount	Zeiss	Milvus 100mm f/2 Makro	100 1 100 1	2 1 2 1	
+	180 0			ef-mount	Zeiss	Milvus 50mm f/1.4	50 1 50 1	14 10 14 10	
+	180 0			ef-mount	Zeiss	Milvus 85mm f/1.4	85 1 85 1	14 10 14 10	
+	180 0			ef-mount	Zeiss	Otus 28mm f/1.4 ZE	28 1 28 1	14 10 14 10	
+	198 0			ef-mount	Zeiss	Otus 55mm f/1.4 ZE	55 1 55 1	14 10 14 10	
+	198 0			ef-mount	Zeiss	Otus 85mm f/1.4 ZE	85 1 85 1	14 10 14 10	
+	198 0			ef-mount	Zeiss	Milvus 25mm f/1.4	25 1 25 1	14 10 14 10	
+	198 0			ef-mount	Zeiss	Otus 100mm f/1.4	100 1 100 1	14 10 14 10	
+	198 0			ef-mount	Zeiss	Milvus 35mm f/1.4 ZE	35 1 35 1	14 10 14 10	
+		06 3F 68 68 2C 2C 06 00		F-mount	Cosina	AF 100mm F3.5 Macro	100 1 100 1	35 10 35 10	
+		07 36 3D 5F 2C 3C 03 00		F-mount	Cosina	AF Zoom 28-80mm F3.5-5.6 MC Macro	28 1 80 1	35 10 56 10	
+		07 46 3D 6A 25 2F 03 00		F-mount	Cosina	AF Zoom 28-105mm F2.8-3.8 MC	28 1 105 1	28 10 38 10	
+		12 36 5C 81 35 3D 09 00		F-mount	Cosina	AF Zoom 70-210mm F4.5-5.6 MC Macro	70 1 210 1	45 10 56 10	
+		12 39 5C 8E 34 3D 08 02		F-mount	Cosina	AF Zoom 70-300mm F4.5-5.6 MC Macro	70 1 300 1	45 10 56 10	
+		12 3B 68 8D 3D 43 09 02		F-mount	Cosina	AF Zoom 100-300mm F5.6-6.7 MC Macro	100 1 300 1	56 10 67 10	
+		12 38 69 97 35 42 09 02		F-mount	Promaster	Spectrum 7 100-400mm F4.5-6.7	100 1 400 1	45 10 67 10	
+		00 54 56 56 30 30 00 00		F-mount	Coastal	Optical Systems 60mm 1:4 UV-VIS-IR Macro Apo	60 1 60 1	4 1 4 1	
+		BF 4E 26 26 1E 1E 01 04		F-mount	Irix	15mm f/2.4 Firefly	15 1 15 1	24 10 24 10	
+		BF 3C 1B 1B 30 30 01 04		F-mount	Irix	11mm f/4 Firefly	11 1 11 1	4 1 4 1	
+		9A 4C 50 50 14 14 9C 06		F-mount	Yongnuo	YN50mm F1.8N	50 1 50 1	18 10 18 10	
+		9F 48 48 48 24 24 A1 06		F-mount	Yongnuo	YN40mm F2.8N	40 1 40 1	28 10 28 10	
+		9F 54 68 68 18 18 A2 06		F-mount	Yongnuo	YN100mm F2N	100 1 100 1	2 1 2 1	
+		02 40 44 5C 2C 34 02 00		F-mount	Exakta	AF 35-70mm 1:3.5-4.5 MC	35 1 70 1	35 10 45 10	
+		07 3E 30 43 2D 35 03 00		F-mount	Soligor	AF Zoom 19-35mm 1:3.5-4.5 MC	19 1 35 1	35 10 45 10	
+		03 43 5C 81 35 35 02 00		F-mount	Soligor	AF C/D Zoom UMCS 70-210mm 1:4.5	70 1 210 1	45 10 45 10	
+		12 4A 5C 81 31 3D 09 00		F-mount	Soligor	AF C/D Auto Zoom+Macro 70-210mm 1:4-5.6 UMCS	70 1 210 1	45 10 56 10	
+		12 36 69 97 35 42 09 00		F-mount	Soligor	AF Zoom 100-400mm 1:4.5-6.7 MC	100 1 400 1	45 10 67 10	
+		00 00 48 48 53 53 00 01		F-mount	Loreo	40mm F11-22 3D Lens in a Cap 9005	40 1 40 1	11 1 22 1	
+		00 58 64 64 20 20 00 00		F-mount	Soligor	C/D Macro MC 90mm f/2.5	90 1 90 1	25 10 25 10	
+		4A 58 30 30 14 0C 4D 02		F-mount	Rokinon	20mm f/1.8 ED AS UMC	20 1 20 1	18 10 18 10	
+		01 58 50 50 14 14 02 00		F-mount	Nikon	AF Nikkor 50mm f/1.8	50 1 50 1	18 10 18 10	
+		01 58 50 50 14 14 05 00		F-mount	Nikon	AF Nikkor 50mm f/1.8	50 1 50 1	18 10 18 10	
+		02 42 44 5C 2A 34 02 00		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/3.3-4.5	35 1 70 1	33 10 45 10	
+		02 42 44 5C 2A 34 08 00		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/3.3-4.5	35 1 70 1	33 10 45 10	
+		03 48 5C 81 30 30 02 00		F-mount	Nikon	AF Zoom-Nikkor 70-210mm f/4	70 1 210 1	4 1 4 1	
+		04 48 3C 3C 24 24 03 00		F-mount	Nikon	AF Nikkor 28mm f/2.8	28 1 28 1	28 10 28 10	
+		05 54 50 50 0C 0C 04 00		F-mount	Nikon	AF Nikkor 50mm f/1.4	50 1 50 1	14 10 14 10	
+		06 54 53 53 24 24 06 00		F-mount	Nikon	AF Micro-Nikkor 55mm f/2.8	55 1 55 1	28 10 28 10	
+		07 40 3C 62 2C 34 03 00		F-mount	Nikon	AF Zoom-Nikkor 28-85mm f/3.5-4.5	28 1 85 1	35 10 45 10	
+		08 40 44 6A 2C 34 04 00		F-mount	Nikon	AF Zoom-Nikkor 35-105mm f/3.5-4.5	35 1 105 1	35 10 45 10	
+		09 48 37 37 24 24 04 00		F-mount	Nikon	AF Nikkor 24mm f/2.8	24 1 24 1	28 10 28 10	
+		0A 48 8E 8E 24 24 03 00		F-mount	Nikon	AF Nikkor 300mm f/2.8 IF-ED	300 1 300 1	28 10 28 10	
+		0A 48 8E 8E 24 24 05 00		F-mount	Nikon	AF Nikkor 300mm f/2.8 IF-ED N	300 1 300 1	28 10 28 10	
+		0B 48 7C 7C 24 24 05 00		F-mount	Nikon	AF Nikkor 180mm f/2.8 IF-ED	180 1 180 1	28 10 28 10	
+		0D 40 44 72 2C 34 07 00		F-mount	Nikon	AF Zoom-Nikkor 35-135mm f/3.5-4.5	35 1 135 1	35 10 45 10	
+		0E 48 5C 81 30 30 05 00		F-mount	Nikon	AF Zoom-Nikkor 70-210mm f/4	70 1 210 1	4 1 4 1	
+		0F 58 50 50 14 14 05 00		F-mount	Nikon	AF Nikkor 50mm f/1.8 N	50 1 50 1	18 10 18 10	
+		10 48 8E 8E 30 30 08 00		F-mount	Nikon	AF Nikkor 300mm f/4 IF-ED	300 1 300 1	4 1 4 1	
+		11 48 44 5C 24 24 08 00		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/2.8	35 1 70 1	28 10 28 10	
+		11 48 44 5C 24 24 15 00		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/2.8	35 1 70 1	28 10 28 10	
+		12 48 5C 81 30 3C 09 00		F-mount	Nikon	AF Nikkor 70-210mm f/4-5.6	70 1 210 1	4 1 56 10	
+		13 42 37 50 2A 34 0B 00		F-mount	Nikon	AF Zoom-Nikkor 24-50mm f/3.3-4.5	24 1 50 1	33 10 45 10	
+		14 48 60 80 24 24 0B 00		F-mount	Nikon	AF Zoom-Nikkor 80-200mm f/2.8 ED	80 1 200 1	28 10 28 10	
+		15 4C 62 62 14 14 0C 00		F-mount	Nikon	AF Nikkor 85mm f/1.8	85 1 85 1	18 10 18 10	
+		17 3C A0 A0 30 30 0F 00		F-mount	Nikon	Nikkor 500mm f/4 P ED IF	500 1 500 1	4 1 4 1	
+		17 3C A0 A0 30 30 11 00		F-mount	Nikon	Nikkor 500mm f/4 P ED IF	500 1 500 1	4 1 4 1	
+		18 40 44 72 2C 34 0E 00		F-mount	Nikon	AF Zoom-Nikkor 35-135mm f/3.5-4.5 N	35 1 135 1	35 10 45 10	
+		1A 54 44 44 18 18 11 00		F-mount	Nikon	AF Nikkor 35mm f/2	35 1 35 1	2 1 2 1	
+		1B 44 5E 8E 34 3C 10 00		F-mount	Nikon	AF Zoom-Nikkor 75-300mm f/4.5-5.6	75 1 300 1	45 10 56 10	
+		1C 48 30 30 24 24 12 00		F-mount	Nikon	AF Nikkor 20mm f/2.8	20 1 20 1	28 10 28 10	
+		1D 42 44 5C 2A 34 12 00		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/3.3-4.5 N	35 1 70 1	33 10 45 10	
+		1E 54 56 56 24 24 13 00		F-mount	Nikon	AF Micro-Nikkor 60mm f/2.8	60 1 60 1	28 10 28 10	
+		1F 54 6A 6A 24 24 14 00		F-mount	Nikon	AF Micro-Nikkor 105mm f/2.8	105 1 105 1	28 10 28 10	
+		20 48 60 80 24 24 15 00		F-mount	Nikon	AF Zoom-Nikkor 80-200mm f/2.8 ED	80 1 200 1	28 10 28 10	
+		21 40 3C 5C 2C 34 16 00		F-mount	Nikon	AF Zoom-Nikkor 28-70mm f/3.5-4.5	28 1 70 1	35 10 45 10	
+		22 48 72 72 18 18 16 00		F-mount	Nikon	AF DC-Nikkor 135mm f/2	135 1 135 1	2 1 2 1	
+		23 30 BE CA 3C 48 17 00		F-mount	Nikon	Zoom-Nikkor 1200-1700mm f/5.6-8 P ED IF	1200 1 1700 1	56 10 8 1	
+		24 48 60 80 24 24 1A 02		F-mount	Nikon	AF Zoom-Nikkor 80-200mm f/2.8D ED	80 1 200 1	28 10 28 10	
+		25 48 44 5C 24 24 1B 02		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/2.8D	35 1 70 1	28 10 28 10	
+		25 48 44 5C 24 24 3A 02		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/2.8D	35 1 70 1	28 10 28 10	
+		25 48 44 5C 24 24 52 02		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/2.8D	35 1 70 1	28 10 28 10	
+		26 40 3C 5C 2C 34 1C 02		F-mount	Nikon	AF Zoom-Nikkor 28-70mm f/3.5-4.5D	28 1 70 1	35 10 45 10	
+		27 48 8E 8E 24 24 1D 02		F-mount	Nikon	AF-I Nikkor 300mm f/2.8D IF-ED	300 1 300 1	28 10 28 10	
+		27 48 8E 8E 24 24 F1 02		F-mount	Nikon	AF-I Nikkor 300mm f/2.8D IF-ED + TC-14E	300 1 300 1	28 10 28 10	
+		27 48 8E 8E 24 24 E1 02		F-mount	Nikon	AF-I Nikkor 300mm f/2.8D IF-ED + TC-17E	300 1 300 1	28 10 28 10	
+		27 48 8E 8E 24 24 F2 02		F-mount	Nikon	AF-I Nikkor 300mm f/2.8D IF-ED + TC-20E	300 1 300 1	28 10 28 10	
+		28 3C A6 A6 30 30 1D 02		F-mount	Nikon	AF-I Nikkor 600mm f/4D IF-ED	600 1 600 1	4 1 4 1	
+		28 3C A6 A6 30 30 F1 02		F-mount	Nikon	AF-I Nikkor 600mm f/4D IF-ED + TC-14E	600 1 600 1	4 1 4 1	
+		28 3C A6 A6 30 30 E1 02		F-mount	Nikon	AF-I Nikkor 600mm f/4D IF-ED + TC-17E	600 1 600 1	4 1 4 1	
+		28 3C A6 A6 30 30 F2 02		F-mount	Nikon	AF-I Nikkor 600mm f/4D IF-ED + TC-20E	600 1 600 1	4 1 4 1	
+		2A 54 3C 3C 0C 0C 26 02		F-mount	Nikon	AF Nikkor 28mm f/1.4D	28 1 28 1	14 10 14 10	
+		2B 3C 44 60 30 3C 1F 02		F-mount	Nikon	AF Zoom-Nikkor 35-80mm f/4-5.6D	35 1 80 1	4 1 56 10	
+		2C 48 6A 6A 18 18 27 02		F-mount	Nikon	AF DC-Nikkor 105mm f/2D	105 1 105 1	2 1 2 1	
+		2D 48 80 80 30 30 21 02		F-mount	Nikon	AF Micro-Nikkor 200mm f/4D IF-ED	200 1 200 1	4 1 4 1	
+		2E 48 5C 82 30 3C 22 02		F-mount	Nikon	AF Nikkor 70-210mm f/4-5.6D	70 1 210 1	4 1 56 10	
+		2E 48 5C 82 30 3C 28 02		F-mount	Nikon	AF Nikkor 70-210mm f/4-5.6D	70 1 210 1	4 1 56 10	
+		2F 48 30 44 24 24 29 02.1		F-mount	Nikon	AF Zoom-Nikkor 20-35mm f/2.8D IF	20 1 35 1	28 10 28 10	
+		30 48 98 98 24 24 24 02		F-mount	Nikon	AF-I Nikkor 400mm f/2.8D IF-ED	400 1 400 1	28 10 28 10	
+		30 48 98 98 24 24 F1 02		F-mount	Nikon	AF-I Nikkor 400mm f/2.8D IF-ED + TC-14E	400 1 400 1	28 10 28 10	
+		30 48 98 98 24 24 E1 02		F-mount	Nikon	AF-I Nikkor 400mm f/2.8D IF-ED + TC-17E	400 1 400 1	28 10 28 10	
+		30 48 98 98 24 24 F2 02		F-mount	Nikon	AF-I Nikkor 400mm f/2.8D IF-ED + TC-20E	400 1 400 1	28 10 28 10	
+		31 54 56 56 24 24 25 02		F-mount	Nikon	AF Micro-Nikkor 60mm f/2.8D	60 1 60 1	28 10 28 10	
+		32 54 6A 6A 24 24 35 02.1		F-mount	Nikon	AF Micro-Nikkor 105mm f/2.8D	105 1 105 1	28 10 28 10	
+		33 48 2D 2D 24 24 31 02		F-mount	Nikon	AF Nikkor 18mm f/2.8D	18 1 18 1	28 10 28 10	
+		34 48 29 29 24 24 32 02		F-mount	Nikon	AF Fisheye Nikkor 16mm f/2.8D	16 1 16 1	28 10 28 10	
+		35 3C A0 A0 30 30 33 02		F-mount	Nikon	AF-I Nikkor 500mm f/4D IF-ED	500 1 500 1	4 1 4 1	
+		35 3C A0 A0 30 30 F1 02		F-mount	Nikon	AF-I Nikkor 500mm f/4D IF-ED + TC-14E	500 1 500 1	4 1 4 1	
+		35 3C A0 A0 30 30 E1 02		F-mount	Nikon	AF-I Nikkor 500mm f/4D IF-ED + TC-17E	500 1 500 1	4 1 4 1	
+		35 3C A0 A0 30 30 F2 02		F-mount	Nikon	AF-I Nikkor 500mm f/4D IF-ED + TC-20E	500 1 500 1	4 1 4 1	
+		36 48 37 37 24 24 34 02		F-mount	Nikon	AF Nikkor 24mm f/2.8D	24 1 24 1	28 10 28 10	
+		37 48 30 30 24 24 36 02		F-mount	Nikon	AF Nikkor 20mm f/2.8D	20 1 20 1	28 10 28 10	
+		38 4C 62 62 14 14 37 02		F-mount	Nikon	AF Nikkor 85mm f/1.8D	85 1 85 1	18 10 18 10	
+		3A 40 3C 5C 2C 34 39 02		F-mount	Nikon	AF Zoom-Nikkor 28-70mm f/3.5-4.5D	28 1 70 1	35 10 45 10	
+		3B 48 44 5C 24 24 3A 02		F-mount	Nikon	AF Zoom-Nikkor 35-70mm f/2.8D N	35 1 70 1	28 10 28 10	
+		3C 48 60 80 24 24 3B 02		F-mount	Nikon	AF Zoom-Nikkor 80-200mm f/2.8D ED	80 1 200 1	28 10 28 10	
+		3D 3C 44 60 30 3C 3E 02		F-mount	Nikon	AF Zoom-Nikkor 35-80mm f/4-5.6D	35 1 80 1	4 1 56 10	
+		3E 48 3C 3C 24 24 3D 02		F-mount	Nikon	AF Nikkor 28mm f/2.8D	28 1 28 1	28 10 28 10	
+		3F 40 44 6A 2C 34 45 02		F-mount	Nikon	AF Zoom-Nikkor 35-105mm f/3.5-4.5D	35 1 105 1	35 10 45 10	
+		41 48 7C 7C 24 24 43 02		F-mount	Nikon	AF Nikkor 180mm f/2.8D IF-ED	180 1 180 1	28 10 28 10	
+		42 54 44 44 18 18 44 02		F-mount	Nikon	AF Nikkor 35mm f/2D	35 1 35 1	2 1 2 1	
+		43 54 50 50 0C 0C 46 02		F-mount	Nikon	AF Nikkor 50mm f/1.4D	50 1 50 1	14 10 14 10	
+		44 44 60 80 34 3C 47 02		F-mount	Nikon	AF Zoom-Nikkor 80-200mm f/4.5-5.6D	80 1 200 1	45 10 56 10	
+		45 40 3C 60 2C 3C 48 02		F-mount	Nikon	AF Zoom-Nikkor 28-80mm f/3.5-5.6D	28 1 80 1	35 10 56 10	
+		46 3C 44 60 30 3C 49 02		F-mount	Nikon	AF Zoom-Nikkor 35-80mm f/4-5.6D N	35 1 80 1	4 1 56 10	
+		47 42 37 50 2A 34 4A 02		F-mount	Nikon	AF Zoom-Nikkor 24-50mm f/3.3-4.5D	24 1 50 1	33 10 45 10	
+		48 48 8E 8E 24 24 4B 02		F-mount	Nikon	AF-S Nikkor 300mm f/2.8D IF-ED	300 1 300 1	28 10 28 10	
+		48 48 8E 8E 24 24 F1 02		F-mount	Nikon	AF-S Nikkor 300mm f/2.8D IF-ED + TC-14E	300 1 300 1	28 10 28 10	
+		48 48 8E 8E 24 24 E1 02		F-mount	Nikon	AF-S Nikkor 300mm f/2.8D IF-ED + TC-17E	300 1 300 1	28 10 28 10	
+		48 48 8E 8E 24 24 F2 02		F-mount	Nikon	AF-S Nikkor 300mm f/2.8D IF-ED + TC-20E	300 1 300 1	28 10 28 10	
+		49 3C A6 A6 30 30 4C 02		F-mount	Nikon	AF-S Nikkor 600mm f/4D IF-ED	600 1 600 1	4 1 4 1	
+		49 3C A6 A6 30 30 F1 02		F-mount	Nikon	AF-S Nikkor 600mm f/4D IF-ED + TC-14E	600 1 600 1	4 1 4 1	
+		49 3C A6 A6 30 30 E1 02		F-mount	Nikon	AF-S Nikkor 600mm f/4D IF-ED + TC-17E	600 1 600 1	4 1 4 1	
+		49 3C A6 A6 30 30 F2 02		F-mount	Nikon	AF-S Nikkor 600mm f/4D IF-ED + TC-20E	600 1 600 1	4 1 4 1	
+		4A 54 62 62 0C 0C 4D 02		F-mount	Nikon	AF Nikkor 85mm f/1.4D IF	85 1 85 1	14 10 14 10	
+		4B 3C A0 A0 30 30 4E 02		F-mount	Nikon	AF-S Nikkor 500mm f/4D IF-ED	500 1 500 1	4 1 4 1	
+		4B 3C A0 A0 30 30 F1 02		F-mount	Nikon	AF-S Nikkor 500mm f/4D IF-ED + TC-14E	500 1 500 1	4 1 4 1	
+		4B 3C A0 A0 30 30 E1 02		F-mount	Nikon	AF-S Nikkor 500mm f/4D IF-ED + TC-17E	500 1 500 1	4 1 4 1	
+		4B 3C A0 A0 30 30 F2 02		F-mount	Nikon	AF-S Nikkor 500mm f/4D IF-ED + TC-20E	500 1 500 1	4 1 4 1	
+		4C 40 37 6E 2C 3C 4F 02		F-mount	Nikon	AF Zoom-Nikkor 24-120mm f/3.5-5.6D IF	24 1 120 1	35 10 56 10	
+		4D 40 3C 80 2C 3C 62 02		F-mount	Nikon	AF Zoom-Nikkor 28-200mm f/3.5-5.6D IF	28 1 200 1	35 10 56 10	
+		4E 48 72 72 18 18 51 02		F-mount	Nikon	AF DC-Nikkor 135mm f/2D	135 1 135 1	2 1 2 1	
+		4F 40 37 5C 2C 3C 53 06		F-mount	Nikon	IX-Nikkor 24-70mm f/3.5-5.6	24 1 70 1	35 10 56 10	
+		50 48 56 7C 30 3C 54 06		F-mount	Nikon	IX-Nikkor 60-180mm f/4-5.6	60 1 180 1	4 1 56 10	
+		53 48 60 80 24 24 57 02		F-mount	Nikon	AF Zoom-Nikkor 80-200mm f/2.8D ED	80 1 200 1	28 10 28 10	
+		53 48 60 80 24 24 60 02		F-mount	Nikon	AF Zoom-Nikkor 80-200mm f/2.8D ED	80 1 200 1	28 10 28 10	
+		54 44 5C 7C 34 3C 58 02		F-mount	Nikon	AF Zoom-Micro Nikkor 70-180mm f/4.5-5.6D ED	70 1 180 1	45 10 56 10	
+		54 44 5C 7C 34 3C 61 02		F-mount	Nikon	AF Zoom-Micro Nikkor 70-180mm f/4.5-5.6D ED	70 1 180 1	45 10 56 10	
+		56 48 5C 8E 30 3C 5A 02		F-mount	Nikon	AF Zoom-Nikkor 70-300mm f/4-5.6D ED	70 1 300 1	4 1 56 10	
+		59 48 98 98 24 24 5D 02		F-mount	Nikon	AF-S Nikkor 400mm f/2.8D IF-ED	400 1 400 1	28 10 28 10	
+		59 48 98 98 24 24 F1 02		F-mount	Nikon	AF-S Nikkor 400mm f/2.8D IF-ED + TC-14E	400 1 400 1	28 10 28 10	
+		59 48 98 98 24 24 E1 02		F-mount	Nikon	AF-S Nikkor 400mm f/2.8D IF-ED + TC-17E	400 1 400 1	28 10 28 10	
+		59 48 98 98 24 24 F2 02		F-mount	Nikon	AF-S Nikkor 400mm f/2.8D IF-ED + TC-20E	400 1 400 1	28 10 28 10	
+		5A 3C 3E 56 30 3C 5E 06		F-mount	Nikon	IX-Nikkor 30-60mm f/4-5.6	30 1 60 1	4 1 56 10	
+		5B 44 56 7C 34 3C 5F 06		F-mount	Nikon	IX-Nikkor 60-180mm f/4.5-5.6	60 1 180 1	45 10 56 10	
+		5D 48 3C 5C 24 24 63 02		F-mount	Nikon	AF-S Zoom-Nikkor 28-70mm f/2.8D IF-ED	28 1 70 1	28 10 28 10	
+		5E 48 60 80 24 24 64 02		F-mount	Nikon	AF-S Zoom-Nikkor 80-200mm f/2.8D IF-ED	80 1 200 1	28 10 28 10	
+		5F 40 3C 6A 2C 34 65 02		F-mount	Nikon	AF Zoom-Nikkor 28-105mm f/3.5-4.5D IF	28 1 105 1	35 10 45 10	
+		60 40 3C 60 2C 3C 66 02		F-mount	Nikon	AF Zoom-Nikkor 28-80mm f/3.5-5.6D	28 1 80 1	35 10 56 10	
+		61 44 5E 86 34 3C 67 02		F-mount	Nikon	AF Zoom-Nikkor 75-240mm f/4.5-5.6D	75 1 240 1	45 10 56 10	
+		63 48 2B 44 24 24 68 02		F-mount	Nikon	AF-S Nikkor 17-35mm f/2.8D IF-ED	17 1 35 1	28 10 28 10	
+		64 00 62 62 24 24 6A 02		F-mount	Nikon	PC Micro-Nikkor 85mm f/2.8D	85 1 85 1	28 10 28 10	
+		65 44 60 98 34 3C 6B 0A		F-mount	Nikon	AF VR Zoom-Nikkor 80-400mm f/4.5-5.6D ED	80 1 400 1	45 10 56 10	
+		66 40 2D 44 2C 34 6C 02		F-mount	Nikon	AF Zoom-Nikkor 18-35mm f/3.5-4.5D IF-ED	18 1 35 1	35 10 45 10	
+		67 48 37 62 24 30 6D 02		F-mount	Nikon	AF Zoom-Nikkor 24-85mm f/2.8-4D IF	24 1 85 1	28 10 4 1	
+		68 42 3C 60 2A 3C 6E 06		F-mount	Nikon	AF Zoom-Nikkor 28-80mm f/3.3-5.6G	28 1 80 1	33 10 56 10	
+		69 48 5C 8E 30 3C 6F 06		F-mount	Nikon	AF Zoom-Nikkor 70-300mm f/4-5.6G	70 1 300 1	4 1 56 10	
+		6A 48 8E 8E 30 30 70 02		F-mount	Nikon	AF-S Nikkor 300mm f/4D IF-ED	300 1 300 1	4 1 4 1	
+		6B 48 24 24 24 24 71 02		F-mount	Nikon	AF Nikkor ED 14mm f/2.8D	14 1 14 1	28 10 28 10	
+		6D 48 8E 8E 24 24 73 02		F-mount	Nikon	AF-S Nikkor 300mm f/2.8D IF-ED II	300 1 300 1	28 10 28 10	
+		6E 48 98 98 24 24 74 02		F-mount	Nikon	AF-S Nikkor 400mm f/2.8D IF-ED II	400 1 400 1	28 10 28 10	
+		6F 3C A0 A0 30 30 75 02		F-mount	Nikon	AF-S Nikkor 500mm f/4D IF-ED II	500 1 500 1	4 1 4 1	
+		70 3C A6 A6 30 30 76 02		F-mount	Nikon	AF-S Nikkor 600mm f/4D IF-ED II	600 1 600 1	4 1 4 1	
+		72 48 4C 4C 24 24 77 00		F-mount	Nikon	Nikkor 45mm f/2.8 P	45 1 45 1	28 10 28 10	
+		74 40 37 62 2C 34 78 06		F-mount	Nikon	AF-S Zoom-Nikkor 24-85mm f/3.5-4.5G IF-ED	24 1 85 1	35 10 45 10	
+		75 40 3C 68 2C 3C 79 06		F-mount	Nikon	AF Zoom-Nikkor 28-100mm f/3.5-5.6G	28 1 100 1	35 10 56 10	
+		76 58 50 50 14 14 7A 02		F-mount	Nikon	AF Nikkor 50mm f/1.8D	50 1 50 1	18 10 18 10	
+		77 48 5C 80 24 24 7B 0E		F-mount	Nikon	AF-S VR Zoom-Nikkor 70-200mm f/2.8G IF-ED	70 1 200 1	28 10 28 10	
+		78 40 37 6E 2C 3C 7C 0E		F-mount	Nikon	AF-S VR Zoom-Nikkor 24-120mm f/3.5-5.6G IF-ED	24 1 120 1	35 10 56 10	
+		79 40 3C 80 2C 3C 7F 06		F-mount	Nikon	AF Zoom-Nikkor 28-200mm f/3.5-5.6G IF-ED	28 1 200 1	35 10 56 10	
+		7A 3C 1F 37 30 30 7E 06.1		F-mount	Nikon	AF-S DX Zoom-Nikkor 12-24mm f/4G IF-ED	12 1 24 1	4 1 4 1	
+		7B 48 80 98 30 30 80 0E		F-mount	Nikon	AF-S VR Zoom-Nikkor 200-400mm f/4G IF-ED	200 1 400 1	4 1 4 1	
+		7D 48 2B 53 24 24 82 06		F-mount	Nikon	AF-S DX Zoom-Nikkor 17-55mm f/2.8G IF-ED	17 1 55 1	28 10 28 10	
+		7F 40 2D 5C 2C 34 84 06		F-mount	Nikon	AF-S DX Zoom-Nikkor 18-70mm f/3.5-4.5G IF-ED	18 1 70 1	35 10 45 10	
+		80 48 1A 1A 24 24 85 06		F-mount	Nikon	AF DX Fisheye-Nikkor 10.5mm f/2.8G ED	105 10 105 10	28 10 28 10	
+		81 54 80 80 18 18 86 0E		F-mount	Nikon	AF-S VR Nikkor 200mm f/2G IF-ED	200 1 200 1	2 1 2 1	
+		82 48 8E 8E 24 24 87 0E		F-mount	Nikon	AF-S VR Nikkor 300mm f/2.8G IF-ED	300 1 300 1	28 10 28 10	
+		83 00 B0 B0 5A 5A 88 04		F-mount	Nikon	FSA-L2, EDG 65, 800mm F13 G	800 1 800 1	13 1 13 1	
+		89 3C 53 80 30 3C 8B 06		F-mount	Nikon	AF-S DX Zoom-Nikkor 55-200mm f/4-5.6G ED	55 1 200 1	4 1 56 10	
+		8A 54 6A 6A 24 24 8C 0E		F-mount	Nikon	AF-S VR Micro-Nikkor 105mm f/2.8G IF-ED	105 1 105 1	28 10 28 10	
+		8B 40 2D 80 2C 3C 8D 0E		F-mount	Nikon	AF-S DX VR Zoom-Nikkor 18-200mm f/3.5-5.6G IF-ED	18 1 200 1	35 10 56 10	
+		8B 40 2D 80 2C 3C FD 0E		F-mount	Nikon	AF-S DX VR Zoom-Nikkor 18-200mm f/3.5-5.6G IF-ED [II]	18 1 200 1	35 10 56 10	
+		8C 40 2D 53 2C 3C 8E 06		F-mount	Nikon	AF-S DX Zoom-Nikkor 18-55mm f/3.5-5.6G ED	18 1 55 1	35 10 56 10	
+		8D 44 5C 8E 34 3C 8F 0E		F-mount	Nikon	AF-S VR Zoom-Nikkor 70-300mm f/4.5-5.6G IF-ED	70 1 300 1	45 10 56 10	
+		8F 40 2D 72 2C 3C 91 06		F-mount	Nikon	AF-S DX Zoom-Nikkor 18-135mm f/3.5-5.6G IF-ED	18 1 135 1	35 10 56 10	
+		90 3B 53 80 30 3C 92 0E		F-mount	Nikon	AF-S DX VR Zoom-Nikkor 55-200mm f/4-5.6G IF-ED	55 1 200 1	4 1 56 10	
+		92 48 24 37 24 24 94 06		F-mount	Nikon	AF-S Zoom-Nikkor 14-24mm f/2.8G ED	14 1 24 1	28 10 28 10	
+		93 48 37 5C 24 24 95 06		F-mount	Nikon	AF-S Zoom-Nikkor 24-70mm f/2.8G ED	24 1 70 1	28 10 28 10	
+		94 40 2D 53 2C 3C 96 06		F-mount	Nikon	AF-S DX Zoom-Nikkor 18-55mm f/3.5-5.6G ED II	18 1 55 1	35 10 56 10	
+		95 4C 37 37 2C 2C 97 02		F-mount	Nikon	PC-E Nikkor 24mm f/3.5D ED	24 1 24 1	35 10 35 10	
+		95 00 37 37 2C 2C 97 06		F-mount	Nikon	PC-E Nikkor 24mm f/3.5D ED	24 1 24 1	35 10 35 10	
+		96 48 98 98 24 24 98 0E		F-mount	Nikon	AF-S VR Nikkor 400mm f/2.8G ED	400 1 400 1	28 10 28 10	
+		97 3C A0 A0 30 30 99 0E		F-mount	Nikon	AF-S VR Nikkor 500mm f/4G ED	500 1 500 1	4 1 4 1	
+		98 3C A6 A6 30 30 9A 0E		F-mount	Nikon	AF-S VR Nikkor 600mm f/4G ED	600 1 600 1	4 1 4 1	
+		99 40 29 62 2C 3C 9B 0E		F-mount	Nikon	AF-S DX VR Zoom-Nikkor 16-85mm f/3.5-5.6G ED	16 1 85 1	35 10 56 10	
+		9A 40 2D 53 2C 3C 9C 0E		F-mount	Nikon	AF-S DX VR Zoom-Nikkor 18-55mm f/3.5-5.6G	18 1 55 1	35 10 56 10	
+		9B 54 4C 4C 24 24 9D 02		F-mount	Nikon	PC-E Micro Nikkor 45mm f/2.8D ED	45 1 45 1	28 10 28 10	
+		9B 00 4C 4C 24 24 9D 06		F-mount	Nikon	PC-E Micro Nikkor 45mm f/2.8D ED	45 1 45 1	28 10 28 10	
+		9C 54 56 56 24 24 9E 06		F-mount	Nikon	AF-S Micro Nikkor 60mm f/2.8G ED	60 1 60 1	28 10 28 10	
+		9D 54 62 62 24 24 9F 02		F-mount	Nikon	PC-E Micro Nikkor 85mm f/2.8D	85 1 85 1	28 10 28 10	
+		9D 00 62 62 24 24 9F 06		F-mount	Nikon	PC-E Micro Nikkor 85mm f/2.8D	85 1 85 1	28 10 28 10	
+		9E 40 2D 6A 2C 3C A0 0E		F-mount	Nikon	AF-S DX VR Zoom-Nikkor 18-105mm f/3.5-5.6G ED	18 1 105 1	35 10 56 10	
+		9F 58 44 44 14 14 A1 06		F-mount	Nikon	AF-S DX Nikkor 35mm f/1.8G	35 1 35 1	18 10 18 10	
+		A0 54 50 50 0C 0C A2 06		F-mount	Nikon	AF-S Nikkor 50mm f/1.4G	50 1 50 1	14 10 14 10	
+		A1 40 18 37 2C 34 A3 06		F-mount	Nikon	AF-S DX Nikkor 10-24mm f/3.5-4.5G ED	10 1 24 1	35 10 45 10	
+		A1 40 2D 53 2C 3C CB 86		F-mount	Nikon	AF-P DX Nikkor 18-55mm f/3.5-5.6G	18 1 55 1	35 10 56 10	
+		A2 48 5C 80 24 24 A4 0E		F-mount	Nikon	AF-S Nikkor 70-200mm f/2.8G ED VR II	70 1 200 1	28 10 28 10	
+		A3 3C 29 44 30 30 A5 0E		F-mount	Nikon	AF-S Nikkor 16-35mm f/4G ED VR	16 1 35 1	4 1 4 1	
+		A4 54 37 37 0C 0C A6 06		F-mount	Nikon	AF-S Nikkor 24mm f/1.4G ED	24 1 24 1	14 10 14 10	
+"#

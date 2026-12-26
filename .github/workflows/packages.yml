@@ -13,10 +13,6 @@ on:
       version:
         type: string
         required: true
-      profile:
-        description: Cargo profile, release or fast
-        type: string
-        required: true
       flavor:
         description: dev builds Spectrum Dev
         type: string
@@ -26,7 +22,6 @@ permissions:
   contents: read
 
 env:
-  CARGO_INCREMENTAL: 0
   VPK_VERSION: 1.3.39-g8d2844f
 
 jobs:
@@ -41,25 +36,19 @@ jobs:
           - os: windows-latest
             label: Windows
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     env:
-      SPECTRUM_PROFILE: ${{ inputs.profile }}
       SPECTRUM_FLAVOR: ${{ inputs.flavor }}
       SPECTRUM_VERSION: ${{ inputs.version }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/windows-ffmpeg
-        if: runner.os == 'Windows'
-      - name: Install the FFmpeg build's assembler
-        if: runner.os == 'macOS'
-        run: brew install nasm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: package-${{ inputs.profile }}
-          cache-workspace-crates: true
-      - name: Ensure Metal compiler is available
-        if: runner.os == 'macOS'
-        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          # The Mac bundle's build number is the count of commits.
+          fetch-depth: 0
+      - uses: ./.github/actions/blood
       - uses: ./.github/actions/macos-signing
         if: runner.os == 'macOS' && vars.SPECTRUM_MACOS_SIGNING_ENABLED == 'true'
         with:
@@ -69,22 +58,19 @@ jobs:
           apple-id: ${{ secrets.SPECTRUM_APPLE_ID }}
           app-password: ${{ secrets.SPECTRUM_APPLE_APP_PASSWORD }}
       - name: Build
-        shell: bash
-        run: bash scripts/package-spectrum.sh
+        run: bash blood/build.sh
       # vpk is a .NET tool; this also tells it where .NET lives (DOTNET_ROOT).
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
       - name: Install vpk
-        shell: bash
         run: |
           dotnet tool install -g vpk --version "$VPK_VERSION"
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Pack
-        shell: bash
-        run: bash scripts/pack-release.sh "${{ inputs.track }}" "${{ inputs.version }}"
+        run: bash blood/pack.sh "${{ inputs.track }}" "${{ inputs.version }}"
       - uses: actions/upload-artifact@v7
         with:
           name: packages-${{ matrix.label }}
-          path: target/releases/
+          path: blood/out/releases/
           if-no-files-found: error

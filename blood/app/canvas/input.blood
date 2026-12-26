@@ -1,0 +1,185 @@
+/// What the pointer does over the canvas. With Move, a press selects the layer under it and a drag moves
+/// it, or resizes or turns the selected one by its handles, or moves a guide. The other tools draw,
+/// select, or pick. Space or the middle button pans whatever the tool.
+namespace sp.app
+
+priv fn canvas_down(mut a: App, mut ev: Ev) needs { Outside } {
+    a.ui.stale = true
+    if a.canvas.space_held { start_pan(mut a, ev); return }
+    let p = a.to_canvas(ev.x, ev.y)
+    // Keys go to the canvas after a press on it.
+    if a.canvas.editing.is_none() { set_focus(mut a, .Workspace) }
+    // A color picker waiting for a color takes this press, whatever the tool.
+    if a.is_sampling() { pick_canvas_color(mut a, p, false); return }
+    if a.canvas.tool != .Move { tool_down(mut a, p, ev); return }
+    if a.turned_from() is .Some(top) && on_rotate_handle(top, ev.x, ev.y) {
+        if a.canvas.selected is .Some(id) { a.canvas.drag = .Some(LayerDrag { id, start: p, now: p, rotate: true, constrain: ev.mods.shift }) }
+        return
+    }
+    let corner = a.corner_at(ev.x, ev.y)
+    if corner.is_none() && a.guide_at(ev.x, ev.y) is .Some(g) { a.canvas.guide_drag = .Some(g); return }
+    let hit: Option<u64> = if corner is .Some((id, _)) { .Some(id) } else { a.picked_layer(p.0, p.1, ev.mods.secondary()) }
+    if ev.clicks == 2 && hit.is_some() && hit == a.canvas.selected {
+        edit_text(mut a)
+        // The press would take the keyboard from the text again.
+        ev.prevent = true
+        return
+    }
+    stop_editing_text(mut a)
+    if hit is .Some(id) {
+        prepare_split(mut a, id)
+        // A layer inside another is ready to move drawn apart.
+        if corner.is_none() { prepare_unit_drag(mut a, id, false) }
+    }
+    a.canvas.selected = hit
+    a.canvas.drag = .None
+    if hit is .Some(id) { a.canvas.drag = .Some(LayerDrag { id, start: p, now: p, corner: if corner is .Some((_, which)) { .Some(which) } else { .None } }) }
+    sync_layer_controls(mut a)
+}
+
+/// A press with any tool but Move.
+priv fn tool_down(mut a: App, p: (f32, f32), ev: Ev) needs { Outside } {
+    let t = a.canvas.tool
+    a.canvas.select_mode = combine_mode(ev.mods)
+    match t {
+        .Pen => { pen_down(mut a, p, ev.mods.shift); return }
+        .Wand => {
+            // It takes the layer it was pressed on. The other tools that select leave the layer alone:
+            // Delete finds the one the selection covers.
+            if a.canvas.layer_at(p.0, p.1) is .Some(id) { a.canvas.selected = .Some(id) }
+            magic_wand(mut a, p)
+            return
+        }
+        .Eyedropper => { pick_canvas_color(mut a, p, ev.mods.alt); return }
+        _ => {}
+    }
+    if t.paints() && !can_stroke(mut a, p) { return }
+    a.canvas.creating = .Some((p, p))
+    a.canvas.points = [p]
+    if t.paints() { show_stroke(mut a) }
+}
+
+priv fn canvas_move(mut a: App, ev: Ev) needs { Outside } {
+    if drag_pan(mut a, ev) { a.ui.stale = true; return }
+    if a.canvas.guide_drag.is_some() { move_guide(mut a, ev.x, ev.y); a.ui.stale = true; return }
+    let p = a.to_canvas(ev.x, ev.y)
+    let hover: Option<sp.canvas.GuideOrientation> = .None
+    if a.canvas.tool == .Move && a.canvas.drag.is_none() && a.guide_at(ev.x, ev.y) is .Some(g) { hover = .Some(g.orientation) }
+    if a.canvas.hover_guide != hover { a.canvas.hover_guide = hover; a.ui.stale = true }
+    a.canvas.pointer = .Some(p)
+    let t = a.canvas.tool
+    if t == .Pen {
+        if ev.held == .Some(.Left) { pen_drag(mut a, p, ev.mods.shift) }
+        a.ui.stale = true
+        return
+    }
+    // The brush's outline follows the pointer.
+    if t.paints() { a.ui.stale = true }
+    if a.is_eyedropping() { keep_flat(mut a); a.ui.stale = true; return }
+    if a.canvas.creating is .Some((from, _)) { draw_on(mut a, from, p, ev.mods.shift); return }
+    let .Some(drag) = a.canvas.drag else { return }
+    a.ui.stale = true
+    if ev.held != .Some(.Left) { a.canvas.drag = .None; return }
+    drag_layer(mut a, LayerDrag { now: p, constrain: ev.mods.shift, ..drag })
+}
+
+/// The pointer moved while a tool draws.
+priv fn draw_on(mut a: App, from: (f32, f32), p: (f32, f32), free: bool) needs { Outside } {
+    a.ui.stale = true
+    let to = p
+    let t = a.canvas.tool
+    // Boxes and circles are as wide as they are high unless Shift frees them.
+    if t is .Box | .Circle && !free {
+        let (dx, dy) = (p.0 - from.0, p.1 - from.1)
+        let side = std.f32.max(std.f32.abs(dx), std.f32.abs(dy))
+        to = (from.0 + if dx < 0.0 { -side } else { side }, from.1 + if dy < 0.0 { -side } else { side })
+    }
+    a.canvas.creating = .Some((from, to))
+    if t != .Lasso && !t.paints() { return }
+    // Each point is at least a pixel of the screen from the last.
+    let (_, scale) = a.canvas_rect()
+    let last = a.canvas.points[a.canvas.points.len() - 1]
+    if std.f32.hypot(last.0 - p.0, last.1 - p.1) * scale < 1.0 { return }
+    if t == .Lasso { a.canvas.points.push(p) } else { add_stroke_point(mut a, p) }
+}
+
+/// Has a layer follow the pointer.
+priv fn drag_layer(mut a: App, drag: LayerDrag) needs { Outside } {
+    a.canvas.drag = .Some(drag)
+    let reshapes = drag.reshapes()
+    if !stackable(a.canvas.doc) {
+        // Drawn as one picture, the canvas is drawn again with the layer where the drag has it, until
+        // the layer can move by itself.
+        let apart = !reshapes && a.canvas.art.split is .Some(s) && s.layer == drag.id && s.ready()
+        if !apart {
+            let to = a.dragged_to(drag)
+            a.canvas.drag_preview = if to is .Some(t) { .Some((drag.id, t)) } else { .None }
+            a.canvas.version += 1
+            draw_whole_canvas(mut a)
+        }
+    }
+    let in_unit = false
+    if holder_index(a.canvas.doc, drag.id) is .Some(i) { in_unit = a.canvas.doc.layers[i].id != drag.id || unit_end(a.canvas.doc, i) > i + 1 }
+    // One moving inside another shows by itself once its parts are drawn. Until then their picture is
+    // drawn again with it, as it is for one that changes its size or angle.
+    if in_unit && !reshapes { prepare_unit_drag(mut a, drag.id, true) }
+    if reshapes || in_unit && !a.unit_apart(drag.id) { refresh_layers(mut a) }
+}
+
+/// The transform a drag gives its layer.
+priv fn App.dragged_to(a: App, drag: LayerDrag) -> Option<sp.canvas.Transform> {
+    if a.canvas.resized_to(drag) is .Some((t, _)) { return .Some(t) }
+    if a.canvas.turned_to(drag) is .Some(t) { return .Some(t) }
+    let .Some((dx, dy)) = a.drag_delta() else { return .None }
+    let .Some(i) = a.canvas.index_of(drag.id) else { return .None }
+    let t = a.canvas.doc.layers[i].transform
+    .Some(sp.canvas.Transform { x: t.x + dx, y: t.y + dy, ..t })
+}
+
+priv fn end_pan(mut a: App) -> bool {
+    let was = a.canvas.panning.is_some()
+    a.canvas.panning = .None
+    if was { a.ui.stale = true }
+    was
+}
+
+priv fn canvas_up(mut a: App, ev: Ev) needs { Outside } {
+    if end_pan(mut a) { return }
+    if a.canvas.tool == .Pen { a.canvas.pen_dragging = false; return }
+    if a.canvas.guide_drag.is_some() {
+        move_guide(mut a, ev.x, ev.y)
+        drop_guide(mut a)
+        a.ui.stale = true
+        return
+    }
+    let moved = a.drag_delta() ?? ORIGIN
+    a.canvas.drag_preview = .None
+    a.canvas.art.drawn_drag = .None
+    if a.canvas.creating is .Some((from, to)) {
+        a.canvas.creating = .None
+        a.ui.stale = true
+        let t = a.canvas.tool
+        create_with_tool(mut a, t, from, to)
+        return
+    }
+    let .Some(drag) = a.canvas.drag else { return }
+    a.canvas.drag = .None
+    a.ui.stale = true
+    if drag.rotate { finish_turn(mut a, drag); return }
+    if moved == ORIGIN && drag.corner.is_none() { return }
+    let resized = a.canvas.resized_to(drag)
+    a.canvas.settling = true
+    if resized is .Some((transform, to)) {
+        a.canvas.bounds.insert(drag.id, to)
+        if a.canvas.index_of(drag.id) is .Some(i) { a.canvas.doc.layers[i].transform = transform }
+        canvas_commands(mut a, [.SetTransform { id: drag.id, transform }])
+        return
+    }
+    move_layer_by(mut a, drag.id, moved.0, moved.1)
+}
+
+/// A press in the margin around the canvas drops the selection with a tool that selects, as one beside
+/// the canvas does.
+priv fn canvas_around(mut a: App, ev: Ev) needs { Outside } {
+    if a.canvas.tool.selects() && !ev.mods.shift && !contains(a.canvas_view(), ev.x, ev.y) { deselect(mut a) }
+}

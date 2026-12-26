@@ -1,0 +1,304 @@
+namespace sp.raw
+
+// The decision tree that picks, sample by sample, how JPEG XL's lossless coder guesses the next
+// sample and which codes hold the rest.
+
+/// A question about the samples nearby, or, where `prop` is `LEAF`, what to do.
+@derive(std.Copy)
+pub struct JxlNode {
+    prop: u32
+    /// For a question: go left when the property is more than this. For a leaf: what to add.
+    value: i32
+    left: u32 = 0
+    right: u32 = 0
+    set: u32 = 0
+    guess: u32 = 0
+    times: i32 = 1
+}
+
+const LEAF: u32 = 0xffffffff
+
+pub struct JxlTree { nodes: Vec<JxlNode>, codes: JxlCodes }
+
+/// How much the predictor that corrects itself trusts each of its four guesses.
+@derive(std.Copy)
+pub struct JxlTrust {
+    p1: i64 = 16
+    p2: i64 = 10
+    p3: [i64; 5] = [7, 7, 7, 0, 0]
+    most: [u32; 4] = [13, 12, 12, 12]
+}
+
+pub fn JxlTrust.read(src: [u8], mut b: JxlBits) -> JxlTrust {
+    if b.flag(src) { return JxlTrust {} }
+    let t = JxlTrust { p1: b.take(src, 5).to_i64(), p2: b.take(src, 5).to_i64() }
+    for i in 0..5u64 { t.p3[i] = b.take(src, 5).to_i64() }
+    for i in 0..4u64 { t.most[i] = b.take(src, 4) }
+    t
+}
+
+/// Reads a tree of at most `limit` nodes, and the codes its leaves use.
+pub fn JxlTree.read(src: [u8], mut b: JxlBits, limit: u64) -> JxlTree fails { sp.base.Fault } {
+    let codes = JxlCodes.read(src, mut b, 6)?
+    // A tree that can only grow would never end.
+    if (codes.always(codes.sets[1].to_u64()) ?? 0) != 0 { fail jxl_damaged() }
+    let s = codes.begin(src, mut b)
+    let nodes: Vec<JxlNode> = []
+    let deep: Vec<u32> = [0]
+    let (leaves, asked) = (0u32, 0u32)
+    // Nodes come level by level, so the n-th question's answers are nodes 2n + 1 and 2n + 2.
+    while nodes.len() < deep.len() {
+        let here = nodes.len()
+        if here > limit { fail jxl_damaged() }
+        let prop = codes.next(src, mut b, mut s, 1)
+        if prop > 0 {
+            let value = jxl_signed(codes.next(src, mut b, mut s, 0))
+            nodes.push(JxlNode { prop: prop - 1, value, left: asked * 2 + 1, right: asked * 2 + 2 })
+            asked += 1
+            let depth = deep[here] + 1
+            if depth > 2048 { fail jxl_damaged() }
+            deep.push(depth)
+            deep.push(depth)
+        } else {
+            let guess = codes.next(src, mut b, mut s, 2)
+            if guess > 13 { fail jxl_damaged() }
+            let value = jxl_signed(codes.next(src, mut b, mut s, 3))
+            let shift = codes.next(src, mut b, mut s, 4)
+            if shift > 30 { fail jxl_damaged() }
+            let times = codes.next(src, mut b, mut s, 5)
+            if times > (1u32 << (31 - shift)) - 2 { fail jxl_damaged() }
+            nodes.push(JxlNode { prop: LEAF, value, set: leaves, guess, times: ((times + 1) << shift).to_i32() })
+            leaves += 1
+        }
+        b.check()?
+    }
+    codes.finish(s)?
+    let own = JxlCodes.read(src, mut b, leaves)?
+    for i in 0..nodes.len() { if nodes[i].prop == LEAF { nodes[i].set = own.sets[nodes[i].set.to_u64()].to_u32() } }
+    JxlTree { nodes: move nodes, codes: move own }
+}
+
+/// The tree with what never changes within a channel already answered: which channel and stream it
+/// is, and questions about earlier channels where there are fewer than `earlier`.
+pub fn JxlTree.for_channel(t: JxlTree, channel: u32, stream: u32, earlier: u32) -> Vec<JxlNode> {
+    let out: Vec<JxlNode> = [t.nodes[settle(t.nodes, 0, channel, stream, earlier).to_u64()]]
+    let i: u64 = 0
+    while i < out.len() {
+        if out[i].prop != LEAF {
+            let left = settle(t.nodes, out[i].left, channel, stream, earlier)
+            let right = settle(t.nodes, out[i].right, channel, stream, earlier)
+            out[i].left = out.len().to_u32()
+            out.push(t.nodes[left.to_u64()])
+            out[i].right = out.len().to_u32()
+            out.push(t.nodes[right.to_u64()])
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn settle(nodes: [JxlNode], from: u32, channel: u32, stream: u32, earlier: u32) -> u32 {
+    let at = from
+    loop {
+        let n = nodes[at.to_u64()]
+        if n.prop == LEAF { return at }
+        if n.prop < 2 {
+            let v = if n.prop == 0 { channel } else { stream }
+            at = if v.to_i32() > n.value { n.left } else { n.right }
+        } else if n.prop >= 16 && (n.prop - 16) / 4 >= earlier { at = if n.value < 0 { n.left } else { n.right } }
+        else { return at }
+    }
+    at
+}
+
+/// For a tree that only asks about one property: its leaf for each value from `first` on.
+pub struct JxlShort { prop: u32, first: i32, leaves: Vec<u32> }
+
+pub fn short_tree(nodes: [JxlNode]) -> Option<JxlShort> {
+    let prop = nodes[0].prop
+    if prop == LEAF { return .None }
+    let (least, most) = (nodes[0].value, nodes[0].value)
+    for n in nodes {
+        if n.prop == LEAF { continue }
+        if n.prop != prop { return .None }
+        least = std.num.min(least, n.value)
+        most = std.num.max(most, n.value)
+    }
+    if most.to_i64() - least.to_i64() > 4096 || least == i32.MIN || most > i32.MAX - 2 { return .None }
+    let leaves: Vec<u32> = []
+    for v in least..most + 2 {
+        let at: u64 = 0
+        while nodes[at].prop != LEAF { at = (if v > nodes[at].value { nodes[at].left } else { nodes[at].right }).to_u64() }
+        leaves.push(at.to_u32())
+    }
+    .Some(JxlShort { prop, first: least, leaves: move leaves })
+}
+
+@inline(always)
+pub fn JxlShort.leaf(s: JxlShort, v: i32) -> u64 {
+    if v <= s.first { return s.leaves[0].to_u64() }
+    let i = (v.to_i64() - s.first.to_i64()).to_u64()
+    s.leaves[std.num.min(i, s.leaves.len() - 1)].to_u64()
+}
+
+const RECIPROCALS: [u32; 65] = [
+    0, 16777216, 8388608, 5592405, 4194304, 3355443, 2796202, 2396745, 2097152, 1864135, 1677721, 1525201, 1398101,
+    1290555, 1198372, 1118481, 1048576, 986895, 932067, 883011, 838860, 798915, 762600, 729444, 699050, 671088,
+    645277, 621378, 599186, 578524, 559240, 541200, 524288, 508400, 493447, 479349, 466033, 453438, 441505,
+    430185, 419430, 409200, 399457, 390167, 381300, 372827, 364722, 356962, 349525, 342392, 335544, 328965,
+    322638, 316551, 310689, 305040, 299593, 294337, 289262, 284359, 279620, 275036, 270600, 266305, 262144,
+]
+
+/// The predictor that corrects itself: it blends four guesses by how wrong each was nearby.
+pub struct JxlLearner {
+    trust: JxlTrust
+    wide: u64
+    x: u64 = 0
+    y: u64 = 0
+    /// How wrong the blend and each guess were in the row above; this row's take their place.
+    wrong: Vec<i32>
+    wrongs: Vec<[u32; 4]>
+    w: i32 = 0
+    nw: i32 = 0
+    n: i32 = 0
+    ne: i32 = 0
+    nw_ww: [u32; 4] = [0; 4]
+    n_w: [u32; 4] = [0; 4]
+    nes: [u32; 4] = [0; 4]
+    // The guess for the sample at hand, in eighths, and what it was made of.
+    guess: i64 = 0
+    guesses: [i64; 4] = [0; 4]
+    /// The largest mistake nearby, which trees may ask about.
+    worst: i32 = 0
+}
+
+pub fn JxlLearner.new(trust: JxlTrust, wide: u64) -> JxlLearner {
+    JxlLearner { trust, wide, wrong: Vec.filled(wide, 0i32), wrongs: Vec.filled(wide, [0u32; 4]) }
+}
+
+@overflow(wrap)
+pub fn JxlLearner.predict(mut l: JxlLearner, a: JxlAround) {
+    let (tw, tnw, tn, tne) = (l.w.to_i64(), l.nw.to_i64(), l.n.to_i64(), l.ne.to_i64())
+    let (n, nw, ne, w, nn) = (a.n.to_i64() << 3, a.nw.to_i64() << 3, a.ne.to_i64() << 3, a.w.to_i64() << 3, a.nn.to_i64() << 3)
+    let t = l.trust
+    l.guesses[0] = w + ne - n
+    l.guesses[1] = n - (((tw + tn + tne) * t.p1) >> 5)
+    l.guesses[2] = w - (((tw + tn + tnw) * t.p2) >> 5)
+    l.guesses[3] = n - ((tnw * t.p3[0] + tn * t.p3[1] + tne * t.p3[2] + (nn - n) * t.p3[3] + (nw - w) * t.p3[4]) >> 5)
+    let weight: [u32; 4] = [0; 4]
+    let sum: u32 = 0
+    for i in 0..4u64 {
+        let wrong = l.nw_ww[i] + l.n_w[i] + l.nes[i]
+        let high = (wrong.to_u64() + 1) >> 5
+        let shift = if high == 0 { 0u32 } else { 63 - high.leading_zeros().to_u32() }
+        weight[i] = 4 + ((t.most[i] * RECIPROCALS[(wrong >> shift).to_u64() + 1]) >> shift)
+        sum += weight[i]
+    }
+    let shift = 31 - (sum >> 4).leading_zeros()
+    sum = 0
+    for i in 0..4u64 { weight[i] = weight[i] >> shift; sum += weight[i] }
+    let s = (sum.to_i64() >> 1) - 1
+    for i in 0..4u64 { s += l.guesses[i] * weight[i].to_i64() }
+    let guess = (s * RECIPROCALS[sum.to_u64()].to_i64()) >> 24
+    if ((tn ^ tw) | (tn ^ tnw)) <= 0 {
+        let low = std.num.min(std.num.min(n, w), ne)
+        let high = std.num.max(std.num.max(n, w), ne)
+        guess = std.num.min(std.num.max(guess, low), high)
+    }
+    let worst = tw
+    if tn.abs() > worst.abs() { worst = tn }
+    if tnw.abs() > worst.abs() { worst = tnw }
+    if tne.abs() > worst.abs() { worst = tne }
+    l.guess = guess
+    l.worst = worst.to_i32()
+}
+
+/// Learns from the sample the last guess was for.
+@overflow(wrap)
+pub fn JxlLearner.learn(mut l: JxlLearner, sample: i32) {
+    let v = sample.to_i64() << 3
+    let wrong = (l.guess - v).to_i32()
+    let each: [u32; 4] = [0; 4]
+    for i in 0..4u64 { each[i] = (((l.guesses[i] - v).abs() + 3) >> 3).to_u32() }
+    l.wrong[l.x] = wrong
+    l.wrongs[l.x] = each
+    l.x += 1
+    if l.x >= l.wide {
+        l.y += 1
+        l.x = 0
+        l.w = 0
+        l.n = l.wrong[0]
+        l.nw = l.n
+        l.n_w = l.wrongs[0]
+        l.nw_ww = l.n_w
+        if l.wide <= 1 { l.ne = l.n; l.nes = l.n_w } else { l.ne = l.wrong[1]; l.nes = l.wrongs[1] }
+        return
+    }
+    l.w = wrong
+    l.nw = l.n
+    l.n = l.ne
+    l.nw_ww = l.n_w
+    l.n_w = l.nes
+    for i in 0..4u64 { l.n_w[i] += each[i] }
+    if l.x + 1 >= l.wide { l.ne = l.n; l.nes = l.n_w }
+    else if l.y != 0 { l.ne = l.wrong[l.x + 1]; l.nes = l.wrongs[l.x + 1] }
+}
+
+/// The samples next to the one at hand, by compass direction.
+@derive(std.Copy)
+pub struct JxlAround { n: i32 = 0, w: i32 = 0, nw: i32 = 0, ne: i32 = 0, nn: i32 = 0, ww: i32 = 0, nee: i32 = 0 }
+
+/// What is around (x, y) in a picture `wide` samples across; where there is nothing, the nearest.
+@inline(always)
+pub fn JxlAround.at(d: [i32], wide: u64, x: u64, y: u64) -> JxlAround {
+    let i = y * wide + x
+    if y >= 2 && x >= 2 && x + 2 < wide {
+        let up = i - wide
+        return JxlAround { n: d[up], w: d[i - 1], nw: d[up - 1], ne: d[up + 1], nn: d[up - wide], ww: d[i - 2], nee: d[up + 2] }
+    }
+    if i == 0 { return JxlAround {} }
+    if y == 0 {
+        let w = d[i - 1]
+        return JxlAround { n: w, w, nw: w, ne: w, nn: w, ww: if x >= 2 { d[i - 2] } else { w }, nee: w }
+    }
+    let up = i - wide
+    let n = d[up]
+    let ne = if x + 1 < wide { d[up + 1] } else { n }
+    let w = if x > 0 { d[i - 1] } else { n }
+    JxlAround {
+        n, w, nw: if x > 0 { d[up - 1] } else { n }, ne, nn: if y >= 2 { d[up - wide] } else { n }
+        ww: if x >= 2 { d[i - 2] } else { w }, nee: if x + 2 < wide { d[up + 2] } else { ne }
+    }
+}
+
+/// The corner that continues the slope from its three neighbors, kept between two of them.
+@inline(always)
+@overflow(wrap)
+pub fn slope_guess(n: i32, w: i32, nw: i32) -> i32 {
+    let (low, high) = if n < w { (n, w) } else { (w, n) }
+    // Past the ends of the range, the slope runs beyond the larger or smaller neighbor.
+    if nw <= low { return high }
+    if nw >= high { return low }
+    n + w - nw
+}
+
+/// What a guess of kind `kind` says; kind 6 is the learner's and is not here.
+@inline(always)
+pub fn JxlAround.guess(a: JxlAround, kind: u32) -> i32 {
+    if kind == 5 { return slope_guess(a.n, a.w, a.nw) }
+    if kind == 0 { return 0 }
+    if kind == 1 { return a.w }
+    if kind == 2 { return a.n }
+    let (n, w, nw) = (a.n.to_i64(), a.w.to_i64(), a.nw.to_i64())
+    match kind {
+        3 => ((w + n) / 2).to_i32()
+        4 => if (n - nw).abs() < (w - nw).abs() { a.w } else { a.n }
+        7 => a.ne
+        8 => a.nw
+        9 => a.ww
+        10 => ((w + nw) / 2).to_i32()
+        11 => ((n + nw) / 2).to_i32()
+        12 => ((n + a.ne.to_i64()) / 2).to_i32()
+        _ => ((6 * n - 2 * a.nn.to_i64() + 7 * w + a.ww.to_i64() + a.nee.to_i64() + 3 * a.ne.to_i64() + 8) / 16).to_i32()
+    }
+}

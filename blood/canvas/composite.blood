@@ -1,0 +1,290 @@
+namespace sp.canvas
+
+/// `source` blended onto `under` at strength `alpha`. `table` is the mode's from `blend_table`, or empty.
+@inline
+priv fn blend_pixel(under: [u8; 4], source: [u8; 4], mode: BlendMode, alpha: f32, table: [u8]) -> [u8; 4] {
+    let plain = mode is .Normal || mode is .Dissolve
+    if plain && alpha >= 1.0 { return [source[0], source[1], source[2], 255] }
+    let over = lanes(source)
+    let blended = over
+    if !plain {
+        let b = if table.len == 65536 { mixed_by(table, source, under) } else { blend_rgb(source, under, mode) }
+        // Nothing of either color is left then.
+        if alpha >= 1.0 && under[3] == 255 { return [b[0], b[1], b[2], 255] }
+        blended = lanes([b[0], b[1], b[2], 0])
+    }
+    let under_alpha = under[3].to_f32() / 255.0
+    let total = alpha + under_alpha * (1.0 - alpha)
+    if total <= 0.0 { return [0, 0, 0, round_byte(total * 255.0)] }
+    let strength = std.simd.f32x4.splat(alpha)
+    let below = std.simd.f32x4.splat(under_alpha)
+    let mixed = (over * strength * std.simd.f32x4.splat(1.0 - under_alpha)
+        + blended * strength * below
+        + lanes(under) * below * std.simd.f32x4.splat(1.0 - alpha)) / std.simd.f32x4.splat(total)
+    let out = std.simd.f32x4.clamp(mixed, 0.0, 255.0) + std.simd.f32x4.splat(0.5)
+    let c = std.simd.f32x4.to_array(out)
+    [c[0].to_u8(), c[1].to_u8(), c[2].to_u8(), round_byte(total * 255.0)]
+}
+
+@inline
+priv fn mixed_by(table: [u8], source: [u8; 4], under: [u8; 4]) -> [u8; 3] {
+    let at: [u64; 3] = [0, 0, 0]
+    for c in 0..3u64 { at[c] = source[c].to_u64() * 256 + under[c].to_u64() }
+    [table[at[0]], table[at[1]], table[at[2]]]
+}
+
+@inline
+priv fn lanes(p: [u8; 4]) -> simd<f32, 4> { std.simd.f32x4.from_array([p[0].to_f32(), p[1].to_f32(), p[2].to_f32(), p[3].to_f32()]) }
+
+@inline
+priv fn pixel_in(line: [u8], x: u64) -> [u8; 4] {
+    let p = line[x * 4..x * 4 + 4]
+    [p[0], p[1], p[2], p[3]]
+}
+
+@inline
+priv fn put_pixel(mut line: [u8], x: u64, p: [u8; 4]) { for c in 0..4u64 { line[x * 4 + c] = p[c] } }
+
+/// Where a box on the canvas overlaps the region, as columns and rows of the region.
+@derive(Copy)
+pub struct Overlap { x0: u64, x1: u64, y0: u64, y1: u64 }
+
+priv fn overlap_in(area: sp.imaging.PixelRegion, left: i64, top: i64, right: i64, bottom: i64) -> Overlap {
+    let x = area.x.to_i64()
+    let y = area.y.to_i64()
+    let w = area.width.to_i64()
+    let h = area.height.to_i64()
+    let x0 = std.num.clamp(left - x, 0, w)
+    let y0 = std.num.clamp(top - y, 0, h)
+    Overlap {
+        x0: x0.to_u64()
+        x1: std.num.clamp(right - x, x0, w).to_u64()
+        y0: y0.to_u64()
+        y1: std.num.clamp(bottom - y, y0, h).to_u64()
+    }
+}
+
+/// The rows of the region's image an overlap covers, whole.
+@inline
+pub fn Overlap.is_empty(o: Overlap) -> bool { o.x1 <= o.x0 || o.y1 <= o.y0 }
+
+/// How much of pixel `i` of the region the layer below lets a clipped layer show.
+@inline
+priv fn clip_at(clipped: bool, below: [u8], i: u64) -> f32 {
+    if !clipped { return 1.0 }
+    below[i].to_f32() / 255.0
+}
+
+/// Draws the layer's own pixels.
+priv fn draw_pixels(
+    mut canvas: sp.imaging.Pixels, mut coverage: Vec<u8>, p: Placed, layer: Layer, area: sp.imaging.PixelRegion, below: [u8],
+) needs { std.tasks.Tasks } {
+    let part = p.part
+    let left = p.left + part.x.to_i64()
+    let top = p.top + part.y.to_i64()
+    let o = overlap_in(area, left, top, left + part.width.to_i64(), top + part.height.to_i64())
+    if o.is_empty() { return }
+    let w = area.width.to_u64()
+    // What a pixel's alpha makes of it, worked out once for each alpha.
+    let strengths: Vec<f32> = []
+    let chances: Vec<u16> = []
+    for a in 0..256u32 {
+        strengths.push(a.to_f32() / 255.0 * layer.opacity)
+        chances.push(dissolve_coverage(a.to_u8(), layer.opacity, 255, 255))
+    }
+    let first = o.x0
+    let count = o.x1 - o.x0
+    // Column `first` of the region is this column of the layer's box, and this one of what is held.
+    let lx = area.x.to_i64() + first.to_i64() - p.left
+    let hx = (lx - part.x.to_i64()).to_u64()
+    let held = part.width.to_u64() * 4
+    let table: Vec<u8> = if count * (o.y1 - o.y0) >= 65536 { blend_table(layer.blend_mode) } else { [] }
+    let plain = layer.blend_mode is .Normal && !layer.clip_to_below && !layer.mask.enabled
+    std.tasks.par_for_chunks_mut(mut canvas.data[o.y0 * w * 4..o.y1 * w * 4], w * 4) { index, mut line =>
+        let row = o.y0 + index
+        let y = (area.y.to_i64() + row.to_i64() - p.top).to_u32()
+        let start = (if p.repeats { 0 } else { (y - part.y).to_u64() }) * held + hx * 4
+        let from = p.image.data[start..start + count * 4]
+        if plain {
+            plain_row(mut line[first * 4..(first + count) * 4], from, strengths)
+        } else {
+            for x in 0..count {
+                let source = pixel_in(from, x)
+                if source[3] == 0 || !layer.mask.shows(lx.to_u32() + x.to_u32(), y, p.size) { continue }
+                let alpha = shown_strength(layer, source[3], strengths, chances, below, row * w + first + x, area, first + x, row)
+                if alpha <= 0.0 { continue }
+                put_pixel(mut line, first + x, blend_pixel(pixel_in(line, first + x), source, layer.blend_mode, alpha, table))
+            }
+        }
+    }
+    if coverage.is_empty() { return }
+    std.tasks.par_for_chunks_mut(mut coverage[o.y0 * w..o.y1 * w], w) { index, mut line =>
+        let row = o.y0 + index
+        let y = (area.y.to_i64() + row.to_i64() - p.top).to_u32()
+        let start = (if p.repeats { 0 } else { (y - part.y).to_u64() }) * held + hx * 4
+        let from = p.image.data[start..start + count * 4]
+        for x in 0..count {
+            let a = from[x * 4 + 3]
+            if a == 0 || !layer.mask.shows(lx.to_u32() + x.to_u32(), y, p.size) { continue }
+            let alpha = shown_strength(layer, a, strengths, chances, below, row * w + first + x, area, first + x, row)
+            if layer.blend_mode is .Dissolve && alpha <= 0.0 { continue }
+            line[first + x] = (alpha * 255.0).to_u8()
+        }
+    }
+}
+
+/// How strongly a pixel with alpha `a` shows at column `x` and row `y` of the region, which is its
+/// pixel `i`. With Dissolve it does wholly or not at all.
+@inline
+priv fn shown_strength(
+    layer: Layer, a: u8, strengths: [f32], chances: [u16], below: [u8], i: u64, area: sp.imaging.PixelRegion, x: u64, y: u64,
+) -> f32 {
+    if layer.blend_mode is .Dissolve {
+        let chance = if layer.clip_to_below { dissolve_coverage(a, layer.opacity, 255, below[i]) } else { chances[a.to_u64()] }
+        return if dissolve_pixel_present(layer.dissolve_seed, area.x + x.to_u32(), area.y + y.to_u32(), chance) { 1.0 } else { 0.0 }
+    }
+    strengths[a.to_u64()] * clip_at(layer.clip_to_below, below, i)
+}
+
+/// A row of a layer that nothing masks, in the Normal mode.
+priv fn plain_row(mut line: [u8], from: [u8], strengths: [f32]) {
+    let n = line.len()
+    if strengths[255] >= 1.0 && is_opaque_row(from) {
+        let _ = std.slice.copy_from(mut line, from)
+        return
+    }
+    for x in 0..n / 4 {
+        let source = pixel_in(from, x)
+        let alpha = strengths[source[3].to_u64()]
+        if alpha <= 0.0 { continue }
+        if alpha >= 1.0 {
+            put_pixel(mut line, x, [source[0], source[1], source[2], 255])
+        } else {
+            put_pixel(mut line, x, blend_pixel(pixel_in(line, x), source, .Normal, alpha, []))
+        }
+    }
+}
+
+priv fn is_opaque_row(row: [u8]) -> bool {
+    let least: u8 = 255
+    for x in 0..row.len / 4 { least &= row[x * 4 + 3] }
+    least == 255
+}
+
+/// Draws the layer's drop shadow.
+priv fn draw_shadow(
+    mut canvas: sp.imaging.Pixels, p: Placed, layer: Layer, s: DropShadow, area: sp.imaging.PixelRegion, below: [u8],
+    mut drawing: Drawing,
+) needs { std.tasks.Tasks } {
+    let dx = p.left + std.f32.round(s.offset_x).to_i64()
+    let dy = p.top + std.f32.round(s.offset_y).to_i64()
+    let reach = blur_reach(s.blur_radius)
+    let w = p.size.0.to_i64()
+    let h = p.size.1.to_i64()
+    let o = overlap_in(area, dx - reach, dy - reach, dx + w + reach, dy + h + reach)
+    if o.is_empty() { return }
+    // The part of the layer's box the visible shadow is blurred from. A blur spreads past the box
+    // only for text.
+    let spill = if p.spills { reach } else { 0 }
+    let x0 = std.num.max(area.x.to_i64() + o.x0.to_i64() - dx - reach, -spill)
+    let y0 = std.num.max(area.y.to_i64() + o.y0.to_i64() - dy - reach, -spill)
+    let x1 = std.num.min(area.x.to_i64() + o.x1.to_i64() - dx + reach, w + spill)
+    let y1 = std.num.min(area.y.to_i64() + o.y1.to_i64() - dy + reach, h + spill)
+    if x1 <= x0 || y1 <= y0 { return }
+    let tile = alpha_tile(p, layer.mask, x0, y0, x1, y1)
+    drawing.largest.shadow = std.num.max(drawing.largest.shadow, tile.width * tile.height)
+    blur_alpha(mut tile.alpha, tile.width, tile.height, s.blur_radius)
+    let color = s.color.bytes()
+    let rw = area.width.to_u64()
+    let strengths: Vec<f32> = []
+    for a in 0..256u32 { strengths.push(scaled_down(a.to_u8(), color[3]).to_f32() / 255.0 * layer.opacity) }
+    std.tasks.par_for_chunks_mut(mut canvas.data[o.y0 * rw * 4..o.y1 * rw * 4], rw * 4) { index, mut line =>
+        let row = o.y0 + index
+        let ty = area.y.to_i64() + row.to_i64() - dy - y0
+        if ty < 0 || ty >= y1 - y0 { return }
+        let shade = tile.alpha[ty.to_u64() * tile.width..(ty.to_u64() + 1) * tile.width]
+        for x in o.x0..o.x1 {
+            let tx = area.x.to_i64() + x.to_i64() - dx - x0
+            if tx < 0 || tx >= x1 - x0 { continue }
+            let a = shade[tx.to_u64()]
+            if a == 0 { continue }
+            let strength = strengths[a.to_u64()] * clip_at(layer.clip_to_below, below, row * rw + x)
+            if strength <= 0.0 { continue }
+            put_pixel(mut line, x, blend_pixel(pixel_in(line, x), color, .Normal, strength, []))
+        }
+    }
+}
+
+/// The layer's alpha over a box in its own output pixels, clear where the layer is not.
+priv fn alpha_tile(p: Placed, mask: LayerMask, x0: i64, y0: i64, x1: i64, y1: i64) -> AlphaTile needs { std.tasks.Tasks } {
+    let width = (x1 - x0).to_u64()
+    let height = (y1 - y0).to_u64()
+    let alpha: Vec<u8> = Vec.filled(width * height, 0u8)
+    let part = p.part
+    let (left, top) = (part.x.to_i64(), part.y.to_i64())
+    let from = std.num.clamp(left - x0, 0, x1 - x0)
+    let until = std.num.clamp(left + part.width.to_i64() - x0, from, x1 - x0)
+    std.tasks.par_for_chunks_mut(mut alpha, width) { row, mut line =>
+        let y = y0 + row.to_i64()
+        if y < top || y >= top + part.height.to_i64() || until <= from { return }
+        let start = (((y - top) * part.width.to_i64() + x0 + from - left) * 4).to_u64()
+        let held = p.image.data[start..start + (until - from).to_u64() * 4]
+        for i in 0..(until - from).to_u64() {
+            if mask.enabled && !mask.shows((x0 + from).to_u32() + i.to_u32(), y.to_u32(), p.size) { continue }
+            line[from.to_u64() + i] = held[i * 4 + 3]
+        }
+    }
+    AlphaTile { left: x0, top: y0, width, height, alpha: move alpha, extent: (p.size.0.to_f32(), p.size.1.to_f32()) }
+}
+
+/// The alpha the effects are worked out from: what they can draw in the region and as much around it
+/// as they read. Nothing when no effect shows there.
+priv fn effects_tile(p: Placed, mask: LayerMask, reach: i64, area: sp.imaging.PixelRegion) -> Option<AlphaTile> needs { std.tasks.Tasks } {
+    let w = p.size.0.to_i64()
+    let h = p.size.1.to_i64()
+    let left = std.num.max(-reach, area.x.to_i64() - p.left)
+    let top = std.num.max(-reach, area.y.to_i64() - p.top)
+    let right = std.num.min(w + reach, area.x.to_i64() + area.width.to_i64() - p.left)
+    let bottom = std.num.min(h + reach, area.y.to_i64() + area.height.to_i64() - p.top)
+    if right <= left || bottom <= top { return .None }
+    .Some(alpha_tile(
+        p, mask,
+        std.num.max(left - reach, -reach), std.num.max(top - reach, -reach),
+        std.num.min(right + reach, w + reach), std.num.min(bottom + reach, h + reach),
+    ))
+}
+
+/// Draws effects over the tile's area, each pixel taking them in order.
+priv fn draw_passes(
+    mut canvas: sp.imaging.Pixels, passes: [EffectPass], tile: AlphaTile, p: Placed, layer: Layer,
+    area: sp.imaging.PixelRegion, below: [u8],
+) needs { std.tasks.Tasks } {
+    if passes.len == 0 { return }
+    let left = p.left + tile.left
+    let top = p.top + tile.top
+    let o = overlap_in(area, left, top, left + tile.width.to_i64(), top + tile.height.to_i64())
+    if o.is_empty() { return }
+    let w = area.width.to_u64()
+    std.tasks.par_for_chunks_mut(mut canvas.data[o.y0 * w * 4..o.y1 * w * 4], w * 4) { index, mut line =>
+        let row = o.y0 + index
+        let ty = (area.y.to_i64() + row.to_i64() - top).to_u64()
+        let start = ty * tile.width + (area.x.to_i64() + o.x0.to_i64() - left).to_u64()
+        for pass in passes {
+            let strengths = pass.alpha[start..start + o.x1 - o.x0]
+            let own = !pass.colors.is_empty()
+            for i in 0..strengths.len {
+                if strengths[i] == 0 { continue }
+                let x = o.x0 + i
+                let color = pass.color
+                if own {
+                    color = pixel_in(pass.colors, start + i)
+                    color[3] = scaled_down(color[3], pass.color[3])
+                }
+                let clip = clip_at(layer.clip_to_below, below, row * w + x)
+                let alpha = strengths[i].to_f32() / 255.0 * color[3].to_f32() / 255.0 * layer.opacity * clip
+                if alpha <= 0.0 { continue }
+                put_pixel(mut line, x, blend_pixel(pixel_in(line, x), [color[0], color[1], color[2], 255], pass.mode, alpha, []))
+            }
+        }
+    }
+}

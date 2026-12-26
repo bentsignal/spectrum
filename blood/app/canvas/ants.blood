@@ -1,0 +1,122 @@
+/// Marching ants around the selection and along one being drawn.
+namespace sp.app
+
+/// How long they stand still.
+priv const ANTS_STEP: u32 = 120
+/// The length of a dash.
+priv const ANT: f32 = 4.0
+
+/// The edges of the selection, what they were traced from, and the document's edits then.
+pub struct Ants { pub edits: u64, pub key: u64, pub paths: Vec<Vec<sp.imaging.Point>> }
+
+/// Has the ants walk while there is a selection.
+pub fn keep_ants_marching(mut a: App) {
+    if a.canvas.ants_running || !a.has_canvas_selection() { return }
+    a.canvas.ants_running = true
+    let _ = a.ui.after(ANTS_STEP, .Canvas(.Ants(a.canvas.token)))
+}
+
+priv fn step_ants(mut a: App, token: u64) {
+    if a.canvas.token != token { return }
+    a.canvas.ants_running = false
+    keep_ants_marching(mut a)
+}
+
+/// Traces the selection again if it changed.
+pub fn CanvasState.trace_selection(mut c: CanvasState) {
+    let edits = c.edits
+    if c.ants is .Some(t) && t.edits == edits { return }
+    let held = std.mem.take(mut c.ants)
+    let .Some(s) = c.doc.selection else { return }
+    let key = selection_look(s)
+    if move held is .Some(t) {
+        if t.key == key {
+            t.edits = edits
+            c.ants = .Some(t)
+            return
+        }
+    }
+    c.ants = .Some(Ants { edits, key, paths: selection_edges(s) })
+}
+
+priv fn selection_look(s: sp.canvas.Selection) -> u64 {
+    let b = s.bounds()
+    let h = mixed(b.x.to_u64() << 32 | b.y.to_u64(), b.width.to_u64() << 32 | b.height.to_u64())
+    if s is .ColorMask { alpha, .. } { std.hash.xxh64(alpha.bytes, h) } else { h }
+}
+
+priv fn selection_edges(s: sp.canvas.Selection) -> Vec<Vec<sp.imaging.Point>> {
+    let b = s.bounds()
+    let .ColorMask { alpha, .. } = s else {
+        let (x, y, right, bottom) = (b.x.to_f32(), b.y.to_f32(), (b.x + b.width).to_f32(), (b.y + b.height).to_f32())
+        return [[sp.imaging.Point.new(x, y), sp.imaging.Point.new(right, y), sp.imaging.Point.new(right, bottom), sp.imaging.Point.new(x, bottom), sp.imaging.Point.new(x, y)]]
+    }
+    let outline = sp.canvas.selection_mask_outline(b, alpha.bytes)
+    if move outline is .Exact(paths) { return paths }
+    sp.canvas.complex_selection_mask_outline(b, alpha.bytes, sp.imaging.PixelRegion { x: 0, y: 0, width: b.width, height: b.height })
+}
+
+/// What a drag that selects has drawn so far.
+priv fn CanvasState.selecting(c: CanvasState) -> Option<Vec<sp.imaging.Point>> {
+    let .Some((from, to)) = c.creating else { return .None }
+    let out: Vec<sp.imaging.Point> = []
+    match c.tool {
+        .Marquee => { for p in [from, (to.0, from.1), to, (from.0, to.1), from] { out.push(point_of(p)) } }
+        .EllipseSelect => {
+            let (cx, cy) = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0)
+            let (rx, ry) = (std.f32.abs(to.0 - from.0) / 2.0, std.f32.abs(to.1 - from.1) / 2.0)
+            for i in 0..65 {
+                let turn = i.to_f32() / 64.0 * (2.0 * std.f32.PI)
+                out.push(sp.imaging.Point.new(cx + rx * std.f32.cos(turn), cy + ry * std.f32.sin(turn)))
+            }
+        }
+        .Lasso => { for p in c.points { out.push(point_of(p)) } }
+        _ => { return .None }
+    }
+    .Some(out)
+}
+
+priv fn paint_ants(a: App, b: Board, at: sp.window.Rect, mut pen: Pen) {
+    // They walk the length of a dash and a gap in four steps.
+    let phase = (a.ui.now / (ANTS_STEP.to_i64() * MS) % 4).to_f32() * 2.0
+    if a.canvas.ants is .Some(t) { paint_ants_on(t.paths, phase, b, at, mut pen) }
+    if a.canvas.selecting() is .Some(path) { paint_ants_on([path.clone()], phase, b, at, mut pen) }
+}
+
+priv fn paint_ants_on(paths: [Vec<sp.imaging.Point>], phase: f32, b: Board, at: sp.window.Rect, mut pen: Pen) {
+    let frame = sp.canvas.marching_ants(paths, b.scale, sp.imaging.Point.new(b.x, b.y), box_of(at.x, at.y, at.x + at.w, at.y + at.h), phase, ANT)
+    paint_ant_lines(frame.contrast, black(0.85), mut pen)
+    paint_ant_lines(frame.light, white(0.95), mut pen)
+}
+
+priv fn paint_ant_lines(lines: [sp.canvas.OutlineLine], c: sp.window.Color, mut pen: Pen) {
+    if lines.len() == 0 { return }
+    let p = sp.window.PathBuilder.stroke(1.0)
+    for l in lines {
+        p.move_to(l.start.x, l.start.y)
+        p.line_to(l.end.x, l.end.y)
+    }
+    pen.path(p.build(), c)
+}
+
+test "a selected box is walked around its edge" {
+    let paths = selection_edges(.Rectangle { x: 2, y: 3, width: 10, height: 20 })
+    assert paths.len() == 1 && paths[0].len() == 5
+    assert paths[0][2] == sp.imaging.Point.new(12.0, 23.0)
+}
+
+test "a selection is traced again only when it changed" {
+    let c = CanvasState { edits: 1 }
+    c.trace_selection()
+    assert c.ants.is_none()
+    c.doc.selection = .Some(.Rectangle { x: 2, y: 3, width: 10, height: 20 })
+    c.edits = 2
+    c.trace_selection()
+    c.edits = 3
+    c.trace_selection()
+    assert c.ants is .Some(t) && t.edits == 3 && t.paths.len() == 1
+    c.doc.selection = .None
+    c.edits = 4
+    c.trace_selection()
+    assert c.ants.is_none()
+}

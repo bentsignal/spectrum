@@ -1,0 +1,147 @@
+namespace sp.raw
+
+// The expected numbers come from rawler 0.7.2 reading the same files.
+
+/// A small DNG file with one uncompressed frame seen through a square filter of `side` colors.
+priv fn small_dng(width: u32, height: u32, filter: [u8], side: u32) -> Vec<u8> {
+    let out: Vec<u8> = [0x49, 0x49, 42, 0]
+    let start = 8 + width * height * 2
+    word(mut out, start)
+    for row in 0..height { for col in 0..width { half(mut out, 200 + (row * 37 + col * 101 + (row * col) % 7 * 50) % 3000) } }
+    let more: Vec<u8> = []
+    half(mut out, 22)
+    let base = start + 2 + 22 * 12 + 4
+    for t in [(254u32, 0u32), (256, width), (257, height)] { tag(mut out, t.0, 4, 1, t.1) }
+    for t in [(258u32, 16u32), (259, 1), (262, 32803)] { tag(mut out, t.0, 3, 1, t.1) }
+    for t in [(271u32, "Acme\x00"), (272, "One\x00")] {
+        let text = std.bytes.of_str(t.1)
+        if text.len() <= 4 { tag(mut out, t.0, 2, 4, std.bytes.load_u32_le(text, 0)); continue }
+        tag(mut out, t.0, 2, text.len().to_u32(), base + more.len().to_u32())
+        more.push_bytes(text)
+        if more.len() % 2 == 1 { more.push(0) }
+    }
+    tag(mut out, 273, 4, 1, 8)
+    for t in [(274u32, 1u32), (277, 1)] { tag(mut out, t.0, 3, 1, t.1) }
+    for t in [(278u32, height), (279, width * height * 2)] { tag(mut out, t.0, 4, 1, t.1) }
+    tag(mut out, 33421, 3, 2, side | (side << 16))
+    if filter.len() == 4 { tag(mut out, 33422, 1, 4, std.bytes.load_u32_le(filter, 0)) } else {
+        tag(mut out, 33422, 1, filter.len().to_u32(), base + more.len().to_u32())
+        more.push_bytes(filter)
+    }
+    tag(mut out, 50706, 1, 4, 0x0401)
+    tag(mut out, 50708, 2, 9, base + more.len().to_u32())
+    more.push_bytes(std.bytes.of_str("Acme One\x00\x00"))
+    tag(mut out, 50714, 3, 1, 128)
+    tag(mut out, 50717, 3, 1, 4095)
+    tag(mut out, 50721, 10, 9, base + more.len().to_u32())
+    for v in [7000i32, -2000, -500, -4000, 12000, 2200, -600, 1500, 6000] { word(mut more, v.to_u32()); word(mut more, 10000) }
+    tag(mut out, 50728, 5, 3, base + more.len().to_u32())
+    for v in [1u32, 2, 1, 1, 2, 3] { word(mut more, v) }
+    tag(mut out, 50778, 3, 1, 21)
+    word(mut out, 0)
+    out.push_bytes(more)
+    move out
+}
+
+priv fn half(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+}
+
+priv fn word(mut out: Vec<u8>, v: u32) {
+    half(mut out, v & 65535)
+    half(mut out, v >> 16)
+}
+
+priv fn tag(mut out: Vec<u8>, id: u32, kind: u32, count: u32, value: u32) {
+    half(mut out, id)
+    half(mut out, kind)
+    word(mut out, count)
+    word(mut out, value)
+}
+
+@overflow(wrap)
+priv fn sum_of(d: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for v in d { h = (h ^ v.to_u64()) * 0x100000001b3 }
+    h
+}
+
+/// Fujifilm's filter: 0 red, 1 green, 2 blue.
+priv const XTRANS: [u8; 36] = [1, 2, 1, 1, 0, 1, 0, 1, 0, 2, 1, 2, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1, 2, 1, 2, 1, 2, 0, 1, 0, 1, 0, 1, 1, 2, 1]
+
+test "a photo's description needs no samples read" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let d = small_dng(24, 16, [0, 1, 1, 2], 2)
+        let i = info(d, decode(d, true)?)?
+        assert i.width == 24 && i.height == 16
+        assert i.make == "Acme" && i.model == "One"
+        assert i.lens.is_none() && i.iso.is_none() && i.captured.is_none()
+    }
+}
+
+test "a Bayer photo develops as it does in rawler" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let raw = decode(small_dng(24, 16, [0, 1, 1, 2], 2), false)?
+        assert raw.data[25] == 388
+        assert raw.wb[0] == 2.0 && raw.wb[1] == 1.0 && raw.wb[2] == 1.5
+        let p = develop(raw)?
+        assert p.width == 24 && p.height == 16
+        assert sum_of(p.rgba) == 0xd4c8e316f1515192
+    }
+}
+
+test "an X-Trans photo develops as it does in rawler, over several bands" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = develop(decode(small_dng(30, 264, XTRANS, 6), false)?)?
+        assert p.width == 30 && p.height == 264
+        assert sum_of(p.rgba) == 0xa91fee0029992ebd
+    }
+}
+
+test "a file cut short fails and does not crash" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let whole = small_dng(24, 16, [0, 1, 1, 2], 2)
+        for n in 0..112u64 {
+            let part: [u8] = whole[0..n * 7]
+            assert (try decode(part, false)).is_err()
+            assert (try decode(part, true)).is_err()
+        }
+    }
+}
+
+/// What reading `d` without its samples fails with.
+priv fn refusal_of(d: [u8]) -> str needs { std.tasks.Tasks } {
+    match move try decode(d, true) { .Ok(_) => "", .Err(e) => e.message.clone() }
+}
+
+test "a refusal has the words rawler gives it" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert refusal_of(b"hello, this is no photo") == "Error: No decoder found, model '', make: '', mode: ''"
+        assert refusal_of(b"qktn\x00\x01\x00\x00") == "Error: Unknown camera, model 'QuickTake 200', make: 'Apple', mode: ''"
+        let whole = small_dng(24, 16, [0, 1, 1, 2], 2)
+        // The samples' place, the ninth entry, moved past the end.
+        whole[8 + 24 * 16 * 2 + 2 + 8 * 12 + 11] = 0x7f
+        assert refusal_of(whole).contains("is behind EOF")
+        assert hexed(0x4d5249, true) == "4D5249" && hexed(0, false) == "0" && hexed(0x204, false) == "204"
+        assert missing(0x010f).message == "Failed to decode image, possibly corrupt image. Origin error was: Couldn't find tag TiffCommonTag::Make"
+    }
+}
+
+test "a photo turned on its side comes upright" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let two = Picture { width: 2, height: 1, rgba: [1, 1, 1, 255, 2, 2, 2, 255] }
+        let up = upright(move two, 6)
+        assert up.width == 1 && up.height == 2
+        assert up.rgba[0] == 1 && up.rgba[4] == 2
+        let two = Picture { width: 2, height: 1, rgba: [1, 1, 1, 255, 2, 2, 2, 255] }
+        assert upright(move two, 3).rgba[0] == 2
+    }
+}
+
+test "a file that is no photo is refused" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert (try decode([], false)).is_err()
+        assert (try decode(std.bytes.of_str("just some words, not a photo"), false)).is_err()
+    }
+}

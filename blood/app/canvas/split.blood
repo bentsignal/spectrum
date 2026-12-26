@@ -1,0 +1,190 @@
+/// A canvas drawn as one picture, in three parts around one layer: those below it, the layer alone,
+/// and those above. Dragging the layer only moves its part, and an edit to that layer alone draws just
+/// that part again, so both show at once while the whole catches up. A layer that blends with what is
+/// under it shows unblended until then.
+namespace sp.app
+
+pub struct Split {
+    pub layer: u64
+    pub density: f32
+    pub below: Option<Hung> = .None
+    pub alone: Option<Hung> = .None
+    pub above: Option<Hung> = .None
+    /// The layer is being drawn; `stale` asks for another picture after it.
+    pub busy: bool = false
+    pub stale: bool = false
+}
+
+pub fn Split.ready(s: Split) -> bool { s.below.is_some() && s.alone.is_some() && s.above.is_some() }
+
+/// How commands about to run relate to the split.
+@derive(Copy, std.Eq)
+pub enum SplitEdit {
+    Nothing
+    /// They move or resize its layer, whose part is still right.
+    Moves
+    /// They change only this layer, and the parts around it are still right.
+    Restyles(u64)
+}
+
+/// Whether a command changes this layer and nothing else.
+priv fn only_changes(c: sp.canvas.Command, layer: u64) -> bool {
+    let of = match c {
+        .LinkImage { id, .. } => id
+        .UpdateText { id, .. } => id
+        .SetTextTypography { id, .. } => id
+        .UpdateRectangle { id, .. } => id
+        .UpdateEllipse { id, .. } => id
+        .RenameLayer { id, .. } => id
+        .SetVisibility { id, .. } => id
+        .SetOpacity { id, .. } => id
+        .SetBlendMode { id, .. } => id
+        .SetTransform { id, .. } => id
+        .SetRotation { id, .. } => id
+        .AlignLayer { id, .. } => id
+        .AdjustLayer { id, .. } => id
+        .SetLayerAdjustments { id, .. } => id
+        .ResetLayerAdjustments { id } => id
+        .SetShapeStroke { id, .. } => id
+        .SetLayerStyle { id, .. } => id
+        .SetShapeFill { id, .. } => id
+        .AddBrushStroke { id, .. } => id
+        _ => { return false }
+    }
+    of == layer
+}
+
+pub fn drop_split(mut a: App) needs { sp.window.Native } {
+    let held = std.mem.take(mut a.canvas.art.split)
+    if held is .Some(s) {
+        a.take_down(s.below)
+        a.take_down(s.alone)
+        a.take_down(s.above)
+    }
+    a.canvas.settling = false
+}
+
+/// Draws the canvas around a layer, in place of any other split.
+pub fn prepare_split(mut a: App, layer: u64) needs { Outside } {
+    if !a.canvas.loaded || stackable(a.canvas.doc) { return }
+    if a.canvas.art.split is .Some(s) && s.layer == layer { return }
+    let .Some(i) = a.canvas.index_of(layer) else { return }
+    if !a.canvas.bounds.contains(layer) { return }
+    let settling = a.canvas.settling
+    drop_split(mut a)
+    a.canvas.settling = settling
+    let density = a.canvas.capped_density()
+    a.canvas.art.split = .Some(Split { layer, density })
+    ask_whole(mut a, .Below(layer), CanvasScene { doc: a.canvas.around(i, false), density })
+    ask_whole(mut a, .Above(layer), CanvasScene { doc: a.canvas.around(i, true), density })
+    draw_split_layer(mut a)
+}
+
+/// The layers below the one at `i` on the canvas's background, or those above it on a clear one. The
+/// rest are hidden and not left out, as a layer inside another needs the one it is in.
+priv fn CanvasState.around(c: CanvasState, i: u64, above: bool) -> sp.canvas.Document {
+    let d = c.cut_out(0, c.doc.layers.len(), .None)
+    if above { d.background = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 } }
+    for k in 0..d.layers.len() { if k > i != above || k == i { d.layers[k].visible = false } }
+    d
+}
+
+/// Draws the split's layer again, as it is now.
+priv fn draw_split_layer(mut a: App) {
+    let layer = 0u64
+    let density = 1.0f32
+    let split = std.mem.take(mut a.canvas.art.split)
+    let .Some(s) = move split else { return }
+    let wait = s.busy
+    s.stale = wait
+    s.busy = true
+    layer = s.layer
+    density = s.density
+    a.canvas.art.split = .Some(s)
+    if wait { return }
+    let .Some(i) = a.canvas.index_of(layer) else { return }
+    let doc = a.canvas.cut_out(i, i + 1, .None)
+    ask_piece(mut a, .Between(layer), CanvasScene { doc, density }, .None)
+}
+
+/// Changes the split if it is still around this layer.
+priv fn App.with_split(mut a: App, layer: u64, change: (mut Split) -> ()) -> bool {
+    let held = std.mem.take(mut a.canvas.art.split)
+    let .Some(s) = move held else { return false }
+    let right = s.layer == layer
+    if right { change(mut s) }
+    a.canvas.art.split = .Some(s)
+    right
+}
+
+priv fn split_side_drawn(mut a: App, layer: u64, above: bool, move made: std.Result<WholePicture, sp.base.Fault>) needs { Outside } {
+    let .Ok(p) = made else { return }
+    if a.canvas.art.split is .Some(s) && s.layer == layer {} else { return }
+    let image = a.hang_pixels(p.pixels, .None)
+    let part = Hung { image, wide: p.pixels.width.to_f32(), tall: p.pixels.height.to_f32(), x: 0.0, y: 0.0, w: a.canvas.size().0, h: a.canvas.size().1, density: p.density, bounds: box_of(0.0, 0.0, a.canvas.size().0, a.canvas.size().1) }
+    let old: Option<Hung> = .None
+    let _ = a.with_split(layer) { mut s =>
+        if above { old = s.above; s.above = .Some(part) } else { old = s.below; s.below = .Some(part) }
+    }
+    a.take_down(old)
+}
+
+priv fn split_layer_drawn(mut a: App, layer: u64, move made: std.Result<LayerPicture, sp.base.Fault>) needs { Outside } {
+    let old: Option<Hung> = .None
+    let again = false
+    let ours = a.with_split(layer) { mut s =>
+        s.busy = false
+        again = s.stale
+        old = s.alone
+    }
+    if !ours { return }
+    if made is .Ok(p) {
+        let hung = a.hang(p, old, 0, false)
+        let _ = a.with_split(layer) { mut s => s.alone = .Some(hung) }
+        if a.canvas.drag.is_none() { a.canvas.bounds.insert(layer, p.bounds) }
+        want_full_pictures(mut a, p.pending)
+    }
+    if again { draw_split_layer(mut a) }
+}
+
+/// Sorts commands against the split before they run, and drops it when they change more than its
+/// layer.
+priv fn split_edit(mut a: App, commands: [sp.canvas.Command]) -> SplitEdit needs { Outside } {
+    let around: Option<u64> = if a.canvas.art.split is .Some(s) { .Some(s.layer) } else { .None }
+    let edit = SplitEdit.Nothing
+    let of = if around.is_some() { around } else { a.canvas.selected }
+    if of is .Some(layer) && !commands.is_empty() {
+        if commands.all({ c => c is .SetTransform { id, .. } && id == layer }) { edit = .Moves } else if commands.all({ c => only_changes(c, layer) }) { edit = .Restyles(layer) }
+    }
+    let keep = match edit {
+        .Nothing => false
+        .Moves => true
+        .Restyles(layer) => around == .Some(layer)
+    }
+    if !keep && around.is_some() { drop_split(mut a) }
+    edit
+}
+
+/// After commands that changed only one layer, draws that layer from the split at once.
+priv fn follow_split(mut a: App, edit: SplitEdit) needs { Outside } {
+    let .Restyles(layer) = edit else { return }
+    if stackable(a.canvas.doc) { return }
+    a.canvas.settling = true
+    if a.canvas.art.split is .Some(s) && s.layer == layer { draw_split_layer(mut a) } else { prepare_split(mut a, layer) }
+}
+
+/// Where the split's layer is drawn for a layer now at `now`, from the canvas's corner: moved by whole
+/// pixels when it was drawn at the screen's scale, exactly as the whole will show it, or stretched
+/// about the layer while that is resized or the scale is another.
+pub fn place_split_layer(s: Hung, now: sp.canvas.Box, scale: f32, pixel: f32) -> sp.window.Rect {
+    let factor = box_width(now) / std.f32.max(box_width(s.bounds), 0.001)
+    let device = scale * pixel
+    if std.f32.abs(factor - 1.0) < 0.0005 && std.f32.abs(s.density - device) <= device * 0.002 {
+        let x = s.x + std.f32.round((now.min.x - s.bounds.min.x) * s.density)
+        let y = s.y + std.f32.round((now.min.y - s.bounds.min.y) * s.density)
+        return rect(x / pixel, y / pixel, s.wide / pixel, s.tall / pixel)
+    }
+    let x = (now.min.x + (s.x / s.density - s.bounds.min.x) * factor) * scale
+    let y = (now.min.y + (s.y / s.density - s.bounds.min.y) * factor) * scale
+    rect(std.f32.round(x * pixel) / pixel, std.f32.round(y * pixel) / pixel, s.wide / s.density * factor * scale, s.tall / s.density * factor * scale)
+}

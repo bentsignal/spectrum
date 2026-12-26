@@ -1,0 +1,425 @@
+namespace sp.canvas
+
+/// What a cubic amounts to when it is stroked.
+priv enum CubicShape {
+    /// A line between its ends, or a point.
+    Straight,
+    /// A curve that leaves toward this point.
+    Curve(Pt),
+    /// All on one line, with places where it turns back.
+    Folds(Vec<Pt>),
+}
+
+priv fn cubic_shape(c: [Pt; 4]) -> CubicShape {
+    let ab = !c[1].minus(c[0]).has_direction()
+    let bc = !c[2].minus(c[1]).has_direction()
+    let cd = !c[3].minus(c[2]).has_direction()
+    if (ab && bc) || (bc && cd) || (ab && cd) { return .Straight }
+    if !on_one_line(c) { return .Curve(if ab { c[2] } else { c[1] }) }
+    let folds: Vec<Pt> = []
+    let turns = sharpest_bends(c)
+    for i in 0..turns.count {
+        let t = turns.at[i]
+        if t <= 0.0 || t >= 1.0 { continue }
+        let p = cubic_point(c, t)
+        if p != c[0] && p != c[3] { folds.push(p) }
+    }
+    if folds.len() == 0 { .Straight } else { .Folds(move folds) }
+}
+
+/// Whether the inner points lie close to the line through the two farthest apart.
+priv fn on_one_line(c: [Pt; 4]) -> bool {
+    let longest = -1.0f32
+    let first: u64 = 0
+    let second: u64 = 0
+    for i in 0..3 {
+        for j in i + 1..4 {
+            let d = c[j].minus(c[i])
+            let far = std.f32.max(std.f32.abs(d.x), std.f32.abs(d.y))
+            if longest < far {
+                first = i
+                second = j
+                longest = far
+            }
+        }
+    }
+    let slop = longest * longest * 0.00001
+    for i in 0..4 {
+        if i == first || i == second { continue }
+        if !(distance_to_line(c[i], c[first], c[second]) <= slop) { return false }
+    }
+    true
+}
+
+/// The squared distance from a point to a line between two others.
+priv fn distance_to_line(p: Pt, a: Pt, b: Pt) -> f32 {
+    let d = b.minus(a)
+    let t = d.dot(p.minus(a)) / d.dot(d)
+    if t >= 0.0 && t <= 1.0 {
+        pt(a.x * (1.0 - t) + b.x * t, a.y * (1.0 - t) + b.y * t).distance_squared(p)
+    } else {
+        p.distance_squared(a)
+    }
+}
+
+priv fn cubic_point(c: [Pt; 4], t: f32) -> Pt {
+    pt(cubic_value(c[0].x, c[1].x, c[2].x, c[3].x, t), cubic_value(c[0].y, c[1].y, c[2].y, c[3].y, t))
+}
+
+@inline
+priv fn cubic_value(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let a = p3 + 3.0 * (p1 - p2) - p0
+    let b = 3.0 * (p2 - (p1 + p1) + p0)
+    let c = 3.0 * (p1 - p0)
+    ((a * t + b) * t + c) * t + p0
+}
+
+@inline
+priv fn cubic_slope(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let a = p3 + 3.0 * (p1 - p2) - p0
+    let b = p2 - (p1 + p1) + p0
+    (a * t + (b + b)) * t + (p1 - p0)
+}
+
+priv fn cubic_derivative(c: [Pt; 4], t: f32) -> Pt {
+    pt(cubic_slope(c[0].x, c[1].x, c[2].x, c[3].x, t), cubic_slope(c[0].y, c[1].y, c[2].y, c[3].y, t))
+}
+
+priv fn cubic_tangent(c: [Pt; 4], t: f32) -> Pt {
+    if (t == 0.0 && c[0] == c[1]) || (t == 1.0 && c[2] == c[3]) {
+        let v = if t == 0.0 { c[2].minus(c[0]) } else { c[3].minus(c[1]) }
+        return if v == ZERO { c[3].minus(c[0]) } else { v }
+    }
+    cubic_derivative(c, t)
+}
+
+/// Where a cubic bends the most.
+priv fn sharpest_bends(c: [Pt; 4]) -> Roots {
+    let x = bend_terms(c[0].x, c[1].x, c[2].x, c[3].x)
+    let y = bend_terms(c[0].y, c[1].y, c[2].y, c[3].y)
+    cubic_roots(x[0] + y[0], x[1] + y[1], x[2] + y[2], x[3] + y[3])
+}
+
+priv fn bend_terms(p0: f32, p1: f32, p2: f32, p3: f32) -> [f32; 4] {
+    let a = p1 - p0
+    let b = p2 - 2.0 * p1 + p0
+    let c = p3 + 3.0 * (p1 - p2) - p0
+    [c * c, 3.0 * b * c, 2.0 * b * b + c * a, a * b]
+}
+
+/// Where a cubic polynomial is zero, held between 0 and 1, in order.
+priv fn cubic_roots(c3: f32, c2: f32, c1: f32, c0: f32) -> Roots {
+    if nearly_zero(c3) { return quadratic_roots(c2, c1, c0) }
+    let inverse = 1.0 / c3
+    let a = c2 * inverse
+    let b = c1 * inverse
+    let c = c0 * inverse
+    let q = (a * a - b * 3.0) / 9.0
+    let r = (2.0 * a * a * a - 9.0 * a * b + 27.0 * c) / 54.0
+    let q3 = q * q * q
+    let below = r * r - q3
+    let third = a / 3.0
+    let roots = Roots {}
+    if below < 0.0 {
+        let pi = 3.14159265f32
+        let theta = std.f32.acos(std.f32.max(std.f32.min(1.0, r / std.f32.sqrt(q3)), -1.0))
+        let k = -2.0 * std.f32.sqrt(q)
+        let v = [
+            unit(k * std.f32.cos(theta / 3.0) - third),
+            unit(k * std.f32.cos((theta + 2.0 * pi) / 3.0) - third),
+            unit(k * std.f32.cos((theta - 2.0 * pi) / 3.0) - third),
+        ]
+        std.slice.sort_f32(mut v)
+        roots.at = v
+        roots.count = if v[0] == v[1] { 1 } else if v[1] == v[2] { 2 } else { 3 }
+        return roots
+    }
+    let h = std.f32.pow(std.f32.abs(r) + std.f32.sqrt(below), 0.3333333)
+    if r > 0.0 { h = -h }
+    if h != 0.0 { h += q / h }
+    roots.add(unit(h - third))
+    roots
+}
+
+priv fn unit(v: f32) -> f32 { if std.f32.is_finite(v) { std.num.clamp(v, 0.0, 1.0) } else { 0.0 } }
+
+/// Where a cubic comes to a point and turns back, if it does.
+priv fn cubic_cusp(c: [Pt; 4]) -> Option<f32> {
+    if c[0] == c[1] || c[2] == c[3] { return .None }
+    if same_side(c[0], c[1], c[2], c[3]) || same_side(c[2], c[3], c[0], c[1]) { return .None }
+    let precision = (c[1].distance_squared(c[0]) + c[2].distance_squared(c[1]) + c[3].distance_squared(c[2])) * 0.00000001
+    let bends = sharpest_bends(c)
+    for i in 0..bends.count {
+        let t = bends.at[i]
+        if t <= 0.0 || t >= 1.0 { continue }
+        let d = cubic_derivative(c, t)
+        if d.dot(d) < precision { return .Some(std.num.clamp(t, std.f32.EPSILON, 1.0 - std.f32.EPSILON)) }
+    }
+    .None
+}
+
+/// Whether two points lie on the same side of the line from `a` through `b`.
+priv fn same_side(p: Pt, q: Pt, a: Pt, b: Pt) -> bool {
+    let line = b.minus(a)
+    line.cross(p.minus(a)) * line.cross(q.minus(a)) >= 0.0
+}
+
+/// A stretch of a cubic, and the quadratic that follows one side of it.
+@derive(Copy)
+priv struct Side {
+    quad: [Pt; 3] = [ZERO, ZERO, ZERO]
+    /// Points on the tangents at both ends of `quad`.
+    start_tangent: Pt = ZERO
+    end_tangent: Pt = ZERO
+    from: f32
+    middle: f32
+    to: f32
+    has_start: bool = false
+    has_end: bool = false
+    /// The tangents lie on one line and point against each other.
+    opposed: bool = false
+}
+
+priv fn side_of(from: f32, to: f32) -> Side { Side { from, middle: unit((from + to) * 0.5), to } }
+
+/// Whether the stretch can still be halved.
+priv fn has_middle(s: Side) -> bool { s.from < s.middle && s.middle < s.to }
+
+/// Whether a quadratic can follow a stretch, or it needs halving, or is as good as a line.
+@derive(std.Eq, Copy)
+priv enum Fit { Quad, Split, Line }
+
+priv fn cubic_stroke(mut s: Stroker, a: Pt, b: Pt, end: Pt) {
+    let c = [s.prev, a, b, end]
+    match cubic_shape(c) {
+        .Straight => line_stroke(mut s, end)
+        .Folds(folds) => {
+            for p in folds { line_stroke(mut s, p) }
+            line_stroke(mut s, end)
+        }
+        .Curve(toward) => {
+            let unit_ab = begin_segment(mut s, toward)
+            let bends = inflections(c)
+            let from = 0.0f32
+            for i in 0..=bends.count {
+                let to = if i < bends.count { bends.at[i] } else { 1.0 }
+                for outer in [true, false] {
+                    s.on_outer = outer
+                    s.found_tangents = false
+                    let side = side_of(from, to)
+                    let _ = follow(mut s, c, mut side)
+                }
+                from = to
+            }
+            if cubic_cusp(c) is .Some(t) { circle_to(mut s.cusps, cubic_point(c, t), s.radius) }
+            let unit = last_unit_normal(c) ?? unit_ab
+            end_segment(mut s, end, unit.times(s.radius), unit)
+        }
+    }
+}
+
+/// Where a cubic changes the way it curves.
+priv fn inflections(c: [Pt; 4]) -> Roots {
+    let ax = c[1].x - c[0].x
+    let ay = c[1].y - c[0].y
+    let bx = c[2].x - 2.0 * c[1].x + c[0].x
+    let by = c[2].y - 2.0 * c[1].y + c[0].y
+    let cx = c[3].x + 3.0 * (c[1].x - c[2].x) - c[0].x
+    let cy = c[3].y + 3.0 * (c[1].y - c[2].y) - c[0].y
+    quadratic_roots(bx * cy - by * cx, ax * cy - ay * cx, ax * by - ay * bx)
+}
+
+/// The unit normal a cubic ends with; nothing if either end has no direction.
+priv fn last_unit_normal(c: [Pt; 4]) -> Option<Pt> {
+    let ab = c[1].minus(c[0])
+    let cd = c[3].minus(c[2])
+    if !ab.has_direction() && !cd.has_direction() { return .None }
+    if !ab.has_direction() { ab = c[2].minus(c[0]) }
+    if !cd.has_direction() { cd = c[3].minus(c[1]) }
+    if !ab.has_direction() || !cd.has_direction() { return .None }
+    unit_normal(cd)
+}
+
+/// Follows one side of a stretch with quadratics; false if it gives up.
+priv fn follow(mut s: Stroker, c: [Pt; 4], mut side: Side) -> bool {
+    if !s.found_tangents {
+        find_ends(s, c, mut side)
+        let fit = meet(s, mut side, false)
+        if fit == .Quad {
+            s.found_tangents = true
+        } else if (fit == .Line || side.quad[0].distance_squared(side.quad[2]) <= s.slack * s.slack)
+            && distance_to_line(offset_point(s, c, side.middle).at, side.quad[0], side.quad[2]) < s.slack_squared {
+            side_line(mut s, side)
+            return true
+        }
+    }
+    if s.found_tangents {
+        let fit = compare(s, c, mut side)
+        if fit == .Quad {
+            if s.on_outer { s.outer.quad_to(side.quad[1], side.quad[2]) } else { s.inner.quad_to(side.quad[1], side.quad[2]) }
+            return true
+        }
+        if fit == .Line && !side.opposed {
+            side_line(mut s, side)
+            return true
+        }
+    }
+    if !std.f32.is_finite(side.quad[2].x) { return false }
+    s.depth += 1
+    if s.depth > (if s.found_tangents { 78 } else { 15 }) { return false }
+
+    let half = side_of(side.from, side.middle)
+    if !has_middle(half) {
+        side_line(mut s, side)
+        s.depth -= 1
+        return true
+    }
+    half.quad[0] = side.quad[0]
+    half.start_tangent = side.start_tangent
+    half.has_start = true
+    if !follow(mut s, c, mut half) { return false }
+
+    let rest = side_of(side.middle, side.to)
+    if !has_middle(rest) {
+        side_line(mut s, side)
+        s.depth -= 1
+        return true
+    }
+    rest.quad[2] = side.quad[2]
+    rest.end_tangent = side.end_tangent
+    rest.has_end = true
+    if !follow(mut s, c, mut rest) { return false }
+    s.depth -= 1
+    true
+}
+
+priv fn side_line(mut s: Stroker, side: Side) {
+    if s.on_outer { s.outer.line_to(side.quad[2]) } else { s.inner.line_to(side.quad[2]) }
+}
+
+/// A point on the side of a cubic, the point it is beside, and one further along its tangent.
+@derive(Copy)
+priv struct OffsetPoint { at: Pt, on_curve: Pt, tangent: Pt }
+
+priv fn offset_point(s: Stroker, c: [Pt; 4], t: f32) -> OffsetPoint {
+    let on_curve = cubic_point(c, t)
+    let d = cubic_tangent(c, t)
+    if d == ZERO {
+        let whole = c[3].minus(c[0])
+        if nearly_zero(t) {
+            d = c[2].minus(c[0])
+        } else if nearly_zero(1.0 - t) {
+            d = c[3].minus(c[1])
+        } else {
+            let cut = split_cubic(c, t)
+            d = cut[3].minus(cut[2])
+            if d == ZERO {
+                d = cut[3].minus(cut[1])
+                whole = cut[3].minus(cut[0])
+            }
+        }
+        if d == ZERO { d = whole }
+    }
+    let along = d.with_length(s.radius) ?? pt(s.radius, 0.0)
+    let flip = if s.on_outer { 1.0f32 } else { -1.0f32 }
+    let at = pt(on_curve.x + flip * along.y, on_curve.y - flip * along.x)
+    OffsetPoint { at, on_curve, tangent: at.plus(along) }
+}
+
+priv fn find_ends(s: Stroker, c: [Pt; 4], mut side: Side) {
+    if !side.has_start {
+        let p = offset_point(s, c, side.from)
+        side.quad[0] = p.at
+        side.start_tangent = p.tangent
+        side.has_start = true
+    }
+    if !side.has_end {
+        let p = offset_point(s, c, side.to)
+        side.quad[2] = p.at
+        side.end_tangent = p.tangent
+        side.has_end = true
+    }
+}
+
+/// Finds where the tangents at both ends meet, and makes that the quadratic's middle if asked.
+priv fn meet(s: Stroker, mut side: Side, keep: bool) -> Fit {
+    let start = side.quad[0]
+    let end = side.quad[2]
+    let a = side.start_tangent.minus(start)
+    let b = side.end_tangent.minus(end)
+    let denominator = a.cross(b)
+    if denominator == 0.0 || !std.f32.is_finite(denominator) {
+        side.opposed = a.dot(b) < 0.0
+        return .Line
+    }
+    side.opposed = false
+    let back = start.minus(end)
+    let k = b.cross(back)
+    let j = a.cross(back)
+    if (k >= 0.0) == (j >= 0.0) {
+        let first = distance_to_line(start, end, side.end_tangent)
+        let second = distance_to_line(end, start, side.start_tangent)
+        return if std.f32.max(first, second) <= s.slack_squared { .Line } else { .Split }
+    }
+    k /= denominator
+    if k > k - 1.0 {
+        if keep {
+            side.quad[1] = pt(
+                start.x * (1.0 - k) + side.start_tangent.x * k,
+                start.y * (1.0 - k) + side.start_tangent.y * k,
+            )
+        }
+        return .Quad
+    }
+    side.opposed = a.dot(b) < 0.0
+    .Line
+}
+
+/// Tries the quadratic between the tangents against the middle of the stretch.
+priv fn compare(s: Stroker, c: [Pt; 4], mut side: Side) -> Fit {
+    find_ends(s, c, mut side)
+    let fit = meet(s, mut side, true)
+    if fit != .Quad { return fit }
+    let middle = offset_point(s, c, side.middle)
+    let q = side.quad
+    let at = middle.at
+    if at.distance_squared(quad_point(q, 0.5)) <= s.slack * s.slack { return unless_sharp(q) }
+    if !near_quad(q, at, s.slack) { return .Split }
+    let ray = middle.on_curve.minus(at)
+    let r: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 { r[i] = (q[i].y - at.y) * ray.x - (q[i].x - at.x) * ray.y }
+    let roots = quadratic_roots(r[2] + (r[0] - 2.0 * r[1]), 2.0 * (r[1] - r[0]), r[0])
+    if roots.count != 1 { return .Split }
+    let error = s.slack * (1.0 - std.f32.abs(roots.at[0] - 0.5) * 2.0)
+    if at.distance_squared(quad_point(q, roots.at[0])) <= error * error { return unless_sharp(q) }
+    .Split
+}
+
+priv fn quad_point(q: [Pt; 3], t: f32) -> Pt {
+    let b = pt(q[1].x - q[0].x, q[1].y - q[0].y)
+    let a = pt(q[2].x - (q[1].x + q[1].x) + q[0].x, q[2].y - (q[1].y + q[1].y) + q[0].y)
+    pt((a.x * t + (b.x + b.x)) * t + q[0].x, (a.y * t + (b.y + b.y)) * t + q[0].y)
+}
+
+/// A quadratic that doubles back is split instead.
+priv fn unless_sharp(q: [Pt; 3]) -> Fit {
+    let smaller = q[1].minus(q[0])
+    let larger = q[1].minus(q[2])
+    let small = smaller.dot(smaller)
+    let large = larger.dot(larger)
+    if small > large {
+        let swap = smaller
+        smaller = larger
+        larger = swap
+        large = small
+    }
+    let .Some(stretched) = smaller.with_length(large) else { return .Quad }
+    if stretched.dot(larger) > 0.0 { .Split } else { .Quad }
+}
+
+priv fn near_quad(q: [Pt; 3], p: Pt, slack: f32) -> bool {
+    p.x + slack >= std.f32.min(q[0].x, std.f32.min(q[1].x, q[2].x))
+        && p.x - slack <= std.f32.max(q[0].x, std.f32.max(q[1].x, q[2].x))
+        && p.y + slack >= std.f32.min(q[0].y, std.f32.min(q[1].y, q[2].y))
+        && p.y - slack <= std.f32.max(q[0].y, std.f32.max(q[1].y, q[2].y))
+}

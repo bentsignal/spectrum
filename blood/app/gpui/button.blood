@@ -1,0 +1,136 @@
+namespace sp.app
+
+/// gpui-component's button. `el()` ends it, and gives an element that takes the styles the app
+/// sets on some buttons: `button("add").ghost().icon(.Plus).el().w_full()`.
+pub struct Button {
+    pub name: u64
+    pub kind: ButtonKind = .Secondary
+    pub outline: bool = false
+    pub size: Size = .Medium
+    pub label: str = ""
+    pub icon: Option<Icon> = .None
+    pub selected: bool = false
+    pub disabled: bool = false
+    pub loading: bool = false
+    pub compact: bool = false
+    pub caret: bool = false
+    pub tooltip: str = ""
+    pub on: Option<Msg> = .None
+    pub kids: Vec<El> = []
+}
+
+pub fn button(name: str) -> Button { Button { name: named(name) } }
+
+/// For one of many: a name and which one.
+pub fn button_of(name: str, which: u64) -> Button { Button { name: mixed(named(name), which) } }
+
+pub fn button_for(name: str, which: str) -> Button { button_of(name, named(which)) }
+
+pub fn Button.primary(move b: Button) -> Button { b.kind = .Primary; b }
+pub fn Button.secondary(move b: Button) -> Button { b.kind = .Secondary; b }
+pub fn Button.danger(move b: Button) -> Button { b.kind = .Danger; b }
+pub fn Button.ghost(move b: Button) -> Button { b.kind = .Ghost; b }
+pub fn Button.outline(move b: Button) -> Button { b.outline = true; b }
+pub fn Button.xsmall(move b: Button) -> Button { b.size = .XSmall; b }
+pub fn Button.small(move b: Button) -> Button { b.size = .Small; b }
+pub fn Button.large(move b: Button) -> Button { b.size = .Large; b }
+pub fn Button.label(move b: Button, move s: str) -> Button { b.label = s; b }
+pub fn Button.icon(move b: Button, i: Icon) -> Button { b.icon = .Some(i); b }
+pub fn Button.selected(move b: Button, on: bool) -> Button { b.selected = on; b }
+pub fn Button.disabled(move b: Button, on: bool) -> Button { b.disabled = on; b }
+/// Turns its icon into a spinner and stops it from being clicked.
+pub fn Button.loading(move b: Button, on: bool) -> Button { b.loading = on; b }
+pub fn Button.compact(move b: Button) -> Button { b.compact = true; b }
+pub fn Button.dropdown_caret(move b: Button, on: bool) -> Button { b.caret = on; b }
+pub fn Button.tooltip(move b: Button, move s: str) -> Button { b.tooltip = s; b }
+pub fn Button.on_click(move b: Button, move m: Msg) -> Button { b.on = .Some(m); b }
+pub fn Button.child(move b: Button, move e: El) -> Button { b.kids.push(move e); b }
+
+pub fn Button.el(move b: Button) -> El {
+    let clickable = !b.disabled && !b.loading
+    let look = button_look(b.kind, b.outline, if b.disabled { .Disabled } else if b.selected { .Selected } else { .Normal })
+    // A button that is loading looks like itself, a little faded, selected or not.
+    if b.loading && !b.disabled {
+        let usual = button_look(b.kind, b.outline, .Normal)
+        look = ButtonLook { fill: faded(usual.fill, 0.8), border: faded(usual.border, 0.8), words: faded(usual.words, 0.8) }
+    }
+    let e = div().flex().flex_shrink_0().items_center().justify_center().cursor(.Arrow)
+        .rounded(KIT_RADIUS).border_1().bg(look.fill).border_color(look.border).text_color(look.words)
+    e.n[0].id = b.name
+    e = b.sized(move e)
+    if !b.disabled && !b.selected {
+        let over = button_look(b.kind, b.outline, .Hovered)
+        let down = button_look(b.kind, b.outline, .Pressed)
+        e = e.hover(Change { fill: .Some(.Solid(over.fill)), border: .Some(over.border) })
+            .active(Change { fill: .Some(.Solid(down.fill)), border: .Some(down.border), color: .Some(down.words) })
+    }
+    // A press leaves the keyboard where it is; on a disabled button it goes no further at all, so
+    // a menu hung from the button stays shut.
+    e = if b.disabled { e.on(.Down(.Left), .Stop) } else { e.on(.Down(.Left), .Ui(.Hold)).track_focus(.On(b.name)) }
+    if b.tooltip.len() > 0 { e = e.tooltip(b.tooltip.clone()) }
+    if b.on is .Some(m) { e = e.on_click(if clickable { m.clone() } else { .Stop }) }
+    e.child(b.inside())
+}
+
+/// Its height and padding. One with nothing but an icon is square.
+priv fn Button.sized(b: Button, move e: El) -> El {
+    if b.label.len() == 0 && b.kids.is_empty() {
+        return match b.size {
+            .XSmall => e.size(u(5.0))
+            .Small => e.size(u(6.0))
+            _ => e.size(u(8.0))
+        }
+    }
+    match b.size {
+        .XSmall => e.h(u(5.0)).px(u(1.0))
+        .Small => e.h(u(6.0)).px(u(if b.compact { 1.5 } else { 3.0 }))
+        _ => e.h(u(8.0)).px(u(if b.compact { 2.0 } else { 4.0 }))
+    }
+}
+
+priv fn Button.inside(move b: Button) -> El {
+    let row = h_flex().id("label").justify_center()
+    row = match b.size {
+        .XSmall => row.text_xs().gap(u(1.0))
+        .Small => row.text_sm().gap(u(1.0))
+        _ => row.text_base().gap(u(2.0))
+    }
+    if b.loading { row = row.child(div().child(icon_of(.Loader, b.size))) } else if b.icon is .Some(i) { row = row.child(icon_of(i, b.size)) }
+    if b.label.len() > 0 { row = row.child(div().flex_none().line_height_times(1.0).say(b.label.clone())) }
+    row = row.children(std.mem.take(mut b.kids))
+    if b.caret { row = row.child(icon_of(.ChevronDown, b.size)) }
+    row
+}
+
+/// An icon in the color of the text it sits in, as large as text is unless told otherwise.
+pub fn icon(i: Icon) -> El { svg_icon(i).flex_shrink_0().size(REM) }
+
+/// An icon in one of gpui-component's sizes.
+pub fn icon_of(i: Icon, s: Size) -> El {
+    icon(i).size(match s {
+        .XSmall => u(3.0)
+        .Small => u(3.5)
+        .Medium => u(4.0)
+        .Large => u(6.0)
+    })
+}
+
+/// Draws the ring of the button that has the keyboard, which Tab brings to it. Goes over the
+/// finished elements because a button is described without knowing what has the keyboard.
+pub fn focus_rings(ui: Ui, mut roots: Vec<El>) {
+    let .On(which) = ui.focus else { return }
+    for r in mut roots { let _ = ring_in(mut r, which) }
+}
+
+priv fn ring_in(mut e: El, which: u64) -> bool {
+    if e.n.is_empty() { return false }
+    if e.n[0].focus == .On(which) && is_button(e.n[0]) {
+        // Half again a border wide, just outside the button's own border.
+        e.n[0].kids.push(div().absolute().inset(-2.5).border(1.5).border_color(faded(rgb(KIT_RING), 0.2)).rounded(KIT_RADIUS + 1.5))
+        return true
+    }
+    for i in 0..e.n[0].kids.len() { if ring_in(mut e.n[0].kids[i], which) { return true } }
+    false
+}
+
+priv fn is_button(n: Node) -> bool { n.on.any({ o => o.msg is .Ui(.Hold) }) }

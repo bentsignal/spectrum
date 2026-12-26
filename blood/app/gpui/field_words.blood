@@ -1,0 +1,224 @@
+/// Where words begin and end: Unicode's rules for the caret's jumps, and the plainer ones a double
+/// click uses. Both follow what the Rust app's text field does.
+namespace sp.app
+
+// The word classes of `word_class`, in unicode-segmentation's order.
+priv const A_LETTER: u32 = 1
+priv const CR: u32 = 2
+priv const DOUBLE_QUOTE: u32 = 3
+priv const EXTEND: u32 = 4
+priv const EXTEND_NUM_LET: u32 = 5
+priv const FORMAT: u32 = 6
+priv const HEBREW_LETTER: u32 = 7
+priv const KATAKANA: u32 = 8
+priv const LF: u32 = 9
+priv const MID_LETTER: u32 = 10
+priv const MID_NUM: u32 = 11
+priv const MID_NUM_LET: u32 = 12
+priv const NEWLINE: u32 = 13
+priv const NUMERIC: u32 = 14
+priv const REGIONAL: u32 = 15
+priv const SINGLE_QUOTE: u32 = 16
+priv const SPACE: u32 = 17
+priv const JOINER: u32 = 18
+
+/// What the piece read so far is, which decides what may still join it.
+@derive(Copy, Eq)
+priv enum Piece {
+    Start
+    Letter
+    Hebrew
+    Number
+    Katakana
+    Connector
+    HalfFlag
+    Flag
+    Joiner
+    Space
+    Picture
+    /// One character with only marks after it.
+    Marked
+    /// A Hebrew letter and an apostrophe, which stay together whatever follows.
+    HebrewQuote
+    /// Punctuation that belongs to the word only if this follows.
+    NeedsLetter
+    NeedsHebrew
+    NeedsNumber
+}
+
+/// Where the piece of `s[from..to]` that starts at `from` ends, by Unicode's word boundaries
+/// (UAX #29). Characters past `to` count as not there.
+pub fn piece_end(s: str, from: u64, to: u64) -> u64 {
+    let state = Piece.Start
+    let class: u32 = 0
+    // Where to go back to if what the punctuation needs does not come.
+    let back = from
+    let marked = false
+    let at = from
+    while at < to {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        let next = at + d.len
+        let joined = class == JOINER
+        class = word_class(c)
+        // Marks belong to whatever they follow.
+        if state != .Start && is_mark(class) {
+            marked = true
+            at = next
+            continue
+        }
+        if joined && is_picture(c) {
+            state = .Picture
+            at = next
+            continue
+        }
+        match state {
+            .Start => {
+                if class == CR { return if class_at(s, next, to) == LF { next + 1 } else { next } }
+                state = match class {
+                    A_LETTER => .Letter
+                    HEBREW_LETTER => .Hebrew
+                    NUMERIC => .Number
+                    KATAKANA => .Katakana
+                    EXTEND_NUM_LET => .Connector
+                    REGIONAL => .HalfFlag
+                    JOINER => .Joiner
+                    SPACE => .Space
+                    _ => {
+                        if class == LF || class == NEWLINE || !is_mark(class_at(s, next, to)) { return next }
+                        Piece.Marked
+                    }
+                }
+            }
+            .Space => if class != SPACE || marked { return at }
+            .Joiner | .Flag | .Picture | .Marked => { return at }
+            .HebrewQuote => {
+                if class == A_LETTER { state = .Letter } else if class == HEBREW_LETTER { state = .Hebrew } else { return at }
+            }
+            .Letter | .Hebrew => {
+                if class == DOUBLE_QUOTE && state == .Hebrew {
+                    back = at
+                    state = .NeedsHebrew
+                } else if class == SINGLE_QUOTE && state == .Hebrew {
+                    state = .HebrewQuote
+                } else if class == MID_LETTER || class == MID_NUM_LET || class == SINGLE_QUOTE {
+                    back = at
+                    state = .NeedsLetter
+                } else {
+                    let .Some(to_be) = joins(class) else { return at }
+                    if class == KATAKANA { return at }
+                    state = to_be
+                }
+            }
+            .Number => {
+                if class == MID_NUM || class == MID_NUM_LET || class == SINGLE_QUOTE {
+                    back = at
+                    state = .NeedsNumber
+                } else {
+                    let .Some(to_be) = joins(class) else { return at }
+                    if class == KATAKANA { return at }
+                    state = to_be
+                }
+            }
+            .Katakana => if class == EXTEND_NUM_LET { state = .Connector } else if class != KATAKANA { return at }
+            .Connector => {
+                let .Some(to_be) = joins(class) else { return at }
+                state = to_be
+            }
+            .HalfFlag => if class == REGIONAL { state = .Flag } else { return at }
+            .NeedsLetter => {
+                if class == A_LETTER { state = .Letter } else if class == HEBREW_LETTER { state = .Hebrew } else { return back }
+            }
+            .NeedsHebrew => if class == HEBREW_LETTER { state = .Hebrew } else { return back }
+            .NeedsNumber => if class == NUMERIC { state = .Number } else { return back }
+        }
+        at = next
+    }
+    if state == .NeedsLetter || state == .NeedsHebrew || state == .NeedsNumber { back } else { to }
+}
+
+/// What a class makes of a word it joins.
+priv fn joins(class: u32) -> Option<Piece> {
+    match class {
+        A_LETTER => .Some(.Letter)
+        HEBREW_LETTER => .Some(.Hebrew)
+        NUMERIC => .Some(.Number)
+        KATAKANA => .Some(.Katakana)
+        EXTEND_NUM_LET => .Some(.Connector)
+        _ => .None
+    }
+}
+
+priv fn is_mark(class: u32) -> bool { class == EXTEND || class == FORMAT || class == JOINER }
+
+priv fn class_at(s: str, at: u64, to: u64) -> u32 { if at < to { word_class(std.text.decode_char(s, at).c) } else { 0 } }
+
+/// Where the word before `at` begins, over any spaces between: 0 when there is none.
+pub fn word_before(s: str, at: u64) -> u64 {
+    let found: u64 = 0
+    let from: u64 = 0
+    while from < at {
+        let end = piece_end(s, from, at)
+        if !is_blank(s, from, end) { found = from }
+        from = end
+    }
+    found
+}
+
+/// Where the word at or after `at` ends: the end of the text when there is none.
+pub fn word_after(s: str, at: u64) -> u64 {
+    let from = at
+    while from < s.len() {
+        let end = piece_end(s, from, s.len())
+        if !is_blank(s, from, end) { return end }
+        from = end
+    }
+    s.len()
+}
+
+priv fn is_blank(s: str, from: u64, to: u64) -> bool {
+    let at = from
+    while at < to {
+        let d = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(d.c) { return false }
+        at += d.len
+    }
+    true
+}
+
+@derive(Copy, Eq)
+priv enum Sort { Word, Space, Other }
+
+/// Only plain letters, digits, and `_` run together, so in most scripts a character is a word.
+priv fn sort_of(d: std.text.Decoded) -> Sort {
+    let c: u32 = d.c
+    if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' { return .Word }
+    if c == '\n' || c == '\r' { return .Other }
+    if std.text.is_whitespace(d.c) { .Space } else { .Other }
+}
+
+/// How far a double click looks each way.
+priv const REACH: u32 = 128
+
+/// The run a double click at `at` selects; none at the end of the text.
+pub fn run_at(s: str, at: u64) -> Option<(u64, u64)> {
+    if at >= s.len() { return .None }
+    let from = s.floor_char_boundary(at)
+    let first = std.text.decode_char(s, from)
+    let to = from + first.len
+    let sort = sort_of(first)
+    if sort == .Other { return .Some((from, to)) }
+    for _ in 0..REACH {
+        if from == 0 { break }
+        let before = s.floor_char_boundary(from - 1)
+        if sort_of(std.text.decode_char(s, before)) != sort { break }
+        from = before
+    }
+    for _ in 0..REACH {
+        if to >= s.len() { break }
+        let d = std.text.decode_char(s, to)
+        if sort_of(d) != sort { break }
+        to += d.len
+    }
+    .Some((from, to))
+}

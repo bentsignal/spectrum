@@ -1,0 +1,84 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-2
+click 100 327
+key ctrl-3
+wait 300
+# A picker waiting for a color from the canvas stays beside a menu, a list of tools, and another picker.
+click 260 500
+wait 300
+click 455 723
+wait 300
+click 142 309
+wait 300
+shot menu-beside
+move 100 200
+wait 300
+shot menu-over
+key escape
+wait 300
+shot menu-gone
+click 142 309
+wait 300
+click 100 700
+wait 300
+shot menu-left
+click 780 300
+wait 500
+move 700 5
+wait 200
+shot taken
+click 100 700
+wait 300
+shot closed
+key ctrl-1
+wait 300
+click 27 428
+wait 300
+click 222 651
+wait 300
+shot back-waits
+click 27 393
+wait 300
+shot both
+click 130 480
+wait 300
+shot both-tone
+click 27 393
+wait 300
+shot fore-shut
+click 27 393
+wait 300
+shot fore-again
+click 780 300
+wait 500
+shot canvas-pressed
+click 700 700
+wait 500
+shot all-shut
+# Each picker keeps its own hue while its color is gray.
+key ctrl-3
+key ctrl-1
+wait 300
+click 27 393
+wait 300
+click 100 650
+key ctrl-a
+text 3080c0
+wait 200
+key ctrl-a
+text 808080
+wait 300
+shot gray
+click 200 780
+wait 300
+click 27 428
+wait 300
+shot back
+click 200 390
+wait 300
+click 27 393
+wait 300
+shot gray-again

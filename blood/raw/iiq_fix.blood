@@ -1,0 +1,251 @@
+namespace sp.raw
+
+// What Phase One's cameras know of their sensor: how each of its four quarters answers to light,
+// which columns are broken, and how much darker its corners are.
+
+priv struct Flat { head: [u64; 8], colors: u64, data: Vec<f32> }
+
+/// Where the quarters meet.
+priv fn iiq_split(notes: IiqNotes) -> (u64, u64) fails { sp.base.Fault } {
+    ((iiq_number(notes, 0x222) ?? { fail misfit() }).to_u64(), (iiq_number(notes, 0x224) ?? { fail misfit() }).to_u64())
+}
+
+priv fn float_at(d: [u8], at: u64) -> f32 { std.f32.from_bits(le32(d, at)) }
+
+@inline(always)
+priv fn held16(v: i32) -> u16 { if v < 0 { 0 } else if v > 65535 { 65535 } else { v.to_u16() } }
+
+/// Straight lines through the points, whose places must rise from 0 to 65535.
+@overflow(wrap)
+priv fn iiq_curve(points: [(u64, u64)]) -> Vec<u16> fails { sp.base.Fault } {
+    let out: Vec<u16> = Vec.filled(65536u64, 0u16)
+    let n = points.len()
+    if points[n - 1].0 != 65535 { fail misfit() }
+    for i in 0..n - 1 { if points[i].0 > points[i + 1].0 { fail misfit() } }
+    for i in 0..n - 1 {
+        let (from, to) = (points[i].0, points[i + 1].0)
+        let start = points[i].1.to_f32()
+        // Two points in one place leave a 0 there, as in rawler.
+        if from == to { out[from] = 0; continue }
+        let slope = (points[i + 1].1.to_f32() - start) / (to - from).to_f32()
+        for x in from..to + 1 { out[x] = (start + slope * (x - from).to_f32()).to_u16() }
+    }
+    move out
+}
+
+priv fn iiq_correct(d: [u8], notes: IiqNotes, camera: Camera, black: i32, mut s: Samples) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let columns: Vec<i32> = []
+    let rows: Vec<i32> = []
+    if iiq_note(notes, 0x223) is .Some(_) && iiq_note(notes, 0x225) is .Some(_) {
+        let c = iiq_part(notes, d, 0x223)?
+        let r = iiq_part(notes, d, 0x225)?
+        for i in 0..c.len() / 2 { columns.push(signed16(le16(c, i * 2))) }
+        for i in 0..r.len() / 2 { rows.push(signed16(le16(r, i * 2))) }
+        if columns.len() < s.height * 2 || rows.len() < s.width * 2 { fail misfit() }
+    }
+    let base = (iiq_number(notes, 0x110) ?? { fail misfit() }).to_u64()
+    let _ = part(d, base, 12)?
+    let list = base + le32(d, base + 8).to_u64()
+    let _ = part(d, list, 8)?
+    let count = le32(d, list).to_u64()
+    let _ = part(d, list + 8, count * 12)?
+    let broken: Vec<u64> = []
+    let flats: Vec<Flat> = []
+    let half: Option<u64> = .None
+    let full: Option<u64> = .None
+    let quarters: Option<u64> = .None
+    let times: Option<u64> = .None
+    let both: Option<u64> = .None
+    for i in 0..count {
+        let e = list + 8 + i * 12
+        let tag = le32(d, e)
+        let len = le32(d, e + 4).to_u64()
+        let at = base + le32(d, e + 8).to_u64()
+        match tag {
+            0x400 => {
+                if len % 4 != 0 { fail misfit() }
+                broken = []
+                // rawler reads twice as many as there are, and so does this.
+                let v = part(d, at, len / 4 * 8)?
+                for k in 0..len / 4 {
+                    let kind = le16(v, k * 8 + 4)
+                    if kind == 131 || kind == 137 { broken.push(le16(v, k * 8).to_u64()) }
+                }
+            }
+            0x401 | 0x410 | 0x416 | 0x40b => {
+                let f = Flat { head: [0; 8], colors: if tag == 0x40b { 4 } else { 2 }, data: [] }
+                let size: u64 = if tag == 0x401 { 4 } else { 2 }
+                let many = if len > 8 { (len - 8 + size - 1) / size } else { 0 }
+                let v = part(d, at, 16 + many * size)?
+                for k in 0..8u64 { f.head[k] = le16(v, k * 2).to_u64() }
+                for k in 0..many { f.data.push(if size == 4 { float_at(v, 16 + k * 4) } else { le16(v, 16 + k * 2).to_f32() / 32768.0 }) }
+                flats.push(move f)
+            }
+            0x419 => { if len < 32 { fail misfit() }; let _ = part(d, at, 32)?; half = .Some(at) }
+            0x41a => { if len != 16 { fail misfit() }; let _ = part(d, at, 16)?; full = .Some(at) }
+            0x41f => { if len != 260 { fail misfit() }; let _ = part(d, at, 256)?; quarters = .Some(at) }
+            0x41e => { let _ = part(d, at, 76)?; times = .Some(at) }
+            0x431 => { let _ = part(d, at, 140)?; both = .Some(at) }
+            _ => ()
+        }
+    }
+    let split: (u64, u64) = (0, 0)
+    if !columns.is_empty() || half is .Some(_) || quarters is .Some(_) || times is .Some(_) || both is .Some(_) { split = iiq_split(notes)? }
+    // Everything that depends only on the value and the quarter becomes one table for each quarter.
+    let tables: Vec<Vec<u16>> = []
+    for q in 0..4u64 { tables.push(iiq_table(d, notes, q / 2, q % 2, half, full, times, both, quarters)?) }
+    let width = s.width
+    std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
+        let q: u64 = if row >= split.1 { 2 } else { 0 }
+        let edge = std.num.min(split.0, line.len())
+        for side in 0..2u64 {
+            let table: [u16] = tables[q + side]
+            let (from, to) = if side == 0 { (0u64, edge) } else { (edge, line.len()) }
+            if columns.is_empty() { for i in from..to { line[i] = table[held16(line[i].to_i32() - black).to_u64()] } }
+            else {
+                let more = columns[row * 2 + side] - black
+                for i in from..to { line[i] = table[held16(line[i].to_i32() + more + rows[i * 2 + q / 2]).to_u64()] }
+            }
+        }
+    }
+    let cfa = Cfa.new(camera.cfa)?
+    for col in broken { if col < width { iiq_column(cfa, mut s, col)? } }
+    let left = (iiq_number(notes, 0x10a) ?? 0).to_u64()
+    let top = (iiq_number(notes, 0x10b) ?? 0).to_u64()
+    if iiq_number(notes, 0x10a) is .None || iiq_number(notes, 0x10b) is .None { left = 0; top = 0 }
+    for f in flats { iiq_flat(f, cfa, left, top, mut s)? }
+}
+
+/// What a value becomes in the lower (`below` 1) or upper, right (`right` 1) or left quarter.
+@overflow(wrap)
+priv fn iiq_table(d: [u8], notes: IiqNotes, below: u64, right: u64, half: Option<u64>, full: Option<u64>, times: Option<u64>, both: Option<u64>, quarters: Option<u64>) -> Vec<u16> fails { sp.base.Fault } {
+    let t: Vec<u16> = Vec.with_capacity(65536u64)
+    for i in 0..65536u32 { t.push(i.to_u16()) }
+    if half is .Some(at) {
+        let warm = std.f32.from_bits(iiq_number(notes, 0x210) ?? { fail misfit() })
+        let slope = float_at(d, at + 12) + ((warm - float_at(d, at + 28)) * float_at(d, at + 24) + 1.0)
+        if right == 1 {
+            for i in 0..65536u64 {
+                let v = i.to_f32()
+                t[i] = held16(((float_at(d, at + 20) * v + slope) * v + float_at(d, at + 4)).to_i32())
+            }
+        }
+    }
+    if full is .Some(at) {
+        let curve: Vec<u16> = []
+        for i in 0..65536u64 {
+            let v = i.to_f32()
+            let sum: f32 = 0.0
+            for k in 0..4u64 { sum = sum * v + float_at(d, at + 12 - k * 4) }
+            curve.push(held16((sum + v).to_i32()))
+        }
+        for i in 0..65536u64 { t[i] = curve[t[i].to_u64()] }
+    }
+    if times is .Some(at) {
+        let which: u64 = match below * 2 + right { 0 => 4, 1 => 10, 2 => 14, _ => 18 }
+        let by = 1.0 + float_at(d, at + which * 4)
+        for i in 0..65536u64 { t[i] = held16((by * t[i].to_f32()).to_i32()) }
+    }
+    if both is .Some(at) {
+        let points: Vec<(u64, u64)> = [(0, 0)]
+        for i in 0..7u64 {
+            let x = le32(d, at + i * 4).to_u64()
+            points.push((x, x * le32(d, at + 28 + (below * 14 + right * 7 + i) * 4).to_u64() / 10000))
+        }
+        points.push((65535, 65535))
+        let curve = iiq_curve(points)?
+        for i in 0..65536u64 { t[i] = curve[t[i].to_u64()] }
+    }
+    if quarters is .Some(at) {
+        let points: Vec<(u64, u64)> = [(0, 0)]
+        for i in 0..16u64 {
+            let sum: u64 = 0
+            for q in 0..4u64 { sum += le16(d, at + (q * 16 + i) * 4).to_u64() }
+            points.push((le16(d, at + ((below * 2 + right) * 16 + i) * 4).to_u64(), (sum + 2) >> 2))
+        }
+        if points[16].0 == 0 { fail misfit() }
+        let end = held16((points[16].1 * 65535 / points[16].0).to_i32()).to_u64()
+        points.push((end, end))
+        points.push((65535, 65535))
+        let curve = iiq_curve(points)?
+        for i in 0..65536u64 { t[i] = curve[t[i].to_u64()] }
+    }
+    move t
+}
+
+/// Makes up a broken column from the ones beside it.
+@overflow(wrap)
+priv fn iiq_column(cfa: Cfa, mut s: Samples, col: u64) fails { sp.base.Fault } {
+    let w = s.width
+    if s.height < 5 { return }
+    if (s.height - 1) * w + col + 2 >= s.data.len() || w < 4 { fail misfit() }
+    for row in 2..s.height - 2 {
+        let at = row * w + col
+        if cfa.at(row, col) == 1 {
+            let near: [i32; 4] = [s.data[at - w - 1].to_i32(), s.data[at + w - 1].to_i32(), s.data[at - w + 1].to_i32(), s.data[at + w + 1].to_i32()]
+            let sum = near[0] + near[1] + near[2] + near[3]
+            // The one furthest from the rest does not count.
+            let most: u64 = 0
+            for i in 1..4u64 { if (near[most] * 4 - sum).abs() < (near[i] * 4 - sum).abs() { most = i } }
+            s.data[at] = ((sum - near[most] + 1) / 3).to_u16()
+        } else {
+            let corners = s.data[at + 2 * w - 2].to_u32() + s.data[at - 2 * w - 2].to_u32() + s.data[at + 2 * w + 2].to_u32() + s.data[at - 2 * w + 2].to_u32()
+            let sides = s.data[at - 2].to_u32() + s.data[at + 2].to_u32()
+            s.data[at] = (corners.to_f32() * 0.0732233 + sides.to_f32() * 0.3535534).round().to_u16()
+        }
+    }
+}
+
+/// Lifts the corners by a coarse grid of factors, with straight lines between.
+@overflow(wrap)
+priv fn iiq_flat(f: Flat, cfa: Cfa, left: u64, top: u64, mut s: Samples) needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let h = f.head
+    if h[2] * h[3] * h[4] * h[5] == 0 { return }
+    let wide = (h[2] + h[4] - 1) / h[4]
+    let high = (h[3] + h[5] - 1) / h[5]
+    let half = f.colors / 2
+    if f.data.len() < wide * high * half { fail cut_short() }
+    // For each color: its factors on the row at hand, and what a row further adds to them.
+    let now: Vec<f32> = f.data[0..0].to_vec()
+    for c in 0..half { for x in 0..wide { now.push(f.data[x * half + c]) } }
+    let width = s.width
+    for y in 1..high {
+        let step: Vec<f32> = []
+        for c in 0..half { for x in 0..wide { step.push((f.data[(y * wide + x) * half + c] - now[c * wide + x]) / h[5].to_f32()) } }
+        let from = h[1] + (y - 1) * h[5]
+        let to = std.num.min(from + h[5], s.height)
+        if h[1] + h[3] < h[5] { return }
+        to = std.num.min(to, h[1] + h[3] - h[5])
+        if to <= from { continue }
+        let states: Vec<Vec<f32>> = []
+        for _ in from..to {
+            states.push(now.clone())
+            for i in 0..now.len() { now[i] += step[i] }
+        }
+        std.tasks.par_for_chunks_mut(mut s.data[from * width..to * width], width) { i, mut line =>
+            let row = from + i
+            let m: [f32] = states[i]
+            let colors: [u64; 48] = [0; 48]
+            for k in 0..48u64 {
+                let c = if half == 1 { 0u32 } else { cfa.at((row + 48000000 - top) % 48, (k + 48000000 - left) % 48).to_u32() }
+                colors[k] = c.to_u64()
+            }
+            for x in 1..wide {
+                let start = h[0] + (x - 1) * h[4]
+                let end = std.num.min(start + h[4], line.len())
+                if h[0] + h[2] < h[4] { return }
+                end = std.num.min(end, h[0] + h[2] - h[4])
+                for c in 0..half {
+                    let by = m[c * wide + x - 1]
+                    let more = (m[c * wide + x] - by) / h[4].to_f32()
+                    let col = start
+                    while col < end {
+                        if colors[col % 48] == c * 2 { line[col] = held16((line[col].to_f32() * by).to_i32()) }
+                        by += more
+                        col += 1
+                    }
+                }
+            }
+        }
+    }
+}

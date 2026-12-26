@@ -1,0 +1,30 @@
+namespace sp.canvas
+
+/// What a frame has to do for one layer's picture on screen.
+pub enum LayerPreview<R> {
+    /// Its picture is still right: only where it goes changed.
+    ReuseText,
+    Resolve(R),
+}
+
+/// What was worked out about text layers on screen, kept while they are moved, turned, and zoomed.
+/// Drop a layer's entry only when its text, typography, or font changes, so that a frame does not
+/// depend on how long the text is.
+pub struct TextPreviews<T> { entries: Map<u64, T> }
+
+pub fn TextPreviews.new<T>() -> TextPreviews<T> { TextPreviews { entries: Map.new() } }
+
+pub fn TextPreviews.has<T>(p: TextPreviews<T>, id: u64) -> bool { p.entries.get_view(id) is .Some(_) }
+
+pub fn TextPreviews.put<T>(mut p: TextPreviews<T>, id: u64, move geometry: T) { let _ = p.entries.insert(id, move geometry) }
+
+pub fn TextPreviews.drop<T>(mut p: TextPreviews<T>, id: u64) { let _ = p.entries.remove(id) }
+
+/// Whether a layer's kept picture will do for this frame, before anything about its text is copied,
+/// looked up, or measured; `resolve` runs only if not.
+pub fn TextPreviews.schedule<T, R>(
+    p: TextPreviews<T>, layer: Layer, dragging: bool, drawn: bool, changed: bool, resolve: () -> R,
+) -> LayerPreview<R> {
+    if dragging && layer.kind is .Text { .. } && drawn && !changed && p.has(layer.id) { return .ReuseText }
+    .Resolve(resolve())
+}

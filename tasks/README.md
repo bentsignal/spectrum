@@ -1,7 +1,7 @@
 # Remaining work
 
 Task frontmatter records status and priority. Run
-`cargo run -p workspace-guardrails --bin workspace-tasks -- list` for active work.
+`blood run sp.repo.main -- list` in `blood/` for active work.
 The [agent guide](../AGENTS.md) defines validation; Git retains completed work.
 
 ## Open work
@@ -12,9 +12,8 @@ The [agent guide](../AGENTS.md) defines validation; Git retains completed work.
 - [Revision lifecycle](revision-lifecycle.md)
 - [GPU compositor](gpu-compositor.md)
 - [macOS icons](macos-icons.md)
-- [Rust dead-code audit](rust-dead-code-audit.md)
 - [Release tracks and updates](release-tracks.md)
-- [Windows: concurrent edits](windows-concurrent-live-store.md)
+- [After the move to Blood](after-the-move-to-blood.md)
 - [Build pipeline](build-pipeline.md)
 - [Project export](project-export.md)
 - [Video and animation](video-and-animation.md)

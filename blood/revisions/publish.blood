@@ -1,0 +1,221 @@
+/// Putting the working copy's content in the document's place.
+///
+/// The document is only ever replaced in one rename, by a file that is whole and on disk. Writing
+/// all of a document to disk for every edit is slow, as it holds its photos and fonts, so the file
+/// each edit replaces is kept beside the working copy as a spare. The next edit brings the spare up
+/// to date, which touches the few pages that changed, and swaps it in.
+///
+/// A spare was the document until a moment ago, so before anything is written to one:
+/// - it has no other name, and is not the document;
+/// - its name being the only one has reached the disk, or losing power could bring back the
+///   document's old name with half the new content;
+/// - nobody reads it. Reading a document takes a shared lock on `READING`. Programs that take no
+///   such lock, the Rust version among them, do not let others replace the file they have open on
+///   Windows, so what they read never becomes a spare.
+///
+/// A Mac has no such protection from them and no need of spares: its disks copy a file at once by
+/// sharing its content, so there every edit makes a new copy, as the Rust version does.
+namespace sp.revisions
+
+/// Where spares are kept, in the folder of the working copy. The rename empties one name while the
+/// other takes the document it replaces.
+const SPARES: [str; 2] = ["spare-1.sqlite", "spare-2.sqlite"]
+
+const KEEPS_SPARES: bool = !(std.os.target() is .MacOs)
+
+/// A byte no file reaches and SQLite does not lock.
+const READING: u64 = 1u64 << 62
+
+/// Puts the working copy's newest commit in the document's place. Answers false, having changed
+/// nothing, when the open copy is no longer the one in place.
+priv fn publish(mut s: Store, working: str, path: str, lock: Lock) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if !in_place(s, lock) { return false }
+    clean_up_temporaries(path)
+    for more in [true, true, false] {
+        let temporary = temporary_for(path)?
+        let made = try copy_newest(mut s, working, path, temporary)
+        let ours = in_place(s, lock)
+        if made is .Err(_) || !ours { let _ = try std.sys.Fs.remove(temporary) }
+        if !ours { return false }
+        let ready = made?
+        keep_as_spare(path, working, ready)
+        if move_into_place(ready, path, more)? { return true }
+    }
+    false
+}
+
+/// Makes a file with the working copy's content as one transaction sees it, and returns its path:
+/// a spare, or `temporary`. The transaction keeps every other program from committing. With the log
+/// empty the working file alone is everything, and nothing can change it. Someone still reading an
+/// older state keeps the log from being emptied; then the pages are gathered from both.
+priv fn copy_newest(mut s: Store, working: str, path: str, temporary: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = try s.db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+    exec(mut s, "BEGIN IMMEDIATE")?
+    defer { let _ = try s.db.exec("ROLLBACK") }
+    if length("$working-wal") == 0 {
+        return ready_copy(working, path, temporary) catch { e => fail sp.base.io(e, "could not copy $working") }
+    }
+    s.db.write_copy(temporary) catch { e => fail database_fault(e) }
+    make_durable(temporary) catch { e => fail sp.base.io(e, "could not copy $working") }
+    temporary.clone()
+}
+
+/// Copies the working file into a spare, or to `temporary`, and brings it to disk.
+priv fn ready_copy(working: str, path: str, temporary: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if KEEPS_SPARES {
+        for name in SPARES {
+            let spare = join(folder_of(working), name)
+            if (try renew(spare, working, path)) is .Ok(true) { return spare }
+        }
+    }
+    copy_whole(working, temporary)?
+    temporary.clone()
+}
+
+/// Makes a spare's content that of the working copy and brings it to disk. Answers false when the
+/// file is not a spare that nobody else can see.
+priv fn renew(spare: str, working: str, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let named = std.sys.Fs.lstat(spare)?
+    let document = std.sys.Fs.stat(path)?.file_id()
+    if !(named.kind is .File) || document.is_none() || named.file_id() == document { return false }
+    let to = std.sys.Fs.open(spare, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close_quiet(move to)
+    std.sys.Fs.lock(to, .RangeExclusive { start: READING, len: 1 })?
+    let opened = std.sys.Fs.stat_fd(to)?
+    if opened.nlink != 1 || opened.file_id().is_none() || opened.file_id() != named.file_id() { return false }
+    // Brings the rename that made it a spare to disk: Windows does with the file, others with the folder.
+    std.sys.Fs.sync(to, .Stable)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder_of(path)))?
+    match_content(to, working)?
+    std.sys.Fs.sync(to, .Stable)?
+    true
+}
+
+priv const CHUNK: u64 = 1024 * 1024
+priv const BLOCK: u64 = 4096
+
+/// Writes to `to` where it differs from the file at `from`.
+priv fn match_content(to: std.os.Fd, from: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let source = std.sys.Fs.open(from, .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let len = std.sys.Fs.size(source)?
+    let wanted = std.bytes.Bytes.new()
+    let found = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < len {
+        let n = std.num.min(CHUNK, len - at)
+        read_up_to(source, at, n, mut wanted)?
+        if wanted.len() != n { fail std.sys.IoError { kind: .UnexpectedEof, path: from.clone() } }
+        read_up_to(to, at, n, mut found)?
+        if wanted.view_of() != found.view_of() {
+            let old = found.view_of()
+            let new = wanted.view_of()
+            // Neighboring blocks that differ are written together.
+            let start: Option<u64> = .None
+            let block: u64 = 0
+            while block < n {
+                let end = std.num.min(block + BLOCK, n)
+                let same = end <= old.len && new[block..end] == old[block..end]
+                if same {
+                    if start is .Some(first) { write_whole(to, at + first, new[first..block])? }
+                    start = .None
+                } else if start.is_none() { start = .Some(block) }
+                block = end
+            }
+            if start is .Some(first) { write_whole(to, at + first, new[first..n])? }
+        }
+        at += n
+    }
+    if std.sys.Fs.size(to)? != len { std.sys.Fs.truncate(to, len)? }
+}
+
+/// Reads `len` bytes from `at`, or up to the file's end.
+priv fn read_up_to(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    into.clear()
+    while into.len() < len {
+        let done = into.len()
+        if std.sys.Fs.read_at(fd, at + done, len - done, mut into)? == 0 { return }
+    }
+}
+
+priv fn write_whole(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len {
+        let n = std.sys.Fs.write_at(fd, at + done, bytes[done..])?
+        if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: "" } }
+        done += n
+    }
+}
+
+/// Gives the document a second name, so that replacing it leaves it as a spare. Without one, as on
+/// disks that cannot do this, the next edit writes a whole file.
+priv fn keep_as_spare(path: str, working: str, ready: str) needs { std.sys.Fs } {
+    if !KEEPS_SPARES { return }
+    let taken = false
+    for name in SPARES {
+        let spare = join(folder_of(working), name)
+        if spare == ready { continue }
+        let _ = try std.sys.Fs.remove(spare)
+        if !taken { taken = (try std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(spare))) is .Ok(_) }
+    }
+}
+
+/// Copies a file beside `to`, makes sure it is on disk, and renames it into place.
+priv fn replace_with_copy(from: str, to: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    for more in [true, true, false] {
+        let temporary = temporary_for(to)?
+        let copied = try copy_whole(from, temporary)
+        if copied is .Err(e) {
+            let _ = try std.sys.Fs.remove(temporary)
+            fail sp.base.io(e, "could not copy $from")
+        }
+        if move_into_place(temporary, to, more)? { return }
+    }
+}
+
+priv fn temporary_for(path: str) -> str needs { std.sys.Random } fails { sp.base.Fault } {
+    join(folder_of(path), ".${name_of(path)}.spectrum-publish-${Id.new()?}.tmp")
+}
+
+/// Answers false when the copy is gone, as after a clean-up by something outside Spectrum, and the
+/// caller can make another, which `again` says.
+priv fn move_into_place(ready: str, to: str, again: bool) -> bool needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    // Another program reading the file at this moment stops the rename on Windows.
+    let start = std.sys.Clock.now()
+    loop {
+        match try std.sys.Fs.rename(ready, to) {
+            .Ok(_) => return true
+            .Err(e) => {
+                if !exists(ready) && again { return false }
+                if !wait_more(start) {
+                    let _ = try std.sys.Fs.remove(ready)
+                    fail sp.base.io(e, "could not replace $to")
+                }
+            }
+        }
+    }
+}
+
+priv fn copy_whole(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.copy_file(from, to)?
+    make_durable(to)?
+}
+
+priv fn make_durable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// Removes copies a crash left beside the document. Only this program can be making one: the caller
+/// holds the lock.
+priv fn clean_up_temporaries(path: str) needs { std.sys.Fs } {
+    let dir = folder_of(path)
+    let prefix = ".${name_of(path)}.spectrum-publish-"
+    let entries = try std.sys.Fs.list(dir)
+    if entries is .Ok(found) {
+        for e in found {
+            if e.name.starts_with(prefix) && e.name.ends_with(".tmp") { let _ = try std.sys.Fs.remove(join(dir, e.name)) }
+        }
+    }
+}

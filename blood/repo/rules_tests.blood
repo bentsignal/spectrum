@@ -1,0 +1,13 @@
+namespace sp.repo
+
+test "a task says how it stands" {
+    let t = read_task("tasks/a.md", "---\r\nstatus: todo\r\npriority: high\r\n---\r\n\r\n# Do it\r\n")?
+    assert t.status == "todo" && t.priority == "high" && t.title == "Do it" && t.is_open()
+    assert (try read_task("tasks/a.md", "---\nstatus: maybe\npriority: high\n---\n# Do it\n")) is .Err(_)
+    assert (try read_task("tasks/a.md", "# Do it\n")) is .Err(_)
+}
+
+test "a link's anchor is a heading as GitHub names it" {
+    assert has_heading("# One\n\n## Builds and disk space\n", "builds-and-disk-space")
+    assert !has_heading("Builds\n", "builds")
+}

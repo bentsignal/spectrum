@@ -1,0 +1,85 @@
+/// Hardware decoding: Direct3D 11 on Windows, VideoToolbox on a Mac. FFmpeg asks which format to
+/// decode to and takes the hardware's when the decoder has a device that offers it, and a software one otherwise, so
+/// footage the hardware cannot decode (or a computer without it) still plays. Frames stay on the
+/// graphics card until one is shown, then are copied out once.
+namespace sp.media
+
+/// The graphics card's video decoder, for readers to share. Opening it takes a moment and tens of
+/// megabytes, so it opens with the first reader that gains from it, and goes once it and those
+/// readers are closed. Playback copies need none.
+pub struct Hardware {
+    priv device: u64 = 0
+    /// Opening it was tried, or is not wanted.
+    priv tried: bool = false
+}
+
+pub fn Hardware.new() -> Hardware { Hardware {} }
+
+/// Decodes everything in software.
+pub fn Hardware.none() -> Hardware { Hardware { tried: true } }
+
+/// Lets go of the decoder. Readers opened with it keep working.
+pub fn Hardware.close(mut hardware: Hardware) needs { Native } {
+    if hardware.device != 0 { Native.buffer_free(mut hardware.device) }
+    hardware = Hardware.new()
+}
+
+/// The device to decode with, or 0 for none. Opened quietly: without one, readers decode in
+/// software. So they do when `SPECTRUM_HARDWARE_DECODING=off`, to compare or to work around a
+/// driver.
+priv fn hardware_device(mut hardware: Hardware) -> u64 needs { Native } {
+    if !hardware.tried && hardware_allowed() {
+        Native.log_level(LOG_QUIET)
+        if Native.hardware_open(mut hardware.device, if std.os.target() is .MacOs { DEVICE_VIDEOTOOLBOX } else { DEVICE_D3D11 }, 0, 0, 0) < 0 { hardware.device = 0 }
+        Native.log_level(LOG_ERRORS)
+    }
+    hardware.tried = true
+    hardware.device
+}
+
+/// What decodes on this computer.
+pub fn hardware_name() -> str { if std.os.target() is .MacOs { "VideoToolbox" } else { "Direct3D 11" } }
+
+priv fn hardware_allowed() -> bool needs { Native } {
+    (text_at(Native.environment(zero_ended("SPECTRUM_HARDWARE_DECODING"))) ?? "") != "off"
+}
+
+/// Whether a stream is MPEG-1 or -2, as playback copies are, which takes little to decode.
+priv fn light(parameters: u64) -> bool needs { Native } {
+    let codec = peek_i32(parameters + PARAMETERS_CODEC)
+    codec == CODEC_MPEG1 || codec == CODEC_MPEG2
+}
+
+/// Whether a stream may gain from hardware. MPEG-1 and -2 (playback copies among them) decode
+/// faster in software than they download from the graphics card, and Direct3D 11 decodes only 4:2:0.
+/// VideoToolbox takes more, ProRes among it.
+priv fn wants_hardware(parameters: u64) -> bool needs { Native } {
+    if light(parameters) { return false }
+    if std.os.target() is .MacOs { return true }
+    halves_color_rows(peek_i32(parameters + PARAMETERS_FORMAT))
+}
+
+/// Whether pictures in this format have half as many rows of color as of brightness.
+priv fn halves_color_rows(format: i32) -> bool needs { Native } {
+    let details = Native.pixel_format_details(format)
+    let rows = [0u8]
+    if details != 0 { Native.copy_bytes(mut rows, details + PIXEL_COLOR_ROWS, 1) }
+    rows[0] == 1
+}
+
+/// Whether a decoded frame lives on the graphics card.
+priv fn on_hardware(frame: u64) -> bool needs { Native } { peek_address(frame + FRAME_HARDWARE) != 0 }
+
+/// Copies a frame from the graphics card to memory, keeping its timing and color details. The
+/// caller frees it.
+priv fn download(frame: u64) -> u64 needs { Native } fails { sp.base.Fault } {
+    let copied = Native.frame_alloc()
+    if copied == 0 { fail sp.base.Fault.new("out of memory for a picture") }
+    let code = Native.hardware_download(copied, frame, 0)
+    if code >= 0 { code = Native.frame_details(copied, frame) }
+    if code < 0 {
+        Native.frame_free(mut copied)
+        fail sp.base.Fault.new("could not copy a hardware-decoded frame: ${error_text(code)}")
+    }
+    copied
+}

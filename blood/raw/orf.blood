@@ -1,0 +1,160 @@
+namespace sp.raw
+
+// Olympus and OM System's ORF.
+
+/// The camera, and the maker's directory with the two inside it that matter.
+priv fn orf_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let exif = root.first_with(MAKER_NOTE) ?? { fail no_note() }
+    let e = exif.need(MAKER_NOTE)?
+    if e.kind != UNDEFINED { fail refused("EXIF makernote has unknown type") }
+    if e.data.len() < 9 { fail misfit() }
+    let off: u32 = 0
+    if has_at(e.data, 0, b"OLYMP") { off = if has_at(e.data, 0, b"OLYMPUS") { 12 } else { 8 } }
+    if has_at(e.data, 0, b"OM SYSTEM") {
+        if !has_at(e.data, 12, b"II") { fail misfit() }
+        off = 16
+    }
+    let notes = Ifd.read(d, e.offset + off, exif.base, exif.corr, exif.big, [0x3000])?
+    let subs: Vec<Subs> = []
+    for tag in [0x2010u32, 0x2040] {
+        if tag == 0x2040 && off < 12 { continue }
+        let .Some(p) = notes.get(tag) else { continue }
+        // Whatever kind of value it is, its first four bytes are the place.
+        let to = read32(part(d, notes.place(p), 4)?, 0, exif.big)
+        if to == 0 && tag == 0x2040 { continue }
+        subs.push(Subs { tag, ifds: [Ifd.read(d, to, e.offset, 0, exif.big, [])?] })
+    }
+    let own: Vec<Subs> = std.mem.replace(mut notes.subs, [])
+    for s in move own { subs.push(move s) }
+    notes.subs = move subs
+    (move camera, move notes)
+}
+
+pub fn orf_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (camera, notes) = orf_open(d, root)?
+    let raw = root.first_with(STRIPS) ?? { fail no_directory("StripOffsets") }
+    let width = raw.need(0x0100)?.uint(0)
+    let height = raw.need(0x0101)?.uint(0)
+    let at = raw.need(STRIPS)?.uint(0)
+    let counts = raw.need(0x0117)?
+    let bits: u32 = 12
+    if notes.first_with(0x0611) is .Some(i) { bits = i.need(0x0611)?.u16(0) }
+    let size: u64 = 0
+    for i in 0..counts.count { size += counts.u32(i).to_u64() }
+    check_size(width, height)?
+    let used = if width >= camera.highres_width { named_camera(root, "highres")? } else { camera.clone() }
+    let src = roomy(d, at, size)?
+    let samples = if size >= width * height * 2 { unpack(src, if root.big { .Be12High } else { .Le12High }, width, height, width * 2, dummy)? }
+        else if size >= width * height / 10 * 16 { unpack12_control(src, false, width, height, dummy)? }
+        else if size >= width * height * 12 / 8 {
+            if camera.hint("interlaced") {
+                let half = (height + 1) >> 1
+                unpack12_fields(src, (((half * width * 3 / 2) >> 11) + 1) << 11, width, height, dummy)?
+            } else { unpack_run(src, .Be12InWords32, width, height, dummy)? }
+        }
+        else { orf_steps(src, width, height, bits, dummy)? }
+    // Deeper photos count from the same levels, four times finer.
+    let finer: u32 = if bits == 14 { 2 } else { 0 }
+    let black: Option<Black> = .None
+    if notes.first_with(0x0600) is .Some(i) {
+        let e = i.need(0x0600)?
+        let four: [u32; 4] = [0; 4]
+        for k in 0..4u64 { four[k] = (e.u16(k) << finer) & 0xffff }
+        black = .Some(cfa_black(camera, four)?)
+    }
+    let wb: [f32; 4] = [0.0, 256.0, 256.0, 0.0]
+    if notes.get(0x1017) is .Some(r) && notes.get(0x1018) is .Some(b) { wb[0] = r.u32(0).to_f32(); wb[3] = b.u32(0).to_f32() }
+    else {
+        let i = notes.first_with(0x0600) ?? { fail refused("ORF: Couldn't find ImgProc IFD") }
+        let e = i.get(0x0100) ?? { fail missing_named("OrfImageProcessing::WB_RBLevels") }
+        wb[0] = e.f32(0)
+        wb[3] = e.f32(1)
+    }
+    used.cfa = camera.cfa.clone()
+    let out = mosaic(used, canon_balance(wb), move black, .None, move samples, dummy)?
+    if notes.first_with(0x0612) is .Some(i) {
+        out.crop = .Some(Rect { x: orf_edge(i, 0x0612, "Left")?, y: orf_edge(i, 0x0613, "Top")?, w: orf_edge(i, 0x0614, "Width")?, h: orf_edge(i, 0x0615, "Height")? })
+    }
+    for i in 0..out.white.len() { out.white[i] = out.white[i] << finer }
+    move out
+}
+
+priv fn orf_edge(i: Ifd, tag: u32, name: str) -> u64 fails { sp.base.Fault } {
+    if i.get(tag) is .Some(e) { return e.uint(0) }
+    fail missing_named("OrfImageProcessing::Crop$name")
+}
+
+/// Olympus's compression: each sample as a step from those left and above, its length guessed from
+/// the steps before it, so nothing can be read out of turn.
+@overflow(wrap)
+priv fn orf_steps(src: [u8], width: u64, height: u64, bits: u32, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    let src = rest(src, if bits == 14 { 8 } else { 7 })?
+    let p = Bits {}
+    // The two colors of a row, each with its own past.
+    let left: [i32; 2] = [0; 2]
+    let corner: [i32; 2] = [0; 2]
+    for row in 0..height {
+        let size: [i32; 2] = [0; 2]
+        let mean: [i32; 2] = [0; 2]
+        let calm: [i32; 2] = [0; 2]
+        let line = row * width
+        for c in 0..width / 2 {
+            for k in 0..2u64 {
+                let i: u32 = if calm[k] < 3 { 2 } else { 0 }
+                let n = std.num.min(std.num.max(2 + i, 32 - (size[k].to_u32() >> i).leading_zeros()), 16)
+                let b = p.peek(src, 15)
+                let sign: i32 = if b >> 14 != 0 { -1 } else { 0 }
+                let low = ((b >> 12) & 3).to_i32()
+                let high = (b & 4095).leading_zeros() - 20
+                if high == 12 { p.skip(15); high = p.take(src, 16 - n) >> 1 } else { p.skip(high + 4) }
+                let v = ((high << n) | p.take(src, n)).to_i32()
+                size[k] = v
+                let diff = (v ^ sign) + mean[k]
+                mean[k] = (diff * 3 + mean[k]) >> 5
+                calm[k] = if v > 16 { 0 } else { calm[k] + 1 }
+                let at = line + c * 2 + k
+                let guess: i32 = 0
+                if row < 2 {
+                    if c > 0 { guess = left[k] }
+                } else {
+                    let up = s.data[at - width * 2].to_i32()
+                    if c == 0 { guess = up } else {
+                        let a = left[k] - corner[k]
+                        let b = up - corner[k]
+                        guess = if a * b < 0 {
+                            if a.abs() > 32 || b.abs() > 32 { left[k] + b } else { (left[k] + up) >> 1 }
+                        } else if a.abs() > b.abs() { left[k] } else { up }
+                    }
+                    corner[k] = up
+                }
+                left[k] = guess + ((diff << 2) | low)
+                s.data[at] = left[k].to_u16()
+            }
+        }
+        if p.over { fail cut_short() }
+    }
+    move s
+}
+
+pub fn orf_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
+    let (camera, notes) = orf_open(d, root)?
+    let lens: Option<Lens> = .None
+    if notes.sub(0x2010) is .Some(i) && i.get(0x0201) is .Some(e) && e.kind == BYTE {
+        if e.count < 4 { fail cut_short() }
+        let q = LensQuery.camera(camera)
+        q.olympus = "${hex2(byte(e.data, 0))} ${hex2(byte(e.data, 2))} ${hex2(byte(e.data, 3))}"
+        q.mounts = ["MFT-mount"]
+        q.focal = second_focal(root)
+        lens = find_lens(q)
+    }
+    Notes { camera: move camera, exif: Exif.read(root), lens: move lens }
+}
+
+/// The focal length as rawler takes it for a lens: only from a pair of whole numbers.
+priv fn second_focal(root: Ifd) -> Option<Rational> {
+    if root.first_with(MAKER_NOTE) is .Some(x) && x.get(0x920a) is .Some(f) && f.kind == SHORT && f.count > 1 { return .Some(Rational { n: f.u32(1), d: 1 }) }
+    .None
+}

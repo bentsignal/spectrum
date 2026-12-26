@@ -1,0 +1,410 @@
+namespace sp.flex
+
+/// A child of a flex node, as its layout goes along, by the main and cross axes. "Outer" sizes
+/// include margins.
+@derive(Copy)
+struct Item {
+    node: u32,
+    align: Align,
+    /// Whether it hides or scrolls what doesn't fit, along either axis.
+    scrolls: bool,
+    /// Whether it does along the main axis, so that it may shrink to nothing.
+    shrinkable: bool,
+    /// Whether its style leaves its cross size open.
+    cross_open: bool,
+    auto_main_start: bool,
+    auto_main_end: bool,
+    auto_cross_start: bool,
+    auto_cross_end: bool,
+    frozen: bool = false,
+    grow: f32,
+    shrink: f32,
+    size: Axes,
+    low: Axes,
+    high: Axes,
+    /// The cross maximum without the aspect ratio's part in it.
+    plain_high: f32,
+    /// How far its inset moves it from its place.
+    shift: Axes,
+    margin: Ends,
+    /// Padding and border together.
+    edges: Axes,
+    /// The two apart, along the main axis.
+    padding: f32,
+    border: f32,
+    /// Its flex basis, by its style until it is measured.
+    basis: f32,
+    inner_basis: f32 = 0.0,
+    /// The least it may take along the main axis.
+    floor: f32 = 0.0,
+    violation: f32 = 0.0,
+    /// What it would take before growing, shrinking and stretching.
+    natural: Axes = Axes { main: 0.0, cross: 0.0 },
+    natural_outer: Axes = Axes { main: 0.0, cross: 0.0 },
+    target: Axes = Axes { main: 0.0, cross: 0.0 },
+    target_outer: Axes = Axes { main: 0.0, cross: 0.0 },
+    baseline: f32 = 0.0,
+    offset: Axes = Axes { main: 0.0, cross: 0.0 },
+}
+
+@inline
+priv fn main_margin(item: Item) -> f32 { item.margin.main_start + item.margin.main_end }
+
+@inline
+priv fn cross_margin(item: Item) -> f32 { item.margin.cross_start + item.margin.cross_end }
+
+/// One line of items, as a range of `Tree.items`.
+@derive(Copy)
+struct Row { from: u64, to: u64, cross: f32 = 0.0, offset: f32 = 0.0 }
+
+/// What stays put while a flex node is laid out, and its size once found.
+@derive(Copy)
+struct Frame {
+    /// Whether the main axis goes across.
+    row: bool,
+    reverse: bool,
+    wraps: bool,
+    wraps_up: bool,
+    align: Align,
+    lines: Justify,
+    justify: Justify,
+    /// The size asked for or styled, as far as it is known.
+    known: Axes,
+    low: Axes,
+    high: Axes,
+    margin: Axes,
+    /// Padding, border and the room kept for scrollbars.
+    inset: Ends,
+    inset_sums: Axes,
+    gutter: Axes,
+    gap: Axes,
+    /// The content box as far as it is known, also as a width and height.
+    inner: Axes,
+    parent: Pair,
+    /// The room for items.
+    space: Axes,
+    size: Axes = Axes { main: 0.0, cross: 0.0 },
+    inner_size: Axes = Axes { main: 0.0, cross: 0.0 },
+}
+
+/// Taffy's `compute_flexbox_layout`, in the steps of https://www.w3.org/TR/css-flexbox-1/#layout-algorithm.
+fn Tree.solve_flex(mut t: Tree, node: u32, at: u64, ask: Ask) -> Answer {
+    let x = t.fixed[at]
+    let id = node.to_u64()
+    let own = Pair { w: forced(x.low.w, x.high.w), h: forced(x.low.h, x.high.h) }
+    if ask.styled { own = eithers(own, withins(x.size, x.low, x.high)) }
+    let floor = Pair { w: x.padding.w + x.border.w, h: x.padding.h + x.border.h }
+    let known = eithers(ask.known, at_leasts(own, floor))
+    if !ask.full && is_known(known.w) && is_known(known.h) { return Answer { size: known } }
+
+    let direction = t.styles[id].direction
+    let wrap = t.styles[id].wrap
+    let row = direction is .Row | .RowReverse
+    let inset_sides = inset_of(x.edges, x.gutter)
+    let inset = sums(inset_sides)
+    let inner = Pair { w: known.w - inset.w, h: known.h - inset.h }
+    let gap = Pair { w: or_zero(resolve(t.styles[id].gap_x, inner.w)), h: or_zero(resolve(t.styles[id].gap_y, inner.h)) }
+    let margin = sums(x.margin)
+    let space = Pair {
+        w: if is_known(known.w) { inner.w } else { ask.avail.w - margin.w - inset.w },
+        h: if is_known(known.h) { inner.h } else { ask.avail.h - margin.h - inset.h },
+    }
+    let f = Frame {
+        row,
+        reverse: direction is .RowReverse | .ColumnReverse,
+        wraps: !(wrap is .NoWrap),
+        wraps_up: wrap is .WrapReverse,
+        align: t.styles[id].align_items ?? Align.Stretch,
+        lines: t.styles[id].align_content ?? Justify.Stretch,
+        justify: t.styles[id].justify_content ?? Justify.FlexStart,
+        known: axes(known, row),
+        low: axes(x.low, row),
+        high: axes(x.high, row),
+        margin: axes(margin, row),
+        inset: ends(inset_sides, row),
+        inset_sums: axes(inset, row),
+        gutter: axes(x.gutter, row),
+        gap: axes(gap, row),
+        inner: axes(inner, row),
+        parent: inner,
+        space: axes(space, row),
+    }
+
+    let first_item = t.items.len()
+    let first_row = t.rows.len()
+    let extras = t.flex_items(node, f)
+    t.base_sizes(f, first_item)
+    collect_rows(f, t.items, first_item, mut t.rows)
+    let rows_end = t.rows.len()
+
+    if is_known(f.inner.main) {
+        f.inner_size.main = f.inner.main
+        f.size.main = f.inner.main + f.inset_sums.main
+    } else {
+        let main = t.main_size(f, first_row, rows_end)
+        let inner_main = at_least(main - f.inset_sums.main, 0.0)
+        f.size.main = main
+        f.inner_size.main = inner_main
+        f.inner.main = inner_main
+        f.parent = pair(row, inner_main, f.inner.cross)
+        f.gap.main = or_zero(resolve(if row { t.styles[id].gap_x } else { t.styles[id].gap_y }, inner_main))
+    }
+
+    for r in first_row..rows_end {
+        let line = t.rows[r]
+        flexible_lengths(f, mut t.items[line.from..line.to])
+        t.cross_sizes(f, line)
+    }
+    if row { t.baselines(f, first_row, rows_end) }
+    row_sizes(f, t.items, mut t.rows[first_row..rows_end])
+    stretch_rows(f, mut t.rows[first_row..rows_end])
+    let total = container_cross(mut f, t.rows[first_row..rows_end])
+    let size = pair(row, f.size.main, f.size.cross)
+    if !ask.full {
+        t.items.truncate(first_item)
+        t.rows.truncate(first_row)
+        return Answer { size }
+    }
+
+    for r in first_row..rows_end {
+        let line = t.rows[r]
+        used_cross_sizes(line, mut t.items[line.from..line.to])
+        spread_along(f, mut t.items[line.from..line.to])
+        spread_across(f, line, mut t.items[line.from..line.to])
+    }
+    place_rows(f, total, mut t.rows[first_row..rows_end])
+    t.place_items(f, first_row, rows_end)
+    if extras {
+        t.flex_absolutes(node, x, f, size)
+        t.hide_children(node)
+    }
+    let baseline = t.first_baseline(f, first_row, rows_end)
+    t.items.truncate(first_item)
+    t.rows.truncate(first_row)
+    Answer { size, baseline }
+}
+
+/// Pushes the children in the flow, and answers whether there are others: absolute or not shown.
+priv fn Tree.flex_items(mut t: Tree, node: u32, f: Frame) -> bool {
+    let n = t.nodes[node.to_u64()]
+    let row = f.row
+    let extras = false
+    for i in n.first.to_u64()..(n.first + n.count).to_u64() {
+        let child = t.kids[i]
+        let x = t.fixed[t.fix(child, f.parent)]
+        if x.absolute || x.hidden {
+            extras = true
+            continue
+        }
+        let size = axes(x.size, row)
+        t.items.push(Item {
+            node: child,
+            align: x.align ?? f.align,
+            scrolls: x.scrolls_x || x.scrolls_y,
+            shrinkable: if row { x.scrolls_x } else { x.scrolls_y },
+            cross_open: if row { x.auto_height } else { x.auto_width },
+            auto_main_start: if row { x.auto_left } else { x.auto_top },
+            auto_main_end: if row { x.auto_right } else { x.auto_bottom },
+            auto_cross_start: if row { x.auto_top } else { x.auto_left },
+            auto_cross_end: if row { x.auto_bottom } else { x.auto_right },
+            grow: x.grow,
+            shrink: x.shrink,
+            size,
+            low: axes(x.low, row),
+            high: axes(x.high, row),
+            plain_high: if row { x.plain_high.h } else { x.plain_high.w },
+            shift: axes(x.shift, row),
+            margin: ends(x.margin, row),
+            edges: axes(sums(x.edges), row),
+            padding: if row { x.padding.w } else { x.padding.h },
+            border: if row { x.border.w } else { x.border.h },
+            basis: or_else(resolve(x.basis, f.inner.main), size.main),
+        })
+    }
+    extras
+}
+
+/// The cross size a child is measured with: its own, or the line's if it stretches.
+@inline
+priv fn known_across(item: Item, across: f32) -> f32 {
+    if item.align is .Stretch { or_else(item.size.cross, definite(across) - cross_margin(item)) } else { item.size.cross }
+}
+
+/// Finds each item's flex base size, and what it would take from it.
+priv fn Tree.base_sizes(mut t: Tree, f: Frame, from: u64) {
+    let row = f.row
+    let parent = pair(row, UNKNOWN, f.inner.cross)
+    let room = if f.space.main == MIN_CONTENT { MIN_CONTENT } else { MAX_CONTENT }
+    for i in from..t.items.len() {
+        let item = t.items[i]
+        // Taffy adds the container's margin to these limits, not the item's.
+        let low = item.low.cross + f.margin.cross
+        let high = item.high.cross + f.margin.cross
+        let across = f.space.cross
+        if is_definite(across) { across = within(or_else(f.inner.cross, across), low, high) }
+        else { across = or_else(if across < 0.0 { low } else { high }, across) }
+        let known = pair(row, UNKNOWN, known_across(item, across))
+        let base = item.basis
+        if !is_known(base) { base = axes(t.measure(item.node, known, parent, pair(row, room, across), false), row).main }
+        base = at_least(base, item.padding + item.border)
+
+        // Taffy measures this even where a minimum is set, and what it measures stays in the
+        // cache, so this does too.
+        let least = axes(t.measure(item.node, known, parent, pair(row, MIN_CONTENT, across), false), row).main
+        let content = if item.shrinkable { 0.0 } else { at_least(at_most(at_most(least, item.size.main), item.high.main), item.edges.main) }
+        let floor = or_else(item.low.main, content)
+        let natural = at_least(at_most(base, item.high.main), at_least(floor, item.edges.main))
+        t.items[i].floor = floor
+        t.items[i].basis = base
+        t.items[i].inner_basis = base - item.padding - item.border
+        t.items[i].natural.main = natural
+        t.items[i].natural_outer.main = natural + main_margin(item)
+    }
+}
+
+/// The main size of a container that isn't given one.
+priv fn Tree.main_size(mut t: Tree, f: Frame, first_row: u64, rows_end: u64) -> f32 {
+    let room = f.space.main
+    let main: f32 = 0.0
+    if is_definite(room) || (room == MIN_CONTENT && f.wraps) {
+        for r in first_row..rows_end {
+            let line = t.rows[r]
+            let sum: f32 = 0.0
+            for item in t.items[line.from..line.to] {
+                sum += at_least(at_least(item.basis, item.low.main) + main_margin(item), item.edges.main)
+            }
+            let length = sum + gaps(f.gap.main, line.to - line.from)
+            main = if r == first_row { length } else { at_least(main, length) }
+        }
+        main += f.inset_sums.main
+        if is_definite(room) && rows_end - first_row > 1 { main = at_least(main, room) }
+    } else {
+        for r in first_row..rows_end {
+            let line = t.rows[r]
+            let sum: f32 = 0.0
+            for i in line.from..line.to { sum += t.content_share(f, i) }
+            main = at_least(main, sum + gaps(f.gap.main, line.to - line.from))
+        }
+        main += f.inset_sums.main
+    }
+    at_least(within(main, f.low.main, f.high.main), f.inset_sums.main - f.gutter.main)
+}
+
+/// What one item adds to a container sized by its content.
+priv fn Tree.content_share(mut t: Tree, f: Frame, i: u64) -> f32 {
+    let row = f.row
+    let item = t.items[i]
+    let wanted = item.size.main
+    let margin = main_margin(item)
+    let basis = at_least(item.basis, wanted)
+    let low = at_least(item.floor, item.low.main)
+    if item.shrink == 0.0 { low = at_least(low, basis) }
+    let high = at_most(MAX_CONTENT, item.high.main)
+    if item.grow == 0.0 { high = at_most(high, basis) }
+
+    let share: f32 = 0.0
+    if is_known(wanted) && (high <= low || high <= wanted) {
+        share = at_least(at_most(wanted, high), low) + margin
+    } else if high <= low {
+        share = low + margin
+    } else if item.scrolls {
+        share = item.basis + margin
+    } else {
+        let across = f.space.cross
+        if is_definite(across) { across = within(or_else(f.inner.cross, across), item.low.cross + f.margin.cross, item.high.cross + f.margin.cross) }
+        let known = pair(row, UNKNOWN, known_across(item, across))
+        let content = axes(t.measure(item.node, known, f.parent, pair(row, f.space.main, across), true), row).main + margin
+        // Rows shrink below their basis here and columns don't, as browsers do.
+        if !row { content = at_least(content, item.basis) }
+        share = at_least(within(content, item.low.main, item.high.main), f.inset_sums.main)
+    }
+
+    let over = share - item.basis
+    if over > 0.0 {
+        let fraction = over / at_least(item.grow, 1.0)
+        if fraction > 0.0 { return item.basis + at_least(item.grow, 1.0) * fraction }
+    } else if over < 0.0 {
+        let fraction = over / at_least(item.shrink * item.inner_basis, 1.0)
+        if fraction < 0.0 { return item.basis + at_least(item.shrink, 1.0) * item.inner_basis * fraction }
+    }
+    item.basis
+}
+
+/// Finds what each item would take across the main axis.
+priv fn Tree.cross_sizes(mut t: Tree, f: Frame, line: Row) {
+    let row = f.row
+    for i in line.from..line.to {
+        let item = t.items[i]
+        let low = item.low.cross
+        let high = item.high.cross
+        let natural = at_least(within(item.size.cross, low, high), item.edges.cross)
+        if !is_known(natural) {
+            let across = f.space.cross
+            if is_definite(across) { across = at_least(within(across, low, high), item.edges.cross) }
+            let found = t.measure(item.node, pair(row, item.target.main, UNKNOWN), f.parent, pair(row, f.size.main, across), false)
+            natural = at_least(within(axes(found, row).cross, low, high), item.edges.cross)
+        }
+        t.items[i].natural.cross = natural
+        t.items[i].natural_outer.cross = natural + cross_margin(item)
+    }
+}
+
+/// Finds baselines, on lines where more than one item sits on them.
+priv fn Tree.baselines(mut t: Tree, f: Frame, first_row: u64, rows_end: u64) {
+    for r in first_row..rows_end {
+        let line = t.rows[r]
+        let count: u64 = 0
+        for item in t.items[line.from..line.to] { if item.align is .Baseline { count += 1 } }
+        if count <= 1 { continue }
+        let down = or_else(f.known.cross, f.space.cross)
+        for i in line.from..line.to {
+            let item = t.items[i]
+            if !(item.align is .Baseline) { continue }
+            let known = Pair { w: item.target.main, h: item.natural.cross }
+            let answer = t.lay(item.node, Ask { known, parent: f.parent, avail: Pair { w: f.size.main, h: down }, full: true, styled: false })
+            t.items[i].baseline = or_else(answer.baseline, answer.size.h) + item.margin.cross_start
+        }
+    }
+}
+
+/// Lays out every item at its final size and place.
+priv fn Tree.place_items(mut t: Tree, f: Frame, first_row: u64, rows_end: u64) {
+    let row = f.row
+    let avail = pair(row, f.size.main, f.size.cross)
+    let cross = f.inset.cross_start
+    for n in 0..rows_end - first_row {
+        let line = t.rows[if f.wraps_up { rows_end - 1 - n } else { first_row + n }]
+        let main = f.inset.main_start
+        for k in 0..line.to - line.from {
+            let i = if f.reverse { line.to - 1 - k } else { line.from + k }
+            let item = t.items[i]
+            let answer = t.lay(item.node, Ask { known: pair(row, item.target.main, item.target.cross), parent: f.parent, avail, full: true, styled: false })
+            let size = answer.size
+            let at = pair(row,
+                main + item.offset.main + item.margin.main_start + item.shift.main,
+                cross + item.offset.cross + line.offset + item.margin.cross_start + item.shift.cross)
+            let above = if row { cross + item.offset.cross + item.margin.cross_start } else { main + item.offset.main + item.margin.main_start }
+            t.items[i].baseline = above + or_else(answer.baseline, size.h)
+            t.places[item.node.to_u64()] = Box { x: at.w, y: at.h, w: size.w, h: size.h }
+            main += item.offset.main + main_margin(item) + axes(size, row).main
+        }
+        cross += line.offset + line.cross
+    }
+}
+
+/// The baseline of the container: that of the first item on one in its first line, or of its first item.
+priv fn Tree.first_baseline(t: Tree, f: Frame, first_row: u64, rows_end: u64) -> f32 {
+    if rows_end == first_row { return UNKNOWN }
+    let line = t.rows[first_row]
+    if line.to == line.from { return UNKNOWN }
+    let found = line.from
+    if f.row {
+        for i in line.from..line.to {
+            if t.items[i].align is .Baseline {
+                found = i
+                break
+            }
+        }
+    }
+    (if f.row { t.items[found].offset.cross } else { t.items[found].offset.main }) + t.items[found].baseline
+}

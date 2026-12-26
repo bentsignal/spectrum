@@ -1,0 +1,50 @@
+namespace sp.image
+
+priv fn unreadable(e: sp.codecs.Error) -> sp.base.Fault {
+    match e {
+        .Malformed => sp.base.Fault.new("the image file is damaged")
+        .Unsupported => sp.base.Fault.new("this kind of image file is not supported yet")
+        .PixelLimit { w, h } => too_large(w.to_u64(), h.to_u64())
+    }
+}
+
+/// Pictures of any size: `check_size` has the limits.
+priv fn caps() -> sp.codecs.Caps { sp.codecs.Caps { max_pixels: u64.MAX } }
+
+/// Decodes PNG, JPEG, WebP, TIFF, GIF, and BMP files to straight RGBA.
+pub fn decode(bytes: [u8]) -> sp.imaging.Pixels needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if is_tiff(bytes) { return tiff_photo(bytes, PHOTO_LIMITS)?.pixels() }
+    decode_within(bytes, PHOTO_LIMITS)?
+}
+
+priv fn decode_within(bytes: [u8], limits: Limits) -> sp.imaging.Pixels needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    check_size(bytes, limits)?
+    let decoded = sp.codecs.decode(bytes, caps()) catch { e => fail unreadable(e) }
+    sp.imaging.Pixels { width: decoded.w, height: decoded.h, data: move decoded.pixels }
+}
+
+/// Decodes an image file for a canvas, keeping the samples of a TIFF as they are, which takes less room.
+pub fn decode_canvas(bytes: [u8]) -> Photo needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if is_tiff(bytes) { return tiff_photo(bytes, CANVAS_LIMITS)? }
+    let p = decode_within(bytes, CANVAS_LIMITS)?
+    Photo { width: p.width, height: p.height, channels: 4, depth: .Eight, data: move p.data }
+}
+
+/// An image file's size, from its header alone.
+pub fn dimensions(bytes: [u8]) -> (u32, u32) fails { sp.base.Fault } {
+    if is_tiff(bytes) { return tiff_dimensions(bytes)? }
+    if sp.codecs.probe(bytes, caps()) is .Some(h) { return (h.w, h.h) }
+    fail sp.base.Fault.new("this kind of image file is not supported yet")
+}
+
+/// Encodes for export. `quality` is 1 to 100, for JPEG.
+pub fn encode(pixels: sp.imaging.Pixels, format: sp.imaging.ExportFormat, quality: u32) -> Vec<u8> fails { sp.base.Fault } {
+    let source = sp.codecs.Image { w: pixels.width, h: pixels.height, pixels: pixels.data.clone() }
+    let bytes = match format {
+        .Png => try sp.codecs.png_encode(source)
+        .Jpeg => try sp.codecs.jpeg_encode(source, std.num.min(std.num.max(quality, 1), 100))
+        .Webp => try sp.codecs.webp_encode(source)
+        .Tiff => { return tiff_write(Photo { width: pixels.width, height: pixels.height, channels: 4, depth: .Eight, data: pixels.data.clone() })? }
+    }
+    match move bytes { .Ok(b) => move b, .Err(e) => { fail unreadable(e) } }
+}

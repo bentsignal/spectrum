@@ -1,0 +1,47 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key p
+click 600 200
+move 700 220
+wait 200
+shot pen-one
+down 700 220
+drag 740 260
+wait 200
+shot pen-pulling
+up 740 260
+click 650 400
+move 600 300
+wait 200
+shot pen-three
+key enter
+wait 1200
+shot pen-made
+key i
+move 783 319
+wait 1500
+move 784 320
+wait 500
+shot eyedropper
+click 784 320
+wait 700
+move 520 100
+wait 300
+shot eyedropper-taken
+click 520 100 alt
+wait 600
+shot eyedropper-back
+key c
+move 560 200
+down 560 200
+drag 900 600
+wait 200
+shot cropping
+up 900 600
+wait 1500
+shot cropped
+key ctrl-z
+wait 1500
+shot uncropped

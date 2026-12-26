@@ -1,0 +1,202 @@
+/// Playing and exporting videos made from clips the `ffmpeg` command makes: each frame's
+/// brightness encodes its number, so a test can tell exactly which frame it got.
+namespace sp.program
+
+priv const CLIP: str = "0199f0d0-0000-7000-8000-000000000001"
+priv const PICTURE: str = "0199f0d0-0000-7000-8000-000000000002"
+priv const LOST: str = "0199f0d0-0000-7000-8000-000000000003"
+priv const NTSC: sp.time.FrameRate = sp.time.FrameRate { numerator: 30000, denominator: 1001 }
+
+priv fn at(frame: i64) -> sp.time.Time { NTSC.time_of(frame) }
+
+/// Two seconds at 29.97 fps, 64x48, frame N with luma 16 + 3N, and a sine tone.
+priv fn counting_clip(output: str) needs { std.sys.Process } fails { sp.base.Fault } {
+    let command = std.sys.command("ffmpeg")
+    for argument in [
+        "-hide_banner", "-loglevel", "error", "-y"
+        "-f", "lavfi", "-i", "nullsrc=s=64x48:r=30000/1001:d=2,geq=lum='16+3*N':cb=128:cr=128"
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2"
+        "-c:v", "mpeg4", "-q:v", "1", "-bf", "2", "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", output.clone()
+    ] { std.sys.arg(mut command, argument) }
+    let done = std.sys.Process.run_status(command) catch { e => fail sp.base.io(e, "the ffmpeg command makes the test clips; install FFmpeg") }
+    if !(done.status is std.sys.Exit.Code { code: 0 }) { fail sp.base.Fault.new(std.text.from_utf8_lossy(done.stderr)) }
+}
+
+/// The number written into a frame's brightness: luma 16 + 3N shows as 3N * 255 / 219.
+priv fn number_in(picture: sp.imaging.Pixels) -> f64 {
+    picture.pixel(picture.width / 2, picture.height / 2)[1].to_f64() * 219.0 / 255.0 / 3.0
+}
+
+/// A 64x48 video with `length` frames of the counting clip and its sound at the start. Returns the
+/// ids of the clip and its sound.
+priv fn counting_video(mut v: sp.video.Video, asset: str, length: i64) -> Vec<u64> fails { sp.base.Fault } {
+    let out = sp.video.apply(mut v, .AddClip {
+        source: .Footage { asset: asset.clone() }, at: at(0), duration: at(length), source_duration: .Some(at(60))
+    })?
+    out.clip_ids
+}
+
+test "each moment shows its own frame, forward, backward, and at speed" {
+    provide { sp.media.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_program")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("counting.mp4")?
+        counting_clip(path)?
+        let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+        let ids = counting_video(mut v, CLIP, 60)?
+        let p = Program.new()
+        defer Program.close(move p)
+        assert !p.has(CLIP)
+        p.set_file(CLIP, path)
+        assert p.has(CLIP)
+        let order: Vec<i64> = [0, 1, 2, 30, 29, 28, 27, 26, 59, 3]
+        for wanted in order {
+            let picture = p.frame(v, at(wanted), 64, 48, .Playback)?
+            assert std.f64.abs(number_in(picture) - wanted.to_f64()) < 0.5
+        }
+        // Half speed: the frames between are made from their neighbors, or held.
+        let keys: Vec<sp.video.VelocityKey> = [sp.video.VelocityKey { at: at(0), percent: 50.0 }]
+        let _ = sp.video.apply(mut v, .SetSpeed { clip: ids[0], speed: .Velocity { keys } })?
+        let _ = sp.video.apply(mut v, .SetClip { clip: ids[0], interpolation: .Some(.Blend) })?
+        assert std.f64.abs(number_in(p.frame(v, at(21), 64, 48, .Final)?) - 10.5) < 0.4
+        let _ = sp.video.apply(mut v, .SetClip { clip: ids[0], interpolation: .Some(.Off) })?
+        assert std.f64.abs(number_in(p.frame(v, at(21), 64, 48, .Final)?) - 10.0) < 0.4
+        // Fitted inside a wider frame, with the background at its sides.
+        let wide = p.frame(v, at(40), 96, 48, .Playback)?
+        assert (wide.width, wide.height) == (96, 48)
+        assert wide.pixel(2, 20) == [0, 0, 0, 255]
+        assert std.f64.abs(number_in(wide) - 20.0) < 0.5
+        assert p.problem() is .None
+    }
+}
+
+test "playback copies are turned the way the original is" {
+    provide { sp.media.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_program_copy")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("counting.mp4")?
+        let copy = folder.join("copy.mkv")?
+        counting_clip(path)?
+        sp.media.make_playback_copy(path, copy) { _ => true }?
+        let v = sp.video.Video.new("Edit", 48, 64, NTSC)
+        let _ = counting_video(mut v, CLIP, 60)?
+        let p = Program.new()
+        defer Program.close(move p)
+        p.set_file(CLIP, path)
+        // On its side, the clip leaves the top of a tall frame empty; turned, it fills it.
+        assert p.frame(v, at(40), 48, 64, .Playback)?.pixel(20, 2) == [0, 0, 0, 255]
+        p.set_copy(CLIP, copy, 90)
+        assert p.frame(v, at(40), 48, 64, .Playback)?.pixel(20, 2)[1] > 100
+        // Copies have no sound; it still comes from the original.
+        let window = Vec.filled<f32>(2000, 0.0)
+        p.sound(v, at(10), mut window)?
+        assert loudest(window) > 0.05
+        assert p.problem() is .None
+    }
+}
+
+priv fn loudest(samples: Vec<f32>) -> f32 {
+    let most = 0.0f32
+    for s in samples { most = std.f32.max(most, std.f32.abs(s)) }
+    most
+}
+
+test "a clip without a readable file draws nothing and the rest still shows" {
+    provide { sp.media.Native, std.sys.SystemFs, std.sys.SystemEnv, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_program_lost")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let still = folder.join("still.png")?
+        std.sys.Fs.write(still, sp.image.encode(sp.imaging.Pixels.filled(8, 6, [200, 0, 0, 255]), .Png, 90)?)?
+        let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+        let _ = sp.video.apply(mut v, .AddClip { source: .Image { asset: PICTURE.clone() }, at: at(0), duration: at(30) })?
+        let _ = sp.video.apply(mut v, .AddTrack { kind: .Video })?
+
+        let top = v.tracks.len() - 1
+        for i in 0..v.tracks.len() { if v.tracks[i].kind is .Video { top = i } }
+        let _ = sp.video.apply(mut v, .AddClip {
+            source: .Footage { asset: LOST.clone() }, track: .Some(v.tracks[top].id), at: at(0), duration: at(30)
+        })?
+        let p = Program.new()
+        defer Program.close(move p)
+        p.set_file(PICTURE, still)
+        assert p.frame(v, at(3), 64, 48, .Playback)?.pixel(30, 20) == [200, 0, 0, 255]
+        assert p.problem() is .Some(_)
+        // Not media at all, then a path that does not exist.
+        for path in [still.replace("still.png", "nothing.mp4"), folder.path()] {
+            p.set_file(LOST, path)
+            assert p.frame(v, at(3), 64, 48, .Playback)?.pixel(30, 20) == [200, 0, 0, 255]
+            assert p.problem() is .Some(_)
+            let window = Vec.filled<f32>(2000, 0.0)
+            p.sound(v, at(3), mut window)?
+            assert loudest(window) == 0.0
+        }
+        // A still edited since shows its new picture once its file is set again.
+        std.sys.Fs.write(still, sp.image.encode(sp.imaging.Pixels.filled(8, 6, [0, 0, 200, 255]), .Png, 90)?)?
+        p.set_file(PICTURE, still)
+        assert p.frame(v, at(3), 64, 48, .Playback)?.pixel(30, 20) == [0, 0, 200, 255]
+    }
+}
+
+test "sound is the same in small windows as in one, and after a jump" {
+    provide { sp.media.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_program_sound")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("counting.mp4")?
+        counting_clip(path)?
+        let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+        let ids = counting_video(mut v, CLIP, 60)?
+        let p = Program.new()
+        defer Program.close(move p)
+        p.set_file(CLIP, path)
+        let speeds: Vec<f64> = [100.0, -100.0, 40.0]
+        for percent in speeds {
+            let keys: Vec<sp.video.VelocityKey> = [sp.video.VelocityKey { at: at(0), percent }]
+            let _ = sp.video.apply(mut v, .SetSpeed { clip: ids[1], speed: .Velocity { keys } })?
+            let whole = Vec.filled<f32>(65536 * 2, 0.0)
+            p.sound(v, at(0), mut whole)?
+            assert loudest(whole) > 0.05
+            for start in [0u64, 512, 1024, 1536, 32768, 33280, 5120] {
+                let window = Vec.filled<f32>(1024, 0.0)
+                p.sound(v, sp.time.Time.from_samples(start.to_i64(), RATE), mut window)?
+                for i in 0..1024u64 { assert std.f32.abs(window[i] - whole[start * 2 + i]) < 0.002 }
+            }
+        }
+        assert p.problem() is .None
+    }
+}
+
+test "an export holds every frame and the sound, and stopping one costs nothing" {
+    provide { sp.media.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_program_export")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("counting.mp4")?
+        counting_clip(path)?
+        let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+        let _ = counting_video(mut v, CLIP, 40)?
+        let settings = sp.media.ExportSettings { codec: .ProRes, width: 64, height: 48, rate: NTSC }
+        let out = folder.join("out.mov")?
+        let p = Program.new()
+        defer Program.close(move p)
+        // Playback leaves out a clip with no file; an export must not.
+        assert (try export(mut p, v, out, settings) { _ => true }) is .Err(_)
+        assert std.sys.Fs.list(folder.path())?.len() == 1
+        p.set_file(CLIP, path)
+        let heard = 0.0f32
+        export(mut p, v, out, settings) { share => heard = share; true }?
+        assert heard == 1.0
+        let info = sp.media.probe(out)?
+        let .Some(video) = info.video.clone() else { assert false; return }
+        assert video.frames == 40
+        assert info.audio.len() == 1
+        let reader = sp.media.FrameReader.open(out)?
+        defer sp.media.FrameReader.close(move reader)
+        for wanted in 0..40i64 {
+            let shown = number_in(reader.frame_at(at(wanted), .None)?.image)
+            assert std.f64.abs(shown - wanted.to_f64()) < 0.5
+        }
+        let before = std.sys.Fs.read(out)?
+        assert (try export(mut p, v, out, settings) { _ => false }) is .Err(_)
+        assert std.sys.Fs.read(out)? == before
+        assert std.sys.Fs.list(folder.path())?.len() == 2
+    }
+}

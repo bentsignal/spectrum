@@ -1,0 +1,75 @@
+namespace sp.imaging
+
+priv fn stop(position: f32, r: u8, g: u8, b: u8, a: u8) -> GradientStop {
+    GradientStop { position, color: Rgba { r, g, b, a } }
+}
+
+priv fn grays() -> Vec<GradientStop> { [stop(0.0, 0, 0, 0, 255), stop(1.0, 255, 255, 255, 255)] }
+
+priv fn reads(text: str) -> bool { (try std.json.decode<Gradient>(text)).is_ok() }
+
+test "a plain gradient is written as three fields" {
+    assert std.json.encode(Gradient {}) == "{\"kind\":\"linear\",\"angle\":0.0,\"stops\":[{\"position\":0.0,\"color\":[93,216,199,255]},{\"position\":1.0,\"color\":[174,123,255,255]}]}"
+}
+
+test "a modern gradient names how its colors mix" {
+    let g = Gradient { kind: .Radial }
+    let text = std.json.encode(g)
+    assert text.contains("\"interpolation\":\"premultiplied_srgb_v1\"")
+    assert std.json.decode<Gradient>(text)? == g
+    assert !reads("{\"kind\":\"radial\",\"angle\":0,\"stops\":[{\"position\":0,\"color\":[0,0,0,255]},{\"position\":1,\"color\":[255,255,255,255]}]}")
+}
+
+test "unknown, repeated, and unsupported fields are refused" {
+    assert !reads("{\"kind\":\"linear\",\"raduis\":0.9}")
+    assert !reads("{\"kind\":\"linear\",\"kind\":\"linear\"}")
+    assert !reads("{\"kind\":\"radial\",\"interpolation\":\"linear_rgb_v1\"}")
+    assert !reads("{\"stops\":[{\"position\":0,\"opacity\":1,\"color\":[0,0,0,255]}]}")
+    let many = "{\"position\":0,\"color\":[0,0,0,255]}"
+    for _ in 0..32u64 { many.push(",{\"position\":0,\"color\":[0,0,0,255]}") }
+    assert !reads("{\"stops\":[$many]}")
+}
+
+test "colors mix premultiplied" {
+    let g = Gradient { stops: [stop(0.0, 255, 0, 0, 255), stop(1.0, 0, 0, 255, 0)] }
+    assert g.sampler().sample(0.5, 0.5, 1.0, 1.0) == [255u8, 0, 0, 128]
+}
+
+test "an angle gradient starts to the right and runs clockwise" {
+    let s = Gradient { kind: .Angle, stops: grays() }.sampler()
+    assert s.sample(150.0, 50.0, 200.0, 100.0) == [0u8, 0, 0, 255]
+    assert s.sample(100.0, 50.0, 200.0, 100.0) == [0u8, 0, 0, 255]
+    assert s.sample(100.0, 75.0, 200.0, 100.0) == [64u8, 64, 64, 255]
+    assert s.sample(50.0, 50.0, 200.0, 100.0) == [128u8, 128, 128, 255]
+    assert s.sample(100.0, 25.0, 200.0, 100.0) == [191u8, 191, 191, 255]
+}
+
+test "spread decides what lies past the ends" {
+    let at = [GradientSpread.Pad, .Repeat, .Reflect]
+    let want: [u8; 3] = [0, 191, 64]
+    for i in 0..3u64 {
+        let s = Gradient { kind: .Angle, angle: 90.0, spread: at[i], stops: grays() }.sampler()
+        assert s.sample(150.0, 50.0, 200.0, 100.0)[0] == want[i]
+    }
+}
+
+test "quarter turns are exact" {
+    assert Gradient { angle: 0.0, stops: grays() }.sampler().sample(1.0, 0.5, 1.0, 1.0)[0] == 255
+    assert Gradient { angle: 90.0, stops: grays() }.sampler().sample(0.5, 1.0, 1.0, 1.0)[0] == 255
+    assert Gradient { angle: 180.0, stops: grays() }.sampler().sample(1.0, 0.5, 1.0, 1.0)[0] == 0
+    assert Gradient { angle: 270.0, stops: grays() }.sampler().sample(0.5, 1.0, 1.0, 1.0)[0] == 0
+}
+
+test "clear stops become clear black only in modern gradients" {
+    let plain = Gradient { stops: [stop(0.0, 255, 0, 0, 255), stop(1.0, 17, 33, 91, 0)] }
+    let modern = Gradient { kind: .Radial, stops: plain.stops.clone() }
+    assert Gradient.canonicalized(move plain).stops[1].color.bytes() == [17u8, 33, 91, 0]
+    assert Gradient.canonicalized(move modern).stops[1].color.bytes() == [0u8, 0, 0, 0]
+}
+
+test "a gradient out of order is refused, not repaired" {
+    let g = Gradient { stops: [stop(0.8, 0, 0, 0, 0), stop(0.1, 255, 255, 255, 255)] }
+    assert (try g.validate()).is_err()
+    assert (try Gradient { kind: .Radial, radius: 0.0 }.validate()).is_err()
+    assert (try Gradient { kind: .Radial, radius: std.f32.MIN_POSITIVE }.validate()).is_ok()
+}

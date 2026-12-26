@@ -1,0 +1,84 @@
+namespace sp.canvas
+
+/// A SHA-256, written in JSON as its 32 numbers.
+@derive(std.Eq)
+pub struct Digest { pub bytes: Vec<u8> }
+
+pub fn Digest.of(data: [u8]) -> Digest {
+    let hash = std.crypto.sha256(data)
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(32)
+    bytes.push_bytes(hash[0..32])
+    Digest { bytes }
+}
+
+impl std.Json for Digest {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.bytes, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Digest fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Digest fails { std.json.Bad } {
+        let start = at
+        let v: Vec<u8> = std.Json.from_json_at(bytes, mut at, depth)?
+        if v.len() != 32 { fail bad(start, "32 hash bytes") }
+        Digest { bytes: move v }
+    }
+    fn absent() -> Digest fails { std.json.Bad } { fail missing("a content hash") }
+}
+
+/// Alpha values, one byte a pixel in rows, written in JSON as base64.
+@derive(std.Eq)
+pub struct Alpha { pub bytes: Vec<u8> }
+
+pub fn Alpha.of(move bytes: Vec<u8>) -> Alpha { Alpha { bytes } }
+
+impl std.Json for Alpha {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let n = std.enc.base64_encoded_len(x.bytes.len(), .Standard)
+        // The first of the two passes only counts, and a mask can be megabytes long.
+        if at + n + 2 > out.len {
+            at += n + 2
+            return
+        }
+        out[at] = '"'
+        let _ = std.enc.base64_encode_into(x.bytes, .Standard, mut out[at + 1..at + 1 + n])
+        out[at + 1 + n] = '"'
+        at += n + 2
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Alpha fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Alpha fails { std.json.Bad } {
+        let start = at
+        let text = std.json.get_str(bytes, mut at)?
+        if text.len() > MAX_ENCODED_ALPHA { fail bad(start, "alpha within the encoded size limit") }
+        let data = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) catch { _ => fail bad(start, "base64 alpha") }
+        Alpha { bytes: move data }
+    }
+    fn absent() -> Alpha fails { std.json.Bad } { fail missing("alpha") }
+}
+
+priv const MAX_ENCODED_ALPHA: u64 = (4096 * 4096 + 2) / 3 * 4
+
+priv fn bad(at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: expected.clone(), found: .Other }
+}
+
+priv fn missing(expected: str) -> std.json.Bad {
+    std.json.Bad { at: 0, field: .None, expected: expected.clone(), found: .Missing }
+}
+
+priv fn fault(message: str) -> sp.base.Fault { sp.base.Fault.new(message.clone()) }
+
+/// `left * right / 255`, rounded.
+@inline
+priv fn multiply_alpha(left: u8, right: u8) -> u8 { ((left.to_u32() * right.to_u32() + 127) / 255).to_u8() }
+
+/// `value` as a byte, rounded; anything out of range goes to the nearest end.
+@inline
+priv fn round_byte(value: f32) -> u8 { (sp.imaging.clamp(value, 0.0, 255.0) + 0.5).to_u8() }
+
+priv fn require_finite(label: str, value: f32) fails { sp.base.Fault } {
+    if !std.f32.is_finite(value) { fail fault("$label must be a finite number") }
+}
+
+priv fn count_chars(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}

@@ -1,0 +1,72 @@
+namespace sp.canvas
+
+/// A box in canvas units.
+@derive(Copy, std.Eq)
+pub struct Box { pub min: sp.imaging.Point, pub max: sp.imaging.Point }
+
+/// Where a move lands after snapping, and the lines it snapped to.
+@derive(Copy, std.Eq)
+pub struct Snapped {
+    pub dx: f32
+    pub dy: f32
+    /// The x of a vertical line the layer lines up with.
+    pub vertical: Option<f32>
+    /// The y of a horizontal line the layer lines up with.
+    pub horizontal: Option<f32>
+}
+
+/// Lines worth snapping to: the xs of vertical ones and the ys of horizontal ones.
+pub struct SnapTargets { pub x: Vec<f32>, pub y: Vec<f32> }
+
+/// The document's guides, the canvas's edges and center, and those of `others`, the layers that are
+/// not moving.
+pub fn snap_targets(d: Document, others: [Box]) -> SnapTargets {
+    let width = d.width.to_f32()
+    let height = d.height.to_f32()
+    let x: Vec<f32> = [0.0, width / 2.0, width]
+    let y: Vec<f32> = [0.0, height / 2.0, height]
+    for g in d.guides {
+        match g.orientation {
+            .Vertical => x.push(g.position)
+            .Horizontal => y.push(g.position)
+        }
+    }
+    for b in others {
+        for v in [b.min.x, (b.min.x + b.max.x) / 2.0, b.max.x] { x.push(v) }
+        for v in [b.min.y, (b.min.y + b.max.y) / 2.0, b.max.y] { y.push(v) }
+    }
+    SnapTargets { x: move x, y: move y }
+}
+
+/// Moves `bounds`, then nudges it so an edge or its center lands on the nearest line within
+/// `tolerance` canvas units in each direction.
+pub fn snap_move(bounds: Box, dx: f32, dy: f32, targets: SnapTargets, tolerance: f32) -> Snapped {
+    let x = closest(bounds.min.x + dx, bounds.max.x + dx, targets.x, tolerance)
+    let y = closest(bounds.min.y + dy, bounds.max.y + dy, targets.y, tolerance)
+    let out = Snapped { dx, dy, vertical: .None, horizontal: .None }
+    if x is .Some((shift, line)) {
+        out.dx += shift
+        out.vertical = .Some(line)
+    }
+    if y is .Some((shift, line)) {
+        out.dy += shift
+        out.horizontal = .Some(line)
+    }
+    out
+}
+
+// The nearest line to either end or the middle, as how far to move and the line.
+priv fn closest(low: f32, high: f32, targets: [f32], tolerance: f32) -> Option<(f32, f32)> {
+    let best: Option<(f32, f32)> = .None
+    let nearest = std.f32.INFINITY
+    for edge in [low, (low + high) / 2.0, high] {
+        for target in targets {
+            let shift = target - edge
+            if std.f32.abs(shift) <= tolerance && std.f32.abs(shift) < nearest {
+                nearest = std.f32.abs(shift)
+                best = .Some((shift, target))
+            }
+        }
+    }
+    best
+}

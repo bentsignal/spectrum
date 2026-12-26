@@ -1,0 +1,13 @@
+/// Font files, shaping, and glyph outlines.
+Package {
+    name: "sp.fonts"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }]
+    ffi: Ffi {
+        symbols: ["sp_hb_shape", "sp_bundled_font"]
+        common: Link {
+            c_sources: ["harfbuzz.cc"]
+            c_flags: ["-std=c++14", "-O2", "-w"]
+        }
+        macos: Link { libs: ["c++"] }
+    }
+}

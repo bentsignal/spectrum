@@ -1,0 +1,117 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open video 2126329f-6cc8-4f5f-91b4-ac631202556e
+wait 2500
+# Each tool, by its key.
+key c
+move 600 620
+wait 300
+shot razor
+move 700 570
+wait 300
+shot razor-2
+move 700 670
+wait 300
+shot razor-sound
+click 600 625
+wait 800
+shot cut
+key ctrl-z
+wait 900
+key b
+move 1070 625
+down 1070 625
+drag 1050 625
+drag 1000 625
+wait 400
+shot rippling
+up 1000 625
+wait 800
+shot rippled
+key ctrl-z
+wait 900
+key n
+wait 200
+down 748 625
+drag 740 625
+drag 690 625
+wait 400
+shot rolling
+up 690 625
+wait 800
+shot rolled
+key ctrl-z
+wait 900
+key y
+wait 200
+down 600 625
+drag 590 625
+drag 560 625
+wait 400
+shot slipping
+up 560 625
+wait 800
+shot slipped
+key ctrl-z
+wait 900
+key u
+wait 200
+down 900 625
+drag 910 625
+drag 930 625
+wait 400
+shot sliding
+up 930 625
+wait 800
+shot slid
+key ctrl-z
+wait 900
+key v
+wait 300
+shot select-again
+# Cutting, deleting, linking, and enabling from the keyboard.
+click 700 521
+wait 700
+key s
+wait 800
+shot split-all
+key ctrl-z
+wait 900
+click 480 630
+wait 300
+key ctrl-l
+wait 700
+shot unlinked
+click 480 630
+wait 300
+shot picture-alone
+click 480 670 shift
+wait 300
+key ctrl-l
+wait 700
+shot linked
+key shift-e
+wait 700
+shot disabled
+key shift-e
+wait 700
+key delete
+wait 800
+shot deleted
+key ctrl-z
+wait 900
+click 480 630
+wait 300
+key shift-delete
+wait 800
+shot ripple-deleted
+key ctrl-z
+wait 900
+key down
+wait 700
+shot next-cut
+key down
+wait 700
+key up
+wait 700
+shot cut-before

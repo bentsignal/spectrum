@@ -1,0 +1,136 @@
+/// What playback copies and exports share: encoders, and the files they write to.
+namespace sp.media
+
+/// A file being written, before or after its header.
+priv linear struct Output { context: u64, packet: u64 }
+
+priv fn open_output(path: str, container: str) -> Output needs { Native } fails { sp.base.Fault } {
+    let context = 0u64
+    let url = zero_ended(path)
+    let code = Native.alloc_output(mut context, 0, zero_ended(container), url)
+    if code >= 0 { code = Native.io_open(context + FORMAT_IO, url, 2) }
+    if code < 0 {
+        if context != 0 { Native.free_output(context) }
+        fail sp.base.Fault.new("could not write $path: ${error_text(code)}")
+    }
+    Output { context, packet: Native.packet_alloc() }
+}
+
+/// Lets go of the file. Fails if its last bytes could not be saved.
+priv fn close_output(move output: Output) needs { Native } fails { sp.base.Fault } {
+    let Output { context, packet } = move output
+    Native.packet_free(mut packet)
+    let code = Native.io_close(context + FORMAT_IO)
+    Native.free_output(context)
+    check(code, "could not finish the file")?
+}
+
+/// Whether this kind of file keeps its codecs' setup in its header rather than in each keyframe.
+priv fn wants_global_header(output: Output) -> bool needs { Native } {
+    peek_i32(peek_address(output.context + FORMAT_OUTPUT) + OUTPUT_FLAGS) & GLOBAL_HEADER_FORMAT != 0
+}
+
+/// How an encoder is to be set up: the shape of what it gets, and FFmpeg's options by name.
+priv struct EncoderSetup {
+    format: i32
+    /// The time one unit of its timestamps lasts.
+    time_base: Ratio
+    /// Size, frame rate, and color space, for pictures.
+    width: i32
+    height: i32
+    rate: Ratio
+    space: i32
+    /// Whether the colors are marked as BT.709 all through.
+    bt709: bool
+    options: Vec<(str, str)>
+}
+
+/// Opens an encoder; the caller frees it.
+priv fn open_encoder(codec: u64, setup: EncoderSetup, global_header: bool) -> u64 needs { Native } fails { sp.base.Fault } {
+    let context = Native.codec_alloc(codec)
+    if context == 0 { fail sp.base.Fault.new("out of memory for an encoder") }
+    let code = shape_encoder(context, setup)
+    if code >= 0 { code = Native.set_ratio(context, zero_ended("time_base"), setup.time_base, 0) }
+    let options = 0u64
+    for (name, value) in setup.options {
+        if code >= 0 { code = Native.dict_set(mut options, zero_ended(name), zero_ended(value), 0) }
+    }
+    if code >= 0 { code = Native.set_int(context, zero_ended("threads"), 0, 0) }
+    if code >= 0 && global_header { code = Native.set_text(context, zero_ended("flags"), zero_ended("+global_header"), 0) }
+    if code >= 0 { code = Native.codec_open(context, codec, mut options) }
+    Native.dict_free(mut options)
+    if code < 0 {
+        Native.codec_free(mut context)
+        fail sp.base.Fault.new(error_text(code))
+    }
+    context
+}
+
+/// Gives an unopened encoder the shape of its input, through the parameters a file would hold.
+priv fn shape_encoder(context: u64, setup: EncoderSetup) -> i32 needs { Native } {
+    let parameters = Native.parameters_alloc()
+    let code = Native.parameters_from_codec(parameters, context)
+    if code >= 0 {
+        poke_i32(parameters + PARAMETERS_FORMAT, setup.format)
+        if peek_i32(parameters + PARAMETERS_KIND) == KIND_AUDIO {
+            poke_i32(parameters + PARAMETERS_SAMPLE_RATE, SAMPLE_RATE.to_i32())
+            poke_layout(parameters + PARAMETERS_CHANNELS, stereo_layout())
+        } else {
+            poke_i32(parameters + PARAMETERS_WIDTH, setup.width)
+            poke_i32(parameters + PARAMETERS_HEIGHT, setup.height)
+            poke_ratio(parameters + PARAMETERS_FRAME_RATE, setup.rate)
+            poke_i32(parameters + PARAMETERS_SPACE, setup.space)
+            poke_i32(parameters + PARAMETERS_RANGE, RANGE_VIDEO)
+            if setup.bt709 {
+                poke_i32(parameters + PARAMETERS_PRIMARIES, 1)
+                poke_i32(parameters + PARAMETERS_TRANSFER, 1)
+            }
+        }
+        code = Native.parameters_to_codec(context, parameters)
+    }
+    Native.parameters_free(mut parameters)
+    code
+}
+
+/// Adds an encoder's stream to a file. `rate` is for pictures: it is stored, so readers know the
+/// exact rate rather than estimating it from rounded timestamps.
+priv fn add_stream(output: Output, encoder: u64, time_base: Ratio, rate: Option<Ratio>) needs { Native } fails { sp.base.Fault } {
+    let stream = Native.new_stream(output.context, 0)
+    if stream == 0 { fail sp.base.Fault.new("out of memory for the file") }
+    check(Native.parameters_from_codec(peek_address(stream + STREAM_PARAMETERS), encoder), "could not describe the file")?
+    poke_ratio(stream + STREAM_TIME_BASE, time_base)
+    if rate is .Some(r) {
+        poke_ratio(stream + STREAM_RATE, r)
+        poke_ratio(stream + STREAM_AVERAGE_RATE, r)
+    }
+}
+
+priv fn write_header(output: Output, options: Vec<(str, str)>) needs { Native } fails { sp.base.Fault } {
+    let dict = 0u64
+    for (name, value) in options { let _ = Native.dict_set(mut dict, zero_ended(name), zero_ended(value), 0) }
+    let code = Native.write_header(output.context, mut dict)
+    Native.dict_free(mut dict)
+    check(code, "could not start the file")?
+}
+
+/// The time units the file settled on for a stream, once its header is written.
+priv fn stream_units(output: Output, stream: u64) -> Ratio needs { Native } {
+    peek_ratio(peek_address(peek_address(output.context + FORMAT_STREAMS) + stream * 8) + STREAM_TIME_BASE)
+}
+
+/// Gives an encoder a frame (0 for the end) and writes every packet it has ready.
+priv fn encode(output: Output, encoder: u64, stream: u64, from: Ratio, to: Ratio, frame: u64) needs { Native } fails { sp.base.Fault } {
+    check(Native.send_frame(encoder, frame), "could not encode")?
+    loop {
+        let code = Native.receive_packet(encoder, output.packet)
+        if code == ERROR_AGAIN || code == ERROR_END { return }
+        check(code, "could not encode")?
+        poke_i32(output.packet + PACKET_STREAM, stream.to_i32())
+        Native.packet_rescale(output.packet, from, to)
+        check(Native.write_packet(output.context, output.packet), "could not write the file")?
+    }
+}
+
+priv fn write_trailer(output: Output) needs { Native } fails { sp.base.Fault } {
+    check(Native.write_trailer(output.context), "could not finish the file")?
+}

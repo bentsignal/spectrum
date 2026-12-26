@@ -1,0 +1,5 @@
+/// Camera RAW: reading the files cameras write, and developing them to pixels. Ported from rawler.
+Package {
+    name: "sp.raw"
+    deps: [Dep { name: "sp.base" }, Dep { name: "image", source: .Blood }]
+}

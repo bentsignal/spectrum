@@ -1,0 +1,101 @@
+/// Exports in the background, one at a time, read from the original files.
+namespace sp.program
+
+/// What to export, and where to.
+pub struct ExportJob {
+    pub video: sp.video.Video
+    pub destination: str
+    pub settings: sp.media.ExportSettings
+    /// The part to write, or all of it.
+    pub range: Option<(sp.time.Time, sp.time.Time)> = .None
+}
+
+/// How an export ended.
+pub enum Exported {
+    /// The file is whole; the encoder that wrote it, such as "libx264".
+    Done { destination: str, encoder: str }
+    /// It was cancelled, and nothing is left of it.
+    Stopped
+    Failed { problem: sp.base.Fault }
+}
+
+priv struct ExportDesk {
+    job: Option<ExportJob>
+    running: bool
+    stop: bool
+    progress: f32
+    result: Option<Exported>
+}
+
+pub fn ExportDesk.new() -> ExportDesk { ExportDesk { job: .None, running: false, stop: false, progress: 0.0, result: .None } }
+
+/// Writes videos to files.
+pub linear struct Exports { priv desk: Desk<ExportDesk> }
+
+/// Starts an export. Fails while another runs.
+pub fn Exports.start(e: Exports, job: ExportJob) fails { sp.base.Fault } {
+    let taken = Desk.ask(e.desk) { mut d =>
+        if d.running || d.job.is_some() { return false }
+        d.job = .Some(job.clone())
+        d.stop = false
+        d.progress = 0.0
+        d.result = .None
+        true
+    }
+    if !taken { fail sp.base.Fault.new("another export is running") }
+}
+
+/// How far along the export is, from 0 to 1, or nothing when none runs.
+pub fn Exports.progress(e: Exports) -> Option<f32> {
+    Desk.look(e.desk) { mut d => if d.running || d.job.is_some() { Option.Some(d.progress) } else { Option<f32>.None } }
+}
+
+/// Stops the export and removes what it wrote. A file already at the destination stays.
+pub fn Exports.cancel(e: Exports) { Desk.ask(e.desk) { mut d => d.stop = true } }
+
+/// How the last export ended, said once.
+pub fn Exports.take_result(e: Exports) -> Option<Exported> { Desk.look(e.desk) { mut d => std.mem.take(mut d.result) } }
+
+pub fn Exports.close(move e: Exports) {
+    let Exports { desk } = move e
+    Desk.look(desk) { mut d => d.stop = true }
+    Desk.close(move desk)
+}
+
+/// Writes what is asked at `desk` until nobody will ring `bell` again.
+priv fn write_exports(desk: std.sync.Shared<std.sync.Mutex<ExportDesk>>, bell: std.sync.Channel<u8>) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
+    while wait_for_bell(bell, .None) != .Closed {
+        let job = std.sync.Shared.with_mutex(desk) { mut d =>
+            d.running = d.job.is_some()
+            std.mem.take(mut d.job)
+        }
+        let .Some(work) = move job else { continue }
+        let program = Program.new()
+        let ended = try write_export(desk, mut program, work)
+        program.close()
+        std.sync.Shared.with_mutex(desk) { mut d =>
+            d.running = false
+            d.result = .Some(match ended {
+                .Ok(encoder) => .Done { destination: work.destination.clone(), encoder: encoder.clone() }
+                .Err(e) => if d.stop { .Stopped } else { .Failed { problem: e.clone() } }
+            })
+        }
+    }
+}
+
+priv fn write_export(desk: std.sync.Shared<std.sync.Mutex<ExportDesk>>, mut program: Program, job: ExportJob) -> str needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } fails { sp.base.Fault } {
+    Files.check_export(job.destination)?
+    let long = std.num.max(job.settings.width, job.settings.height)
+    let stills: Vec<(str, u32)> = []
+    for track in job.video.tracks { for clip in track.clips { find_file(mut program, mut stills, clip.source, long, false) } }
+    let (from, to) = job.range ?? (sp.time.Time.zero(), job.video.duration())
+    export_range(mut program, job.video, job.destination, job.settings, from, to) { share => note_progress(desk, share) }?
+}
+
+/// Notes the share of an export done. False when it should stop.
+priv fn note_progress(desk: std.sync.Shared<std.sync.Mutex<ExportDesk>>, share: f32) -> bool {
+    std.sync.Shared.with_mutex(desk) { mut d =>
+        d.progress = share
+        !d.stop
+    }
+}

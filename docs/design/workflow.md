@@ -226,8 +226,7 @@ On 2026-09-28 the user reviewed the overnight parity build. Lasting rules:
 
 The user subsequently requested a performance comparison before the GPUI work
 and introduced a browser UI with a local native engine as a possible direction.
-See [UI framework research](ui-framework-research.md) for findings and limitations.
-The user subsequently chose GPUI. Browser deployment is optional and must not
+The user subsequently chose GPUI, and in December 2026 the same look in Blood. Browser deployment is optional and must not
 constrain the native implementation. Start a separate GPUI controls demo, then
 project creation and asset import after visual review. CI packages the new demo
 instead of the old desktop app; retain the old app's source and shared engines.

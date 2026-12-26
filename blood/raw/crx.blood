@@ -1,0 +1,333 @@
+namespace sp.raw
+
+// CRX, the packing inside Canon's CR3: a photo in tiles, each of four planes, one for each place of
+// the color filter's two by two square.
+
+/// What a CR3 file says of its packed photo.
+@derive(std.Copy)
+pub struct CrxForm {
+    pub version: u32
+    pub width: u64
+    pub height: u64
+    pub tile_width: u64
+    pub tile_height: u64
+    pub planes: u32
+    pub coding: u32
+    pub levels: u64
+    pub header: u64
+    pub bits: u32
+}
+
+/// Reads a photo's description from the box that holds it.
+pub fn CrxForm.read(d: [u8]) -> CrxForm fails { sp.base.Fault } {
+    if d.len() < 36 { fail cut_short() }
+    let bits = byte(d, 24)
+    // Photos that keep several shots may say the precision again.
+    if be32(d, 32) & 0x8000_0000 != 0 && byte(d, 25) >> 4 == 4 && d.len() >= 56 && be32(d, 56) & 0x4000_0000 != 0 && d.len() > 84 { bits = byte(d, 84) }
+    CrxForm {
+        version: be16(d, 4), width: be32(d, 8).to_u64(), height: be32(d, 12).to_u64()
+        tile_width: be32(d, 16).to_u64(), tile_height: be32(d, 20).to_u64()
+        planes: byte(d, 25) >> 4, coding: byte(d, 26) >> 4, levels: (byte(d, 26) & 15).to_u64()
+        header: be32(d, 28).to_u64(), bits
+    }
+}
+
+/// How many numbers more a band has beside a neighbor: for each number of sizes, what the plane's
+/// size leaves over by 8, and each size, the coarse half's and the fine half's.
+priv const MORE: [[u8; 48]; 3] = [
+    [1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+     1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+    [1, 1, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0, 1, 2, 2, 1, 0, 0, 1, 1, 1, 1, 0, 0,
+     1, 1, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0, 1, 2, 2, 1, 0, 0, 1, 1, 1, 1, 0, 0],
+    [1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 1,
+     1, 1, 1, 2, 2, 1, 1, 0, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+]
+
+/// A tile, before its planes are read.
+priv struct Tile {
+    at: u64
+    size: u64
+    /// How many bytes of varying precision come first, and how many more to pass over.
+    scales: u64 = 0
+    passed: u64 = 0
+    planes: Vec<CrxPlane> = []
+    width: u64 = 0
+    height: u64 = 0
+    steps: Vec<CrxSteps> = []
+}
+
+/// Reads the list of tiles, planes, and bands before the photo's data. Bands' places count from
+/// their tile's start.
+@overflow(wrap)
+priv fn tiles_of(h: [u8], data: u64) -> Vec<Tile> fails { sp.base.Fault } {
+    let out: Vec<Tile> = []
+    let p: u64 = 0
+    let at: u64 = 0
+    while p + 2 <= h.len() {
+        let mark = be16(h, p)
+        if mark == 0 { return move out }
+        if mark != 0xff01 && mark != 0xff11 { fail misfit() }
+        if p + 12 > h.len() { fail cut_short() }
+        let kind = be16(h, p + 2)
+        let t = Tile { at, size: be32(h, p + 4).to_u64() }
+        let sign = be32(h, p + 8) & 0xffff
+        p += 12
+        if kind == 16 {
+            if p + 8 > h.len() || be16(h, p + 6) != 0 || sign != 0x4000 { fail misfit() }
+            t.scales = be32(h, p).to_u64()
+            t.passed = be16(h, p + 4).to_u64()
+            p += 8
+        } else if kind != 8 || sign != 0 { fail misfit() }
+        let used = t.scales + t.passed
+        while be16(h, p) == 0xff02 || be16(h, p) == 0xff12 {
+            if p + 12 > h.len() { fail cut_short() }
+            let size = be32(h, p + 4).to_u64()
+            let flags = be32(h, p + 8)
+            if flags & 0x00ff_ffff != 0 { fail misfit() }
+            p += 12
+            let mask = (flags >> 25) & 3
+            let plane = CrxPlane { sides: Sides {}, bands: [] }
+            let from = used
+            while be16(h, p) == 0xff03 || be16(h, p) == 0xff13 {
+                let new = be16(h, p) == 0xff13
+                let long: u64 = if new { 16 } else { 8 }
+                if p + 4 + long > h.len() || be16(h, p + 2).to_u64() != long { fail misfit() }
+                let whole = be32(h, p + 4).to_u64()
+                let b = CrxBand { width: 0, height: 0, at: at + from, size: 0, above: [], now: [], ks: [] }
+                let unused: u64 = 0
+                if new {
+                    b.step_multi = be16(h, p + 10)
+                    b.step_base = be32(h, p + 12).to_i32()
+                    unused = be16(h, p + 16).to_u64()
+                    if be16(h, p + 18) != 0 { fail misfit() }
+                } else {
+                    let f = be32(h, p + 8)
+                    b.data_starts_with_scale = f & 0x0800_0000 != 0
+                    b.q = (f >> 19) & 0xff
+                    unused = (f & 0x7ffff).to_u64()
+                }
+                p += 4 + long
+                if whole == 0 || whole % 8 != 0 || unused > whole { fail misfit() }
+                b.size = whole - unused
+                if b.at > data || b.size > data - b.at { fail cut_short() }
+                if plane.bands.is_empty() && flags & 0x0800_0000 != 0 {
+                    b.partial = true
+                    b.mask = if mask == 0 { 0 } else { 1i32 << (mask - 1).to_i32() }
+                }
+                plane.bands.push(move b)
+                from += whole
+            }
+            if from - used != size { fail misfit() }
+            used = from
+            t.planes.push(move plane)
+        }
+        if used != t.size || t.planes.len() != 4 { fail misfit() }
+        at += t.size
+        out.push(move t)
+    }
+    move out
+}
+
+/// Works out how large every band of a tile is.
+priv fn CrxPlane.lay_out(mut p: CrxPlane, f: CrxForm, width: u64, height: u64, sides: Sides) fails { sp.base.Fault } {
+    p.sides = sides
+    if p.bands.len() != 3 * f.levels + 1 || width == 0 || height == 0 { fail misfit() }
+    let (w, h) = (width, height)
+    let more_w: u64 = 0
+    let more_h: u64 = 0
+    for lev in 0..f.levels {
+        let row = 6 * (width & 7) + 2 * lev
+        let col = 6 * (height & 7) + 2 * lev
+        let (odd_w, odd_h) = (w & 1, h & 1)
+        w = (w + odd_w) >> 1
+        h = (h + odd_h) >> 1
+        let (left, above): (u64, u64) = (if sides.left { 1 } else { 0 }, if sides.above { 1 } else { 0 })
+        let (w0, w1) = if sides.right { (MORE[f.levels - 1][row].to_u64(), MORE[f.levels - 1][row + 1].to_u64()) } else { (0u64, 0u64) }
+        let (h0, h1) = if sides.below { (MORE[f.levels - 1][col].to_u64(), MORE[f.levels - 1][col + 1].to_u64()) } else { (0u64, 0u64) }
+        let at = (f.levels - lev) * 3
+        p.bands[at].lay_out(f, lev + 1, w + w0 + left - odd_w, h + h0 + above - odd_h, [left, w0, above, h0])
+        p.bands[at - 1].lay_out(f, lev + 1, w + w1, h + h0 + above - odd_h, [0, w1, above, h0])
+        p.bands[at - 2].lay_out(f, lev + 1, w + w0 + left - odd_w, h + h1, [left, w0, 0, h1])
+        more_w = w1
+        more_h = h1
+    }
+    p.bands[0].lay_out(f, f.levels, w + more_w, h + more_h, [0, more_w, 0, more_h])
+    for level in 0..f.levels {
+        let b = 3 * level + 1
+        if level == f.levels - 1 { p.waves.push(CrxWave.new(width, height)?) }
+        else { p.waves.push(CrxWave.new(p.bands[b + 4].width, p.bands[b + 3].height)?) }
+    }
+}
+
+priv fn CrxBand.lay_out(mut b: CrxBand, f: CrxForm, level: u64, width: u64, height: u64, more: [u64; 4]) {
+    b.width = width
+    b.height = height
+    b.above = Vec.filled(width + 2, 0i32)
+    b.now = Vec.filled(width + 2, 0i32)
+    b.ks = Vec.filled(width + 2, 0u32)
+    if f.version == 0x200 && level > 0 {
+        b.first_columns = more[0]
+        b.last_columns = more[1]
+        b.first_rows = more[2]
+        b.last_rows = more[3]
+        b.level_shift = 3 - level
+    }
+}
+
+/// Reads how precisely each part of a tile was kept.
+@overflow(wrap)
+priv fn steps_of(src: [u8], f: CrxForm, width: u64, height: u64) -> Vec<CrxSteps> fails { sp.base.Fault } {
+    let (w, h) = ((width + 7) >> 3, (height + 1) >> 1)
+    let b = CrxBand { width: w, height: h, at: 0, size: src.len(), above: Vec.filled(w + 2, 0i32), now: Vec.filled(w + 2, 0i32), ks: [] }
+    let all: Vec<i32> = Vec.with_capacity(w * h)
+    for y in 0..h {
+        if y == 0 {
+            for x in 1..w + 1 {
+                let v = b.number(src, 23, 8)
+                b.learn(v, 7)
+                b.now[x] = b.now[x - 1] + crx_signed(v)
+            }
+        } else {
+            b.now[0] = b.above[1]
+            let slope = b.above[1] - b.above[0]
+            for x in 1..w + 1 {
+                let (left, up) = (b.now[x - 1], b.above[x])
+                let fall = b.above[x - 1] - left
+                let guess = if (fall < 0) == (slope < 0) { left + slope } else if (left < up) == (slope < 0) { left } else { up }
+                let v = b.number(src, 23, 8)
+                b.now[x] = guess + crx_signed(v)
+                if x < w {
+                    slope = b.above[x + 1] - up
+                    v = (v + 2 * slope.unsigned_abs()) >> 1
+                }
+                b.learn(v, 7)
+            }
+        }
+        b.now[w + 1] = b.now[w] + 1
+        for x in 1..w + 1 { all.push(b.now[x] + 4) }
+        let above = std.mem.replace(mut b.above, [])
+        let now = std.mem.replace(mut b.now, move above)
+        b.above = move now
+        if b.bits.over { fail cut_short() }
+    }
+    let out: Vec<CrxSteps> = []
+    for i in 0..f.levels {
+        let joined = 1u64 << (f.levels - 1 - i)
+        let rows = (height + 2 * joined - 1) / (2 * joined)
+        let steps: Vec<u32> = Vec.with_capacity(rows * w)
+        for y in 0..rows {
+            for x in 0..w {
+                let sum: i32 = 0
+                for k in 0..joined { sum += all[std.num.min(y * joined + k, h - 1) * w + x] }
+                let n = joined.to_i32()
+                // Three sizes round towards zero one way, two another; both as rawler does.
+                if n == 4 && sum < 0 { sum += 3 }
+                steps.push(crx_step((sum / n).to_i64()))
+            }
+        }
+        out.push(CrxSteps { width: w, steps: move steps })
+    }
+    move out
+}
+
+/// Every row of one plane.
+priv fn CrxPlane.numbers(mut p: CrxPlane, src: [u8], steps: Vec<CrxSteps>, width: u64, height: u64) -> Vec<i32> fails { sp.base.Fault } {
+    let out: Vec<i32> = Vec.filled(width * height, 0i32)
+    let levels = p.waves.len()
+    if levels > 0 { p.start(src, steps)? }
+    for y in 0..height {
+        if levels > 0 {
+            p.read(src, steps, levels - 1)?
+            p.join(levels - 1)?
+            let at = p.waves[levels - 1].take_line()
+            let _ = std.slice.copy_from(mut out[y * width..(y + 1) * width], p.waves[levels - 1].lines[at])
+        } else {
+            p.bands[0].next_row(src)?
+            let _ = std.slice.copy_from(mut out[y * width..(y + 1) * width], p.bands[0].now[1..width + 1])
+        }
+    }
+    move out
+}
+
+/// Unpacks a photo: `src` holds the list of its parts and then their data.
+pub fn crx_photo(src: [u8], f: CrxForm) -> Vec<u16> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    if f.planes != 4 { fail refused("Failed to decode raw: General error: Plane configration ${f.planes} is not supported") }
+    if f.tile_width == 0 || f.tile_height == 0 || f.levels > 3 || f.bits == 0 || f.bits > 16 { fail misfit() }
+    if f.coding != 0 && f.coding != 3 { fail refused("Failed to decode raw: General error: Unsupported encoding type ${f.coding}") }
+    check_size(f.width, f.height)?
+    let head = part(src, 0, f.header)?
+    let data = src[f.header..]
+    let across = (f.width + f.tile_width - 1) / f.tile_width
+    let down = (f.height + f.tile_height - 1) / f.tile_height
+    let tiles = tiles_of(head, data.len())?
+    if across == 0 || across > 255 || down == 0 || down > 255 || tiles.len() != across * down { fail misfit() }
+    for i in 0..tiles.len() {
+        let (col, row) = (i % across, i / across)
+        let w = if col + 1 < across { f.tile_width } else { f.width - f.tile_width * (across - 1) }
+        let h = if row + 1 < down { f.tile_height } else { f.height - f.tile_height * (down - 1) }
+        let sides = Sides { above: row > 0, below: row + 1 < down, left: col > 0, right: col + 1 < across }
+        tiles[i].width = w >> 1
+        tiles[i].height = h >> 1
+        for p in 0..4u64 { tiles[i].planes[p].lay_out(f, w >> 1, h >> 1, sides)? }
+        if tiles[i].scales > 0 { tiles[i].steps = steps_of(part(data, tiles[i].at, tiles[i].scales)?, f, w >> 1, h >> 1)? }
+        // rawler puts lower tiles where their width says; only square ones land in the right place.
+        if row * f.tile_width + (h >> 1) * 2 > f.height || (row > 0 && f.tile_width & 1 == 1) { fail misfit() }
+    }
+    let planes: Vec<CrxPlane> = []
+    for i in 0..tiles.len() {
+        let own: Vec<CrxPlane> = std.mem.replace(mut tiles[i].planes, [])
+        for p in move own { planes.push(move p) }
+    }
+    std.tasks.par_for_chunks_mut(mut planes, 1) { i, mut one =>
+        let t = tiles[i / 4]
+        match try one[0].numbers(data, t.steps, t.width, t.height) {
+            .Ok(rows) => { one[0].rows = move rows }
+            .Err(e) => { one[0].fault = .Some(move e) }
+        }
+    }
+    for i in 0..planes.len() { let e: Option<sp.base.Fault> = std.mem.replace(mut planes[i].fault, .None); if move e is .Some(e) { fail move e } }
+    let out: Vec<u16> = Vec.filled(f.width * f.height, 0u16)
+    std.tasks.par_for_chunks_mut(mut out, f.width * 2) { y, mut rows =>
+        if rows.len() == f.width * 2 {
+            for i in 0..tiles.len() {
+                let t = tiles[i]
+                let first = i / across * f.tile_width / 2
+                if y >= first && y < first + t.height {
+                    let from = (y - first) * t.width
+                    let to = from + t.width
+                    let x = i % across * f.tile_width
+                    join_planes(f, planes[i * 4].rows[from..to], planes[i * 4 + 1].rows[from..to], planes[i * 4 + 2].rows[from..to], planes[i * 4 + 3].rows[from..to], x, mut rows)
+                }
+            }
+        }
+    }
+    move out
+}
+
+/// Turns a row of each plane into two rows of samples.
+@overflow(wrap)
+priv fn join_planes(f: CrxForm, a: [i32], b: [i32], c: [i32], d: [i32], x: u64, mut out: [u16]) {
+    let upper = x
+    let lower = f.width + x
+    let top = (1i32 << f.bits.to_i32()) - 1
+    let middle = 1i32 << (f.bits - 1).to_i32()
+    for i in 0..a.len() {
+        let (v0, v1, v2, v3) = (a[i], b[i], c[i], d[i])
+        if f.coding == 3 {
+            let base = (middle << 10) + (v0 << 10)
+            let green = base - 168 * v1 - 585 * v3
+            green = if green < 0 { -(((-green + 512) >> 9) & -2) } else { ((green + 512) >> 9) & -2 }
+            v0 = (base + 1510 * v3 + 512) >> 10
+            v3 = (base + 1927 * v1 + 512) >> 10
+            v1 = (v2 + green + 1) >> 1
+            v2 = (green - v2 + 1) >> 1
+        } else { v0 += middle; v1 += middle; v2 += middle; v3 += middle }
+        out[upper + i * 2] = within(v0, top)
+        out[upper + i * 2 + 1] = within(v1, top)
+        out[lower + i * 2] = within(v2, top)
+        out[lower + i * 2 + 1] = within(v3, top)
+    }
+}
+
+@inline(always)
+priv fn within(v: i32, top: i32) -> u16 { (if v < 0 { 0 } else if v > top { top } else { v }).to_u16() }

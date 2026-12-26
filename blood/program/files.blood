@@ -1,0 +1,30 @@
+/// Where the files behind a video's clips are, asked by the engine's threads, so finding or making
+/// one never holds the window. The app gives the engine its library's: `sp.assets.LibraryFiles`.
+namespace sp.program
+
+/// The file an asset is read from.
+pub struct Found {
+    pub path: str
+    /// Footage's playback copy, if it is made, and the degrees that turn its pictures upright.
+    pub copy: Option<(str, u16)>
+}
+
+/// A playback copy to make, and where to put it.
+pub struct CopyPlan { pub source: str, pub destination: str }
+
+/// How the engine's threads tell the app's loop that a paused frame is ready, so it shows at once
+/// rather than at the loop's next pass.
+pub shareable service Loop { fn wake() }
+
+/// For a loop that comes back by itself.
+pub layer Polled: Loop { fn wake() {} }
+
+pub shareable service Files {
+    /// Footage or audio's file, or a picture file of an image or canvas for a frame `long` pixels
+    /// on its long edge.
+    fn find(asset: str, long: u32) -> Found fails { sp.base.Fault }
+    /// The playback copy footage needs and does not have yet.
+    fn copy_to_make(asset: str) -> Option<CopyPlan> fails { sp.base.Fault }
+    /// Fails unless a file may be written there: the library's own folders are not for exports.
+    fn check_export(destination: str) fails { sp.base.Fault }
+}

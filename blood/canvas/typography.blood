@@ -1,0 +1,153 @@
+namespace sp.canvas
+
+/// A font file embedded in the document.
+@derive(std.Eq, std.Json)
+pub struct FontAsset {
+    pub id: u64
+    pub family: str
+    pub style: str
+    pub weight: u16
+    pub slant: sp.fonts.Slant
+    pub source_name: str
+    /// What the font's own metadata allows; not legal advice.
+    pub embedding_permission: sp.fonts.Embedding = .Installable
+    pub subset_allowed: bool
+    pub content_hash: str
+    pub path: str
+}
+
+/// Reads and checks a font file to embed as font `id`.
+pub fn FontAsset.import(id: u64, path: str) -> FontAsset needs { std.sys.Fs } fails { sp.base.Fault } {
+    let font = sp.fonts.FontSource.read(path)?
+    let resolved = std.sys.Fs.resolve(path) catch { e => fail sp.base.io(e, "could not open font $path") }
+    FontAsset {
+        id
+        family: font.family.clone()
+        style: font.style.clone()
+        weight: font.weight
+        slant: font.slant
+        source_name: file_name(path)
+        embedding_permission: font.embedding
+        subset_allowed: font.subset_allowed
+        content_hash: font.content_hash.clone()
+        path: move resolved
+    }
+}
+
+/// The font file again, failing if it is no longer the one that was embedded.
+pub fn FontAsset.source(f: FontAsset) -> sp.fonts.FontSource needs { std.sys.Fs } fails { sp.base.Fault } {
+    let font = sp.fonts.FontSource.read(f.path)?
+    if font.content_hash != f.content_hash { fail fault("the font file for ${f.family} changed after it was embedded") }
+    if font.family != f.family || font.style != f.style || font.weight != f.weight || font.slant != f.slant
+        || font.embedding != f.embedding_permission || font.subset_allowed != f.subset_allowed {
+        fail fault("embedded font metadata does not match its immutable source snapshot")
+    }
+    font
+}
+
+/// The font file's bytes, checked as `source` does.
+fn FontAsset.file(f: FontAsset) -> Vec<u8> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let sp.fonts.FontSource { bytes, .. } = f.source()?
+    bytes
+}
+
+/// How text is shaped: with default OpenType features, in a BCP 47 language when one is set.
+@derive(std.Eq, std.Json)
+pub struct TextShaping { @std.Json(omit_empty) pub language: Option<str> = .None }
+
+// Documents leave out shaping that says nothing, so the canonical form of that is no shaping at all.
+priv fn canonical_shaping(shaping: Option<TextShaping>) -> Option<TextShaping> fails { sp.base.Fault } {
+    let .Some(s) = shaping else { return .None }
+    let .Some(language) = s.language else { return .None }
+    if language.is_empty() || language.len() > 63 {
+        fail fault("text shaping language must contain between 1 and 63 bytes")
+    }
+    let canonical = sp.fonts.canonical_language(language)?
+    if canonical.is_empty() { return .None }
+    if canonical.len() > 63 { fail fault("canonical text shaping language exceeds 63 bytes") }
+    .Some(TextShaping { language: .Some(move canonical) })
+}
+
+/// How a text layer is set.
+@derive(std.Eq, std.Json)
+pub struct TextTypography {
+    pub font_id: Option<u64> = .None
+    @std.Json(omit_empty) pub shaping: Option<TextShaping> = .None
+    pub alignment: sp.fonts.Alignment = .Left
+    /// Line spacing as a multiple of the font's natural height.
+    pub line_height: f32 = 1.25
+    /// Extra pixels between characters.
+    pub tracking: f32 = 0.0
+    /// Wraps and aligns within this many pixels.
+    pub box_width: Option<f32> = .None
+    pub effects: sp.fonts.TextEffects = sp.fonts.TextEffects {}
+}
+
+impl std.Default for TextTypography { fn default() -> TextTypography { TextTypography {} } }
+
+/// The shaping language, or empty for none in particular.
+pub fn TextTypography.language(t: TextTypography) -> str {
+    if t.shaping is .Some(s) && s.language is .Some(language) { return language.clone() }
+    ""
+}
+
+pub fn TextTypography.sanitized(t: TextTypography) -> TextTypography fails { sp.base.Fault } {
+    let e = t.effects
+    e.outline_width = sp.imaging.clamp(e.outline_width, 0.0, 128.0)
+    e.shadow_offset_x = sp.imaging.clamp(e.shadow_offset_x, -2048.0, 2048.0)
+    e.shadow_offset_y = sp.imaging.clamp(e.shadow_offset_y, -2048.0, 2048.0)
+    TextTypography {
+        font_id: t.font_id
+        shaping: canonical_shaping(t.shaping)?
+        alignment: t.alignment
+        line_height: sp.imaging.clamp(t.line_height, 0.5, 4.0)
+        tracking: sp.imaging.clamp(t.tracking, -100.0, 500.0)
+        box_width: if t.box_width is .Some(w) { .Some(sp.imaging.clamp(w, 1.0, 100_000.0)) } else { .None }
+        effects: e
+    }
+}
+
+/// Fails when a measurement is not a real number.
+pub fn TextTypography.require_finite(t: TextTypography) fails { sp.base.Fault } {
+    require_finite("line height", t.line_height)?
+    require_finite("tracking", t.tracking)?
+    require_finite("outline width", t.effects.outline_width)?
+    require_finite("shadow x", t.effects.shadow_offset_x)?
+    require_finite("shadow y", t.effects.shadow_offset_y)?
+    if t.box_width is .Some(width) { require_finite("text box width", width)? }
+}
+
+/// What a text layer is called until someone names it: the start of its first line.
+pub fn default_text_layer_name(text: str) -> str {
+    for line in text.lines() {
+        let start = line.trim()
+        if start.is_empty() { continue }
+        let name = ""
+        let taken: u64 = 0
+        for c in start.chars() {
+            if taken == 24 { break }
+            name.push_char(c)
+            taken += 1
+        }
+        return name
+    }
+    "Text"
+}
+
+priv fn file_name(path: str) -> str {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' || path.byte(i) == '\\' { start = i + 1 }
+    }
+    path[start..path.len()].clone()
+}
+
+/// The name of a file without its folder or extension.
+priv fn file_stem(path: str) -> str {
+    let name = file_name(path)
+    for back in 1..name.len() {
+        let i = name.len() - back
+        if name.byte(i) == '.' { return name[0..i].clone() }
+    }
+    name
+}

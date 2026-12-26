@@ -1,0 +1,166 @@
+/// Saving and history for the open photo, kept in step with the library. The view never waits for
+/// either: this session's edits step back and forth at once, and the library catches up behind.
+namespace sp.app
+
+/// Quiet time after the last edit before it is saved.
+priv const SAVE_AFTER: i64 = 400 * MS
+
+/// Something to do in the library, in order.
+pub enum Durable {
+    Save { id: sp.revisions.Id, edits: sp.imaging.Adjustments }
+    /// A step back or forward; `reload` shows afterwards what the library holds.
+    Step { id: sp.revisions.Id, forward: bool, reload: bool }
+}
+
+pub struct PhotoEdits {
+    /// Edits waiting for a pause, and when they are saved.
+    priv pending: Option<(sp.revisions.Id, sp.imaging.Adjustments)> = .None
+    priv due: i64 = 0
+    /// A timer looks whether they are due.
+    priv timed: bool = false
+    priv queue: Vec<Durable> = []
+    priv busy: bool = false
+    /// The edits after each save this session, oldest first; each is one step of the library's
+    /// history.
+    priv past: Vec<sp.imaging.Adjustments> = []
+    priv future: Vec<sp.imaging.Adjustments> = []
+    /// The revision each photo's edits go on from: the one on screen.
+    pub revisions: Map<sp.revisions.Id, sp.revisions.Id> = Map.new()
+}
+
+/// Whether every save and step is done.
+pub fn PhotoEdits.idle(e: PhotoEdits) -> bool { e.pending.is_none() && e.queue.is_empty() && !e.busy }
+
+/// Starts the history at the edits just loaded.
+pub fn PhotoEdits.reset(mut e: PhotoEdits, edits: sp.imaging.Adjustments) {
+    e.past = [edits.clone()]
+    e.future.clear()
+}
+
+/// Turns waiting edits into a queued save and a step of history.
+pub fn PhotoEdits.checkpoint(mut e: PhotoEdits) {
+    let waiting = std.mem.take(mut e.pending)
+    let .Some((id, edits)) = move waiting else { return }
+    if e.past.len() > 0 && e.past[e.past.len() - 1] == edits { return }
+    e.past.push(edits.clone())
+    e.future.clear()
+    e.queue.push(.Save { id, edits })
+}
+
+/// Steps this session's edits. The answer is what to show, unless only the library knows.
+pub fn PhotoEdits.step(mut e: PhotoEdits, id: sp.revisions.Id, forward: bool) -> Option<sp.imaging.Adjustments> {
+    e.checkpoint()
+    let shown: Option<sp.imaging.Adjustments> = .None
+    if forward {
+        if move (try e.future.pop()).ok() is .Some(next) {
+            shown = .Some(next.clone())
+            e.past.push(next)
+        }
+    } else if e.past.len() > 1 {
+        if move (try e.past.pop()).ok() is .Some(now) { e.future.push(now) }
+        shown = .Some(e.past[e.past.len() - 1].clone())
+    }
+    e.queue.push(.Step { id, forward, reload: shown.is_none() })
+    shown
+}
+
+/// Saves the open photo's edits once they pause.
+priv fn schedule_save(mut a: App) {
+    let .Image(id) = a.open else { return }
+    if a.image.edits.pending is .Some((other, _)) && other != id { a.image.edits.checkpoint() }
+    a.image.edits.pending = .Some((id, a.image.adjust.clone()))
+    a.image.edits.due = a.ui.now + SAVE_AFTER
+    if a.image.edits.timed { return }
+    a.image.edits.timed = true
+    let _ = a.ui.after((SAVE_AFTER / MS).to_u32(), .Image(.SaveDue))
+}
+
+priv fn save_due(mut a: App) needs { Outside } {
+    a.image.edits.timed = false
+    if a.image.edits.pending.is_none() { return }
+    let left = a.image.edits.due - a.ui.now
+    if left <= 0 { save_now(mut a); return }
+    a.image.edits.timed = true
+    let _ = a.ui.after((left / MS).to_u32() + 1, .Image(.SaveDue))
+}
+
+/// Saves waiting edits at once.
+pub fn save_now(mut a: App) needs { Outside } {
+    a.image.edits.checkpoint()
+    next_durable(mut a)
+}
+
+/// Whether every photo's edits are in the library, an image's edited on a canvas too.
+pub fn App.photos_saved(a: App) -> bool { a.image.edits.idle() && !a.image.shared_busy }
+
+/// Does what is queued in order, one at a time, away from the screen.
+priv fn next_durable(mut a: App) {
+    if a.image.edits.busy || a.image.edits.queue.is_empty() { return }
+    let service = if a.store is .Some(s) { s.service.clone() } else { return }
+    let first = (try a.image.edits.queue.remove(0)).ok()
+    let .Some(does) = move first else { return }
+    a.image.edits.busy = true
+    let id = match does { .Save { id, .. } => id, .Step { id, .. } => id }
+    // Edits go on from the revision on screen, never from where an agent has moved on to.
+    let from = a.image.edits.revisions.get_cloned(id)
+    a.send(.Now, .Image(.Save { service, does, from }))
+}
+
+/// What a save or a step came to.
+pub struct Saved {
+    pub id: sp.revisions.Id
+    pub reload: bool
+    pub revision: Option<sp.revisions.Id> = .None
+    pub stamp: Option<(i64, u64)> = .None
+    pub wrong: str = ""
+    pub cost: i64 = 0
+}
+
+pub fn save_photo(service: sp.assets.Service, move does: Durable, from: Option<sp.revisions.Id>) -> Saved needs { Away } {
+    let began = std.sys.Clock.now().to_i64()
+    let (id, reload, command) = match move does {
+        .Save { id, edits } => (id, false, sp.image.Command.SetAdjustments { adjustments: edits })
+        .Step { id, forward, reload } => (id, reload, if forward { sp.image.Command.Redo } else { sp.image.Command.Undo })
+    }
+    let out = Saved { id, reload }
+    let done = try {
+        let edit = service.edit_image(id, [command], from)?
+        (edit.view.revision, sp.assets.file_stamp(edit.document))
+    }
+    match done {
+        .Ok((revision, stamp)) => { out.revision = .Some(revision); out.stamp = stamp }
+        .Err(e) => out.wrong = e.message.clone()
+    }
+    out.cost = std.sys.Clock.now().to_i64() - began
+    out
+}
+
+priv fn photo_saved(mut a: App, s: Saved) needs { Outside } {
+    a.image.edits.busy = false
+    a.record_value("image_save", s.cost.to_f64() / MS.to_f64())
+    if s.revision is .Some(r) {
+        a.image.edits.revisions.insert(s.id, r)
+        saved_stamp(mut a, s.id, s.stamp)
+    }
+    forget_thumbnail(mut a, s.id)
+    if s.wrong != "" { a.say_error(s.wrong) } else if s.reload && a.open == .Image(s.id) { refresh_open_image(mut a, s.id) }
+    next_durable(mut a)
+}
+
+/// The open image and the revision shown, unless something is waiting to save.
+pub fn App.image_settled(a: App) -> Option<(sp.revisions.Id, Option<sp.revisions.Id>)> {
+    let .Image(id) = a.open else { return .None }
+    if !a.image.edits.idle() || a.image.shared_busy { return .None }
+    .Some((id, a.image.edits.revisions.get_cloned(id)))
+}
+
+/// Ctrl+Z and Ctrl+Shift+Z on the open photo.
+pub fn step_image_history(mut a: App, forward: bool) needs { Outside } {
+    let .Image(id) = a.open else { return }
+    if move a.image.edits.step(id, forward) is .Some(edits) {
+        a.image.adjust = edits
+        settle_color_sliders(mut a)
+        render_preview(mut a)
+    }
+    next_durable(mut a)
+}

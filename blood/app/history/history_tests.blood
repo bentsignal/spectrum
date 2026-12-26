@@ -1,0 +1,74 @@
+namespace sp.app
+
+priv fn history_id(n: u64) -> sp.revisions.Id { sp.revisions.Id { uuid: std.Uuid { hi: 1, lo: n } } }
+
+priv fn revision_by(who: str, n: u64, parent: Option<u64>, at: i64) -> sp.revisions.Revision {
+    sp.revisions.Revision {
+        id: history_id(n), track_id: history_id(900), change_set_id: history_id(901)
+        parent_id: if parent is .Some(p) { .Some(history_id(p)) } else { .None }
+        actor: sp.revisions.Actor { id: who.clone(), display_name: who.clone(), kind: if who == "You" { .Human } else { .Agent } }
+        session_id: history_id(902), created_at_ms: at, application_version: "test", label: .Some("edit $at"), command_count: 1
+    }
+}
+
+/// 0 - 1 - 2 - 3
+///      \- 4 - 5      (an agent's branch from 1)
+///      \- 6          (another from 1)
+priv fn small_tree() -> HistoryLayout {
+    lay_out_history(sp.document.History {
+        root: history_id(0), current: history_id(3)
+        revisions: [
+            revision_by("You", 0, .None, 0), revision_by("You", 1, .Some(0), 1), revision_by("You", 2, .Some(1), 2), revision_by("Helper", 4, .Some(1), 3)
+            revision_by("You", 3, .Some(2), 4), revision_by("Helper", 5, .Some(4), 5), revision_by("You", 6, .Some(1), 6)
+        ]
+        sessions: []
+        names: [sp.document.RevisionName { revision: history_id(4), name: "Moody" }, sp.document.RevisionName { revision: history_id(1), name: "Base" }]
+    })
+}
+
+priv fn history_spot(l: HistoryLayout, n: u64) -> (u32, u32) {
+    let at = l.find(history_id(n)) ?? 99
+    (l.nodes[at].depth, l.nodes[at].row)
+}
+
+priv fn title_of(l: HistoryLayout, tip: u64) -> str { l.title(l.branch_at(history_id(tip)) ?? 99) }
+
+test "rows never cross and branches take their names" {
+    let l = small_tree()
+    assert history_spot(l, 0) == (0, 0) && history_spot(l, 1) == (1, 0) && history_spot(l, 2) == (2, 0) && history_spot(l, 3) == (3, 0)
+    assert history_spot(l, 4) == (2, 1) && history_spot(l, 5) == (3, 1) && history_spot(l, 6) == (2, 2)
+    assert (l.rows, l.depth) == (3, 3)
+    // The first branch runs back to the start and takes "Base".
+    assert title_of(l, 3) == "Base"
+    assert title_of(l, 5) == "Moody"
+    // A branch with no name of its own is called after who made it.
+    assert title_of(l, 6) == "Your branch"
+    assert l.find(history_id(50)).is_none() && l.branch_at(history_id(50)).is_none()
+}
+
+test "a long history lays out without recursion" {
+    let revisions: Vec<sp.revisions.Revision> = []
+    for n in 0..20000u64 { revisions.push(revision_by("You", n, if n == 0 { .None } else { .Some(n - 1) }, n.to_i64())) }
+    let l = lay_out_history(sp.document.History { root: history_id(0), current: history_id(19999), revisions, sessions: [], names: [] })
+    assert (l.rows, l.depth) == (1, 19999)
+    assert l.branches.len() == 1
+}
+
+test "how long ago reads as a person says it" {
+    assert ago(1000, 999000) == "just now" && ago(1000, 2000000) == "just now"
+    assert ago(1000, 1000000 - 60000) == "1 min ago"
+    assert ago(100000, 100000000 - 7300000) == "2 h ago"
+    assert ago(1000000, 1000000000 - 86400000 * 3) == "3 days ago"
+}
+
+test "the large preview fits the sidebar's width, and tall ones its height" {
+    assert history_preview_size(200.0, 100.0) == (258.0, 129.0)
+    assert history_preview_size(100.0, 200.0) == (150.0, 300.0)
+}
+
+test "part of the tree stays on screen, however far it is panned" {
+    // A tree 500 wide in a view of 1000 keeps 60 at either side.
+    assert tree_kept_on(-900.0, 500.0, 1000.0) == -440.0
+    assert tree_kept_on(2000.0, 500.0, 1000.0) == 940.0
+    assert tree_kept_on(100.0, 500.0, 1000.0) == 100.0
+}

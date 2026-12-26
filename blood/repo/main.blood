@@ -1,0 +1,38 @@
+/// `list` prints the tasks still open, most urgent first; `check` only checks. Both fail when a
+/// document, a task, or a source file breaks a rule in `rules.blood`. Run from anywhere in the
+/// repository.
+namespace sp.repo
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let a = std.os.args()
+    let command = if a.len() > 0 { a[0].clone() } else { "list" }
+    if command != "list" && command != "check" {
+        std.sys.Stdio.eprintln("unknown command: $command; use list or check")
+        return 2
+    }
+    try {
+        let root = root_from(".")?
+        let tasks = check(root)?
+        if command == "check" {
+            say("Documents, tasks, and sources are valid.")?
+        } else {
+            for t in tasks { if t.is_open() { say("${padded(t.priority, 7)} ${padded(t.status, 11)} ${t.title} (${t.path})")? } }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("$e")
+            1
+        }
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { sp.base.Fault } {
+    std.sys.Stdio.write_out("$line\n") catch { e => fail sp.base.io(e, "could not print") }
+}
+
+priv fn padded(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}

@@ -1,0 +1,91 @@
+/// `bench [--window] FOLDER FOOTAGE PHOTO SONG [SCENARIO...]`: imports the files into a library made in FOLDER
+/// (used again when it is there), makes the footage's playback copy and the edit, runs the
+/// scenarios, and prints each measure beside its budget as JSON lines. Sound goes nowhere. With
+/// `--window` a small window shows meanwhile, which Windows needs to schedule it like the app.
+///
+/// The app's own benchmark uses six seconds of 3840x2160 10-bit HEVC at 59.94 fps with grain; see
+/// `app/benchmark`.
+namespace sp.bench
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Random } {
+    let a = std.os.args()
+    let windowed = a.len() > 0 && a[0] == "--window"
+    if windowed { let _ = a.try_remove(0) }
+    if a.len() < 4 {
+        std.sys.Stdio.eprintln("usage: bench [--window] FOLDER FOOTAGE PHOTO SONG [SCENARIO...]")
+        return 2
+    }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native, sp.media.Native, sp.program.Wave, Machine } {
+        try {
+            let made = prepare(a[0], a[1], a[2], a[3])?
+            let only: Vec<str> = []
+            for i in 4..a.len() { only.push(a[i].clone()) }
+            let window = if windowed { show_window() } else { 0u64 }
+            defer close_window(window)
+            if measure(a[0], made, only)? { 0 } else { 1 }
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("$e")
+                1
+            }
+        }
+    }
+}
+
+/// What the scenarios open.
+struct Made { footage: sp.revisions.Id, song: sp.revisions.Id, video: sp.revisions.Id }
+
+/// Imports the files and makes the edit, unless an earlier run did.
+priv fn prepare(folder: str, footage: str, photo: str, song: str) -> Made needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    let s = sp.assets.Service.open(folder)?
+    let found: Vec<Option<sp.revisions.Id>> = [.None, .None, .None]
+    for asset in s.assets()? {
+        if asset.kind == .Footage { found[0] = .Some(asset.id) }
+        if asset.kind == .Audio { found[1] = .Some(asset.id) }
+        if asset.kind == .Video { found[2] = .Some(asset.id) }
+    }
+    if found[0] is .Some(f) && found[1] is .Some(a) && found[2] is .Some(v) { return Made { footage: f, song: a, video: v } }
+    let imported = s.import_files([footage.clone(), photo.clone(), song.clone()])?.assets
+    let made = Made { footage: imported[0].id, song: imported[2].id, video: imported[0].id }
+    let started = std.sys.Clock.now()
+    let _ = s.make_playback_copy(made.footage) { _ => true }?
+    std.sys.Stdio.eprintln("playback copy made in ${(std.sys.Clock.now() - started) / 1000000} ms")
+    made.video = make_edit(s, made.footage, imported[1].id, made.song)?
+    made
+}
+
+/// A 4K edit: the footage cut in three on V1 and again after it, a photo over the second cut on V2,
+/// and the song under all of it. The footage after six seconds slows to a quarter, then plays
+/// backward.
+priv fn make_edit(s: sp.assets.Service, footage: sp.revisions.Id, photo: sp.revisions.Id, song: sp.revisions.Id) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let .Some(video) = s.open_media(footage)?.media.info.video else { fail sp.base.Fault.new("the first file must be footage") }
+    let rate = video.rate
+    let edit = s.create_video("Benchmark edit", video.width, video.height, rate)?.id
+    let v1 = track(s.video(edit)?, "V1")?
+    let _ = s.edit_video(edit, [
+        s.clip_command(footage, at(rate, 0.0), .Some(s.video(edit)?.tracks[v1].id))?
+        s.clip_command(footage, at(rate, 6.0), .Some(s.video(edit)?.tracks[v1].id))?
+        .Split { at: at(rate, 2.0) }, .Split { at: at(rate, 4.0) }
+        s.clip_command(photo, at(rate, 3.0))?, s.clip_command(song, at(rate, 0.0))?
+    ])?
+    let doc = s.video(edit)?
+    let still = doc.tracks[track(doc, "V2")?].clips[0].id
+    let clips = doc.tracks[track(doc, "V1")?].clips.len()
+    let ramped = doc.tracks[track(doc, "V1")?].clips[clips - 1].id
+    let keys: Vec<sp.video.VelocityKey> = [
+        sp.video.VelocityKey { at: at(rate, 0.0), percent: 100.0 }, sp.video.VelocityKey { at: at(rate, 1.0), percent: 25.0 }
+        sp.video.VelocityKey { at: at(rate, 2.5), percent: -100.0 }
+    ]
+    let _ = s.edit_video(edit, [
+        .Trim { clip: still, edge: .End, by: at(rate, -3.0) }, .SetSpeed { clip: ramped, speed: .Velocity { keys } }
+    ])?
+    edit
+}
+
+priv fn track(video: sp.video.Video, name: str) -> u64 fails { sp.base.Fault } {
+    let .Some(found) = video.track_named(name) else { fail sp.base.Fault.new("the edit has no track $name") }
+    found
+}
+
+/// A time in seconds, on a frame.
+priv fn at(rate: sp.time.FrameRate, seconds: f64) -> sp.time.Time { rate.time_of(std.f64.round(seconds * rate.fps()).to_i64()) }

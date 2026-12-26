@@ -1,0 +1,119 @@
+namespace sp.net
+
+/// Answers one connection on `listener` with `answer`, and returns what was asked.
+priv fn answer_once(listener: std.os.Fd, answer: str) -> str needs { std.sys.Net } {
+    let peer = std.sys.Net.accept(listener) catch { _ => return "" }
+    let asked = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(peer, mut asked, 4096) ?? 0
+        if n == 0 || (asked.to_str() ?? "").ends_with("\r\n\r\n") { break }
+    }
+    let _ = try std.sys.Net.send(peer, answer)
+    let _ = try std.sys.Net.shutdown_write(peer)
+    // Until the other side is done, or closing would cut off what it has not read.
+    let rest = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(peer, mut rest, 4096) ?? 0) > 0 {}
+    let _ = try std.sys.Net.close(move peer)
+    asked.to_str() ?? ""
+}
+
+test "addresses are taken apart, and only secure ones are taken" {
+    let a = Address.parse("https://api.github.com/repos/a/b?per_page=100")?
+    assert a.secure && a.host == "api.github.com" && a.port == 443 && a.path == "/repos/a/b?per_page=100" && a.url() == "https://api.github.com/repos/a/b?per_page=100"
+    let b = Address.parse("http://127.0.0.1:8080")?
+    assert !b.secure && b.port == 8080 && b.path == "/" && b.url() == "http://127.0.0.1:8080/"
+    for bad in ["http://github.com/", "ftp://github.com/", "https://", "https://me@github.com/", "https://github.com:x/"] {
+        let r = try Address.parse(bad)
+        assert r is .Err(_)
+    }
+}
+
+test "a proxy is read from its address" {
+    assert proxy_named("http://127.0.0.1:3128/") == .Some("127.0.0.1:3128")
+    assert proxy_named("proxy.example:80") == .Some("proxy.example:80")
+    assert proxy_named("http://me:secret@proxy.example") == .None
+    assert proxy_named("socks5://127.0.0.1:1") == .None
+}
+
+test "a request sends its headers and nothing about the person" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let t = fork { answer_once(listener, "HTTP/1.1 200 OK\r\nSet-Cookie: a=b\r\nContent-Length: 5\r\n\r\nhello") }
+            let got = try get("http://127.0.0.1:$port/list?n=1", [Header { name: "User-Agent", value: "Spectrum-updater" }, Header { name: "Accept", value: "text/x" }])
+            let asked = std.tasks.Task.join_ok(move t)
+            assert got is .Ok("hello")
+            if std.os.target() is .MacOs {
+                // It sends more than that, in an order of its own.
+                let lines: Vec<str> = []
+                for l in asked.split("\r\n") { lines.push(l.clone()) }
+                lines.sort()
+                assert std.text.join(lines, "|") == "||Accept-Encoding: identity|Accept-Language: *|Accept: text/x|Connection: keep-alive|GET /list?n=1 HTTP/1.1|Host: 127.0.0.1:$port|User-Agent: Spectrum-updater"
+            } else {
+                assert asked == "GET /list?n=1 HTTP/1.1\r\nConnection: Keep-Alive\r\nAccept: text/x\r\nUser-Agent: Spectrum-updater\r\nHost: 127.0.0.1:$port\r\n\r\n"
+            }
+        }
+    }
+}
+
+test "a download reports its progress and follows redirects" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-net")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("file.bin")?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let body = "0123456789".repeat(100_000)
+        let heard = 0u64
+        let whole: Option<u64> = .None
+        scope {
+            let t = fork {
+                let _ = answer_once(listener, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:$port/there\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                answer_once(listener, "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n$body")
+            }
+            let r = try download("http://127.0.0.1:$port/here", [], path) { done, total =>
+                heard = done
+                whole = total
+            }
+            let asked = std.tasks.Task.join_ok(move t)
+            assert r is .Ok(_)
+            assert asked.starts_with("GET /there ")
+        }
+        assert heard == 1_000_000 && whole == .Some(1_000_000)
+        assert std.sys.Fs.read_text(path)? == body
+    }
+}
+
+test "a connection that is cut is a failure, not a short file" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let t = fork { answer_once(listener, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nshort") }
+            let got = try get("http://127.0.0.1:$port/", [])
+            let _ = std.tasks.Task.join_ok(move t)
+            assert got is .Err(_)
+        }
+    }
+}
+
+test "a server's refusal and a closed door say so" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let t = fork { answer_once(listener, "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\nno") }
+            let got = try get("http://127.0.0.1:$port/", [])
+            let _ = std.tasks.Task.join_ok(move t)
+            let .Err(e) = got else { fail sp.base.Fault.new("it was let through") }
+            assert e.message == "could not reach http://127.0.0.1:$port/: http status: 403"
+        }
+        let .Err(e) = try get("http://127.0.0.1:1/", []) else { fail sp.base.Fault.new("nobody was there") }
+        assert e.message == "could not reach http://127.0.0.1:1/: could not connect to 127.0.0.1"
+    }
+}

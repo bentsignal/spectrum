@@ -1,0 +1,177 @@
+namespace sp.raw
+
+// JPEG XL's smoothing: each sample becomes a mix of those around it, and the more a neighbor's
+// surroundings differ from its own, the less it counts.
+
+/// Room around the planes: 3 samples on each side, and on the right as many more as are worked on
+/// at once.
+const EDGE: u64 = 3
+
+/// Three planes with their rows side by side, and room around them.
+priv struct JxlRows { wide: u64, high: u64, line: u64, data: Vec<f32> }
+
+priv fn JxlRows.fill_edges(mut r: JxlRows) {
+    for y in 0..r.high { for c in 0..3u64 {
+        let at = ((y + EDGE) * 3 + c) * r.line + EDGE
+        for x in 0..EDGE { r.data[at - 1 - x] = r.data[at + at_mirror(-1 - x.to_i64(), r.wide)] }
+        for x in 0..EDGE { r.data[at + r.wide + x] = r.data[at + at_mirror((r.wide + x).to_i64(), r.wide)] }
+    } }
+    let rows = r.line * 3
+    for i in 0..EDGE {
+        let above = (at_mirror(-1 - i.to_i64(), r.high) + EDGE) * rows
+        std.slice.copy_within(mut r.data, (EDGE - 1 - i) * rows, above, rows)
+        let below = (at_mirror((r.high + i).to_i64(), r.high) + EDGE) * rows
+        std.slice.copy_within(mut r.data, (r.high + EDGE + i) * rows, below, rows)
+    }
+}
+
+/// How strong the smoothing is in each 8 by 8 unit: one value for all, or one for each, in rows of
+/// `line`.
+pub struct JxlStrength { whole: f32, each: Vec<f32> = [], line: u64 = 0 }
+
+/// Smooths three planes.
+pub fn smooth_planes(mut g: Vec<JxlGrid>, s: JxlSmooth, strength: JxlStrength) needs { std.tasks.Tasks } {
+    let (w, h) = (g[0].wide, g[0].high)
+    let line = (w + 2 * EDGE + 8 + 7) / 8 * 8
+    let r = JxlRows { wide: w, high: h, line, data: Vec.filled(line * 3 * (h + 2 * EDGE), 0.0f32) }
+    for c in 0..3u64 { for y in 0..h {
+        let at = ((y + EDGE) * 3 + c) * line + EDGE
+        let _ = std.slice.copy_from(mut r.data[at..at + w], g[c].shares[y * w..(y + 1) * w])
+    } }
+    if s.rounds == 3 { r.round(0, s, strength) }
+    r.round(1, s, strength)
+    if s.rounds >= 2 { r.round(2, s, strength) }
+    for c in 0..3u64 { for y in 0..h {
+        let at = ((y + EDGE) * 3 + c) * line + EDGE
+        let _ = std.slice.copy_from(mut g[c].shares[y * w..(y + 1) * w], r.data[at..at + w])
+    } }
+}
+
+priv fn JxlRows.round(mut r: JxlRows, step: u64, s: JxlSmooth, strength: JxlStrength) needs { std.tasks.Tasks } {
+    r.fill_edges()
+    let old = std.mem.replace(mut r.data, Vec.filled(r.data.len(), 0.0f32))
+    let (w, h, line) = (r.wide, r.high, r.line)
+    let power = if step == 0 { s.first } else if step == 2 { s.last } else { 1.0f32 }
+    let rows = line * 3
+    std.tasks.par_for_chunks_mut(mut r.data[EDGE * rows..(EDGE + h) * rows], rows * 8) { part, mut out =>
+        for k in 0..out.len() / rows {
+            let y = part * 8 + k
+            // Where the other decoder adds up in another order: away from the edges, 4 at a time.
+            let reach = 3 - step
+            let inner = y >= 3 && y + 4 <= h && w >= reach * 2 && (w - reach) / 4 > 1
+            let inner_end = if inner { (w - reach) / 4 * 4 } else { 0 }
+            let edge = power * s.border
+            let near_edge = y % 8 == 7 || y % 8 == 0
+            let powers = if near_edge { all8(edge) } else { std.simd.f32x8.from_array([edge, power, power, power, power, power, power, edge]) }
+            for x8 in 0..(w + 7) / 8 {
+                let x = x8 * 8
+                let v = if strength.each.len() == 0 { strength.whole } else { strength.each[y / 8 * strength.line + x8] }
+                let at = (y + EDGE) * rows + EDGE + x
+                let to = k * rows + EDGE + x
+                if v < 0.3 {
+                    for c in 0..3u64 { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(old, at + c * line), mut out, to + c * line) }
+                    continue
+                }
+                let fall = all8(6.6f32 * (0.70710678118654752440f32 - 1.0) / v) * powers
+                if step == 1 {
+                    // Usually all 8 are added up in the same order.
+                    let other = x < 4 || x + 8 > inner_end
+                    let own = x < inner_end && inner
+                    let mixed = if own { mix_near(old, at, line, rows, s.scale, fall, true) } else { mix_near(old, at, line, rows, s.scale, fall, false) }
+                    if own && other {
+                        let edges = mix_near(old, at, line, rows, s.scale, fall, false)
+                        let low = if x == 0 { 4i32 } else { 0i32 }
+                        let high = std.num.min(inner_end - x, 8u64).to_i32()
+                        let place = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+                        let is_inner = (place >= all8(low.to_f32())) & (place < all8(high.to_f32()))
+                        for c in 0..3u64 { mixed[c] = std.simd.f32x8.select(is_inner, mixed[c], edges[c]) }
+                    }
+                    for c in 0..3u64 { std.simd.f32x8.store_slice(mixed[c], mut out, to + c * line) }
+                } else {
+                    let mixed = if step == 0 { mix_far(old, at, line, rows, s.scale, fall) } else { mix_last(old, at, line, rows, s.scale, fall) }
+                    for c in 0..3u64 { std.simd.f32x8.store_slice(mixed[c], mut out, to + c * line) }
+                }
+            }
+        }
+    }
+}
+
+@inline(always)
+priv fn load8(d: [f32], at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(d, at) }
+@inline(always)
+priv fn apart(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.abs(a - b) }
+@inline(always)
+priv fn counts(far: simd<f32, 8>, fall: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.max(far * fall + all8(1.0), all8(0.0)) }
+
+/// The first round: 12 neighbors, each compared by 5 samples.
+@inline
+priv fn mix_far(d: [f32], at: u64, line: u64, rows: u64, scale: [f32; 3], fall: simd<f32, 8>) -> [simd<f32, 8>; 3] {
+    let sums = [load8(d, at), load8(d, at + line), load8(d, at + 2 * line)]
+    let total = all8(1.0)
+    // Two rows up and to the left of the sample, so that offsets stay positive.
+    let from = at - 2 * rows - 2
+    for n in [(2u64, 0u64), (1, 1), (2, 1), (3, 1), (0, 2), (1, 2), (3, 2), (4, 2), (1, 3), (2, 3), (3, 3), (2, 4)] {
+        let k = from + n.1 * rows + n.0
+        let far = all8(0.0)
+        for c in 0..3u64 {
+            let (a, b) = (k + c * line, at + c * line)
+            let sum = apart(load8(d, a - rows), load8(d, b - rows)) + apart(load8(d, a + 1), load8(d, b + 1)) + apart(load8(d, a), load8(d, b)) + apart(load8(d, a - 1), load8(d, b - 1)) + apart(
+                load8(d, a + rows), load8(d, b + rows)
+            )
+            far = all8(scale[c]) * sum + far
+        }
+        let share = counts(far, fall)
+        total = total + share
+        for c in 0..3u64 { sums[c] = share * load8(d, k + c * line) + sums[c] }
+    }
+    [sums[0] / total, sums[1] / total, sums[2] / total]
+}
+
+/// The last round: 4 neighbors, compared by themselves alone.
+@inline
+priv fn mix_last(d: [f32], at: u64, line: u64, rows: u64, scale: [f32; 3], fall: simd<f32, 8>) -> [simd<f32, 8>; 3] {
+    let sums = [load8(d, at), load8(d, at + line), load8(d, at + 2 * line)]
+    let own = sums
+    let total = all8(1.0)
+    for k in [at - rows, at + rows, at - 1, at + 1] {
+        let far = all8(0.0)
+        for c in 0..3u64 { far = all8(scale[c]) * apart(load8(d, k + c * line), own[c]) + far }
+        let share = counts(far, fall)
+        total = total + share
+        for c in 0..3u64 { sums[c] = share * load8(d, k + c * line) + sums[c] }
+    }
+    [sums[0] / total, sums[1] / total, sums[2] / total]
+}
+
+/// The middle round: 4 neighbors, each compared by 5 samples. `inner` picks the order they are
+/// added up in.
+@inline
+priv fn mix_near(d: [f32], at: u64, line: u64, rows: u64, scale: [f32; 3], fall: simd<f32, 8>, inner: bool) -> [simd<f32, 8>; 3] {
+    let (up, down, left, right) = (all8(0.0), all8(0.0), all8(0.0), all8(0.0))
+    for c in 0..3u64 {
+        let o = at + c * line
+        let (a, b, e) = (o - rows, o, o + rows)
+        let v = load8(d, b)
+        let (above, below, before, after) = (load8(d, a), load8(d, e), load8(d, b - 1), load8(d, b + 1))
+        let (to_above, to_below, to_before, to_after) = (apart(above, v), apart(below, v), apart(before, v), apart(after, v))
+        let above2 = apart(load8(d, a - rows), above)
+        let corners = [
+            apart(load8(d, a - 1), before), apart(load8(d, a + 1), after), apart(load8(d, e - 1), before), apart(load8(d, e + 1), after), apart(load8(d, a - 1), above),
+            apart(load8(d, a + 1), above), apart(load8(d, e - 1), below), apart(load8(d, e + 1), below)
+        ]
+        let s = all8(scale[c])
+        up = s * ((if inner { to_above + to_below + above2 } else { above2 + to_above + to_below }) + corners[0] + corners[1]) + up
+        down = s * (to_above + to_below + apart(load8(d, e + rows), below) + corners[2] + corners[3]) + down
+        let (before2, after2) = (apart(load8(d, b - 2), before), apart(load8(d, b + 2), after))
+        left = s * (if inner { corners[4] + before2 + to_before + to_after + corners[6] } else { corners[4] + to_before + corners[6] + before2 + to_after }) + left
+        right = s * (if inner { corners[5] + to_before + to_after + after2 + corners[7] } else { corners[5] + to_after + corners[7] + to_before + after2 }) + right
+    }
+    let shares = [counts(up, fall), counts(down, fall), counts(left, fall), counts(right, fall)]
+    let total = all8(1.0) + shares[0] + shares[1] + shares[2] + shares[3]
+    let out: [simd<f32, 8>; 3] = [all8(0.0); 3]
+    for c in 0..3u64 {
+        let o = at + c * line
+        out[c] = (load8(d, o) + shares[0] * load8(d, o - rows) + shares[1] * load8(d, o + rows) + shares[2] * load8(d, o - 1) + shares[3] * load8(d, o + 1)) / total
+    }
+    out
+}

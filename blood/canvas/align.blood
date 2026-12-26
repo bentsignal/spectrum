@@ -1,0 +1,80 @@
+namespace sp.canvas
+
+/// Where a layer lies on the canvas. The corners run clockwise from the layer's own top left.
+@derive(Copy, std.Eq)
+pub struct LayerGeometry {
+    pub corners: [sp.imaging.Point; 4]
+    pub bounds: Box
+    pub center: sp.imaging.Point
+}
+
+/// Where a layer's content of this size and offset, before scaling, lies once transformed.
+pub fn placed_geometry(t: Transform, origin: sp.imaging.Point, size: sp.imaging.Point) -> LayerGeometry {
+    let half_width = size.x * t.scale_x * 0.5
+    let half_height = size.y * t.scale_y * 0.5
+    let center = sp.imaging.Point.new(
+        t.x + (origin.x + size.x * 0.5) * t.scale_x,
+        t.y + (origin.y + size.y * 0.5) * t.scale_y,
+    )
+    let (sin, cos) = rotation_sin_cos(t.rotation)
+    let corners: [sp.imaging.Point; 4] = [ORIGIN, ORIGIN, ORIGIN, ORIGIN]
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for i in 0..4u64 {
+        let x = if i == 0 || i == 3 { -half_width } else { half_width }
+        let y = if i < 2 { -half_height } else { half_height }
+        let p = sp.imaging.Point.new(center.x + x * cos - y * sin, center.y + x * sin + y * cos)
+        corners[i] = p
+        min = sp.imaging.Point.new(std.f32.min(min.x, p.x), std.f32.min(min.y, p.y))
+        max = sp.imaging.Point.new(std.f32.max(max.x, p.x), std.f32.max(max.y, p.y))
+    }
+    LayerGeometry { corners, bounds: Box { min, max }, center }
+}
+
+/// Where a layer of the document lies on its canvas.
+pub fn layer_geometry(d: Document, layer: Layer) -> LayerGeometry needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+    let (origin, size) = match layer.kind {
+        .Raster { path } => {
+            let (width, height) = raster_dimensions(path)?
+            (ORIGIN, sp.imaging.Point.new(width.to_f32(), height.to_f32()))
+        }
+        .Text { text, font_size, typography, .. } => {
+            let g = lay_out(text, font_size, typography, text_fonts(d, typography)?)?.geometry
+            (sp.imaging.Point.new(g.visual_left, g.visual_top), sp.imaging.Point.new(g.visual_width, g.visual_height))
+        }
+        .Rectangle { width, height, .. } => (ORIGIN, sp.imaging.Point.new(width.to_f32(), height.to_f32()))
+        .Ellipse { width, height, .. } => (ORIGIN, sp.imaging.Point.new(width.to_f32(), height.to_f32()))
+        .Path { .. } => {
+            let .Some(b) = path_bounds(layer) else { fail fault("path layer is missing source bounds") }
+            (sp.imaging.Point.new(b.origin, b.origin), sp.imaging.Point.new(b.width, b.height))
+        }
+        .Paint { program } => (ORIGIN, sp.imaging.Point.new(program.width.to_f32(), program.height.to_f32()))
+    }
+    placed_geometry(layer.transform, origin, size)
+}
+
+/// The transform that lines layer `id` up with the canvas or another layer.
+pub fn aligned_transform(
+    d: Document, id: u64, alignment: Alignment, reference: AlignmentReference,
+) -> Transform needs { std.sys.Fs, sp.fonts.Native } fails { sp.base.Fault } {
+    let layer = d.layers[d.layer_index(id)?]
+    if layer.locked { fail fault("layer $id is locked") }
+    let moving = layer_geometry(d, layer)?
+    let still = match reference {
+        .Canvas => placed_geometry(Transform {}, ORIGIN, sp.imaging.Point.new(d.width.to_f32(), d.height.to_f32()))
+        .Layer { id: other } => {
+            if other == id { fail fault("a layer cannot be aligned to itself") }
+            layer_geometry(d, d.layers[d.layer_index(other)?])?
+        }
+    }
+    let t = layer.transform
+    match alignment {
+        .Left => t.x += still.bounds.min.x - moving.bounds.min.x
+        .HorizontalCenter => t.x += still.center.x - moving.center.x
+        .Right => t.x += still.bounds.max.x - moving.bounds.max.x
+        .Top => t.y += still.bounds.min.y - moving.bounds.min.y
+        .VerticalCenter => t.y += still.center.y - moving.center.y
+        .Bottom => t.y += still.bounds.max.y - moving.bounds.max.y
+    }
+    t
+}

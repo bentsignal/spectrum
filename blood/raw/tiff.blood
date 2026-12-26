@@ -1,0 +1,438 @@
+namespace sp.raw
+
+/// One value of a TIFF directory, with its bytes as they are in the file.
+pub struct Entry {
+    pub tag: u32
+    pub kind: u32
+    pub count: u64
+    /// Where the bytes are, from the directory's base.
+    pub offset: u32
+    big: bool
+    pub data: Vec<u8>
+}
+
+/// A fraction as TIFF stores it.
+@derive(std.Copy, std.Eq)
+pub struct Rational { pub n: u32, pub d: u32 }
+
+@inline
+pub fn Rational.to_f32(r: Rational) -> f32 { r.n.to_f32() / r.d.to_f32() }
+
+const BYTE: u32 = 1
+const ASCII: u32 = 2
+const SHORT: u32 = 3
+const LONG: u32 = 4
+const RATIONAL: u32 = 5
+const SBYTE: u32 = 6
+const UNDEFINED: u32 = 7
+const SSHORT: u32 = 8
+const SLONG: u32 = 9
+const SRATIONAL: u32 = 10
+const FLOAT: u32 = 11
+const DOUBLE: u32 = 12
+
+/// Bytes per value; unknown kinds are bytes.
+priv fn kind_size(kind: u32) -> u64 {
+    match kind {
+        3 | 8 => 2
+        4 | 9 | 11 => 4
+        5 | 10 | 12 => 8
+        _ => 1
+    }
+}
+
+/// Value `i` as a number, or `.None` when there is none or it is not a number.
+pub fn Entry.number(e: Entry, i: u64) -> Option<f64> {
+    if i >= e.count { return .None }
+    let at = i * kind_size(e.kind)
+    match e.kind {
+        1 => .Some(byte(e.data, at).to_f64())
+        3 => .Some(read16(e.data, at, e.big).to_f64())
+        4 => .Some(read32(e.data, at, e.big).to_f64())
+        5 => .Some((read32(e.data, at, e.big).to_f32() / read32(e.data, at + 4, e.big).to_f32()).to_f64())
+        6 => .Some(byte(e.data, at).to_i8().to_f64())
+        8 => .Some(signed16(read16(e.data, at, e.big)).to_f64())
+        9 => .Some(read32(e.data, at, e.big).to_i32().to_f64())
+        10 => .Some((read32(e.data, at, e.big).to_i32().to_f32() / read32(e.data, at + 4, e.big).to_i32().to_f32()).to_f64())
+        11 => .Some(std.f32.from_bits(read32(e.data, at, e.big)).to_f64())
+        12 => .Some(double(e, at))
+        _ => .None
+    }
+}
+
+priv fn double(e: Entry, at: u64) -> f64 {
+    let a = read32(e.data, at, e.big).to_u64()
+    let b = read32(e.data, at + 4, e.big).to_u64()
+    std.f64.from_bits(if e.big { (a << 32) | b } else { (b << 32) | a })
+}
+
+/// Value `i` as a whole number from 0, or 0 when it is missing, not a number, or negative.
+pub fn Entry.uint(e: Entry, i: u64) -> u64 {
+    let v = e.number(i) ?? 0.0
+    if v < 0.0 { 0 } else { v.to_u64() }
+}
+
+pub fn Entry.u32(e: Entry, i: u64) -> u32 {
+    let v = e.uint(i)
+    if v <= 0xffff_ffff { v.to_u32() } else { out_of_range(e, 0xffff_ffff) }
+}
+
+pub fn Entry.u16(e: Entry, i: u64) -> u32 {
+    let v = e.uint(i)
+    if v <= 0xffff { v.to_u32() } else { out_of_range(e, 0xffff) }
+}
+
+/// Whole numbers that do not fit read as 0; fractions stop at the largest.
+priv fn out_of_range(e: Entry, most: u32) -> u32 {
+    match e.kind { 5 | 10 | 11 | 12 => most, _ => 0 }
+}
+
+pub fn Entry.int(e: Entry, i: u64) -> i32 {
+    let v = e.number(i) ?? 0.0
+    if v > 2147483647.0 && (e.kind == LONG) { return 0 }
+    v.to_i32()
+}
+
+pub fn Entry.i16(e: Entry, i: u64) -> i32 {
+    let v = e.int(i)
+    if v < -32768 || v > 32767 { 0 } else { v }
+}
+
+pub fn Entry.f32(e: Entry, i: u64) -> f32 {
+    let v = e.number(i) ?? 0.0
+    v.to_f32()
+}
+
+pub fn Entry.rational(e: Entry, i: u64) -> Option<Rational> {
+    if e.kind != RATIONAL || i >= e.count { return .None }
+    .Some(Rational { n: read32(e.data, i * 8, e.big), d: read32(e.data, i * 8 + 4, e.big) })
+}
+
+/// The text of an ASCII value.
+pub fn Entry.text(e: Entry) -> Option<str> {
+    if e.kind != ASCII { return .None }
+    .Some(text_of(e.data))
+}
+
+/// The bytes at `i` read as 16 bits, whatever the value's kind says.
+@inline
+pub fn Entry.raw16(e: Entry, i: u64) -> u32 { read16(e.data, i * 2, e.big) }
+
+@inline
+pub fn Entry.raw32(e: Entry, i: u64) -> u32 { read32(e.data, i * 4, e.big) }
+
+/// Directories found through one tag of another.
+pub struct Subs { pub tag: u32, pub ifds: Vec<Ifd> }
+
+/// A TIFF directory: its values, the directories inside it, and for a root, those chained after it.
+pub struct Ifd {
+    pub offset: u32
+    pub base: u32
+    pub corr: i32
+    pub next: u32
+    pub big: bool
+    pub entries: Vec<Entry>
+    pub subs: Vec<Subs>
+    pub chain: Vec<Ifd>
+}
+
+const MAX_ENTRIES: u32 = 4096
+const SUB_IFDS: u32 = 0x014a
+const EXIF_IFD: u32 = 0x8769
+const GPS_IFD: u32 = 0x8825
+const ICC_PROFILE: u32 = 0x8773
+const MAKER_NOTE: u32 = 0x927c
+
+@overflow(wrap)
+priv fn corrected(offset: u32, corr: i32) -> u32 { offset + corr.to_u32() }
+
+/// Reads the directory at `base + offset`, and those `sub_tags` point to.
+pub fn Ifd.read(d: [u8], offset: u32, base: u32, corr: i32, big: bool, sub_tags: [u32]) -> Ifd fails { sp.base.Fault } {
+    let start = base.to_u64() + offset.to_u64()
+    if start > 0xffff_ffff || start + 2 > d.len() { fail directory_ran_out() }
+    let count = read16(d, start, big)
+    let entries: Vec<Entry> = []
+    let pointers: Vec<(u32, Vec<u32>)> = []
+    let at = start + 2
+    // Where rawler's reader stands after the last value: the next directory's offset follows.
+    let after = at
+    let bad: u32 = 0
+    for _ in 0..std.num.min(count, MAX_ENTRIES) {
+        if at + 2 > d.len() { after = d.len(); break }
+        let read = entry_at(d, at, base, corr, big)
+        match move read {
+            .Some(e) => {
+                bad = 0
+                after = at + 12
+                if holds(sub_tags, e.tag) {
+                    if e.kind == LONG {
+                        let to: Vec<u32> = []
+                        for i in 0..e.count { to.push(e.raw32(i)) }
+                        set_pointer(mut pointers, e.tag, move to)
+                    } else if e.kind == UNDEFINED {
+                        set_pointer(mut pointers, e.tag, [e.offset])
+                    } else if (e.kind == 0 || e.kind > DOUBLE) && e.count > 0 {
+                        // rawler files these under the value's kind, not its tag.
+                        set_pointer(mut pointers, e.kind, [byte(e.data, 0)])
+                    }
+                }
+                put_entry(mut entries, move e)
+            }
+            .None => {
+                bad += 1
+                after = d.len()
+                if bad >= 5 { break }
+            }
+        }
+        at += 12
+    }
+    let next = if after + 4 <= d.len() { read32(d, after, big) } else { 0 }
+    let subs: Vec<Subs> = []
+    for p in pointers {
+        let ifds: Vec<Ifd> = []
+        for to in p.1 {
+            let read = try Ifd.read(d, corrected(to, corr), base, corr, big, [])
+            if move read is .Ok(ifd) { ifds.push(move ifd) }
+        }
+        subs.push(Subs { tag: p.0, ifds: move ifds })
+    }
+    Ifd {
+        offset, base, corr, big
+        next: if next == 0 { 0 } else { corrected(next, corr) }
+        entries: move entries, subs: move subs, chain: []
+    }
+}
+
+priv fn holds(tags: [u32], tag: u32) -> bool {
+    for t in tags { if t == tag { return true } }
+    false
+}
+
+priv fn set_pointer(mut all: Vec<(u32, Vec<u32>)>, tag: u32, move to: Vec<u32>) {
+    for i in 0..all.len() {
+        if all[i].0 == tag { all[i].1 = move to; return }
+    }
+    all.push((tag, move to))
+}
+
+/// Keeps values in tag order; a tag seen twice keeps the later value.
+priv fn put_entry(mut entries: Vec<Entry>, move e: Entry) {
+    let at = entries.len()
+    while at > 0 && entries[at - 1].tag >= e.tag { at -= 1 }
+    if at < entries.len() && entries[at].tag == e.tag { entries[at] = move e; return }
+    entries.insert(at, move e) catch { _ => () }
+}
+
+/// The 12-byte value at `at`, or `.None` when its bytes are not in the file.
+priv fn entry_at(d: [u8], at: u64, base: u32, corr: i32, big: bool) -> Option<Entry> {
+    if at + 8 > d.len() { return .None }
+    let kind = read16(d, at + 2, big)
+    let count = read32(d, at + 4, big).to_u64()
+    let size = count * kind_size(kind)
+    if size > 4 && at + 12 > d.len() { return .None }
+    let offset = if size <= 4 {
+        if at + 8 < base.to_u64() { return .None }
+        (at + 8 - base.to_u64()).to_u32()
+    } else {
+        corrected(read32(d, at + 8, big), corr)
+    }
+    let from = base.to_u64() + offset.to_u64()
+    if offset == 0xffff_ffff || from > 0xffff_ffff || from > d.len() || size > d.len() - from { return .None }
+    .Some(Entry { tag: read16(d, at, big), kind, count, offset, big, data: d[from..from + size].to_vec() })
+}
+
+/// The byte order a TIFF header at `at` gives, or a fault when it is not one.
+priv fn byte_order(d: [u8], at: u64) -> bool fails { sp.base.Fault } {
+    match le16(d, at) {
+        0x4949 => false
+        0x4d4d => true
+        v => { fail bad_tiff("TIFF: don't know marker 0x${hexed(v, false)}") }
+    }
+}
+
+/// Reads a TIFF file's directories: the first, with the rest in `chain`.
+pub fn read_tiff(d: [u8], sub_tags: [u32]) -> Ifd fails { sp.base.Fault } {
+    let all: Vec<u32> = [SUB_IFDS, EXIF_IFD, GPS_IFD, ICC_PROFILE]
+    for t in sub_tags { all.push(t) }
+    read_chain(d, 0, 0, 0, 0, false, all)?
+}
+
+/// Reads the TIFF file inside `d` whose header is at `base + offset`. `most` limits the directories
+/// after the first, unless it is 0.
+priv fn read_chain(d: [u8], offset: u32, base: u32, corr: i32, most: u64, strict: bool, sub_tags: [u32]) -> Ifd fails { sp.base.Fault } {
+    let head = base.to_u64() + offset.to_u64()
+    if head + 8 > d.len() { fail directory_ran_out() }
+    let big = byte_order(d, head)?
+    let magic = read16(d, head + 2, big)
+    if strict && magic != 42 { fail bad_tiff("Invalid magic marker for TIFF: $magic") }
+    let next = read32(d, head + 4, big)
+    if next == 0 { fail bad_tiff("Invalid TIFF header, contains no root IFD") }
+    let root = Ifd.read(d, corrected(next, corr), base, corr, big, sub_tags)?
+    if root.entries.is_empty() { fail bad_tiff("TIFF is invalid, IFD must contain at least one entry") }
+    next = root.next
+    // A chain that loops would never end: no file has this many directories.
+    while next != 0 && root.chain.len() < 256 {
+        let to = if strict { corrected(next, corr) } else { next }
+        let ifd = Ifd.read(d, to, base, corr, big, sub_tags)?
+        if ifd.entries.is_empty() { fail bad_tiff("TIFF is invalid, IFD must contain at least one entry") }
+        next = ifd.next
+        root.chain.push(move ifd)
+        if most > 0 && root.chain.len() > most { break }
+    }
+    move root
+}
+
+pub fn Ifd.get(ifd: view Ifd, tag: u32) -> Option<view Entry> {
+    for i in 0..ifd.entries.len() {
+        if ifd.entries[i].tag == tag { return ifd.entries.get_view(i) }
+    }
+    .None
+}
+
+pub fn Ifd.has(ifd: Ifd, tag: u32) -> bool { ifd.get(tag) is .Some(_) }
+
+/// The value of `tag` if it is of whole numbers of 32 bits.
+pub fn Ifd.long(ifd: view Ifd, tag: u32) -> Option<view Entry> {
+    if ifd.get(tag) is .Some(e) && e.kind == LONG { return .Some(e) }
+    .None
+}
+
+/// The value of `tag`, or a fault naming it.
+pub fn Ifd.need(ifd: view Ifd, tag: u32) -> view Entry fails { sp.base.Fault } {
+    if ifd.get(tag) is .Some(e) { return e }
+    fail missing(tag)
+}
+
+/// The first directory `tag` points to.
+pub fn Ifd.sub(ifd: view Ifd, tag: u32) -> Option<view Ifd> {
+    for i in 0..ifd.subs.len() {
+        if ifd.subs[i].tag == tag { return ifd.subs[i].ifds.get_view(0) }
+    }
+    .None
+}
+
+/// The value of `tag` in this directory or any below it.
+pub fn Ifd.find(ifd: view Ifd, tag: u32) -> Option<view Entry> {
+    if ifd.get(tag) is .Some(e) { return .Some(e) }
+    for i in 0..ifd.subs.len() {
+        for j in 0..ifd.subs[i].ifds.len() {
+            if ifd.subs[i].ifds[j].find(tag) is .Some(e) { return .Some(e) }
+        }
+    }
+    .None
+}
+
+/// This directory or the first one below it that has `tag`.
+pub fn Ifd.holder(ifd: view Ifd, tag: u32) -> Option<view Ifd> {
+    if ifd.has(tag) { return .Some(ifd) }
+    for i in 0..ifd.subs.len() {
+        for j in 0..ifd.subs[i].ifds.len() {
+            if ifd.subs[i].ifds[j].holder(tag) is .Some(h) { return .Some(h) }
+        }
+    }
+    .None
+}
+
+/// The value of `tag` in the root directories, first to last.
+pub fn Ifd.root_get(root: view Ifd, tag: u32) -> Option<view Entry> {
+    if root.get(tag) is .Some(e) { return .Some(e) }
+    for i in 0..root.chain.len() {
+        if root.chain[i].get(tag) is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+/// How many directories `Ifd.all` counts: the roots, each followed by those right under it.
+pub fn Ifd.all_count(root: Ifd) -> u64 {
+    let n = own_count(root)
+    for c in root.chain { n += own_count(c) }
+    n
+}
+
+priv fn own_count(ifd: Ifd) -> u64 {
+    let n: u64 = 1
+    for s in ifd.subs { n += s.ifds.len() }
+    n
+}
+
+/// Directory `i` of the roots, each followed by those right under it.
+pub fn Ifd.all(root: view Ifd, i: u64) -> Option<view Ifd> {
+    let left = i
+    if left < own_count(root) { return own_at(root, left) }
+    left -= own_count(root)
+    for c in 0..root.chain.len() {
+        let n = own_count(root.chain[c])
+        if left < n { return own_at(root.chain[c], left) }
+        left -= n
+    }
+    .None
+}
+
+priv fn own_at(ifd: view Ifd, i: u64) -> Option<view Ifd> {
+    if i == 0 { return .Some(ifd) }
+    let left = i - 1
+    for s in 0..ifd.subs.len() {
+        let n = ifd.subs[s].ifds.len()
+        if left < n { return ifd.subs[s].ifds.get_view(left) }
+        left -= n
+    }
+    .None
+}
+
+/// The first directory, in file order, that has `tag`.
+pub fn Ifd.first_with(root: view Ifd, tag: u32) -> Option<view Ifd> { root.nth_with(tag, 0) }
+
+/// The `n`th directory that has `tag`, counting from 0.
+pub fn Ifd.nth_with(root: view Ifd, tag: u32, n: u64) -> Option<view Ifd> {
+    let left = n
+    for i in 0..root.all_count() {
+        if root.all(i) is .Some(ifd) && ifd.has(tag) {
+            if left == 0 { return .Some(ifd) }
+            left -= 1
+        }
+    }
+    .None
+}
+
+pub fn Ifd.count_with(root: Ifd, tag: u32) -> u64 {
+    let n: u64 = 0
+    while root.nth_with(tag, n) is .Some(_) { n += 1 }
+    n
+}
+
+/// The first directory whose `tag` holds `value`.
+pub fn Ifd.first_where(root: view Ifd, tag: u32, value: u32) -> Option<view Ifd> {
+    for i in 0..root.all_count() {
+        if root.all(i) is .Some(ifd) && ifd.get(tag) is .Some(e) && e.u32(0) == value { return .Some(ifd) }
+    }
+    .None
+}
+
+/// Where a value's bytes start in the file.
+pub fn Ifd.place(ifd: Ifd, e: Entry) -> u64 { ifd.base.to_u64() + e.offset.to_u64() }
+
+/// The maker note as a directory. Each maker starts it with a different header. `relative` is for
+/// notes whose offsets count from the note itself.
+pub fn Ifd.maker_note(ifd: Ifd, d: [u8], relative: bool, sub_tags: [u32]) -> Option<Ifd> fails { sp.base.Fault } {
+    let .Some(e) = ifd.get(MAKER_NOTE) else { return .None }
+    if e.kind != UNDEFINED { fail bad_tiff("EXIF makernote has unknown type") }
+    let v: [u8] = e.data
+    if v.len() < 9 { fail cut_short() }
+    let off: u32 = 0
+    let big = ifd.big
+    if has_at(v, 0, b"OLYMP") { off += if has_at(v, 0, b"OLYMPUS") { 12 } else { 8 } }
+    if has_at(v, 0, b"EPSON") { off += 8 }
+    if has_at(v, 0, b"FUJIFILM") { off += 12 }
+    if has_at(v, 0, b"SONY DSC ") { off += 12 }
+    if has_at(v, 0, b"AOC\x00") { off += 4 }
+    if has_at(v, 0, b"PENTAX") {
+        return .Some(Ifd.read(d, corrected(e.offset, 10), ifd.base, e.offset.to_i32(), !has_at(v, 8, b"II"), sub_tags)?)
+    }
+    if has_at(v, 0, b"Nikon\x00\x02") {
+        return .Some(Ifd.read(d, 8, corrected(ifd.base, e.offset.to_i32() + 10), 0, !has_at(v, 10, b"II"), sub_tags)?)
+    }
+    if has_at(v, off.to_u64(), b"II") { off += 2; big = false }
+    if has_at(v, off.to_u64(), b"MM") { off += 2; big = true }
+    let at = e.offset + off
+    .Some(Ifd.read(d, at, ifd.base, if relative { at.to_i32() } else { ifd.corr }, big, sub_tags)?)
+}

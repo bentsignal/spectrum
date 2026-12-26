@@ -1,0 +1,143 @@
+namespace sp.revisions
+
+/// Whether a person, an agent, or Spectrum itself made a change.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum ActorKind { Human, Agent, System }
+
+pub fn ActorKind.name(k: ActorKind) -> str {
+    match k { .Human => "human", .Agent => "agent", .System => "system" }
+}
+
+/// Who made a change.
+@derive(std.Eq, std.Json)
+pub struct Actor { pub id: str, pub display_name: str, pub kind: ActorKind }
+
+/// How a payload is encoded, and what a reader must know to decode it.
+@derive(std.Eq, std.Json)
+pub struct Encoding {
+    pub family: str
+    pub version: u32
+    pub required_capabilities: Vec<str> = []
+}
+
+/// A snapshot, or a batch of commands, as stored.
+@derive(std.Eq)
+pub struct Payload { pub encoding: Encoding, pub bytes: Vec<u8> }
+
+/// A file kept inside a document, named by its content's SHA-256.
+@derive(std.Eq)
+pub struct File { pub sha256: Vec<u8>, pub media_type: str, pub bytes: Vec<u8> }
+
+pub fn File.new(media_type: str, move bytes: Vec<u8>) -> File {
+    File { sha256: digest(bytes), media_type: media_type.clone(), bytes }
+}
+
+pub fn digest(bytes: [u8]) -> Vec<u8> {
+    let d = std.crypto.sha256(bytes)
+    let out: Vec<u8> = Vec.with_capacity<u8>(32)
+    out.push_bytes(d[0..32])
+    out
+}
+
+/// What a new document starts with.
+pub struct NewProject {
+    pub application_id: str
+    pub application_version: str
+    pub actor: Actor
+    pub session: Id
+    pub root_label: Option<str>
+    pub track_kind: str
+    pub track_label: str
+    pub snapshot: Payload
+    pub files: Vec<File>
+}
+
+/// What a document file says about itself.
+@derive(std.Eq)
+pub struct ProjectInfo {
+    pub project_id: Id
+    pub application_id: str
+    pub created_at_ms: i64
+    pub default_track_id: Id
+    pub root_revision: Id
+}
+
+/// A change to store: the commands that made it, and now and then the whole document after it.
+pub struct NewRevision {
+    pub track: Id
+    pub session: Id
+    pub expected_parent: Id
+    pub application_version: str
+    pub label: Option<str>
+    pub command_count: u32
+    pub operations: Payload
+    pub snapshot: Option<Payload>
+    pub files: Vec<File>
+}
+
+/// One point in a document's history.
+@derive(std.Eq, std.Json)
+pub struct Revision {
+    pub id: Id
+    pub track_id: Id
+    pub change_set_id: Id
+    pub parent_id: Option<Id>
+    pub actor: Actor
+    pub session_id: Id
+    /// Unix milliseconds.
+    pub created_at_ms: i64
+    pub application_version: str
+    pub label: Option<str>
+    pub command_count: u32
+}
+
+/// Where a person or an agent is in a document's history.
+@derive(std.Eq, std.Json)
+pub struct Session {
+    pub id: Id
+    pub actor: Actor
+    pub cursor: Id
+    pub updated_at_ms: i64
+}
+
+/// Whether the person follows the agent's work or stays where they are.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum CollaborationMode { Together, Separate }
+
+pub fn CollaborationMode.name(m: CollaborationMode) -> str {
+    match m { .Together => "together", .Separate => "separate" }
+}
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum CollaborationStatus { Active, Split, Superseded }
+
+pub fn CollaborationStatus.name(s: CollaborationStatus) -> str {
+    match s { .Active => "active", .Split => "split", .Superseded => "superseded" }
+}
+
+/// An agent's session and the person's session it started from.
+@derive(Copy, std.Eq, std.Json)
+pub struct Collaboration {
+    pub agent_session: Id
+    pub source_session: Id
+    pub track_id: Id
+    pub base_revision: Id
+    pub followed_revision: Id
+    pub mode: CollaborationMode
+    pub status: CollaborationStatus
+    pub created_at_ms: i64
+    pub updated_at_ms: i64
+}
+
+/// What following an agent did: nothing to follow, nothing new, moved, or parted ways.
+@derive(Copy, std.Eq)
+pub enum Followed { Idle, Waiting, Advanced { to: Id }, Split }
+
+/// The commands of one revision, to run again.
+pub struct ReplayStep { pub command_count: u32, pub operations: Payload }
+
+/// How to rebuild a revision: a snapshot, then the edits after it.
+pub struct ReplayPlan { pub snapshot: Payload, pub steps: Vec<ReplayStep> }

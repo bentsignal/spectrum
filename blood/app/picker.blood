@@ -1,0 +1,135 @@
+/// Adds assets already in the library to the open project, or places images on the open canvas.
+namespace sp.app
+
+priv const TILE: f32 = 128.0
+
+pub struct Picker {
+    pub open: bool = false
+    pub selected: Vec<sp.revisions.Id> = []
+    pub anchor: Option<sp.revisions.Id> = .None
+    /// It places images on the open canvas instead of adding assets.
+    pub place: bool = false
+    /// The canvas layer whose image it replaces.
+    pub replace: Option<u64> = .None
+    pub assets: Vec<sp.library.Asset> = []
+}
+
+pub enum PickerMsg { Close, Add, Pick(sp.revisions.Id), Place, Replace(u64) }
+
+pub fn picker_update(mut a: App, move m: PickerMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Close => close_picker(mut a)
+        .Add => add_picked(mut a)
+        .Pick(id) => pick_asset(mut a, id, ev.mods.shift)
+        .Place => open_place_picker(mut a)
+        .Replace(layer) => {
+            open_place_picker(mut a)
+            a.picker.replace = .Some(layer)
+        }
+    }
+}
+
+/// Opens the picker with library assets that are not in the project yet.
+pub fn open_picker(mut a: App) needs { Outside } {
+    let .Project(project) = a.place else { return }
+    let found: Vec<sp.library.Asset> = []
+    let wrong = ""
+    if a.store is .Some(s) {
+        try {
+            let members = s.service.project_assets(project)?
+            for x in s.service.assets()? { if (x.kind == .Image || x.kind == .Canvas) && !members.any({ m => m.id == x.id }) { found.push(x.clone()) } }
+        } catch { e => wrong = e.message.clone() }
+    } else { return }
+    if wrong != "" { a.say_error(wrong); return }
+    a.picker.assets = found
+    a.picker.place = false
+    a.picker.replace = .None
+    show_picker(mut a)
+}
+
+/// Opens the picker to place the project's images on the open canvas.
+pub fn open_place_picker(mut a: App) needs { Outside } {
+    let found: Vec<sp.library.Asset> = []
+    if a.store is .Some(s) { for e in s.entries { if e.asset.kind == .Image && e.purge_after.is_none() { found.push(e.asset.clone()) } } } else { return }
+    a.picker.assets = found
+    a.picker.place = true
+    a.picker.replace = .None
+    show_picker(mut a)
+}
+
+priv fn show_picker(mut a: App) needs { Outside } {
+    a.picker.selected.clear()
+    a.picker.anchor = .None
+    a.picker.open = true
+    a.ui.set_value(.Picker, "")
+    set_focus(mut a, .Field(.Picker))
+}
+
+pub fn close_picker(mut a: App) needs { Outside } {
+    a.picker.open = false
+    set_focus(mut a, .Workspace)
+}
+
+priv fn add_picked(mut a: App) needs { Outside } {
+    let .Project(project) = a.place else { return }
+    let ids = std.mem.take(mut a.picker.selected)
+    close_picker(mut a)
+    let layer = std.mem.take(mut a.picker.replace)
+    if layer is .Some(layer) && ids.len() > 0 { link_image(mut a, layer, ids[0]); return }
+    if a.picker.place { place_images(mut a, ids); return }
+    change(mut a) { mut s => try s.service.add_to_project(project, ids.view_of()) }
+}
+
+/// Library assets matching the picker's search, in display order.
+priv fn App.picker_matches(a: App) -> Vec<sp.library.Asset> {
+    let query = a.ui.value(.Picker).lower()
+    let out: Vec<sp.library.Asset> = []
+    for x in a.picker.assets { if finds(query, x.name) { out.push(x.clone()) } }
+    out
+}
+
+/// A click toggles one asset; with Shift it adds the range from the last click.
+priv fn pick_asset(mut a: App, id: sp.revisions.Id, shift: bool) {
+    if a.picker.replace.is_some() { a.picker.selected = [id]; return }
+    let order: Vec<sp.revisions.Id> = []
+    for x in a.picker_matches() { order.push(x.id) }
+    let range: Option<Vec<sp.revisions.Id>> = if shift { between(order, a.picker.anchor, id) } else { .None }
+    if range is .Some(all) { for x in all { if !a.picker.selected.contains(x) { a.picker.selected.push(x) } } } else { flip(mut a.picker.selected, id) }
+    a.picker.anchor = .Some(id)
+}
+
+priv fn tile(a: App, x: sp.library.Asset) -> El {
+    let selected = a.picker.selected.contains(x.id)
+    let thumb: Option<Thumb> = if a.store is .Some(s) { s.thumbs.get_cloned(x.id) } else { std.Option.None }
+    let ring = div().relative().p(2.0).rounded(11.0).border_2()
+    ring = if selected { ring.border_color(rgb(0xd6d6d6)) } else { ring.border_color(rgba(0, 0.0)).hover(Change { border: .Some(rgb(0x2e2e2e)) }) }
+    ring = ring.child(frame(a.ui.now, thumb, TILE, TILE * 0.75))
+    if selected {
+        ring = ring.child(div().absolute().top(8.0).right(8.0).size(20.0).rounded_full().flex().items_center().justify_center().bg(rgb(0xececec))
+            .child(icon_xsmall(.Check).text_color(rgb(0x141414))))
+    }
+    div().id_for("pick", "${x.id}").w(TILE + 8.0).flex().flex_col().gap(u(1.5))
+        .child(ring).child(div().px(u(1.0)).text_xs().truncate().say(x.name.clone()))
+        .on_click(.Picker(.Pick(x.id)))
+}
+
+pub fn picker(a: App) -> El {
+    let tiles: Vec<El> = []
+    for x in a.picker_matches() { tiles.push(tile(a, x)) }
+    let count = a.picker.selected.len()
+    let grid = div().id("picker-grid").max_h(440.0).overflow_y_scroll().p(u(4.0))
+    grid = if tiles.is_empty() {
+        grid.py(u(8.0)).flex().justify_center().text_sm().text_color(rgb(FAINT))
+            .say(if a.picker.place { "This project has no images yet." } else { "Every library asset is already in this project." })
+    } else { grid.child(div().flex().flex_wrap().gap(u(3.0)).children(tiles)) }
+    let verb = if a.picker.place { "Place" } else { "Add" }
+    let add = if a.picker.replace.is_some() { "Replace image" } else { "$verb ${counted(count, if a.picker.place { "image" } else { "asset" })}" }
+    let panel = div()
+        .child(div().px(u(2.0)).py(u(1.5)).border_b(1.0).border_color(rgb(BORDER)).child(field(a.ui, .Picker, FieldLook { appearance: false, prefix: .Some(search_mark()) })))
+        .child(grid)
+        .child(div().px(u(4.0)).py(u(3.0)).flex().items_center().gap(u(2.0)).border_t(1.0).border_color(rgb(BORDER))
+            .child(div().flex_1().text_sm().text_color(rgb(MUTED)).say("$count selected"))
+            .child(button("picker-cancel").label("Cancel").on_click(.Picker(.Close)).el())
+            .child(button("picker-add").primary().label(add).disabled(count == 0).on_click(.Picker(.Add)).el()))
+    over_main(a, "picker", 72.0, 760.0, panel, .Picker(.Close))
+}

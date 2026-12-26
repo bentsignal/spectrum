@@ -1,0 +1,394 @@
+/// Image files kept decoded between renders, so drawing a canvas again does not read them again.
+/// Several threads may draw from the same ones at once.
+namespace sp.canvas
+
+/// Decoded pixels kept at once, as in Spectrum's Rust version. The newest picture always is, and so
+/// is one that is being drawn, until that is done.
+priv const MOST_PICTURE_BYTES: u64 = 1024 * 1024 * 1024
+/// Resized pictures kept at once.
+priv const MOST_PART_BYTES: u64 = 384 * 1024 * 1024
+priv const MOST_PARTS: u64 = 512
+/// Sets of drawn glyphs kept, one for each thread that draws text at once.
+priv const MOST_GLYPH_CACHES: u64 = 4
+
+/// What tells whether a file is still the one that was read.
+@derive(Copy, std.Eq)
+pub struct FileStamp { len: u64, modified: i64, changed: i64, inode: u64, inode_hi: u64, dev: u64 }
+
+priv fn file_stamp(path: str) -> FileStamp needs { std.sys.Fs } fails { sp.base.Fault } {
+    let s = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not open $path") }
+    if s.kind is .Symlink {
+        s = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail sp.base.io(e, "could not open $path") }
+    }
+    FileStamp { len: s.len, modified: s.modified.ns, changed: s.changed.ns, inode: s.inode, inode_hi: s.inode_hi, dev: s.dev }
+}
+
+/// A decoded image file.
+pub struct Picture {
+    photo: sp.image.Photo
+    /// Four bytes a pixel, all of them opaque.
+    solid: bool
+}
+
+/// Where a file's picture goes once it is decoded. Whoever wants it first decodes it with this
+/// locked, and the others wait here, which holds up nobody who wants another file.
+priv struct Decoding { picture: Option<std.sync.Shared<Picture>> }
+
+priv linear struct KeptFile {
+    path: str
+    stamp: FileStamp
+    /// The SHA-256 of the file, once something asked for it.
+    hash: str
+    bytes: u64
+    used: u64
+    decoding: std.sync.Shared<std.sync.Mutex<Decoding>>
+}
+
+priv fn KeptFile.release(move f: KeptFile) {
+    let KeptFile { decoding, .. } = move f
+    let_go(move decoding)
+}
+
+priv fn let_go(move decoding: std.sync.Shared<std.sync.Mutex<Decoding>>) {
+    std.sync.Shared.release_mutex_with(move decoding) { move d =>
+        let Decoding { picture } = move d
+        put_down(move picture)
+    }
+}
+
+priv fn put_down(move picture: Option<std.sync.Shared<Picture>>) { if move picture is .Some(p) { p.release() } }
+
+/// What a resized picture was made from; with `scaled` 0, one that is adjusted and not yet resized.
+@derive(std.Eq)
+priv struct PartKey {
+    path: str
+    stamp: FileStamp
+    adjustments: sp.imaging.Adjustments
+    mask: Option<Digest>
+    path_mask: Option<VectorMask>
+    from: sp.imaging.PixelRegion
+    scaled: (u32, u32)
+}
+
+priv linear struct KeptPart { key: PartKey, bytes: u64, used: u64, part: std.sync.Shared<Part> }
+
+priv fn KeptPart.release(move p: KeptPart) {
+    let KeptPart { part, .. } = move p
+    part.release()
+}
+
+/// The most that was drawn at once, for checks that no more is drawn than has to be.
+@derive(Copy)
+pub struct Largest {
+    /// Pixels of one layer's source drawn in one piece.
+    pub source: u64 = 0
+    /// Pixels of a Clone Stamp source read in one piece.
+    pub stamp: u64 = 0
+    /// Pixels a drop shadow was blurred over.
+    pub shadow: u64 = 0
+}
+
+priv struct Kept {
+    files: Vec<KeptFile>
+    parts: Vec<KeptPart>
+    glyphs: Vec<sp.fonts.GlyphCache>
+    clock: u64
+    /// Files decoded so far.
+    reads: u64
+    largest: Largest
+}
+
+/// What drawing keeps for the next time: decoded image files, drawn glyphs, and, for a canvas that
+/// is redrawn while something on it moves, resized pictures. Keep one and share it; an
+/// empty one draws the same pixels. A file that changes is read again. Threads share one with
+/// `share`, and each lets go of its own with `release`.
+pub struct Pictures { kept: std.sync.Shared<std.sync.Mutex<Kept>>, keeps_parts: bool }
+
+/// Keeps decoded files only.
+pub fn Pictures.new() -> Pictures { Pictures { kept: std.sync.Shared.new_mutex(nothing_kept()), keeps_parts: false } }
+
+/// Keeps resized pictures too, for a canvas on screen.
+pub fn Pictures.interactive() -> Pictures { Pictures { kept: std.sync.Shared.new_mutex(nothing_kept()), keeps_parts: true } }
+
+priv fn nothing_kept() -> Kept {
+    Kept { files: Vec.new_linear<KeptFile>(), parts: Vec.new_linear<KeptPart>(), glyphs: [], clock: 0, reads: 0, largest: Largest {} }
+}
+
+/// The same pictures, for another thread.
+pub fn Pictures.share(p: Pictures) -> Pictures { Pictures { kept: p.kept.share(), keeps_parts: p.keeps_parts } }
+
+pub fn Pictures.release(move p: Pictures) {
+    let Pictures { kept, .. } = move p
+    std.sync.Shared.release_mutex_with(move kept) { move k => k.release() }
+}
+
+/// Forgets everything kept. What is being drawn from it is let go of once that is done.
+pub fn Pictures.clear(p: Pictures) {
+    let old = std.sync.Shared.with_mutex(p.kept) { mut k => k.emptied() }
+    old.release()
+}
+
+priv fn Kept.emptied(mut k: Kept) -> Kept {
+    let new = nothing_kept()
+    new.reads = k.reads
+    new.largest = k.largest
+    std.mem.replace(mut k, new)
+}
+
+priv fn Kept.release(move k: Kept) {
+    let Kept { files, parts, .. } = move k
+    Vec.drain_with(move files) { move f => f.release() }
+    Vec.drain_with(move parts) { move p => p.release() }
+}
+
+/// Reads a file ahead of drawing it, unless it is kept.
+pub fn Pictures.open(p: Pictures, path: str) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let drawing = Drawing.new(p)
+    defer drawing.close()
+    let _ = drawing.open(path)?
+}
+
+/// The most that was drawn at once since the start, or since `measure_afresh`.
+pub fn Pictures.largest(p: Pictures) -> Largest { std.sync.Shared.with_mutex(p.kept) { mut k => k.largest } }
+
+pub fn Pictures.measure_afresh(p: Pictures) { std.sync.Shared.with_mutex(p.kept) { mut k => k.largest = Largest {} } }
+
+/// How many files and resized pictures are kept.
+pub fn Pictures.count(p: Pictures) -> (u64, u64) { std.sync.Shared.with_mutex(p.kept) { mut k => (k.files.len(), k.parts.len()) } }
+
+/// How many times a file was decoded.
+pub fn Pictures.reads(p: Pictures) -> u64 { std.sync.Shared.with_mutex(p.kept) { mut k => k.reads } }
+
+/// Drops the files used longest ago while they take too much, but not the one last used.
+priv fn Kept.make_room(mut k: Kept) {
+    let room: u64 = 0
+    for f in k.files.view_linear() { room += f.bytes }
+    while room > MOST_PICTURE_BYTES {
+        // Those of no size yet are being read.
+        let oldest: Option<u64> = .None
+        let read: u64 = 0
+        for i in 0..k.files.len() {
+            if k.files[i].bytes == 0 { continue }
+            read += 1
+            if oldest is .Some(o) && k.files[o].used < k.files[i].used { continue }
+            oldest = .Some(i)
+        }
+        let .Some(o) = oldest else { return }
+        if read < 2 { return }
+        room -= k.files[o].bytes
+        k.drop_file(o)
+    }
+}
+
+priv fn Kept.drop_file(mut k: Kept, at: u64) {
+    match try k.files.swap_remove(at) { .Ok(f) => f.release(), .Err(_) => () }
+}
+
+priv fn Kept.forget(mut k: Kept, path: str, stamp: FileStamp) { if k.place_of(path, stamp) is .Some(i) { k.drop_file(i) } }
+
+priv fn Kept.place_of(k: Kept, path: str, stamp: FileStamp) -> Option<u64> {
+    for i in 0..k.files.len() { if k.files[i].path == path && k.files[i].stamp == stamp { return .Some(i) } }
+    .None
+}
+
+/// A file one render draws from.
+pub linear struct HeldFile { path: str, stamp: FileStamp, hash: str, picture: std.sync.Shared<Picture> }
+
+/// One render at work: the files it has in hand, and what it found out.
+pub linear struct Drawing {
+    pictures: Pictures
+    files: Vec<HeldFile>
+    glyphs: sp.fonts.GlyphCache
+    largest: Largest
+}
+
+pub fn Drawing.new(p: Pictures) -> Drawing {
+    let glyphs = std.sync.Shared.with_mutex(p.kept) { mut k => (try k.glyphs.pop()).ok() } ?? sp.fonts.GlyphCache.new()
+    Drawing { pictures: p.share(), files: Vec.new_linear<HeldFile>(), glyphs: move glyphs, largest: Largest {} }
+}
+
+/// One that keeps nothing for later.
+pub fn Drawing.alone() -> Drawing {
+    let pictures = Pictures.new()
+    defer pictures.release()
+    Drawing.new(pictures)
+}
+
+/// Lets go of the files in hand, which stay kept while there is room.
+pub fn Drawing.put_back(mut d: Drawing) {
+    let files = std.mem.replace(mut d.files, Vec.new_linear<HeldFile>())
+    Vec.drain_with(move files) { move f =>
+        let HeldFile { picture, .. } = move f
+        picture.release()
+    }
+}
+
+pub fn Drawing.close(move d: Drawing) {
+    d.put_back()
+    let Drawing { pictures, files, glyphs, largest } = move d
+    Vec.drain_with(move files) { move f =>
+        let HeldFile { picture, .. } = move f
+        picture.release()
+    }
+    let spare: Option<sp.fonts.GlyphCache> = .Some(move glyphs)
+    std.sync.Shared.with_mutex(pictures.kept) { mut k =>
+        k.largest.source = std.num.max(k.largest.source, largest.source)
+        k.largest.stamp = std.num.max(k.largest.stamp, largest.stamp)
+        k.largest.shadow = std.num.max(k.largest.shadow, largest.shadow)
+        if k.glyphs.len() < MOST_GLYPH_CACHES && std.mem.take(mut spare) is .Some(g) { k.glyphs.push(g) }
+    }
+    pictures.release()
+}
+
+/// The size of a file in hand.
+pub fn Drawing.size(d: Drawing, at: u64) -> (u32, u32) {
+    std.sync.Shared.with(d.files[at].picture) { p => (p.photo.width, p.photo.height) }
+}
+
+/// Region `area` of a file in hand.
+pub fn Drawing.pixels(d: Drawing, at: u64, area: sp.imaging.PixelRegion) -> sp.imaging.Pixels {
+    std.sync.Shared.with(d.files[at].picture) { p => p.photo.part(area) }
+}
+
+/// Region `area` of a file in hand resized to `to`, from its region `from`. Nothing when its pixels
+/// have to be made from the file's samples first.
+pub fn Drawing.resized(
+    mut d: Drawing, at: u64, from: sp.imaging.PixelRegion, to: (u32, u32), area: sp.imaging.PixelRegion,
+) -> Option<Part> needs { std.tasks.Tasks } {
+    d.largest.source = std.num.max(d.largest.source, from.width.to_u64() * from.height.to_u64())
+    std.sync.Shared.with(d.files[at].picture) { p =>
+        if is_plain(p.photo) {
+            let first = (from.y.to_u64() * p.photo.width.to_u64() + from.x.to_u64()) * 4
+            Option<Part>.Some(resized_from(p.photo.data[first..], p.photo.width, from, (p.photo.width, p.photo.height), p.solid, to, area))
+        } else {
+            Option<Part>.None
+        }
+    }
+}
+
+/// Whether a photo's samples are already the pixels Spectrum works on.
+priv fn is_plain(p: sp.image.Photo) -> bool { p.channels == 4 && p.depth == .Eight }
+
+/// Takes a file in hand, reading it unless it is kept, and returns its place in `files`. With
+/// `hashed`, a file that is read has its hash worked out from the same bytes.
+pub fn Drawing.open(mut d: Drawing, path: str, hashed: bool = false) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let stamp = file_stamp(path)?
+    for i in 0..d.files.len() { if d.files[i].path == path && d.files[i].stamp == stamp { return i } }
+    let decoding = std.sync.Shared.with_mutex(d.pictures.kept) { mut k => k.wanted(path, stamp) }
+    defer let_go(move decoding)
+    let (picture, read, new) = decoded(decoding, path, hashed) catch {
+        e => {
+            // Nothing came of it, so nothing is kept of it.
+            std.sync.Shared.with_mutex(d.pictures.kept) { mut k => k.forget(path, stamp) }
+            fail e
+        }
+    }
+    let bytes = std.sync.Shared.with(picture) { p => p.photo.data.len() }
+    let hash = std.sync.Shared.with_mutex(d.pictures.kept) { mut k =>
+        let hash = read.clone()
+        if new { k.reads += 1 }
+        if k.place_of(path, stamp) is .Some(i) {
+            k.files[i].bytes = bytes
+            if read.is_empty() { hash = k.files[i].hash.clone() } else { k.files[i].hash = read.clone() }
+            k.make_room()
+        }
+        hash
+    }
+    d.files.push_linear(HeldFile { path: path.clone(), stamp, hash: move hash, picture: move picture })
+    d.files.len() - 1
+}
+
+/// Where the picture of a file is or will be.
+priv fn Kept.wanted(mut k: Kept, path: str, stamp: FileStamp) -> std.sync.Shared<std.sync.Mutex<Decoding>> {
+    k.clock += 1
+    if k.place_of(path, stamp) is .Some(i) {
+        k.files[i].used = k.clock
+        return k.files[i].decoding.share()
+    }
+    // What the file was before.
+    let old: Option<u64> = .None
+    for i in 0..k.files.len() { if k.files[i].path == path { old = .Some(i) } }
+    if old is .Some(i) { k.drop_file(i) }
+    let decoding = std.sync.Shared.new_mutex(Decoding { picture: .None })
+    let mine = decoding.share()
+    k.files.push_linear(KeptFile { path: path.clone(), stamp, hash: "", bytes: 0, used: k.clock, decoding: move decoding })
+    mine
+}
+
+/// The picture of a file and whether it was decoded just now, because nobody had yet. Then the file's
+/// hash comes along if it was asked for.
+priv fn decoded(
+    decoding: std.sync.Shared<std.sync.Mutex<Decoding>>, path: str, hashed: bool,
+) -> (std.sync.Shared<Picture>, str, bool) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    std.sync.Shared.with_mutex(decoding) { mut d =>
+        if d.picture is .Some(p) { (p.share(), "", false) } else {
+            let (picture, hash) = read_picture(path, hashed)?
+            let shared = std.sync.Shared.new(move picture)
+            let mine = shared.share()
+            put_down(std.mem.replace(mut d.picture, .Some(move shared)))
+            (move mine, move hash, true)
+        }
+    }
+}
+
+priv fn read_picture(path: str, hashed: bool) -> (Picture, str) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
+    let photo = sp.image.decode_canvas(bytes) catch { e => fail e.because("could not decode $path") }
+    let hash = if hashed { std.enc.hex_str(std.crypto.sha256(bytes)) } else { "" }
+    let solid = is_plain(photo) && is_opaque_row(photo.data)
+    (Picture { photo: move photo, solid }, move hash)
+}
+
+/// Takes the file of a Clone Stamp source in hand like `open`, making sure once that it is still
+/// the one that was picked.
+pub fn Drawing.open_sampled(mut d: Drawing, s: SampledSource) -> u64 needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let at = d.open(s.path, true) catch { e => fail e.because("could not render Clone Stamp source ${s.path}") }
+    if d.files[at].hash.is_empty() {
+        let bytes = read_raster_file(s.path) catch { e => fail e.because("could not render Clone Stamp source ${s.path}") }
+        let stamp = d.files[at].stamp
+        if file_stamp(s.path)? != stamp { fail fault("Clone Stamp source ${s.path} changed while it was read") }
+        let hash = std.enc.hex_str(std.crypto.sha256(bytes))
+        std.sync.Shared.with_mutex(d.pictures.kept) { mut k => if k.place_of(s.path, stamp) is .Some(i) { k.files[i].hash = hash.clone() } }
+        d.files[at].hash = move hash
+    }
+    if d.files[at].hash != s.content_hash { fail fault("Clone Stamp source bytes do not match their captured SHA-256") }
+    if d.size(at) != (s.width, s.height) { fail fault("Clone Stamp source dimensions changed after capture") }
+    at
+}
+
+/// A resized picture that is kept.
+pub fn Drawing.find(d: Drawing, key: PartKey) -> Option<std.sync.Shared<Part>> {
+    std.sync.Shared.with_mutex(d.pictures.kept) { mut k =>
+        k.clock += 1
+        if k.part_at(key) is .Some(i) {
+            k.parts[i].used = k.clock
+            .Some(k.parts[i].part.share())
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn Kept.part_at(k: Kept, key: PartKey) -> Option<u64> {
+    for i in 0..k.parts.len() { if k.parts[i].key == key { return .Some(i) } }
+    .None
+}
+
+pub fn Drawing.keep(d: Drawing, move key: PartKey, part: Part) {
+    let bytes = part.image.data.len()
+    if !d.pictures.keeps_parts || bytes > MOST_PART_BYTES { return }
+    let new = KeptPart { key: move key, bytes, used: 0, part: std.sync.Shared.new(copied_part(part)) }
+    std.sync.Shared.with_mutex(d.pictures.kept) { mut k =>
+        let room = bytes
+        for p in k.parts.view_linear() { room += p.bytes }
+        while k.parts.len() > 0 && (room > MOST_PART_BYTES || k.parts.len() >= MOST_PARTS) {
+            let oldest: u64 = 0
+            for i in 1..k.parts.len() { if k.parts[i].used < k.parts[oldest].used { oldest = i } }
+            room -= k.parts[oldest].bytes
+            match try k.parts.swap_remove(oldest) { .Ok(p) => p.release(), .Err(_) => () }
+        }
+        k.clock += 1
+        new.used = k.clock
+        k.parts.push_linear(move new)
+    }
+}

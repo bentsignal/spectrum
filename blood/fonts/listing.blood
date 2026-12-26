@@ -1,0 +1,65 @@
+namespace sp.fonts
+
+/// The font built into Spectrum: what text uses when no other is chosen.
+pub struct BundledFont {
+    pub family: str = "Ubuntu"
+    pub style: str = "Light"
+    pub weight: u16 = 300
+    pub source_file: str = "Ubuntu-Light.ttf"
+    pub designed_by: str = "Dalton Maag"
+    pub distributed_by: str = "epaint_default_fonts"
+    pub license_name: str = "Ubuntu Font Licence 1.0"
+    pub packaged_license_file: str = "UBUNTU-FONT-LICENCE-1.0.txt"
+    /// What older automation may call it. Never shown as its name.
+    pub older_name: str = "Spectrum Sans"
+}
+
+/// Whether `family` names the built-in font.
+pub fn is_bundled_family(family: str) -> bool {
+    let b = BundledFont {}
+    std.text.eq_ignore_ascii_case(family, b.family) || std.text.eq_ignore_ascii_case(family, b.older_name)
+}
+
+/// Whether every word of `query` is in the font's family, style, weight, or slant, in any case.
+pub fn font_matches(family: str, style: str, weight: u16, slant: Slant, query: str) -> bool {
+    let slant_name = match slant { .Normal => "normal", .Italic => "italic", .Oblique => "oblique" }
+    // Words are parted by white space of any script.
+    let bytes = std.bytes.of_str(query)
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = if bytes[at] < 128 { bytes[at].to_u32() } else { std.text.scalar_at(query, at) }
+        let next = at + scalar_bytes(c)
+        if is_white(c) {
+            if !names_font(family, style, weight, slant_name, bytes[start..at]) { return false }
+            start = next
+        }
+        at = next
+    }
+    names_font(family, style, weight, slant_name, bytes[start..bytes.len()])
+}
+
+/// Whether one word is in any of these, as an empty one is.
+priv fn names_font(family: str, style: str, weight: u16, slant: str, word: [u8]) -> bool {
+    has_word(family, word) || has_word(style, word) || has_word(slant, word) || has_word("$weight", word)
+}
+
+/// Whether `word` is in `text`, not telling the cases of A to Z apart.
+priv fn has_word(text: str, word: [u8]) -> bool {
+    let bytes = std.bytes.of_str(text)
+    if word.len > bytes.len() { return false }
+    for from in 0..bytes.len() - word.len + 1 {
+        let same: u64 = 0
+        while same < word.len && small(bytes[from + same]) == small(word[same]) { same += 1 }
+        if same == word.len { return true }
+    }
+    false
+}
+
+@inline
+priv fn small(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+priv fn is_white(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029
+        || c == 0x202F || c == 0x205F || c == 0x3000
+}

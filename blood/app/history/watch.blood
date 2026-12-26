@@ -1,0 +1,85 @@
+/// Watching an agent's session: the person goes where it is now, and along with it as it works,
+/// until they edit or move on their own. `following.blood` says when to look.
+namespace sp.app
+
+pub struct Watched {
+    pub asset: Option<sp.revisions.Id> = .None
+    pub name: str = ""
+    /// Where the person was put last, so their moving or editing on their own ends it.
+    pub placed: Option<sp.revisions.Id> = .None
+}
+
+/// What a look at the watched session found.
+@derive(Copy, Eq)
+pub enum WatchStep {
+    /// The person went elsewhere, so the watching ends.
+    Left
+    /// The person is with it, at `place`, and had to be moved there or not.
+    With { place: sp.revisions.Id, moved: bool }
+}
+
+pub fn watch_session(mut a: App, session: sp.revisions.Id, name: str) needs { Outside } {
+    let .Some(asset) = a.history_asset() else { return }
+    a.history.watching = .Some(session)
+    a.history.watched = Watched { asset: .Some(asset), name: name.clone() }
+    a.following.stamp = .None
+    check_watching(mut a)
+}
+
+/// Moves the person to the watched session's newest revision, or ends the watching once they went
+/// elsewhere.
+pub fn check_watching(mut a: App) needs { Outside } {
+    let .Some(session) = a.history.watching else { return }
+    let .Some(asset) = a.history.watched.asset else { return }
+    if a.store.is_none() { return }
+    if a.history_asset() != .Some(asset) { a.history.watching = .None; a.following.stamp = .None; return }
+    // What was just saved may be newer than what that check sees, so the next look is not skipped.
+    // A move or an edit of the person's own comes first too, or it would look like their leaving.
+    if a.history.watch_busy || a.history.moving.is_some() || a.unsaved(asset) { a.following.stamp = .None; return }
+    a.history.watch_busy = true
+    let placed = a.history.watched.placed
+    let over = a.photo_revision(asset)
+    a.send(.Now, .History(.Watch { asset, session, placed, over }))
+}
+
+/// Whether an open photo or canvas is not on disk yet as it shows. The next check looks again.
+priv fn App.unsaved(a: App, asset: sp.revisions.Id) -> bool {
+    match a.open {
+        .Image(id) => id == asset && a.image_settled().is_none()
+        .Canvas(id) => id == asset && a.canvas_settled().is_none()
+        _ => false
+    }
+}
+
+pub fn follow_session(root: str, asset: sp.revisions.Id, session: sp.revisions.Id, placed: Option<sp.revisions.Id>, over: Option<sp.revisions.Id>) -> WatchStep needs { Away } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root)?
+    let places = service.session_places(asset, [service.person_session(), session])?
+    let (mine, theirs) = (places[0], places[1])
+    if placed is .Some(at) && at != mine { return .Left }
+    if theirs != mine && !show_and_move(service, asset, mine, theirs, over)? { return .Left }
+    .With { place: theirs, moved: theirs != mine }
+}
+
+pub fn watch_done(mut a: App, asset: sp.revisions.Id, found: WatchStep, wrong: str) needs { Outside } {
+    a.history.watch_busy = false
+    if move_on(mut a) { return }
+    // Not shown any more, so what was saved then is looked at again.
+    if a.history.watching.is_none() { a.following.stamp = .None; return }
+    match found {
+        .Left => {
+            a.history.watching = .None
+            if wrong != "" {
+                a.say_error(wrong)
+                show_moved_asset(mut a, asset, .None)
+            }
+        }
+        .With { place, moved } => {
+            a.history.watched.placed = .Some(place)
+            if moved {
+                show_moved_asset(mut a, asset, .Some(place))
+                show_taken_along(mut a, place)
+            }
+        }
+    }
+    if a.mode == .History { load_history(mut a) }
+}

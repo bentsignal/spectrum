@@ -1,0 +1,370 @@
+/// Choosing a text layer's font from those installed. Every family is listed in its own typeface;
+/// pointing at one, or moving to it with the arrow keys, shows it on the canvas at once without
+/// applying it. A click or Enter applies it, and Escape puts the old one back.
+namespace sp.app
+
+pub struct FontBrowser {
+    pub open: bool = false
+    /// The installed families, once they are found.
+    pub all: Vec<FontFamily> = []
+    pub found: bool = false
+    pub asked: bool = false
+    /// Files Spectrum will not embed, found while previewing.
+    pub refused: Vec<str> = []
+    pub lists: FontLists = FontLists {}
+    /// The row the arrow keys are at.
+    pub at: u64 = 0
+    /// The family under the pointer, which counts before that row.
+    pub over: Option<u64> = .None
+}
+
+pub enum FontMsg {
+    /// The Font field was clicked.
+    Toggle
+    /// The pointer came to a family or left it.
+    Over(u64)
+    Pick(u64)
+    /// Its star, and its eye.
+    Star(u64)
+    Hide(u64)
+    FavoritesOnly
+    LatinOnly
+    ShowHidden
+    Turned
+    Weights
+    File(str)
+}
+
+priv const FONT_ROW: f32 = 34.0
+priv const FONT_ROWS: f32 = 9.0
+
+/// What applying the font in `path` to a text layer takes: embedding it, and naming it.
+pub fn font_commands(doc: sp.canvas.Document, layer: u64, path: str) -> Vec<sp.canvas.Command> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let asset = sp.canvas.FontAsset.import(doc.next_font_id, path)?
+    // A font the canvas has already keeps its number.
+    let font_id = doc.next_font_id
+    for f in doc.font_assets { if f.content_hash == asset.content_hash { font_id = f.id; break } }
+    let i = doc.layer_index(layer)?
+    let .Text { typography: now, .. } = doc.layers[i].kind else { fail sp.base.Fault.new("layer $layer is not text") }
+    let typography = now.clone()
+    typography.font_id = .Some(font_id)
+    [.ImportFont { path: path.clone(), source_name: .None }, .SetTextTypography { id: layer, typography }]
+}
+
+/// Remembers a file that could not be embedded, so the list says so.
+pub fn refuse_font(mut a: App, path: str) {
+    if !a.canvas_ui.side.fonts.refused.contains(path) { a.canvas_ui.side.fonts.refused.push(path.clone()) }
+    a.ui.stale = true
+}
+
+/// Finds the installed fonts in the background, once.
+pub fn ensure_fonts(mut a: App) needs { std.sys.Fs, std.sys.Env } {
+    if a.canvas_ui.side.fonts.asked { return }
+    a.canvas_ui.side.fonts.asked = true
+    a.canvas_ui.side.fonts.lists = a.saved_font_lists()
+    a.send(.Behind, .Canvas(.Fonts(sp.fonts.font_folders())))
+}
+
+pub fn fonts_found(mut a: App, move all: Vec<FontFamily>) {
+    a.canvas_ui.side.fonts.all = all
+    a.canvas_ui.side.fonts.found = true
+    if a.canvas_ui.side.fonts.open { show_current_font(mut a) }
+}
+
+pub fn font_update(mut a: App, move m: FontMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Toggle => { if a.canvas_ui.side.fonts.open { close_fonts(mut a) } else { open_fonts(mut a) } }
+        .Over(i) => {
+            if ev.over { a.canvas_ui.side.fonts.over = .Some(i) } else if a.canvas_ui.side.fonts.over == .Some(i) { a.canvas_ui.side.fonts.over = .None }
+            preview_font(mut a)
+        }
+        .Pick(i) => apply_family(mut a, i)
+        .Star(i) => { ev.stop = true; mark_font(mut a, i, true) }
+        .Hide(i) => { ev.stop = true; mark_font(mut a, i, false) }
+        .FavoritesOnly => {
+            a.canvas_ui.side.fonts.lists.favorites_only = !a.canvas_ui.side.fonts.lists.favorites_only
+            a.canvas_ui.side.fonts.lists.show_hidden = false
+            a.save_font_lists()
+        }
+        .LatinOnly => {
+            a.canvas_ui.side.fonts.lists.latin_only = !a.canvas_ui.side.fonts.lists.latin_only
+            a.save_font_lists()
+        }
+        .ShowHidden => {
+            a.canvas_ui.side.fonts.lists.show_hidden = !a.canvas_ui.side.fonts.lists.show_hidden
+            a.canvas_ui.side.fonts.lists.favorites_only = false
+        }
+        .Turned => {
+            // Turning the wheel here never moves the sidebar behind the list.
+            ev.stop = true
+            point_at_font(mut a, ev.x, ev.y)
+        }
+        .Weights => open_weights(mut a)
+        .File(path) => apply_font_file(mut a, path)
+    }
+}
+
+priv fn open_fonts(mut a: App) needs { Outside } {
+    a.canvas_ui.side.fonts.open = true
+    a.canvas_ui.side.fonts.over = .None
+    a.ui.set_value(.Fonts, "")
+    set_focus(mut a, .Field(.Fonts))
+    ensure_fonts(mut a)
+    show_first_font(mut a)
+}
+
+/// Goes to the top of the list, and shows the family there on the canvas.
+priv fn show_first_font(mut a: App) needs { Outside } {
+    a.canvas_ui.side.fonts.at = 0
+    a.canvas_ui.side.fonts.over = .None
+    a.ui.scroll_to("font-list", 0.0, 0.0)
+    preview_font(mut a)
+}
+
+/// Closes the browser and drops any preview.
+pub fn close_fonts(mut a: App) needs { Outside } {
+    a.canvas_ui.side.fonts.open = false
+    a.canvas_ui.side.fonts.over = .None
+    if a.canvas.font_preview.is_some() {
+        a.canvas.font_preview = .None
+        show_preview(mut a)
+    }
+    set_focus(mut a, .Workspace)
+}
+
+priv fn App.shown_fonts(a: App) -> Vec<u64> { a.canvas_ui.side.fonts.lists.shown(a.canvas_ui.side.fonts.all, a.ui.value(.Fonts)) }
+
+/// Moves to the layer's own family.
+priv fn show_current_font(mut a: App) {
+    let rows = a.shown_fonts()
+    let at = 0u64
+    if a.current_font_name() is .Some(name) { for i in 0..rows.len() { if a.canvas_ui.side.fonts.all[rows[i]].name == name { at = i; break } } }
+    a.canvas_ui.side.fonts.at = at
+    show_font_row(mut a, at, rows.len(), 0.5)
+}
+
+priv fn App.current_font_name(a: App) -> Option<str> {
+    let .Some(i) = a.canvas.selected_index() else { return .None }
+    let .Text { typography, .. } = a.canvas.doc.layers[i].kind else { return .None }
+    if typography.font_id is .Some(id) { for f in a.canvas.doc.font_assets { if f.id == id { return .Some(f.family.clone()) } } }
+    .None
+}
+
+/// Brings a row into view if it is not: to the top, the middle, or the bottom of the list, for 0,
+/// 0.5, or 1.
+priv fn show_font_row(mut a: App, row: u64, count: u64, part: f32) {
+    let (top, tall) = (row.to_f32() * FONT_ROW, FONT_ROW * FONT_ROWS)
+    let now = -a.ui.scroll_at("font-list").1
+    if top >= now && top + FONT_ROW <= now + tall { return }
+    let to = top - (tall - FONT_ROW) * part
+    a.ui.scroll_to("font-list", 0.0, -std.f32.max(std.f32.min(to, count.to_f32() * FONT_ROW - tall), 0.0))
+}
+
+priv fn mark_font(mut a: App, i: u64, favorite: bool) needs { Outside } {
+    if i >= a.canvas_ui.side.fonts.all.len() { return }
+    let name = a.canvas_ui.side.fonts.all[i].name.clone()
+    a.canvas_ui.side.fonts.lists.mark(name, favorite)
+    a.save_font_lists()
+}
+
+/// Points at the family that the list, once scrolled, brings under a still pointer.
+priv fn point_at_font(mut a: App, x: f32, y: f32) needs { Outside } {
+    let at = a.ui.at("font-list")
+    if !contains(at, x, y) { return }
+    let rows = a.shown_fonts()
+    let most = std.f32.max(rows.len().to_f32() * FONT_ROW - at.h, 0.0)
+    let scrolled = std.f32.max(std.f32.min(-a.ui.scroll_at("font-list").1, most), 0.0)
+    let row = std.f32.floor((y - at.y + scrolled) / FONT_ROW).to_u64()
+    if row >= rows.len() || a.canvas_ui.side.fonts.over == .Some(rows[row]) { return }
+    a.canvas_ui.side.fonts.over = .Some(rows[row])
+    preview_font(mut a)
+}
+
+/// Shows the family pointed at, or the one the keys are at, on the canvas.
+priv fn preview_font(mut a: App) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let rows = a.shown_fonts()
+    let which = a.canvas_ui.side.fonts.over
+    if which.is_none() && a.canvas_ui.side.fonts.at < rows.len() { which = .Some(rows[a.canvas_ui.side.fonts.at]) }
+    let want: Option<(u64, str)> = .None
+    if which is .Some(f) && f < a.canvas_ui.side.fonts.all.len() { want = .Some((a.canvas.doc.layers[i].id, a.canvas_ui.side.fonts.all[f].path.clone())) }
+    if a.canvas.font_preview == want { return }
+    a.canvas.font_preview = want
+    show_preview(mut a)
+}
+
+/// Draws the layer in the font looked at, whether the canvas is drawn by layers or as one picture.
+priv fn show_preview(mut a: App) needs { Outside } {
+    redraw_canvas(mut a)
+    refresh_layers(mut a)
+}
+
+priv fn apply_family(mut a: App, i: u64) needs { Outside } {
+    if i >= a.canvas_ui.side.fonts.all.len() { close_fonts(mut a); return }
+    let path = a.canvas_ui.side.fonts.all[i].path.clone()
+    close_fonts(mut a)
+    apply_font_file(mut a, path)
+}
+
+priv fn apply_font_file(mut a: App, path: str) needs { Outside } {
+    let .Some(layer) = a.canvas.selected else { return }
+    let r = try font_commands(a.canvas.doc, layer, path)
+    match r { .Ok(c) => canvas_commands(mut a, c), .Err(e) => a.say_error(e.message) }
+}
+
+/// The search field.
+pub fn font_field(mut a: App, what: FieldEvent) needs { Outside } {
+    if !a.canvas_ui.side.fonts.open { return }
+    match what {
+        .Change => show_first_font(mut a)
+        .Enter { .. } => {
+            let rows = a.shown_fonts()
+            let at = a.canvas_ui.side.fonts.at
+            if at < rows.len() { apply_family(mut a, rows[at]) }
+        }
+        _ => {}
+    }
+}
+
+/// The arrows move through the list while its search has the keyboard, and Escape closes it.
+pub fn font_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
+    if !a.canvas_ui.side.fonts.open || !a.ui.is_focused(.Fonts) || k.mods.ctrl || k.mods.shift || k.mods.alt || k.mods.meta { return false }
+    match k.key {
+        "up" => step_font(mut a, false)
+        "down" => step_font(mut a, true)
+        "escape" => close_fonts(mut a)
+        _ => { return false }
+    }
+    true
+}
+
+priv fn step_font(mut a: App, down: bool) needs { Outside } {
+    let count = a.shown_fonts().len()
+    if count == 0 { return }
+    let at = a.canvas_ui.side.fonts.at
+    let to = if down { std.num.min(at + 1, count - 1) } else if at > 0 { std.num.min(at - 1, count - 1) } else { 0 }
+    a.canvas_ui.side.fonts.over = .None
+    a.canvas_ui.side.fonts.at = to
+    show_font_row(mut a, to, count, if down { 1.0 } else { 0.0 })
+    preview_font(mut a)
+}
+
+// Drawing.
+
+/// The font a text layer uses: its family, its style, and the file it came from.
+priv struct CurrentFont { family: str = "Ubuntu", style: str = "Light", file: str = "" }
+
+priv fn current_font(doc: sp.canvas.Document, t: sp.canvas.TextTypography) -> CurrentFont {
+    if t.font_id is .Some(id) { for f in doc.font_assets { if f.id == id { return CurrentFont { family: f.family.clone(), style: f.style.clone(), file: f.source_name.clone() } } } }
+    CurrentFont {}
+}
+
+priv fn is_file(path: str, name: str) -> bool { path.ends_with("\\$name") || path.ends_with("/$name") }
+
+/// The family's faces, when there is more than one to pick among, and which one is used. It is found
+/// by name, or by the file the canvas embedded.
+priv fn App.font_faces(a: App, now: CurrentFont) -> Option<(u64, u64)> {
+    let all = a.canvas_ui.side.fonts.all
+    let which: Option<u64> = .None
+    for i in 0..all.len() { if all[i].name == now.family { which = .Some(i); break } }
+    if which.is_none() && !now.file.is_empty() { for i in 0..all.len() { if all[i].faces.any({ f => is_file(f.1, now.file) }) { which = .Some(i); break } } }
+    let .Some(i) = which else { return .None }
+    let faces = all[i].faces
+    if faces.len() < 2 { return .None }
+    if !now.file.is_empty() { for k in 0..faces.len() { if is_file(faces[k].1, now.file) { return .Some((i, k)) } } }
+    for k in 0..faces.len() { if faces[k].0 == now.style { return .Some((i, k)) } }
+    .Some((i, 0))
+}
+
+priv fn open_weights(mut a: App) needs { Outside } {
+    let .Some(i) = a.canvas.selected_index() else { return }
+    let .Text { typography, .. } = a.canvas.doc.layers[i].kind else { return }
+    let .Some((family, now)) = a.font_faces(current_font(a.canvas.doc, typography)) else { return }
+    let faces = a.canvas_ui.side.fonts.all[family].faces
+    let m = menu().min_w(CHOICES_WIDTH)
+    for k in 0..faces.len() { m = m.checked(faces[k].0.clone(), k == now, .Canvas(.Side(.Font(.File(faces[k].1.clone()))))) }
+    open_menu(mut a, m, .Under(named("font-weight")))
+}
+
+/// The Font field, the browser below it while open, and the family's weights and styles.
+pub fn font_chooser(a: App, t: sp.canvas.TextTypography) -> El {
+    let now = current_font(a.canvas.doc, t)
+    let open = a.canvas_ui.side.fonts.open
+    let e = div().flex().flex_col().gap(u(2.0)).child(
+        div().id("font-field").h(34.0).px(u(3.0)).flex().items_center().justify_between().rounded_md().border_1().border_color(rgb(BORDER)).bg(rgb(SURFACE)).hover(lit(HOVER))
+            .child(div().text_sm().truncate().font_family(now.family.clone()).say(now.family.clone()))
+            .child(icon_small(if open { .ChevronUp } else { .ChevronDown }).text_color(rgb(MUTED)))
+            .on_click(.Canvas(.Side(.Font(.Toggle)))))
+    if open { e = e.child(font_list(a)) }
+    if a.font_faces(now).is_some() { e = e.child(choice_field(a.ui, "font-weight", now.style, .Canvas(.Side(.Font(.Weights))))) }
+    e
+}
+
+priv fn font_list(a: App) -> El {
+    let f = a.canvas_ui.side.fonts
+    let rows = a.shown_fonts()
+    let e = div().id("font-browser").on_wheel(.Canvas(.Side(.Font(.Turned)))).flex().flex_col().gap(u(1.0)).p(u(1.0)).rounded_md()
+        .border_1().border_color(rgb(BORDER)).bg(rgb(0x161616))
+        .child(field(a.ui, .Fonts, FieldLook { size: .Small, prefix: .Some(icon_small(.Search).text_color(rgb(MUTED))) }).w(FIELD_WIDTH))
+    if !f.found || rows.is_empty() {
+        e = e.child(div().p(u(3.0)).text_sm().text_color(rgb(FAINT)).say(if f.found { "No fonts match." } else { "Finding fonts…" }))
+    } else {
+        e = e.child(font_rows(a, rows))
+    }
+    e.child(font_filters(f.lists))
+}
+
+/// Only the rows in view are made: a computer can have a thousand families.
+priv fn font_rows(a: App, rows: Vec<u64>) -> El {
+    let f = a.canvas_ui.side.fonts
+    let tall = FONT_ROW * FONT_ROWS
+    let most = std.f32.max(rows.len().to_f32() * FONT_ROW - tall, 0.0)
+    let scrolled = std.f32.max(std.f32.min(-a.ui.scroll_at("font-list").1, most), 0.0)
+    let from = std.f32.floor(scrolled / FONT_ROW).to_u64()
+    let to = std.num.min(std.f32.ceil((scrolled + tall) / FONT_ROW).to_u64(), rows.len())
+    let inside = div().relative().w_full().h(rows.len().to_f32() * FONT_ROW).flex_none()
+    for row in from..to {
+        let i = rows[row]
+        let active = if f.over is .Some(o) { o == i } else { row == f.at }
+        inside = inside.child(div().absolute().left(0.0).right(0.0).top(row.to_f32() * FONT_ROW).child(font_row(f, i, active)))
+    }
+    div().id("font-list").mark("font-list").h(tall).overflow_y_scroll().track_scroll("font-list").child(inside)
+}
+
+priv fn font_row(f: FontBrowser, i: u64, active: bool) -> El {
+    let family = f.all[i]
+    let refused = f.refused.contains(family.path)
+    let name = div().text_base().truncate().font_family(family.name.clone()).say(family.name.clone())
+    if refused { name = name.text_color(rgb(FAINT)) }
+    let e = div().id_of("font", i).w_full().h(FONT_ROW).px(u(3.0)).flex().items_center().rounded_md().justify_between().gap(u(2.0)).child(name)
+    if active { e = e.bg(rgb(SELECTED)) }
+    // Why a font may not show the text.
+    let note = if refused { "Can't embed" } else if !family.latin { "No Latin letters" } else { "" }
+    if !active && !note.is_empty() { e = e.child(div().flex_none().text_xs().text_color(rgb(FAINT)).say(note)) }
+    e.child(font_marks(f.lists, family.name, i, active)).on_hover(.Canvas(.Side(.Font(.Over(i))))).on_click(.Canvas(.Side(.Font(.Pick(i)))))
+}
+
+/// Favorite and hide, on the row pointed at.
+priv fn font_marks(l: FontLists, name: str, i: u64, active: bool) -> El {
+    let (favorite, hidden) = (l.favorites.contains(name), l.hidden.contains(name))
+    let e = div().flex_none().flex().items_center()
+    if active || favorite {
+        let star = icon_xsmall(.Star).text_color(if favorite { rgb(0xe5c34b) } else { rgb(MUTED) })
+        e = e.child(button_of("font-star", i).ghost().xsmall().child(star).tooltip(if favorite { "Remove from favorites" } else { "Favorite: list it first" })
+            .on_click(.Canvas(.Side(.Font(.Star(i))))).el().size(u(5.0)).p(0.0))
+    }
+    if active || hidden {
+        e = e.child(button_of("font-hide", i).ghost().xsmall().icon(if hidden { .Eye } else { .EyeOff }).tooltip(if hidden { "Show in the list" } else { "Hide" })
+            .on_click(.Canvas(.Side(.Font(.Hide(i))))).el())
+    }
+    e
+}
+
+/// Below the list: which fonts it leaves out.
+priv fn font_filters(l: FontLists) -> El {
+    let e = div().flex().items_center().gap(u(1.0)).pt(u(1.0)).border_t(1.0).border_color(rgb(BORDER))
+    if !l.favorites.is_empty() { e = e.child(button("font-favorites").ghost().xsmall().label("Favorites").selected(l.favorites_only).on_click(.Canvas(.Side(.Font(.FavoritesOnly)))).el()) }
+    e = e.child(button("font-latin").ghost().xsmall().label("Latin only").selected(l.latin_only).tooltip("Leave out fonts without English letters").on_click(.Canvas(.Side(.Font(.LatinOnly)))).el())
+    if !l.hidden.is_empty() { e = e.child(button("font-show-hidden").ghost().xsmall().label("Hidden (${l.hidden.len()})").selected(l.show_hidden).on_click(.Canvas(.Side(.Font(.ShowHidden)))).el()) }
+    e
+}

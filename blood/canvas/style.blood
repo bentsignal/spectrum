@@ -1,0 +1,253 @@
+namespace sp.canvas
+
+priv const OPAQUE_WHITE: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 }
+priv const OPAQUE_BLACK: sp.imaging.Rgba = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 255 }
+priv const CLEAR: sp.imaging.Rgba = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 }
+
+/// The largest stroke, glow, or inner-shadow size, in canvas pixels.
+pub const MAX_EFFECT_SIZE: f32 = 250.0
+pub const MAX_DROP_SHADOW_BLUR: f32 = 128.0
+pub const MAX_DROP_SHADOW_OFFSET: f32 = 4096.0
+
+/// The outline drawn as part of a rectangle, ellipse, or path.
+@derive(Copy, std.Eq, std.Json)
+pub struct ShapeStroke {
+    pub enabled: bool = false
+    pub width: f32 = 4.0
+    pub color: sp.imaging.Rgba = OPAQUE_WHITE
+}
+
+pub fn ShapeStroke.sanitized(move s: ShapeStroke) -> ShapeStroke {
+    s.width = sp.imaging.clamp(s.width, 0.5, 512.0)
+    s
+}
+
+/// A shadow cast by the layer: behind it as a drop shadow, or onto it as an inner shadow.
+@derive(Copy, std.Eq, std.Json)
+pub struct DropShadow {
+    pub color: sp.imaging.Rgba = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 160 }
+    pub offset_x: f32 = 12.0
+    pub offset_y: f32 = 12.0
+    pub blur_radius: f32 = 10.0
+}
+
+pub fn DropShadow.sanitized(move s: DropShadow) -> DropShadow {
+    s.offset_x = sp.imaging.clamp(s.offset_x, -MAX_DROP_SHADOW_OFFSET, MAX_DROP_SHADOW_OFFSET)
+    s.offset_y = sp.imaging.clamp(s.offset_y, -MAX_DROP_SHADOW_OFFSET, MAX_DROP_SHADOW_OFFSET)
+    s.blur_radius = sp.imaging.clamp(s.blur_radius, 0.0, MAX_DROP_SHADOW_BLUR)
+    s
+}
+
+pub fn DropShadow.scaled(move s: DropShadow, scale: f32) -> DropShadow {
+    s.offset_x *= scale
+    s.offset_y *= scale
+    s.blur_radius *= scale
+    s
+}
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum StrokePosition { Outside, Inside, Center }
+
+/// An outline following the layer's edge, as Photoshop's Stroke style.
+@derive(Copy, std.Eq, std.Json)
+pub struct LayerStroke {
+    pub size: f32 = 3.0
+    pub position: StrokePosition = .Outside
+    pub color: sp.imaging.Rgba = OPAQUE_BLACK
+}
+
+/// A soft light around the outside or inside of the layer's edge. `spread` (0 to 1) is the part of
+/// `size` that grows solidly before fading.
+@derive(Copy, std.Eq, std.Json)
+pub struct Glow {
+    pub color: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 190, a: 190 }
+    pub size: f32 = 16.0
+    pub spread: f32 = 0.0
+}
+
+pub fn Glow.sanitized(move g: Glow) -> Glow {
+    g.size = sp.imaging.clamp(g.size, 0.0, MAX_EFFECT_SIZE)
+    g.spread = sp.imaging.clamp(g.spread, 0.0, 1.0)
+    g
+}
+
+/// The layer's shape filled with one color; its alpha is the strength.
+@derive(Copy, std.Eq, std.Json)
+pub struct ColorOverlay { pub color: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 64, b: 64, a: 255 } }
+
+/// Where a bevel is raised: inside the edge, outside it, across it, or pressed in along it.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum BevelStyle { Inner, Outer, Emboss, Pillow }
+
+/// Light and shade across a raised edge, as Photoshop's Bevel & Emboss.
+@derive(Copy, std.Eq, std.Json)
+pub struct BevelEmboss {
+    pub style: BevelStyle = .Inner
+    /// How far the slope reaches from the edge, in canvas pixels.
+    pub size: f32 = 8.0
+    /// Steepness, 1 for Photoshop's 100%.
+    pub depth: f32 = 1.0
+    /// Where light comes from in degrees: 0 from the right, 90 from above.
+    pub angle: f32 = 120.0
+    /// The light's height above the canvas in degrees.
+    pub altitude: f32 = 30.0
+    /// False presses the bevel down instead of raising it.
+    pub up: bool = true
+    pub highlight: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 190 }
+    pub shadow: sp.imaging.Rgba = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 190 }
+}
+
+pub fn BevelEmboss.sanitized(move b: BevelEmboss) -> BevelEmboss {
+    b.size = sp.imaging.clamp(b.size, 0.0, MAX_EFFECT_SIZE)
+    b.depth = sp.imaging.clamp(b.depth, 0.0, 10.0)
+    b.altitude = sp.imaging.clamp(b.altitude, 0.0, 90.0)
+    b
+}
+
+/// Soft interior shading from the layer's shape overlapping itself.
+@derive(Copy, std.Eq, std.Json)
+pub struct Satin {
+    pub color: sp.imaging.Rgba = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 128 }
+    pub angle: f32 = 19.0
+    pub distance: f32 = 11.0
+    pub size: f32 = 14.0
+    pub invert: bool = true
+    pub blend_mode: BlendMode = .Multiply
+}
+
+pub fn Satin.sanitized(move s: Satin) -> Satin {
+    s.size = sp.imaging.clamp(s.size, 0.0, MAX_EFFECT_SIZE)
+    s.distance = sp.imaging.clamp(s.distance, 0.0, MAX_EFFECT_SIZE)
+    s
+}
+
+/// The layer's shape filled with a gradient across its bounds.
+@derive(std.Eq, std.Json)
+pub struct GradientOverlay {
+    @std.Json(default) pub gradient: sp.imaging.Gradient
+    pub blend_mode: BlendMode = .Normal
+}
+
+/// The effects drawn with a layer. Those left out are off.
+@derive(std.Eq, std.Json)
+pub struct LayerStyle {
+    @std.Json(omit_empty) pub drop_shadow: Option<DropShadow> = .None
+    @std.Json(omit_empty) pub outer_glow: Option<Glow> = .None
+    @std.Json(omit_empty) pub color_overlay: Option<ColorOverlay> = .None
+    @std.Json(omit_empty) pub inner_glow: Option<Glow> = .None
+    @std.Json(omit_empty) pub inner_shadow: Option<DropShadow> = .None
+    @std.Json(omit_empty) pub stroke: Option<LayerStroke> = .None
+    @std.Json(omit_empty) pub bevel: Option<BevelEmboss> = .None
+    @std.Json(omit_empty) pub satin: Option<Satin> = .None
+    @std.Json(omit_empty) pub gradient_overlay: Option<GradientOverlay> = .None
+}
+
+pub fn LayerStyle.is_empty(s: LayerStyle) -> bool { s.drop_shadow.is_none() && !s.has_effects() }
+
+/// Whether any effect other than the drop shadow is on.
+pub fn LayerStyle.has_effects(s: LayerStyle) -> bool {
+    s.outer_glow.is_some() || s.color_overlay.is_some() || s.inner_glow.is_some() || s.inner_shadow.is_some()
+        || s.stroke.is_some() || s.bevel.is_some() || s.satin.is_some() || s.gradient_overlay.is_some()
+}
+
+pub fn LayerStyle.sanitized(move s: LayerStyle) -> LayerStyle {
+    LayerStyle {
+        drop_shadow: s.drop_shadow.map { move x => x.sanitized() }
+        outer_glow: s.outer_glow.map { move x => x.sanitized() }
+        color_overlay: s.color_overlay
+        inner_glow: s.inner_glow.map { move x => x.sanitized() }
+        inner_shadow: s.inner_shadow.map { move x => x.sanitized() }
+        stroke: s.stroke.map { move x =>
+            LayerStroke { size: sp.imaging.clamp(x.size, 0.0, MAX_EFFECT_SIZE), position: x.position, color: x.color }
+        }
+        bevel: s.bevel.map { move x => x.sanitized() }
+        satin: s.satin.map { move x => x.sanitized() }
+        gradient_overlay: match s.gradient_overlay {
+            .Some(x) => .Some(GradientOverlay {
+                gradient: sp.imaging.Gradient.canonicalized(x.gradient.clone())
+                blend_mode: x.blend_mode
+            })
+            .None => .None
+        }
+    }
+}
+
+/// The style for a canvas drawn at `scale`: every distance grows with it.
+pub fn LayerStyle.scaled(s: LayerStyle, scale: f32) -> LayerStyle {
+    let out = s.clone()
+    if out.drop_shadow is .Some(x) { out.drop_shadow = .Some(x.scaled(scale)) }
+    if out.inner_shadow is .Some(x) { out.inner_shadow = .Some(x.scaled(scale)) }
+    if out.outer_glow is .Some(x) { out.outer_glow = .Some(Glow { color: x.color, size: x.size * scale, spread: x.spread }) }
+    if out.inner_glow is .Some(x) { out.inner_glow = .Some(Glow { color: x.color, size: x.size * scale, spread: x.spread }) }
+    if out.stroke is .Some(x) { out.stroke = .Some(LayerStroke { size: x.size * scale, position: x.position, color: x.color }) }
+    if out.bevel is .Some(x) {
+        let b = x
+        b.size *= scale
+        out.bevel = .Some(b)
+    }
+    if out.satin is .Some(x) {
+        let b = x
+        b.size *= scale
+        b.distance *= scale
+        out.satin = .Some(b)
+    }
+    out
+}
+
+pub fn LayerStyle.validate(s: LayerStyle) fails { sp.base.Fault } {
+    if s.inner_shadow is .Some(x) { validate_shadow("inner shadow", x)? }
+    if s.outer_glow is .Some(x) {
+        require_finite("outer glow size", x.size)?
+        require_finite("outer glow spread", x.spread)?
+    }
+    if s.inner_glow is .Some(x) {
+        require_finite("inner glow size", x.size)?
+        require_finite("inner glow spread", x.spread)?
+    }
+    if s.stroke is .Some(x) { require_finite("stroke size", x.size)? }
+    if s.bevel is .Some(x) {
+        require_finite("bevel size", x.size)?
+        require_finite("bevel depth", x.depth)?
+        require_finite("bevel angle", x.angle)?
+        require_finite("bevel altitude", x.altitude)?
+    }
+    if s.satin is .Some(x) {
+        require_finite("satin angle", x.angle)?
+        require_finite("satin distance", x.distance)?
+        require_finite("satin size", x.size)?
+    }
+    if s.gradient_overlay is .Some(x) { x.gradient.validate()? }
+    if s.drop_shadow is .Some(x) { validate_shadow("drop shadow", x)? }
+}
+
+priv fn validate_shadow(name: str, s: DropShadow) fails { sp.base.Fault } {
+    require_finite("$name horizontal offset", s.offset_x)?
+    require_finite("$name vertical offset", s.offset_y)?
+    require_finite("$name blur radius", s.blur_radius)?
+    if s.blur_radius < 0.0 { fail fault("$name blur radius cannot be negative") }
+}
+
+/// What a shape is filled with in place of its one color.
+@derive(std.Eq)
+pub enum ShapeFill { Gradient(sp.imaging.Gradient) }
+
+impl std.Json for ShapeFill {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x { .Gradient(g) => g.put_tagged(mut out, mut at) }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> ShapeFill fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ShapeFill fails { std.json.Bad } {
+        .Gradient(sp.imaging.Gradient.get_tagged(bytes, mut at, depth)?)
+    }
+    fn absent() -> ShapeFill fails { std.json.Bad } { fail missing("a shape fill") }
+}
+
+pub fn ShapeFill.validate(f: ShapeFill) fails { sp.base.Fault } {
+    match f { .Gradient(g) => g.validate()? }
+}
+
+pub fn ShapeFill.sanitized(f: ShapeFill) -> ShapeFill {
+    match f { .Gradient(g) => .Gradient(sp.imaging.Gradient.canonicalized(g.clone())) }
+}

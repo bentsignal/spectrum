@@ -1,0 +1,87 @@
+/// Fades and crossfades, as Sony Vegas makes them. A clip fades in from nothing over `fade_in` and
+/// out over `fade_out`, picture and sound. A crossfade is a fade in that mixes from the clip before
+/// on its track, which plays on past its own end underneath (as a transition uses the media past a
+/// cut); dragging a clip, or an edge, across its neighbor makes one, the overlap becoming the
+/// crossfade. Tracks never hold overlapping clips, so every other edit works as before.
+namespace sp.video
+
+/// Share of the way through a fade, eased at both ends.
+priv fn ease(at: f64) -> f32 {
+    let u = unit(at)
+    (u * u * (3.0 - 2.0 * u)).to_f32()
+}
+
+/// How much of the clip shows at `time`, from 0 to 1, by its fades.
+pub fn Clip.fade_at(c: Clip, time: sp.time.Time) -> f32 {
+    let length = std.num.max(c.duration.flicks, 1)
+    let into = time.minus(c.start).flicks.to_f64()
+    let left = c.end().minus(time).flicks.to_f64()
+    let fade_in = std.num.min(c.fade_in.flicks, length)
+    let fade_out = std.num.min(c.fade_out.flicks, length)
+    let rising = if fade_in > 0 { ease(into / fade_in.to_f64()) } else { 1.0 }
+    let falling = if fade_out > 0 { ease(left / fade_out.to_f64()) } else { 1.0 }
+    std.f32.min(rising, falling)
+}
+
+pub fn Clip.has_fades(c: Clip) -> bool { c.fade_in > ZERO || c.fade_out > ZERO }
+
+/// Whether `time` falls in the clip's crossfade from the clip before.
+pub fn Clip.crossfading(c: Clip, time: sp.time.Time) -> bool {
+    c.crossfade && c.fade_in > ZERO && time < c.start.plus(c.fade_in)
+}
+
+/// The index of the clip a crossfade at clip `at` mixes from: the one ending where it starts.
+pub fn Track.before(t: Track, at: u64) -> Option<u64> {
+    for i in 0..t.clips.len() {
+        if i != at && t.clips[i].enabled && t.clips[i].end() == t.clips[at].start { return .Some(i) }
+    }
+    .None
+}
+
+/// A clip that shows at some time, and how much of it does.
+@derive(Copy, std.Eq)
+pub struct Layer { pub place: Place, pub opacity: f32 }
+
+/// The pictures at `time`, from the bottom up, each with how much of it shows: a track's clip, and
+/// under a crossfade the clip before it playing on.
+pub fn Video.layers(v: Video, time: sp.time.Time) -> Vec<Layer> {
+    let layers: Vec<Layer> = []
+    for t in 0..v.tracks.len() {
+        if v.tracks[t].kind != .Video || v.tracks[t].muted { continue }
+        for c in 0..v.tracks[t].clips.len() {
+            if !v.tracks[t].clips[c].covers(time) || !v.tracks[t].clips[c].enabled { continue }
+            if v.tracks[t].clips[c].crossfading(time) && v.tracks[t].before(c) is .Some(b) {
+                layers.push(Layer { place: Place { track: t, clip: b }, opacity: v.tracks[t].clips[b].opacity })
+            }
+            let opacity = v.tracks[t].clips[c].opacity * v.tracks[t].clips[c].fade_at(time)
+            layers.push(Layer { place: Place { track: t, clip: c }, opacity })
+            break
+        }
+    }
+    layers
+}
+
+/// Clips moved onto a track meet the clips there: where one overlaps the end of a clip already
+/// there, that clip's tail goes and the overlap becomes the moved clip's crossfade; where one
+/// overlaps the start of a clip there, the moved clip's tail goes and the overlap becomes that
+/// clip's crossfade. Clips it covers whole are left for overwriting.
+priv fn meet(mut track: Track, mut clip: Clip, moving: Vec<u64>) {
+    let gave: Option<u64> = .None
+    for i in 0..track.clips.len() {
+        if moving.contains(track.clips[i].id) { continue }
+        let start = track.clips[i].start
+        let end = track.clips[i].end()
+        if start < clip.start && end > clip.start && end <= clip.end() {
+            clip.fade_in = end.minus(clip.start)
+            clip.crossfade = true
+        } else if start > clip.start && start < clip.end() && end > clip.end() {
+            gave = .Some(i)
+        }
+    }
+    if gave is .Some(next) {
+        let start = track.clips[next].start
+        track.clips[next].fade_in = clip.end().minus(start)
+        track.clips[next].crossfade = true
+        clip.duration = start.minus(clip.start)
+    }
+}

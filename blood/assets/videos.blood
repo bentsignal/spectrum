@@ -1,0 +1,309 @@
+/// Videos in the library: creating them, editing them through the same sessions as every asset,
+/// keeping the library's record of what they use, and drawing them from their files.
+namespace sp.assets
+
+/// Videos: tracks of clips that use other assets.
+pub struct VideoModel {}
+
+impl sp.document.Model<sp.video.Video, sp.video.Command, sp.video.CommandOutput> for VideoModel {
+    fn application() -> str { sp.video.APPLICATION.clone() }
+    fn noun() -> str { sp.video.NOUN.clone() }
+    fn apply(mut document: sp.video.Video, command: sp.video.Command) -> sp.video.CommandOutput fails { sp.base.Fault } {
+        sp.video.apply(mut document, command)?
+    }
+    fn describe(output: sp.video.CommandOutput) -> str { output.message.clone() }
+    fn stepped(step: sp.document.Step) -> sp.video.CommandOutput { sp.video.stepped(step == .Undo) }
+    fn step(command: sp.video.Command) -> Option<sp.document.Step> {
+        match command { .Undo => .Some(.Undo), .Redo => .Some(.Redo), _ => .None }
+    }
+    fn files(_document: sp.video.Video) -> Vec<sp.document.FileUse> { [] }
+    fn set_files(mut _document: sp.video.Video, _paths: Vec<str>) {}
+}
+
+/// A video as someone sees it: the edit at `revision`, and whether they can step from there.
+pub struct VideoView {
+    pub video: sp.video.Video
+    pub revision: sp.revisions.Id
+    pub can_undo: bool
+    pub can_redo: bool
+}
+
+/// A video after an edit, and what each command did.
+pub struct VideoEdit { pub view: VideoView, pub outputs: Vec<sp.video.CommandOutput> }
+
+/// Makes an empty video, optionally in a project.
+pub fn Service.create_video(s: Service, name: str, width: u32, height: u32, rate: sp.time.FrameRate, project: Option<sp.revisions.Id> = .None) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if project is .Some(p) { let _ = s.index.project(p)? }
+    let asset = s.store_video(name, sp.video.Video.new(name, width, height, rate))?
+    if project is .Some(p) { s.index.add_to_project(p, [asset.id])? }
+    asset
+}
+
+priv fn Service.store_video(s: Service, name: str, video: sp.video.Video) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = new_document(s, .Video)?
+    make_folder(sp.revisions.folder_of(path))?
+    sp.document.create(VideoModel {}, path, video, s.actor, s.session)?
+    s.index.register(.Video, name, path)?
+}
+
+/// A video as this person or agent sees it, following no one.
+pub fn Service.video(s: Service, id: sp.revisions.Id) -> sp.video.Video needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = document_path(s, id, .Video)?
+    sp.document.read_session(VideoModel {}, path, reader(s, VideoModel {}, path)?)?.document
+}
+
+/// Opens a video: as the person or agent sees it, first following an agent the person works
+/// together with.
+pub fn Service.open_video(s: Service, id: sp.revisions.Id) -> VideoView needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = document_path(s, id, .Video)?
+    if is_person(s) { return video_view(sp.document.follow_and_read(VideoModel {}, path, s.person)?) }
+    video_view(sp.document.read_session(VideoModel {}, path, reader(s, VideoModel {}, path)?)?)
+}
+
+priv fn video_view(v: sp.document.View<sp.video.Video>) -> VideoView {
+    VideoView { video: v.document.clone(), revision: v.revision, can_undo: v.can_undo, can_redo: v.can_redo }
+}
+
+/// Runs commands on a video as one revision (undo and redo among them step on their own) and
+/// returns the video after them. `from` edits from a revision other than the one this session is
+/// on, as an editor does for what it shows.
+pub fn Service.edit_video(s: Service, id: sp.revisions.Id, commands: Vec<sp.video.Command>, from: Option<sp.revisions.Id> = .None) -> VideoEdit needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = document_path(s, id, .Video)?
+    let done = sp.document.execute(VideoModel {}, path, editor(s), from, commands, true)?
+    if is_person(s) {
+        // What the edit came to is what the person sees; nothing need be read again.
+        let links: Vec<sp.library.Link> = []
+        link_uses(done.view.document, "", mut links)?
+        s.index.references(id, links)?
+    } else { s.index_video(id)? }
+    VideoEdit { view: video_view(done.view), outputs: done.outputs.clone() }
+}
+
+/// Steps a video back one edit.
+pub fn Service.undo_video(s: Service, id: sp.revisions.Id) -> VideoView needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } { s.edit_video(id, [.Undo])?.view }
+
+/// Steps a video forward one edit.
+pub fn Service.redo_video(s: Service, id: sp.revisions.Id) -> VideoView needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } { s.edit_video(id, [.Redo])?.view }
+
+/// Records which assets a video uses, as the person sees it and as this agent does.
+pub fn Service.index_video(s: Service, id: sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = document_path(s, id, .Video)?
+    let links: Vec<sp.library.Link> = []
+    link_uses(sp.document.read_session(VideoModel {}, path, s.person)?.document, "", mut links)?
+    let session = reader(s, VideoModel {}, path)?
+    if session != s.person { link_uses(sp.document.read_session(VideoModel {}, path, session)?.document, "$session/", mut links)? }
+    s.index.references(id, links)?
+}
+
+/// Adds a link for each asset a video uses that has none yet: one is enough for the library.
+priv fn link_uses(video: sp.video.Video, prefix: str, mut links: Vec<sp.library.Link>) fails { sp.base.Fault } {
+    for u in video.uses() {
+        let target = asset_id(u.asset)?
+        if !links.any({ l => l.target == target }) { links.push(sp.library.Link { slot: "$prefix${u.clip}", target }) }
+    }
+}
+
+priv fn asset_id(text: str) -> sp.revisions.Id fails { sp.base.Fault } {
+    let .Some(id) = sp.revisions.Id.parse(text) else { fail sp.base.Fault.new("\"$text\" is not an asset's id") }
+    id
+}
+
+/// How long a still lasts when added to a video.
+pub const STILL_SECONDS: f64 = 5.0
+
+/// The command that adds an asset to a video at `at`: all of footage or audio, and five seconds of
+/// an image or canvas. Without a track it goes on the lowest unlocked one of its kind.
+pub fn Service.clip_command(s: Service, id: sp.revisions.Id, at: sp.time.Time, track: Option<u64> = .None, placement: sp.video.Placement = .Overwrite) -> sp.video.Command needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let found = s.index.get(id)?
+    let asset = "$id"
+    let source: sp.video.Source = .Image { asset: asset.clone() }
+    let duration = sp.time.Time.from_seconds(STILL_SECONDS)
+    let source_duration: Option<sp.time.Time> = .None
+    let sound = false
+    match found.kind {
+        .Footage => {
+            let info = s.open_media(id)?.media.info
+            let .Some(video) = info.video else { fail sp.base.Fault.new("footage has a picture") }
+            source = .Footage { asset }
+            duration = video.rate.time_of(video.frames.to_i64())
+            source_duration = .Some(duration)
+            sound = info.audio.len() > 0
+        }
+        .Audio => {
+            source = .Sound { asset, track: 0 }
+            duration = s.open_media(id)?.media.info.duration
+            source_duration = .Some(duration)
+        }
+        .Image => ()
+        .Canvas => { source = .Canvas { asset } }
+        _ => fail sp.base.Fault.new("${found.kind.name()} cannot go in a video yet")
+    }
+    .AddClip { source, track, at, duration, source_duration, name: found.name.clone(), placement, sound }
+}
+
+/// Adds an asset to a video at `at`, returning the clips made.
+pub fn Service.add_to_video(s: Service, id: sp.revisions.Id, asset: sp.revisions.Id, at: sp.time.Time, track: Option<u64> = .None, placement: sp.video.Placement = .Overwrite) -> Vec<u64> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let command = s.clip_command(asset, at, track, placement)?
+    s.edit_video(id, [command])?.outputs[0].clip_ids.clone()
+}
+
+/// Copies a video, calling it `name`. Its images and canvases are copied too, so editing the copy's
+/// never changes the original's; footage and sound never change, so they are shared.
+pub fn Service.copy_video(s: Service, id: sp.revisions.Id, name: str) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let video = s.video(id)?
+    video.name = name.clone()
+    let copied: std.Map<str, str> = std.Map.new()
+    for t in 0..video.tracks.len() {
+        for c in 0..video.tracks[t].clips.len() {
+            let source = video.tracks[t].clips[c].source.clone()
+            if !source.is_still() { continue }
+            let asset = source.asset()
+            let old = asset_id(asset)?
+            if s.index.removed(old)?.is_some() { continue }
+            if !copied.contains(asset) { copied.insert(asset.clone(), "${s.duplicate(old)?.id}") }
+            let made = copied.get(asset) ?? asset.clone()
+            video.tracks[t].clips[c].source = if source is .Image { .. } { .Image { asset: made } } else { .Canvas { asset: made } }
+        }
+    }
+    let copy = s.store_video(name, video)?
+    let links: Vec<sp.library.Link> = []
+    link_uses(video, "", mut links)?
+    s.index.references(copy.id, links)?
+    copy
+}
+
+/// Tells `p` where the files behind a video's clips are: those showing at `only`, or all of them.
+/// A file that cannot be found is for the drawing to report, since its clip may never show.
+/// With `copies`, footage's pictures come from its playback copies where they are made.
+priv fn Service.find_files(s: Service, mut p: sp.program.Program, video: sp.video.Video, long: u32, copies: bool, only: Option<sp.time.Time>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } {
+    let sources: Vec<sp.video.Source> = []
+    // A crossfade shows a clip past its end too, so what shows is asked of the video.
+    if only is .Some(time) { for layer in video.layers(time) { sources.push(video.clip(layer.place).source.clone()) } }
+    else { for track in video.tracks { for clip in track.clips { sources.push(clip.source.clone()) } } }
+    let known = KnownImages.new()
+    defer KnownImages.release(move known)
+    known.keep(s.root, s)
+    for source in sources {
+        let asset = source.asset()
+        if p.has(asset) { continue }
+        try {
+            let found = known.find_file(s.root, asset, long)?
+            p.set_file(asset, found.path)
+            if copies && found.copy is .Some(copy) { p.set_copy(asset, copy.0, copy.1) }
+        } catch { e => p.set_missing(asset, e) }
+    }
+}
+
+/// An image's picture at its full size, as a file. A photo without edits is its own picture.
+priv fn Service.whole_image(s: Service, id: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let image = s.image(id)?
+    if image.adjustments.is_identity() && !sp.image.is_raw_image(image.path) { return image.path }
+    let edits = "[${std.json.encode(image.path)},${std.json.encode(image.adjustments)}]"
+    let path = s.preview_path("$id-${sp.document.hex(std.crypto.sha256(edits))}.png")
+    if !sp.revisions.exists(path) { save_picture(sp.imaging.render(image.pixels()?, image.adjustments, 0), path)? }
+    path
+}
+
+/// The file an asset in a video is read from, for a frame `long` pixels on its long edge.
+fn KnownImages.find_file(k: KnownImages, root: str, asset: str, long: u32) -> sp.program.Found needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    let id = asset_id(asset)?
+    let (s, looked) = k.look_for(root, id)?
+    if looked is .Picture(known) {
+        // The sizes pictures are kept at. A larger frame reads all of an image, and as much of a
+        // canvas as shows.
+        for size in [512u32, 1024, 2048] { if size >= long { return sp.program.Found { path: s.thumbnail_of(known, size)?, copy: .None } } }
+        return sp.program.Found { path: if known.kind == .Image { s.whole_image(id)? } else { s.thumbnail_of(known, long)? }, copy: .None }
+    }
+    let .Media(view) = looked else { fail sp.base.Fault.new("asset $id shows nothing") }
+    let copy: Option<(str, u16)> = .None
+    if copy_of(s, view.media) is .Some(path) && view.media.info.video is .Some(v) { copy = .Some((path.clone(), v.rotation)) }
+    sp.program.Found { path: view.path.clone(), copy }
+}
+
+/// A library's files for the playback engine's threads: give it to `sp.program.run`. `known` keeps
+/// the library open between them.
+pub layer LibraryFiles(root: str, known: KnownImages): sp.program.Files needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } {
+    fn find(asset: str, long: u32) -> sp.program.Found fails { sp.base.Fault } { known.find_file(root, asset, long)? }
+    fn copy_to_make(asset: str) -> Option<sp.program.CopyPlan> fails { sp.base.Fault } { Service.open(root)?.copy_plan(asset_id(asset)?)? }
+    fn check_export(destination: str) fails { sp.base.Fault } { Service.open(root)?.check_export(destination)? }
+}
+
+/// The playback copy footage needs and does not have yet, for whoever makes it.
+pub fn Service.copy_plan(s: Service, id: sp.revisions.Id) -> Option<sp.program.CopyPlan> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let view = s.open_media(id)?
+    let path = copy_path(s, view.media.file)
+    if !sp.media.needs_playback_copy(view.media.info) || sp.revisions.exists(path) { return .None }
+    make_folder(sp.revisions.folder_of(path))?
+    .Some(sp.program.CopyPlan { source: view.path.clone(), destination: path })
+}
+
+/// Footage or audio as the player opens it.
+pub fn Service.clip_to_play(s: Service, id: sp.revisions.Id) -> sp.program.Clip needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    s.clip_of(id, s.open_media(id)?)
+}
+
+/// The clip of footage or audio that has been read.
+pub fn Service.clip_of(s: Service, id: sp.revisions.Id, view: MediaView) -> sp.program.Clip needs { std.sys.Fs } {
+    sp.program.Clip { asset: "$id", path: view.path.clone(), copy: copy_of(s, view.media), info: view.media.info.clone() }
+}
+
+/// The frame of a video showing at `time`, drawn from its original files. It fails when a clip
+/// showing then cannot be drawn.
+pub fn Service.video_frame(s: Service, id: sp.revisions.Id, time: sp.time.Time, width: u32, height: u32) -> sp.imaging.Pixels needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    let video = s.video(id)?
+    let p = sp.program.Program.new()
+    defer sp.program.Program.close(move p)
+    s.find_files(mut p, video, std.num.max(width, height), false, .Some(time))
+    let picture = p.frame(video, time, width, height, .Final)?
+    if p.problem() is .Some(e) { fail e.clone() }
+    picture
+}
+
+/// A picture of a video at most `max` pixels on its longest edge, as a PNG file in the library,
+/// drawn once for each edit.
+pub fn Service.video_thumbnail(s: Service, id: sp.revisions.Id, max: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    let asset = s.index.lookup(id)?
+    if asset.kind != .Video { fail sp.base.Fault.new("${asset.name} is a ${asset.kind.name()}, not a video") }
+    let document = s.index.path(asset)?
+    // A thumbnail is a look at the asset, so the person follows an agent as when opening it.
+    if is_person(s) { let _ = sp.document.follow(VideoModel {}, document, s.person)? }
+    let view = sp.document.read_session(VideoModel {}, document, reader(s, VideoModel {}, document)?)?
+    let path = s.preview_path("$id-thumb-${hex_digest("${view.revision} $max")[0..24]}.png")
+    if !sp.revisions.exists(path) { save_picture(s.video_poster(view.document, max)?, path)? }
+    path
+}
+
+/// The picture that stands for a video, not kept.
+pub fn Service.video_poster(s: Service, video: sp.video.Video, max: u32) -> sp.imaging.Pixels needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    let time = video.snap(sp.time.Time.of(video.duration().flicks / 3))
+    let scale = max.to_f64() / std.num.max(std.num.max(video.width, video.height), 1).to_f64()
+    let width = std.num.clamp(std.f64.round(video.width.to_f64() * scale).to_u32(), 1, max)
+    let height = std.num.clamp(std.f64.round(video.height.to_f64() * scale).to_u32(), 1, max)
+    let p = sp.program.Program.new()
+    defer sp.program.Program.close(move p)
+    s.find_files(mut p, video, std.num.max(width, height), true, .Some(time))
+    p.frame(video, time, width, height, .Playback)?
+}
+
+/// Writes a video to a file outside the library at its own size and frame rate: ProRes for .mov,
+/// and otherwise H.264.
+pub fn Service.export_video(s: Service, id: sp.revisions.Id, destination: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    let video = s.video(id)?
+    let settings = sp.media.ExportSettings {
+        codec: if sp.image.file_extension(destination) == "mov" { .ProRes } else { .H264 }
+        width: video.width / 2 * 2, height: video.height / 2 * 2, rate: video.rate
+    }
+    let _ = s.export_video_with(id, destination, settings, .None) { _ => true }?
+}
+
+/// Writes a video, or the part of it between two times, to a file outside the library, returning
+/// the encoder used. `progress` hears the share done and stops the export by returning false.
+pub fn Service.export_video_with(s: Service, id: sp.revisions.Id, destination: str, settings: sp.media.ExportSettings, range: Option<(sp.time.Time, sp.time.Time)>, progress: f32 -> bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native, sp.fonts.Native } fails { sp.base.Fault } {
+    s.check_export(destination)?
+    let video = s.video(id)?
+    let (from, to) = range ?? (sp.time.Time.zero(), video.duration())
+    let p = sp.program.Program.new()
+    defer sp.program.Program.close(move p)
+    s.find_files(mut p, video, std.num.max(settings.width, settings.height), false, .None)
+    sp.program.export_range(mut p, video, destination, settings, from, to, progress)?
+}

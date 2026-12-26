@@ -1,0 +1,226 @@
+namespace sp.raw
+
+// Canon's CRW: directories of a kind of their own, and a mosaic in runs of 64 differences.
+
+/// How a run starts, by the table a file names: how many codes there are of each length, then what they mean.
+const CRW_FIRST: [[u8; 29]; 3] = [
+    [
+        0, 1, 4, 2, 3, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 3, 5, 6, 2, 7, 1, 8, 9, 0, 10, 11, 255
+    ]
+    [
+        0, 2, 2, 3, 1, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3, 2, 4, 1, 5, 0, 6, 7, 9, 8, 10, 11, 255
+    ]
+    [
+        0, 0, 6, 3, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 5, 7, 4, 8, 3, 9, 2, 0, 10, 1, 11, 255
+    ]
+]
+/// And how it goes on.
+const CRW_REST: [[u8; 180]; 3] = [
+    [
+        0, 2, 2, 2, 1, 4, 2, 1, 2, 5, 1, 1, 0, 0, 0, 139, 3, 4, 2, 5, 1, 6, 7, 8, 18, 19, 17, 20, 9, 21, 34, 0, 33, 22,
+        10, 240, 35, 23, 36, 49, 50, 24, 25, 51, 37, 65, 52, 66, 53, 81, 54, 55, 56, 41, 121, 38, 26, 57, 86, 87, 40,
+        39, 82, 85, 88, 67, 118, 89, 119, 84, 97, 249, 113, 120, 117, 150, 151, 73, 183, 83, 215, 116, 182, 152, 71, 72,
+        149, 105, 153, 145, 250, 184, 104, 181, 185, 214, 247, 216, 103, 70, 69, 148, 137, 248, 129, 213, 246, 180, 136,
+        177, 42, 68, 114, 217, 135, 102, 212, 245, 58, 167, 115, 169, 168, 134, 98, 199, 101, 200, 201, 161, 244, 209,
+        233, 90, 146, 133, 166, 231, 147, 232, 193, 198, 122, 100, 225, 74, 106, 230, 179, 241, 211, 165, 138, 178, 154,
+        186, 132, 164, 99, 229, 197, 243, 210, 196, 130, 170, 218, 228, 242, 202, 131, 163, 162, 195, 234, 194, 226,
+        227, 255, 255
+    ]
+    [
+        0, 2, 2, 1, 4, 1, 4, 1, 3, 3, 1, 0, 0, 0, 0, 140, 2, 3, 1, 4, 5, 18, 17, 6, 19, 7, 8, 20, 34, 9, 33, 0, 35, 21,
+        49, 50, 10, 22, 240, 36, 51, 65, 66, 25, 23, 37, 24, 81, 52, 67, 82, 41, 53, 97, 57, 113, 98, 54, 83, 38, 56,
+        26, 55, 129, 39, 145, 121, 85, 69, 40, 114, 89, 161, 177, 68, 105, 84, 88, 209, 250, 87, 225, 241, 185, 73, 71,
+        99, 106, 249, 86, 70, 168, 42, 74, 120, 153, 58, 117, 116, 134, 101, 193, 118, 182, 150, 214, 137, 133, 201,
+        245, 149, 180, 199, 247, 138, 151, 184, 115, 183, 216, 217, 135, 167, 122, 72, 130, 132, 234, 244, 166, 197, 90,
+        148, 164, 198, 146, 195, 104, 181, 200, 228, 229, 230, 233, 162, 163, 227, 194, 102, 103, 147, 170, 212, 213,
+        231, 248, 136, 154, 215, 119, 196, 100, 226, 152, 165, 202, 218, 232, 243, 246, 169, 178, 179, 242, 210, 131,
+        186, 211, 255, 255
+    ]
+    [
+        0, 0, 6, 2, 1, 3, 3, 2, 5, 1, 2, 2, 8, 10, 0, 117, 4, 5, 3, 6, 2, 7, 1, 8, 9, 18, 19, 20, 17, 21, 10, 22, 23,
+        240, 0, 34, 33, 24, 35, 25, 36, 50, 49, 37, 51, 56, 55, 52, 53, 54, 57, 121, 87, 88, 89, 40, 86, 120, 39, 65,
+        41, 119, 38, 66, 118, 153, 26, 85, 152, 151, 249, 72, 84, 150, 137, 71, 183, 73, 250, 117, 104, 182, 103, 105,
+        185, 184, 216, 82, 215, 136, 181, 116, 81, 70, 217, 248, 58, 214, 135, 69, 122, 149, 213, 246, 134, 180, 169,
+        148, 83, 42, 168, 67, 245, 247, 212, 102, 167, 90, 68, 138, 201, 232, 200, 231, 154, 106, 115, 74, 97, 199, 244,
+        198, 101, 233, 114, 230, 113, 145, 147, 166, 218, 146, 133, 98, 243, 197, 178, 164, 132, 186, 100, 165, 179,
+        210, 129, 229, 211, 170, 196, 202, 242, 177, 228, 209, 131, 99, 234, 195, 226, 130, 241, 163, 194, 161, 193,
+        227, 162, 225, 255, 255
+    ]
+]
+
+/// Something a file says of itself, by a number. `at` and `size` say where.
+@derive(std.Copy)
+priv struct CrwNote { tag: u32, kind: u32, at: u64, size: u64 }
+
+const CRW_NAME: u32 = 0x080a
+const CRW_LEVELS: u32 = 0x10a9
+const CRW_SENSOR: u32 = 0x1031
+const CRW_TABLE: u32 = 0x1835
+
+/// The notes of the directory in `from..to`, then those of the directories inside it.
+priv fn crw_read(d: [u8], from: u64, to: u64, depth: u32) -> Vec<CrwNote> fails { sp.base.Fault } {
+    if to < 4 { fail cut_short() }
+    let list = from + le32(part(d, to - 4, 4)?, 0).to_u64()
+    let count = le16(part(d, list, 2)?, 0).to_u64()
+    let own: Vec<CrwNote> = []
+    let inner: Vec<CrwNote> = []
+    for i in 0..count {
+        let e = part(d, list + 2 + i * 10, 10)?
+        let first = le16(e, 0)
+        let n = CrwNote { tag: first & 0x3fff, kind: first & 0x3800, at: list + 2 + i * 10 + 2, size: 8 }
+        if first & 0xc000 == 0 { n.size = le32(e, 2).to_u64(); n.at = from + le32(e, 6).to_u64() }
+        else if first & 0xc000 != 0x4000 { fail misfit() }
+        let _ = part(d, n.at, n.size)?
+        if n.kind != 0x2800 && n.kind != 0x3000 { own.push(n); continue }
+        if depth >= 10 { continue }
+        let more = try { crw_read(d, n.at, n.at + n.size, depth + 1)? }
+        match move more {
+            .Ok(more) => { for n in more { inner.push(n) } }
+            .Err(_) => { own.push(n) }
+        }
+    }
+    // The last of a directory's own notes with a number counts, but the first directory's.
+    let i: u64 = 0
+    let all: Vec<CrwNote> = []
+    while i < own.len() { all.push(own[own.len() - 1 - i]); i += 1 }
+    for n in inner { all.push(n) }
+    move all
+}
+
+priv fn crw_note(notes: [CrwNote], tag: u32) -> Option<CrwNote> {
+    for n in notes { if n.tag == tag { return .Some(n) } }
+    .None
+}
+
+pub fn CrwNote.number(n: CrwNote, d: [u8], i: u64) -> u32 fails { sp.base.Fault } {
+    let v = part(d, n.at, n.size)?
+    match n.kind {
+        0 => byte(part(v, i, 1)?, 0)
+        0x1000 => le16(part(v, i * 2, 2)?, 0)
+        0x0800 => { fail misfit() }
+        _ => le32(part(v, i * 4, 4)?, 0)
+    }
+}
+
+priv fn crw_open(d: [u8]) -> (Camera, Vec<CrwNote>) fails { sp.base.Fault } {
+    let notes = crw_read(d, le32(part(d, 2, 4)?, 0).to_u64(), d.len(), 1)?
+    let n = crw_note(notes, CRW_NAME) ?? { fail missing_named("CiffTag::MakeModel") }
+    let name = part(d, n.at, n.size)?
+    let end = place_of(name, b"\x00") ?? { fail refused("CRW: MakeModel tag needs to have 2 strings") }
+    let model = name[end + 1..]
+    if model.len() == 0 { fail refused("CRW: MakeModel tag needs to have 2 strings") }
+    let camera = find_camera(text_of(name[0..end]), text_of(model[0..place_of(model, b"\x00") ?? model.len()]), "")?
+    (move camera, move notes)
+}
+
+pub fn crw_camera(d: [u8]) -> Camera fails { sp.base.Fault } {
+    let (camera, _) = crw_open(d)?
+    move camera
+}
+
+priv fn crw_balance(d: [u8], camera: Camera, notes: [CrwNote]) -> [f32; 4] fails { sp.base.Fault } {
+    let from = (camera.param_int("wb_offset") ?? 0).to_u64()
+    let out: [f32; 4] = [NO_WB; 4]
+    if crw_note(notes, CRW_LEVELS) is .Some(n) {
+        for i in 0..4u64 { out[i] = n.number(d, from + i)?.to_f32() }
+        return out
+    }
+    if !camera.hint("nocinfo2") && crw_note(notes, 0x102c) is .Some(n) {
+        let order: [u64; 4] = if n.number(d, 0)? > 512 { [62, 63, 60, 61] } else { [51, 50, 53, 52] }
+        for i in 0..4u64 { out[i] = n.number(d, order[i])?.to_f32() }
+        return out
+    }
+    let .Some(n) = crw_note(notes, 0x0032) else { return out }
+    let v = part(d, n.at, n.size)?
+    if n.size >> (if n.kind == 0 || n.kind == 0x0800 { 0u64 } else if n.kind == 0x1000 { 1 } else { 2 }) == 768 {
+        // The D30.
+        for i in 0..4u64 { out[i] = 1024.0 / le16(part(v, 72 + i * 2, 2)?, 0).to_f32() }
+        return out
+    }
+    let key: [u32; 2] = if camera.hint("wb_mangle") { [0x410, 0x45f3] } else { [0, 0] }
+    let levels = part(v, from * 2, 6)?
+    out[0] = (le16(levels, 2) ^ key[1]).to_f32()
+    out[1] = (le16(levels, 0) ^ key[0]).to_f32()
+    out[2] = out[1]
+    out[3] = (le16(levels, 4) ^ key[0]).to_f32()
+    out
+}
+
+pub fn crw_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (camera, notes) = crw_open(d)?
+    let samples = if camera.model == "Canon PowerShot Pro70" { unpack(rest(d, 26)?, .Be10InWords16, 1552, 1024, 1940, dummy)? } else {
+        let size = crw_note(notes, CRW_SENSOR) ?? { fail missing_named("CiffTag::SensorInfo") }
+        let table = crw_note(notes, CRW_TABLE) ?? { fail missing_named("CiffTag::DecoderTable") }
+        let which = table.number(d, 0)?
+        if which > 2 { fail refused("CRW: Unknown decoder table $which") }
+        crw_unpack(d, !camera.hint("nolowbits"), which.to_u64(), size.number(d, 1)?.to_u64(), size.number(d, 2)?.to_u64(), dummy)?
+    }
+    let wb = crw_balance(d, camera, notes)?
+    let kinds: u64 = 0
+    for color in 0..6u8 { if Cfa.new(camera.cfa)?.uses(color) { kinds += 1 } }
+    if kinds == 4 {
+        let least = wb[0].to_i32()
+        for v in wb { least = std.num.min(least, v.to_i32()) }
+        for i in 0..4u64 { wb[i] = wb[i] / least.to_f32() }
+    } else { wb = canon_balance(wb) }
+    plain_mosaic(camera, wb, move samples, dummy)?
+}
+
+@overflow(wrap)
+priv fn crw_unpack(d: [u8], low: bool, which: u64, width: u64, height: u64, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    let trees: [Huff; 2] = [crw_tree(CRW_FIRST[which])?, crw_tree(CRW_REST[which])?]
+    let src = rest(d, 540 + if low { width * height / 4 } else { 0 })?
+    let p = Bits { order: .Jpeg }
+    let carry: i32 = 0
+    let sum: [i32; 2] = [0; 2]
+    let col: u64 = 0
+    for run in 0..width * height / 64 {
+        let steps: [i32; 64] = [0; 64]
+        let i: u64 = 0
+        while i < 64 {
+            let code = trees[if i > 0 { 1u64 } else { 0 }].code(mut p, src)
+            let leaf = (code >> 8) & 0xff
+            if leaf == 0 && i != 0 { break }
+            if leaf == 0xff { i += 1; continue }
+            i += (leaf >> 4).to_u64()
+            let len = leaf & 15
+            if len == 0 { i += 1; continue }
+            let v = p.take(src, len).to_i32()
+            if v >> (len - 1).to_i32() == 0 { v -= (1u32 << len).to_i32() - 1 }
+            if i < 64 { steps[i] = v }
+            i += 1
+        }
+        steps[0] += carry
+        carry = steps[0]
+        for i in 0..64u64 {
+            if col == 0 { sum = [512; 2] }
+            col += 1
+            if col == width { col = 0 }
+            sum[i & 1] += steps[i]
+            s.data[run * 64 + i] = sum[i & 1].to_u16()
+        }
+    }
+    if p.over { fail cut_short() }
+    if low {
+        // The two low bits of each sample come before all this, four to a byte.
+        let bits = part(d, 26, width * height / 4)?
+        for i in 0..bits.len() {
+            for k in 0..4u64 {
+                let v = (s.data[i * 4 + k].to_u32() << 2) | ((bits[i].to_u32() >> (k * 2).to_u32()) & 3)
+                if width == 2672 && v & 0xffff < 512 { v += 2 }
+                s.data[i * 4 + k] = v.to_u16()
+            }
+        }
+    }
+    move s
+}
+
+priv fn crw_tree(t: [u8]) -> Huff fails { sp.base.Fault } {
+    let counts: [u32; 17] = [0; 17]
+    for i in 0..16u64 { counts[i + 1] = t[i].to_u32() }
+    let leaves: Vec<u32> = []
+    for v in t[16..] { leaves.push(v.to_u32()) }
+    Huff.new(counts, leaves, [], false)?
+}

@@ -1,0 +1,331 @@
+/// The benchmark library: a 24-megapixel photo; a 45-megapixel photo with a full editing pass on every
+/// tab; a canvas holding the first photo fit to the canvas under a text layer with a glow; a heavy 4K
+/// canvas of twelve photos, text with effects, and shapes; a photo with a long history; and footage, a
+/// song, and an edit of them.
+namespace sp.app
+
+/// What the benchmark library holds.
+pub struct Fixtures {
+    pub folder: str
+    /// The library itself.
+    pub root: str
+    pub project: sp.revisions.Id
+    pub photo: sp.revisions.Id
+    /// A larger photo with a full editing pass.
+    pub edited_photo: sp.revisions.Id
+    pub canvas: sp.revisions.Id
+    pub photo_layer: u64
+    pub text_layer: u64
+    /// A 4K canvas of twelve photos, text with effects, and shapes, and a photo layer on it.
+    pub heavy_canvas: sp.revisions.Id
+    pub heavy_layer: u64
+    /// A canvas drawn as one image: its shape blends with the photo.
+    pub blend_canvas: sp.revisions.Id
+    /// A poster: the photo clipped inside a frame under a title, and the photo's layer.
+    pub poster_canvas: sp.revisions.Id
+    pub poster_layer: u64
+    /// A canvas every tool is tried on, and a shape layer on it.
+    pub feature_canvas: sp.revisions.Id
+    pub feature_layer: u64
+    /// A photo with a long branched history and an agent's session.
+    pub history: LongHistory
+    /// The project of footage, sound, and video.
+    pub motion: sp.revisions.Id
+    /// 4K footage with sound.
+    pub footage: sp.revisions.Id
+    /// Ten seconds of stereo sound.
+    pub song: sp.revisions.Id
+    /// A 4K edit of the footage, the photo, and the song.
+    pub video: sp.revisions.Id
+}
+
+@derive(Copy)
+pub struct LongHistory {
+    pub image: sp.revisions.Id
+    /// A revision on a branch other than the person's.
+    pub elsewhere: sp.revisions.Id
+    /// The agent's separate session.
+    pub agent: sp.revisions.Id
+}
+
+/// What making the library takes.
+priv bundle Making = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Env, std.sys.Process, std.tasks.Tasks, sp.fonts.Native, sp.media.Native }
+
+/// Makes the benchmark library in a new folder, which `clear_benchmark` deletes.
+pub fn make_benchmark(o: BenchOptions) -> Fixtures needs { Making } fails { sp.base.Fault } {
+    let folder = sp.revisions.join(std.sys.temp_dir(), "spectrum-benchmark-${sp.revisions.Id.new()?}")
+    std.sys.Fs.make_dir_all(folder) catch { e => fail sp.base.io(e, "could not make a folder for the benchmark") }
+    try { fill_benchmark(folder, o)? } catch {
+        e => {
+            clear_benchmark(folder)
+            fail e.because("could not make the benchmark library")
+        }
+    }
+}
+
+pub fn clear_benchmark(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }
+
+priv fn fill_benchmark(folder: str, o: BenchOptions) -> Fixtures needs { Making } fails { sp.base.Fault } {
+    let root = sp.revisions.join(folder, "library")
+    let small = sp.revisions.join(folder, "photo.jpg")
+    let large = sp.revisions.join(folder, "large.jpg")
+    if o.photo is .Some(p) { small = p.clone(); large = p.clone() } else {
+        // A typical full-frame camera, and a high-resolution one.
+        make_photo(small, 6000, 4000, 0)?
+        make_photo(large, 8256, 5504, 1)?
+    }
+    let s = sp.assets.Service.open(root)?
+    let project = s.create_project("Benchmark")?.id
+    let imported = s.import_files([small.clone(), large], .Some(project))?.assets
+    let (photo, edited_photo) = (imported[0].id, imported[1].id)
+    let across = s.image(photo)?.width
+    s.set_adjustments(edited_photo, full_pass())?
+
+    let canvas = s.create_canvas("Benchmark canvas", 1920, 1080, .Some(project))?.id
+    let photo_layer = s.place(canvas, photo)?
+    let text_layer = last_made(s.edit_canvas(canvas, [
+        fit_layer(photo_layer, 0.0, 0.0, 1920.0, across)
+        .AddText { text: "Spectrum benchmark", name: .None, font_size: 140.0, color: WHITE_PAINT, x: 160.0, y: 420.0, shaping: .None }
+    ])?)?
+    let _ = s.edit_canvas(canvas, [.SetLayerStyle { id: text_layer, style: sp.canvas.LayerStyle { outer_glow: .Some(sp.canvas.Glow { size: 24.0 }) } }])?
+
+    let (heavy_canvas, heavy_layer) = heavy_canvas_of(s, folder, project, [photo, edited_photo])?
+    let blend_canvas = blend_canvas_of(s, project, photo, across)?
+    let (poster_canvas, poster_layer) = poster_of(s, project, photo, across)?
+    let (feature_canvas, feature_layer) = feature_canvas_of(s, project, photo, across)?
+    let history = long_history(s, root, project, small)?
+
+    let clip = if o.footage is .Some(f) { f.clone() } else { make_footage(folder)? }
+    // Motion work has its own project, as a person keeps it, so the photo and canvas checks see the same
+    // grid they always have.
+    let motion = s.create_project("Benchmark motion")?.id
+    let footage = s.import_files([clip], .Some(motion))?.assets[0].id
+    // As after import, once Spectrum has readied it for playback.
+    let _ = s.make_playback_copy(footage) { _ => true }?
+    let song = s.import_files([make_song(folder)?], .Some(motion))?.assets[0].id
+    let video = benchmark_edit(s, motion, footage, photo, song)?
+    // Hundreds of megabytes were just written; flushing them now keeps that out of the first saves
+    // measured. Windows has no such command.
+    if !(std.os.target() is .Windows) { let _ = try std.sys.Process.run_status(std.sys.command("sync")) }
+    Fixtures {
+        folder: folder.clone(), root, project, photo, edited_photo, canvas, photo_layer, text_layer, heavy_canvas, heavy_layer, blend_canvas
+        poster_canvas, poster_layer, feature_canvas, feature_layer, history, motion, footage, song, video
+    }
+}
+
+priv const WHITE_PAINT: sp.imaging.Rgba = sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 }
+
+priv fn paint_of(r: u8, g: u8, b: u8, a: u8) -> sp.imaging.Rgba { sp.imaging.Rgba { r, g, b, a } }
+
+/// Puts a layer of a photo `across` pixels wide at a place, `wide` wide.
+priv fn fit_layer(id: u64, x: f32, y: f32, wide: f32, across: u32) -> sp.canvas.Command {
+    let scale = wide / across.to_f32()
+    .SetTransform { id, transform: sp.canvas.Transform { x, y, scale_x: scale, scale_y: scale } }
+}
+
+priv fn box_layer(move name: Option<str>, x: f32, y: f32, width: u32, height: u32, corner_radius: f32, color: sp.imaging.Rgba) -> sp.canvas.Command {
+    .AddRectangle { name, width, height, color, corner_radius, x, y }
+}
+
+/// Every layer an edit made.
+priv fn all_made(e: sp.assets.CanvasEdit) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for o in e.outputs { for id in o.layer_ids { ids.push(id) } }
+    ids
+}
+
+priv fn last_made(e: sp.assets.CanvasEdit) -> u64 fails { sp.base.Fault } {
+    let ids = all_made(e)
+    if ids.is_empty() { fail sp.base.Fault.new("a layer was not added") }
+    ids[ids.len() - 1]
+}
+
+/// A canvas to try every tool on: the photo across its left side and a shape on the right, whose layer
+/// it returns.
+priv fn feature_canvas_of(s: sp.assets.Service, project: sp.revisions.Id, photo: sp.revisions.Id, across: u32) -> (sp.revisions.Id, u64) needs { Making } fails { sp.base.Fault } {
+    let canvas = s.create_canvas("Features", 1600, 1000, .Some(project))?.id
+    let layer = s.place(canvas, photo)?
+    let shape = last_made(s.edit_canvas(canvas, [
+        fit_layer(layer, 0.0, 0.0, 900.0, across), box_layer(.Some("Shape"), 1000.0, 120.0, 500, 400, 20.0, paint_of(90, 160, 220, 255))
+    ])?)?
+    (canvas, shape)
+}
+
+/// A movie poster: a tall canvas with the photo in a frame, a color grade that multiplies over it (so
+/// the poster draws as one image), and a title with a shadow. The answer has the photo's layer.
+priv fn poster_of(s: sp.assets.Service, project: sp.revisions.Id, photo: sp.revisions.Id, across: u32) -> (sp.revisions.Id, u64) needs { Making } fails { sp.base.Fault } {
+    let canvas = s.create_canvas("Poster", 2400, 3600, .Some(project))?.id
+    let _ = s.edit_canvas(canvas, [box_layer(.Some("Frame"), 200.0, 700.0, 2000, 1600, 0.0, paint_of(30, 30, 36, 255))])?
+    let layer = s.place(canvas, photo)?
+    let added = all_made(s.edit_canvas(canvas, [
+        fit_layer(layer, 250.0, 750.0, 1900.0, across)
+        box_layer(.Some("Grade"), 0.0, 0.0, 2400, 3600, 0.0, paint_of(255, 214, 170, 255))
+        .AddText { text: "THE LONG LIGHT", name: .None, font_size: 230.0, color: WHITE_PAINT, x: 260.0, y: 2500.0, shaping: .None }
+    ])?)
+    if added.len() < 2 { fail sp.base.Fault.new("the poster's grade and title were not added") }
+    let (grade, title) = (added[added.len() - 2], added[added.len() - 1])
+    let _ = s.edit_canvas(canvas, [
+        .SetBlendMode { id: grade, blend_mode: .Multiply }
+        // Locked, as a designer locks a grade so clicks reach the photo.
+        .SetLocked { id: grade, locked: true }
+        .SetLayerStyle { id: title, style: sp.canvas.LayerStyle { drop_shadow: .Some(sp.canvas.DropShadow {}) } }
+    ])?
+    (canvas, layer)
+}
+
+/// A canvas drawn as one image: the photo under a shape that multiplies into it.
+priv fn blend_canvas_of(s: sp.assets.Service, project: sp.revisions.Id, photo: sp.revisions.Id, across: u32) -> sp.revisions.Id needs { Making } fails { sp.base.Fault } {
+    let canvas = s.create_canvas("Blend canvas", 1920, 1080, .Some(project))?.id
+    let layer = s.place(canvas, photo)?
+    let shape = last_made(s.edit_canvas(canvas, [
+        fit_layer(layer, 0.0, 0.0, 1920.0, across), box_layer(.None, 360.0, 240.0, 1200, 600, 40.0, paint_of(255, 170, 90, 255))
+    ])?)?
+    let _ = s.edit_canvas(canvas, [.SetBlendMode { id: shape, blend_mode: .Multiply }])?
+    canvas
+}
+
+/// A 4K canvas laid out like a moodboard: twelve photos in a grid (the two above, six phone photos, and
+/// four placed twice), four text layers with shadows and glows, and two shapes with shadows. The answer
+/// has a photo layer to drag.
+priv fn heavy_canvas_of(s: sp.assets.Service, folder: str, project: sp.revisions.Id, photos: Vec<sp.revisions.Id>) -> (sp.revisions.Id, u64) needs { Making } fails { sp.base.Fault } {
+    let paths: Vec<str> = []
+    for i in 0..6u32 {
+        let path = sp.revisions.join(folder, "phone-$i.jpg")
+        make_photo(path, 4000, 3000, 2 + i)?
+        paths.push(path)
+    }
+    let phone = s.import_files(paths, .Some(project))?.assets
+    let sources = photos.clone()
+    for p in phone { sources.push(p.id) }
+    for i in 0..4u64 { sources.push(phone[i].id) }
+    let canvas = s.create_canvas("Heavy canvas", 3840, 2160, .Some(project))?.id
+    let commands: Vec<sp.canvas.Command> = []
+    let layers: Vec<u64> = []
+    for i in 0..sources.len() {
+        let (column, row) = ((i % 4).to_f32(), (i / 4).to_f32())
+        // One photo sits clipped inside a frame, as in a layout.
+        if i == 5 {
+            let _ = s.edit_canvas(canvas, [box_layer(.Some("Frame"), column * 960.0 + 50.0, row * 720.0 + 60.0, 860, 600, 30.0, paint_of(40, 40, 44, 255))])?
+        }
+        let layer = s.place(canvas, sources[i])?
+        if i == 5 { let _ = s.edit_canvas(canvas, [.SetClipping { id: layer, enabled: true }])? }
+        commands.push(fit_layer(layer, column * 960.0 + 30.0, row * 720.0 + 30.0, 900.0, s.image(sources[i])?.width))
+        layers.push(layer)
+    }
+    let words: [str; 4] = ["Moodboard", "Spring", "Light", "Texture"]
+    for i in 0..4u64 {
+        let n = i.to_f32()
+        commands.push(.AddText { text: words[i].clone(), name: .None, font_size: 120.0 + n * 20.0, color: WHITE_PAINT, x: 200.0 + n * 900.0, y: 300.0 + n * 400.0, shaping: .None })
+    }
+    for i in 0..2u64 { commands.push(box_layer(.None, 400.0 + i.to_f32() * 1800.0, 1700.0, 700, 260, 24.0, paint_of(240, 200, 120, 220))) }
+    let styled = all_made(s.edit_canvas(canvas, commands)?)
+    let styles: Vec<sp.canvas.Command> = []
+    for i in 0..styled.len() {
+        let glow: Option<sp.canvas.Glow> = if i % 2 == 0 { .Some(sp.canvas.Glow { size: 18.0 }) } else { .None }
+        styles.push(.SetLayerStyle { id: styled[i], style: sp.canvas.LayerStyle { drop_shadow: .Some(sp.canvas.DropShadow {}), outer_glow: glow } })
+    }
+    let _ = s.edit_canvas(canvas, styles)?
+    (canvas, layers[5])
+}
+
+/// What a person's full editing pass sets: every tab, a quarter turn, a straightened horizon, a crop,
+/// and spot removal.
+priv fn full_pass() -> sp.imaging.Adjustments {
+    let spots: Vec<sp.imaging.SpotRemoval> = []
+    for i in 0..12u32 { spots.push(sp.imaging.SpotRemoval { x: 0.1 + i.to_f32() * 0.07, y: 0.3 + (i % 3).to_f32() * 0.15, radius: 0.012, opacity: 1.0 }) }
+    sp.imaging.Adjustments {
+        exposure: 0.35, temperature: 8.0, tint: -4.0, contrast: 18.0, highlights: -42.0, shadows: 35.0, whites: 12.0, blacks: -14.0
+        texture: 12.0, clarity: 18.0, dehaze: 8.0, vibrance: 20.0, saturation: -5.0, vignette: -22.0, sharpening: 45.0, noise_reduction: 25.0
+        rotation: 90, straighten: 1.8, crop: .Some(sp.imaging.CropRect { x: 0.04, y: 0.06, width: 0.9, height: 0.88 }), spots
+        hsl: sp.imaging.HslAdjustments {
+            red: band_of(5.0, -10.0, 4.0), orange: band_of(-6.0, 8.0, 12.0), yellow: band_of(-10.0, -20.0, 0.0)
+            green: band_of(15.0, -35.0, -10.0), aqua: band_of(0.0, -15.0, 0.0), blue: band_of(-8.0, -25.0, -18.0)
+        }
+        color_grading: sp.imaging.ColorGrading {
+            shadows: sp.imaging.ColorGrade { hue: 210.0, saturation: 18.0, luminance: -4.0 }
+            midtones: sp.imaging.ColorGrade { hue: 35.0, saturation: 8.0, luminance: 0.0 }
+            highlights: sp.imaging.ColorGrade { hue: 45.0, saturation: 14.0, luminance: 3.0 }
+            balance: 10.0
+        }
+        curves: sp.imaging.ToneCurves {
+            master: sp.imaging.ToneCurve { points: [curve_at(0.0, 0.04), curve_at(0.25, 0.22), curve_at(0.75, 0.8), curve_at(1.0, 0.97)] }
+            blue: sp.imaging.ToneCurve { points: [curve_at(0.0, 0.03), curve_at(0.5, 0.5), curve_at(1.0, 1.0)] }
+        }
+    }
+}
+
+priv fn band_of(hue: f32, saturation: f32, luminance: f32) -> sp.imaging.HslBand { sp.imaging.HslBand { hue, saturation, luminance } }
+priv fn curve_at(x: f32, y: f32) -> sp.imaging.CurvePoint { sp.imaging.CurvePoint { x, y } }
+
+/// Edits on the first line of work, and how branches split from it.
+priv const MAIN_EDITS: u64 = 600
+priv const BRANCH_EVERY: u64 = 50
+priv const BRANCH_LENGTH: u64 = 45
+
+/// The photo again, as its own asset, edited 1,200 times across a dozen branches, with an agent working
+/// in its own session.
+priv fn long_history(s: sp.assets.Service, root: str, project: sp.revisions.Id, photo: str) -> LongHistory needs { Making } fails { sp.base.Fault } {
+    let image = s.import_files([photo.clone()], .Some(project))?.assets[0].id
+    let main: Vec<sp.revisions.Id> = []
+    for step in 0..MAIN_EDITS { main.push(history_edit(s, image, step)?) }
+    let elsewhere: Option<sp.revisions.Id> = .None
+    let branch = 0u64
+    let at = BRANCH_EVERY
+    while at < main.len() {
+        s.move_to(image, main[at])?
+        let tip = main[at]
+        for step in 0..BRANCH_LENGTH { tip = history_edit(s, image, 1000 + branch * 100 + step)? }
+        if branch % 3 == 0 { s.name_revision(image, tip, .Some("Look ${branch + 1}"))? }
+        if elsewhere.is_none() { elsewhere = .Some(tip) }
+        branch += 1
+        at += BRANCH_EVERY
+    }
+    s.name_revision(image, main[MAIN_EDITS / 2], .Some("Halfway checkpoint"))?
+    s.move_to(image, main[MAIN_EDITS - 1])?
+    // An agent working separately from the middle of the main line.
+    let started = sp.assets.Service.agent(root)?
+    let session = started.start_agent(image, .Separate, .Some("Helper"))?.agent_session
+    let agent = started.with_session(.Some(session))?
+    for step in 0..20u32 { agent.set_adjustments(image, sp.imaging.Adjustments { saturation: step.to_f32() })? }
+    let .Some(tip) = elsewhere else { fail sp.base.Fault.new("no branch was made") }
+    LongHistory { image, elsewhere: tip, agent: session }
+}
+
+priv fn history_edit(s: sp.assets.Service, image: sp.revisions.Id, step: u64) -> sp.revisions.Id needs { Making } fails { sp.base.Fault } {
+    let exposure = ((step % 40).to_f32() - 20.0) / 40.0
+    let contrast = ((step * 7) % 50).to_f32() - 25.0
+    s.edit_image(image, [.SetAdjustments { adjustments: sp.imaging.Adjustments { exposure, contrast } }])?.view.revision
+}
+
+/// A 4K edit: the footage cut in three on V1 and again after it, a photo over the second cut on V2, and
+/// the song under all of it. The footage after six seconds slows to a quarter, then plays backward.
+priv fn benchmark_edit(s: sp.assets.Service, project: sp.revisions.Id, footage: sp.revisions.Id, photo: sp.revisions.Id, song: sp.revisions.Id) -> sp.revisions.Id needs { Making } fails { sp.base.Fault } {
+    let .Some(picture) = s.open_media(footage)?.media.info.video else { fail sp.base.Fault.new("the footage has no picture") }
+    let rate = picture.rate
+    let edit = s.create_video("Benchmark edit", picture.width, picture.height, rate, .Some(project))?.id
+    let v1 = named_track(s.video(edit)?, "V1")?.id
+    let _ = s.edit_video(edit, [
+        s.clip_command(footage, sp.time.Time { flicks: 0 }, .Some(v1))?, s.clip_command(footage, frame_near(rate, 6.0), .Some(v1))?
+        .Split { at: frame_near(rate, 2.0) }, .Split { at: frame_near(rate, 4.0) }
+        s.clip_command(photo, frame_near(rate, 3.0))?, s.clip_command(song, sp.time.Time { flicks: 0 })?
+    ])?
+    // The photo shows for two seconds over the cut at four.
+    let doc = s.video(edit)?
+    let still = named_track(doc, "V2")?.clips[0].id
+    let cuts = named_track(doc, "V1")?.clips
+    let ramped = cuts[cuts.len() - 1].id
+    let keys: Vec<sp.video.VelocityKey> = [
+        sp.video.VelocityKey { at: frame_near(rate, 0.0), percent: 100.0 }, sp.video.VelocityKey { at: frame_near(rate, 1.0), percent: 25.0 }
+        sp.video.VelocityKey { at: frame_near(rate, 2.5), percent: -100.0 }
+    ]
+    let _ = s.edit_video(edit, [.Trim { clip: still, edge: .End, by: frame_near(rate, -3.0) }, .SetSpeed { clip: ramped, speed: .Velocity { keys } }])?
+    edit
+}
+
+priv fn named_track(video: sp.video.Video, name: str) -> sp.video.Track fails { sp.base.Fault } {
+    let .Some(i) = video.track_named(name) else { fail sp.base.Fault.new("the edit has no track $name") }
+    video.tracks[i].clone()
+}
+
+/// A time in seconds, on a frame.
+priv fn frame_near(rate: sp.time.FrameRate, seconds: f64) -> sp.time.Time { rate.time_of(std.f64.round(seconds * rate.fps()).to_i64()) }

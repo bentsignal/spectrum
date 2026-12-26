@@ -1,0 +1,47 @@
+namespace sp.document
+
+/// A revision and the name someone gave it. A name marks a checkpoint and names its branch.
+@derive(std.Eq)
+pub struct RevisionName { pub revision: sp.revisions.Id, pub name: str }
+
+/// A document's history: every revision oldest first, everyone's place in it, and where the reader is.
+@derive(std.Eq)
+pub struct History {
+    pub root: sp.revisions.Id
+    pub current: sp.revisions.Id
+    pub revisions: Vec<sp.revisions.Revision>
+    pub sessions: Vec<sp.revisions.Session>
+    pub names: Vec<RevisionName>
+}
+
+/// The name on `revision`, if it has one.
+pub fn History.name_of(h: History, revision: sp.revisions.Id) -> Option<str> {
+    for n in h.names { if n.revision == revision { return .Some(n.name.clone()) } }
+    .None
+}
+
+/// The revisions of the branch holding `revision`, from where it began to its newest: a revision's
+/// oldest later one continues its branch, and the others begin branches of their own.
+pub fn History.branch_of(h: History, revision: sp.revisions.Id) -> Vec<sp.revisions.Id> {
+    let first_child: std.Map<sp.revisions.Id, sp.revisions.Id> = std.Map.new()
+    let parent_of: std.Map<sp.revisions.Id, sp.revisions.Id> = std.Map.new()
+    for found in h.revisions {
+        if found.parent_id is .Some(parent) {
+            if !first_child.contains(parent) { first_child.insert(parent, found.id) }
+            parent_of.insert(found.id, parent)
+        }
+    }
+    let start = revision
+    while parent_of.contains(start) {
+        let parent = parent_of.get(start) ?? start
+        if (first_child.get(parent) ?? parent) != start { break }
+        start = parent
+    }
+    let branch: Vec<sp.revisions.Id> = [start]
+    let at = start
+    while first_child.contains(at) {
+        at = first_child.get(at) ?? at
+        branch.push(at)
+    }
+    branch
+}

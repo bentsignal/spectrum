@@ -1,0 +1,114 @@
+namespace sp.canvas
+
+// How far past the tolerance a color can be and still be partly selected.
+priv const ANTIALIAS_COLOR_BAND: u8 = 16
+
+/// The canvas pixels whose color is within `tolerance` of the one at `x`, `y`: all of them, or only
+/// those joined to it.
+pub fn magic_wand_selection(
+    d: Document, x: u32, y: u32, tolerance: u8, contiguous: bool, antialias: bool,
+) -> Selection needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    if x >= d.width || y >= d.height { fail fault("magic wand point must be inside the canvas") }
+    if d.width.to_u64() * d.height.to_u64() > MAX_COLOR_SELECTION_PIXELS {
+        fail fault("magic wand is bounded to $MAX_COLOR_SELECTION_PIXELS canvas pixels; resize or crop the document first")
+    }
+    magic_wand_on(render_document(d, 0)?, x, y, tolerance, contiguous, antialias)?
+}
+
+/// The magic wand on a canvas that is already drawn.
+pub fn magic_wand_on(
+    image: sp.imaging.Pixels, x: u32, y: u32, tolerance: u8, contiguous: bool, antialias: bool,
+) -> Selection needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let w = image.width.to_u64()
+    let count = image.data.len() / 4
+    let start = y.to_u64() * w + x.to_u64()
+    let seed = premultiplied(image.data[start * 4..start * 4 + 4])
+    let distance: Vec<u8> = Vec.filled(count, 0u8)
+    std.tasks.par_for_chunks_mut(mut distance, w * WAND_ROWS) { index, mut chunk =>
+        let from = image.data[index * w * WAND_ROWS * 4..]
+        for i in 0..chunk.len() {
+            let p = premultiplied(from[i * 4..i * 4 + 4])
+            let most: u8 = 0
+            for c in 0..4u64 { most = std.num.max(most, if p[c] > seed[c] { p[c] - seed[c] } else { seed[c] - p[c] }) }
+            chunk[i] = most
+        }
+    }
+    let joined: Vec<u8> = if contiguous { joined_to(distance, tolerance, w, start) } else { [] }
+    if contiguous && !antialias { return trim_mask(0, 0, image.width, image.height, move joined)? }
+    let alpha: Vec<u8> = Vec.filled(count, 0u8)
+    std.tasks.par_for_chunks_mut(mut alpha, w) { row, mut line =>
+        let at = row * w
+        let away = distance[at..at + w]
+        if contiguous { wand_edges(joined, at, away, tolerance, mut line) } else {
+            for i in 0..w {
+                line[i] = if away[i] <= tolerance { 255 } else if antialias { edge_alpha(away[i], tolerance) } else { 0 }
+            }
+        }
+    }
+    trim_mask(0, 0, image.width, image.height, move alpha)?
+}
+
+// Rows of the canvas compared with the picked color as one task.
+priv const WAND_ROWS: u64 = 16
+
+/// Marks every pixel within `tolerance` that is joined to pixel `start`, sideways or up and down.
+priv fn joined_to(distance: [u8], tolerance: u8, w: u64, start: u64) -> Vec<u8> {
+    let alpha: Vec<u8> = Vec.filled(distance.len, 0u8)
+    // One pixel of each run of a row to go on from. A run is always marked whole.
+    let queue: Vec<u64> = [start]
+    while !queue.is_empty() {
+        let i = queue[queue.len() - 1]
+        queue.truncate(queue.len() - 1)
+        if alpha[i] != 0 { continue }
+        let row = i / w * w
+        let line = distance[row..row + w]
+        let left = i - row
+        while left > 0 && line[left - 1] <= tolerance { left -= 1 }
+        let right = i - row + 1
+        while right < w && line[right] <= tolerance { right += 1 }
+        for x in row + left..row + right { alpha[x] = 255 }
+        if row > 0 { queue_runs(distance, alpha, tolerance, row - w + left, row - w + right, mut queue) }
+        if row + w < distance.len { queue_runs(distance, alpha, tolerance, row + w + left, row + w + right, mut queue) }
+    }
+    alpha
+}
+
+/// Queues the start of each run in `from..until`, which lie in one row, that is not marked yet.
+priv fn queue_runs(distance: [u8], alpha: [u8], tolerance: u8, from: u64, until: u64, mut queue: Vec<u64>) {
+    let away = distance[from..until]
+    let marked = alpha[from..until]
+    let inside = false
+    for i in 0..away.len {
+        let open = away[i] <= tolerance && marked[i] == 0
+        if open && !inside { queue.push(from + i) }
+        inside = open
+    }
+}
+
+/// A row of what is joined, with the pixels beside it partly selected if their color is close.
+priv fn wand_edges(joined: [u8], at: u64, away: [u8], tolerance: u8, mut line: [u8]) {
+    let w = line.len()
+    let own = joined[at..at + w]
+    let above = if at >= w { joined[at - w..at] } else { own }
+    let below = if at + w < joined.len { joined[at + w..at + w * 2] } else { own }
+    for x in 0..w {
+        if own[x] != 0 {
+            line[x] = 255
+            continue
+        }
+        let beside = above[x] != 0 || below[x] != 0 || (x > 0 && own[x - 1] != 0) || (x + 1 < w && own[x + 1] != 0)
+        line[x] = if beside { edge_alpha(away[x], tolerance) } else { 0 }
+    }
+}
+
+priv fn edge_alpha(distance: u8, tolerance: u8) -> u8 {
+    if distance <= tolerance || distance - tolerance > ANTIALIAS_COLOR_BAND { return 0 }
+    let band = ANTIALIAS_COLOR_BAND.to_u32() + 1
+    ((band - (distance - tolerance).to_u32()) * 255 / band).to_u8()
+}
+
+@inline
+priv fn premultiplied(p: [u8]) -> [u8; 4] {
+    let a = p[3]
+    [multiply_alpha(p[0], a), multiply_alpha(p[1], a), multiply_alpha(p[2], a), a]
+}

@@ -1,0 +1,92 @@
+namespace sp.cli
+
+/// What a wrong line is told, up to its first blank line. It ends the program with code 2.
+priv fn told(line: str) -> str {
+    let .Err(u) = try read_arguments(words_of(line)) else { return "accepted" }
+    if u.code != 2 { return "code ${u.code}" }
+    std.text.split(u.message, "\n\n")[0].trim().clone()
+}
+
+priv const SOME_ID: str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
+
+test "ids are checked while the line is read" {
+    for (text, fault) in [
+        ("abc", "invalid length: found 3"), ("12-34", "invalid group count: expected 5, found 2"), ("a.b", "invalid character: found `.` at 1")
+        ("1b4e28ba-2fa1-41d2-883f-0016d3cca42", "invalid group length in group 4: expected 12, found 11")
+        ("1b4e28ba-2fa1-41d-2883f-0016d3cca427", "invalid group length in group 2: expected 4, found 3")
+        ("1b4e28ba2fa141d2883f0016d3cca4271b4e", "invalid group count: expected 5, found 1")
+    ] {
+        assert told("delete $text") == "error: invalid value '$text' for '<ASSET>': $fault"
+    }
+    for text in [SOME_ID, "1b4e28ba2fa141d2883f0016d3cca427", "{$SOME_ID}", "urn:uuid:$SOME_ID"] { assert told("delete $text") == "accepted" }
+    assert told("--session x library") == "error: invalid value 'x' for '--session <SESSION>': invalid character: found `x` at 0"
+}
+
+test "numbers and choices say what they may be" {
+    let export = "images export $SOME_ID a.png"
+    assert told("$export --quality 0") == "error: invalid value '0' for '--quality <QUALITY>': 0 is not in 1..=100"
+    assert told("$export --quality 101") == "error: invalid value '101' for '--quality <QUALITY>': 101 is not in 1..=100"
+    assert told("$export --quality 100") == "accepted"
+    assert told("$export --max-size big") == "error: invalid value 'big' for '--max-size <MAX_SIZE>': invalid digit found in string"
+    assert told("$export --max-size 99999999999") == "error: invalid value '99999999999' for '--max-size <MAX_SIZE>': 99999999999 is not in 0..=4294967295"
+    assert told("images edit --exposure big") == "error: invalid value 'big' for '--exposure <EXPOSURE>': invalid float literal"
+    assert told("canvas snapping maybe") == "error: invalid value 'maybe' for '<ENABLED>'\n  [possible values: true, false]"
+}
+
+test "commands on lists need at least one" {
+    let missing = "error: the following required arguments were not provided:\n  "
+    assert told("import") == "$missing<PATHS>..." && told("images import --new-project X") == "$missing<PATHS>..."
+    assert told("projects add") == "$missing<PROJECT>\n  <ASSETS>..." && told("projects remove $SOME_ID") == "$missing<ASSETS>..."
+    assert told("images apply-edits $SOME_ID") == "$missing<TO>..."
+    assert told("canvas selection lasso") == "$missing--point <POINTS>"
+    assert told("canvas selection lasso --point 1") == "error: invalid value '1' for '--point <POINTS>': lasso point must be x,y"
+    assert told("canvas selection lasso --point 1,b") == "error: invalid value '1,b' for '--point <POINTS>': invalid lasso y coordinate: invalid float literal"
+    assert told("canvas selection lasso --point -1,2 --point 3,4 --point 5,6") == "accepted"
+}
+
+test "arguments that exclude or need each other are refused" {
+    for (line, first, second) in [
+        ("video new X --like $SOME_ID --width 1920", "--like <LIKE>", "--width <WIDTH>"), ("video new X --rate 24 --like $SOME_ID", "--rate <RATE>", "--like <LIKE>")
+        ("video speed $SOME_ID 1 --velocity 0=1 --remap 0=1", "--velocity <VELOCITY>", "--remap <REMAP>")
+        ("video speed $SOME_ID 1 --remap 0=1 --normal", "--remap <REMAP>", "--normal")
+        ("images history-jump $SOME_ID --to-session $SOME_ID", "[REVISION]", "--to-session <TO_SESSION>")
+        ("canvas history-name $SOME_ID X --clear", "[NAME]", "--clear"), ("canvas vector-mask 1 a.json --clear", "[GEOMETRY]", "--clear")
+        ("canvas typography 1 --font-id 1 --family X", "--font-id <FONT_ID>", "--family <FAMILY>"), ("canvas typography 1 --bundled --family X", "--bundled", "--family <FAMILY>")
+        ("canvas gradient 1 --clear --angle 5", "--clear", "--angle <ANGLE>"), ("canvas gradient 1 --gradient-json {} --radius 5", "--gradient-json <GRADIENT_JSON>", "--radius <RADIUS>")
+        ("canvas gradient 1 --end ffffffff --stop 0:ffffffff", "--end <END>", "--stop <STOPS>"), ("import a.png --project $SOME_ID --new-project X", "--project <project_id>", "--new-project <NEW_PROJECT>")
+    ] {
+        assert told(line) == "error: the argument '$first' cannot be used with '$second'"
+    }
+    let missing = "error: the following required arguments were not provided:\n  "
+    assert told("video speed $SOME_ID 1 --hold 1") == "$missing--freeze <FREEZE>"
+    assert told("canvas typography 1 --weight 400") == "$missing--family <FAMILY>" && told("canvas typography 1 --style Bold") == "$missing--family <FAMILY>"
+    assert told("images history-jump") == "$missing<REVISION>"
+    // What is shown as the default does not count as given.
+    assert told("video new X --like $SOME_ID") == "accepted"
+}
+
+test "a flag is given once, and an option is not another's value" {
+    assert told("library --unassigned --unassigned") == "error: the argument '--unassigned' cannot be used multiple times"
+    assert told("canvas add-text X --name --size 5") != "accepted"
+    assert told("canvas add-text X --name --nope") == "error: unexpected argument '--nope' found"
+    assert told("canvas add-text X --name=--size") == "accepted" && told("canvas transform 1 --x -20 --y 5") == "accepted"
+}
+
+test "every group of commands has help, and names its commands" {
+    for path in PARENTS {
+        let .Err(u) = try read_arguments(words_of("$path help")) else { fail sp.base.Fault.new("no help for $path") }
+        assert u.code == 0 && std.text.contains(u.message, "Commands:") && std.text.contains(u.message, "Print this message")
+    }
+    let .Err(asked) = try read_arguments(["help", "images", "crop"]) else { fail sp.base.Fault.new("no help") }
+    let .Err(given) = try read_arguments(["images", "crop", "--help"]) else { fail sp.base.Fault.new("no help") }
+    assert asked.message == given.message
+    assert told("help nope") == "error: unrecognized subcommand 'nope'"
+    assert told("trash") == "List, restore, or permanently empty the trash"
+    assert std.text.contains(told("--library x"), "[subcommands: library, projects, import, imports, images, canvas, footage, audio, video, rename, delete, trash, copy, agent, schema, help]")
+}
+
+priv fn words_of(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for word in std.text.split(line, " ") { if !word.is_empty() { words.push(word.clone()) } }
+    words
+}

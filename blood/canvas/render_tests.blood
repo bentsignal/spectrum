@@ -1,0 +1,203 @@
+namespace sp.canvas
+
+const BLEND: str = r#"{"name":"Blend parity","width":4,"height":4,"background":[0,0,0,0],"layers":[{"id":1,"name":"Clipping base","transform":{"x":1.0,"y":1.0},"kind":{"type":"rectangle","width":2,"height":2,"color":[40,120,210,255],"corner_radius":0.0}},{"id":2,"name":"Clipped color blend","blend_mode":"color","clip_to_below":true,"kind":{"type":"rectangle","width":4,"height":4,"color":[220,65,95,210],"corner_radius":0.0}},{"id":3,"name":"Inverted multiply mask","blend_mode":"multiply","mask":{"enabled":true,"x":0.25,"y":0.25,"width":0.5,"height":0.5,"invert":true},"kind":{"type":"rectangle","width":4,"height":4,"color":[80,210,120,160],"corner_radius":0.0}}],"next_id":4}"#
+const BLEND_PIXELS: [u8; 64] = [
+    80, 210, 120, 160, 80, 210, 120, 160, 80, 210, 120, 160, 80, 210, 120, 160, 80, 210, 120, 160, 181, 67, 108, 255,
+    181, 67, 108, 255, 0, 0, 0, 0, 80, 210, 120, 160, 181, 67, 108, 255, 181, 67, 108, 255, 0, 0, 0, 0,
+    80, 210, 120, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+const DISSOLVE: str = r#"{"name":"Seeded dissolve parity","width":8,"height":4,"background":[12,18,24,255],"layers":[{"id":1,"name":"Dissolve","opacity":0.65,"blend_mode":"dissolve","dissolve_seed":305419896,"kind":{"type":"rectangle","width":8,"height":4,"color":[230,80,150,160],"corner_radius":0.0}}],"next_id":2}"#
+const DISSOLVE_PIXELS: [u8; 128] = [
+    12, 18, 24, 255, 12, 18, 24, 255, 12, 18, 24, 255, 12, 18, 24, 255, 230, 80, 150, 255, 230, 80, 150, 255,
+    12, 18, 24, 255, 230, 80, 150, 255, 230, 80, 150, 255, 230, 80, 150, 255, 12, 18, 24, 255, 12, 18, 24, 255,
+    12, 18, 24, 255, 230, 80, 150, 255, 230, 80, 150, 255, 230, 80, 150, 255, 12, 18, 24, 255, 12, 18, 24, 255,
+    12, 18, 24, 255, 12, 18, 24, 255, 12, 18, 24, 255, 230, 80, 150, 255, 12, 18, 24, 255, 12, 18, 24, 255,
+    12, 18, 24, 255, 230, 80, 150, 255, 12, 18, 24, 255, 12, 18, 24, 255, 230, 80, 150, 255, 230, 80, 150, 255,
+    12, 18, 24, 255, 12, 18, 24, 255,
+]
+
+test "blend modes, masks, and clipping match the picture people reviewed" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        assert whole(document_of(BLEND)?)?.data == BLEND_PIXELS
+        assert render_document(document_of(BLEND)?, 0)?.data == BLEND_PIXELS
+    }
+}
+
+test "dissolve keeps the same pixels in a region as in the whole picture" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = document_of(DISSOLVE)?
+        assert whole(d)?.data == DISSOLVE_PIXELS
+        assert region_matches(d, 1.0, 2, 1, 5, 3)?
+        let before = whole(d)?
+        let _ = run(mut d, r#"{"command":"set_dissolve_seed","id":1,"seed":2271560481}"#)?
+        assert whole(d)?.data != before.data
+    }
+}
+
+test "kept dissolve pixels are opaque over a clear background" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = clear_document(8, 10)
+        d.layers.push(Layer {
+            id: 1, opacity: 0.5, blend_mode: .Dissolve, dissolve_seed: 0x12345678, transform: Transform { y: 9.0 }
+            kind: .Rectangle { width: 8, height: 1, color: sp.imaging.Rgba { r: 35, g: 145, b: 225, a: 255 }, corner_radius: 0.0 }
+        })
+        let image = whole(d)?
+        for x in 0..8u32 {
+            let expected: [u8; 4] = if x == 2 || x == 6 { [0, 0, 0, 0] } else { [35, 145, 225, 255] }
+            assert image.pixel(x, 9) == expected
+        }
+    }
+}
+
+test "a scale must be a positive number" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = Document.new("Scale", 4, 4)
+        assert (try render_document_scaled(d, 0.0)).is_err()
+        assert (try render_document_scaled(d, std.f32.NAN)).is_err()
+        assert render_document_scaled(d, 2.0)?.width == 8
+    }
+}
+
+test "every blend mode draws a region as it draws the whole" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = document_of(r#"{"width":90,"height":70,"background":[30,60,90,140],"layers":[{"id":1,"transform":{"x":5,"y":6,"rotation":12},"kind":{"type":"rectangle","width":60,"height":50,"color":[200,90,40,220],"corner_radius":9}},{"id":2,"opacity":0.7,"transform":{"x":20,"y":10,"rotation":-20,"scale_x":1.3},"kind":{"type":"ellipse","width":50,"height":40,"color":[40,190,170,200]}}],"next_id":3}"#)?
+        for mode in ["dissolve", "multiply", "color_burn", "overlay", "vivid_light", "hue", "luminosity"] {
+            let _ = run(mut d, "{\"command\":\"set_blend_mode\",\"id\":2,\"blend_mode\":\"$mode\"}")?
+            assert region_matches(d, 1.0, 13, 9, 50, 41)?
+            assert region_matches(d, 1.5, 21, 17, 77, 60)?
+        }
+    }
+}
+
+test "masks, gradients, shadows, and effects draw a region as they draw the whole" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = document_of(r#"{"width":190,"height":150,"background":[20,30,50,160],"next_id":3,"layers":[
+            {"id":1,"transform":{"x":42,"y":31,"scale_x":1.42,"scale_y":0.91,"rotation":-19},"mask":{"enabled":true,"x":0.08,"y":0.12,"width":0.79,"height":0.72,"invert":false},"vector_mask":{"enabled":true,"invert":false,"path":{"version":1,"width":100,"height":100,"closed":true,"fill_rule":"even_odd","anchors":[{"point":[10,90]},{"point":[50,10]},{"point":[90,90]}]}},"style":{"drop_shadow":{"color":[0,0,0,150],"offset_x":8,"offset_y":5,"blur_radius":7},"stroke":{"size":3},"outer_glow":{},"satin":{}},"kind":{"type":"rectangle","width":80,"height":48,"color":[220,80,130,210],"corner_radius":3}},
+            {"id":2,"opacity":0.73,"adjustments":{"rotation":90,"contrast":8},"transform":{"x":33,"y":24,"scale_x":1.37,"scale_y":0.82,"rotation":17},"stroke":{"enabled":true,"width":7,"color":[245,230,120,177]},"shape_fill":{"type":"gradient","kind":"linear","angle":41,"stops":[{"position":0,"color":[230,40,80,190]},{"position":1,"color":[30,210,180,115]}]},"kind":{"type":"path","color":[255,255,255,255],"geometry":{"version":1,"width":72,"height":58,"closed":true,"fill_rule":"even_odd","anchors":[{"point":[4,50]},{"point":[36,4],"handle_in":[-20,0],"handle_out":[20,0]},{"point":[68,50]}]}}}]}"#)?
+        assert region_matches(d, 1.25, 17, 11, 173, 137)?
+        assert region_matches(d, 1.0, 60, 40, 9, 7)?
+    }
+}
+
+test "a clipped layer shows only over the one below" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = clear_document(16, 16)
+        d.layers = document_of(r#"{"layers":[{"id":1,"kind":{"type":"rectangle","width":8,"height":8,"color":[0,0,255,255],"corner_radius":0}},{"id":2,"clip_to_below":true,"kind":{"type":"rectangle","width":16,"height":16,"color":[255,0,0,255],"corner_radius":0}}]}"#)?.layers
+        let image = whole(d)?
+        assert image.pixel(3, 3) == [255u8, 0, 0, 255] && image.pixel(10, 10)[3] == 0
+    }
+}
+
+test "an open path has no fill, and closing it fills it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = document_of(r#"{"width":60,"height":50,"background":[0,0,0,0],"layers":[{"id":1,"transform":{"x":10,"y":10},"stroke":{"enabled":true,"width":3,"color":[40,100,240,255]},"kind":{"type":"path","color":[220,40,60,255],"geometry":{"version":1,"width":40,"height":30,"closed":false,"fill_rule":"even_odd","anchors":[{"point":[4,4]},{"point":[36,4]},{"point":[20,28]}]}}}]}"#)?
+        assert whole(d)?.pixel(30, 22)[3] == 0 && whole(d)?.pixel(30, 14)[2] == 240
+        if d.layers[0].kind is .Path { geometry, color } {
+            let closed = geometry.clone()
+            closed.closed = true
+            d.layers[0].kind = .Path { geometry: move closed, color }
+        }
+        assert whole(d)?.pixel(30, 22) == [220u8, 40, 60, 255]
+    }
+}
+
+test "an inverted vector mask shows what the plain one hides" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = document_of(r#"{"width":80,"height":24,"background":[0,0,0,0],"layers":[{"id":1,"vector_mask":{"enabled":true,"invert":false,"path":{"version":1,"width":100,"height":100,"closed":true,"fill_rule":"even_odd","anchors":[{"point":[10,90]},{"point":[50,10]},{"point":[90,90]}]}},"kind":{"type":"rectangle","width":80,"height":24,"color":[80,160,240,255],"corner_radius":0}}]}"#)?
+        let plain = whole(d)?
+        assert plain.pixel(1, 1)[3] == 0 && plain.pixel(40, 10)[3] == 255
+        if d.layers[0].vector_mask is .Some(mask) {
+            let turned = mask.clone()
+            turned.invert = true
+            d.layers[0].vector_mask = .Some(move turned)
+        }
+        let inverted = whole(d)?
+        for y in 0..24u32 {
+            for x in 0..80u32 { assert plain.pixel(x, y)[3].to_u32() + inverted.pixel(x, y)[3].to_u32() == 255 }
+        }
+    }
+}
+
+test "text is drawn, and a region of it matches" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = clear_document(300, 120)
+        let _ = run(mut d, r#"{"command":"add_text","text":"Spectrum","name":null,"font_size":48,"color":[250,240,230,255],"x":20,"y":20}"#)?
+        let ink: u64 = 0
+        let image = whole(d)?
+        for i in 0..300u64 * 120 { if image.data[i * 4 + 3] > 0 { ink += 1 } }
+        assert ink > 500
+        let _ = run(mut d, r#"{"command":"set_transform","id":1,"transform":{"x":20,"y":20,"scale_x":1.1,"scale_y":1.2,"rotation":14}}"#)?
+        assert region_matches(d, 1.0, 40, 20, 130, 80)?
+    }
+}
+
+test "pictures with adjustments and masks draw a region as they draw the whole" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = save_picture(tmp.path(), "a.png", busy_picture(48, 36, true))?
+        let d = clear_document(90, 80)
+        let _ = apply(mut d, Command.AddRaster { path: move path, name: .None, x: 12.0, y: 9.0 })?
+        let mask: Vec<u8> = []
+        for i in 0..48u32 * 36 { mask.push(((i * 53 + 17) % 256).to_u8()) }
+        d.layers[0].pixel_mask = .Some(PixelMask.new(48, 36, move mask))
+        let _ = run(mut d, r#"{"command":"adjust_layer","id":1,"patch":{"exposure":0.35,"rotation":90,"flip_horizontal":true,"straighten":9,"crop":{"x":0.125,"y":0,"width":0.5,"height":1}}}"#)?
+        let _ = run(mut d, r#"{"command":"set_transform","id":1,"transform":{"x":12,"y":9,"scale_x":1.6,"scale_y":1.2,"rotation":31}}"#)?
+        assert region_matches(d, 1.0, 11, 13, 57, 49)?
+    }
+}
+
+test "deleting selected pixels multiplies the mask that was there" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-canvas")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = save_picture(tmp.path(), "a.png", sp.imaging.Pixels.filled(2, 1, [210, 90, 30, 255]))?
+        let d = clear_document(2, 1)
+        let _ = apply(mut d, Command.AddRaster { path: move path, name: .None, x: 0.0, y: 0.0 })?
+        d.layers[0].pixel_mask = .Some(PixelMask.new(2, 1, [128, 64]))
+        d.selection = .Some(mask_selection(0, 0, 2, 1, [128, 255]))
+        let _ = run(mut d, r#"{"command":"delete_selected_pixels","id":1}"#)?
+        assert d.layers[0].pixel_mask is .Some(m) && m.alpha.bytes == [64u8, 0]
+        assert whole(d)?.pixel(0, 0)[3] == 64 && whole(d)?.pixel(1, 0)[3] == 0
+        let _ = run(mut d, r#"{"command":"adjust_layer","id":1,"patch":{"flip_horizontal":true}}"#)?
+        assert whole(d)?.pixel(0, 0)[3] == 0 && whole(d)?.pixel(1, 0)[3] == 64
+        d.selection = .None
+        let _ = refused(mut d, r#"{"command":"delete_selected_pixels","id":1}"#)
+    }
+}
+
+test "hiding a selection follows the layer when it turns" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.fonts.Native } {
+        let d = clear_document(80, 80)
+        let _ = run(mut d, SQUARE)?
+        d.selection = .Some(box_selection(60, 60, 10, 10))
+        let _ = refused(mut d, r#"{"command":"hide_selection","id":1}"#)
+        d.selection = .Some(box_selection(10, 10, 20, 40))
+        let _ = run(mut d, r#"{"command":"hide_selection","id":1}"#)?
+        assert whole(d)?.pixel(15, 30)[3] == 0 && whole(d)?.pixel(45, 30)[3] == 255
+        assert region_matches(d, 2.0, 0, 0, 160, 160)?
+        let _ = run(mut d, r#"{"command":"set_rotation","id":1,"degrees":180}"#)?
+        assert whole(d)?.pixel(15, 30)[3] == 255 && whole(d)?.pixel(45, 30)[3] == 0
+    }
+}
+
+test "a shape drawn a row at a time has every pixel read by itself" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let box: LayerKind = .Rectangle { width: 40, height: 24, color: sp.imaging.Rgba.new(200, 90, 30, 180), corner_radius: 7.5 }
+        let round: LayerKind = .Ellipse { width: 33, height: 21, color: sp.imaging.Rgba.new(20, 90, 230, 255) }
+        for kind in [box, round] {
+            for width in [0.0f32, 3.5, 30.0] {
+                let stroke = ShapeStroke { enabled: width > 0.0, width, color: sp.imaging.Rgba.new(250, 250, 0, 120) }
+                for scale in [(1.0f32, 1.0f32), (2.7, 1.3)] {
+                    let s = ShapeSampler.new(Layer { id: 1, kind: kind.clone(), stroke }, scale)?
+                    let area = sp.imaging.PixelRegion { x: 2, y: 1, width: s.width - 3, height: s.height - 1 }
+                    let drawn = s.region(area)
+                    for y in 0..area.height {
+                        for x in 0..area.width { assert drawn.pixel(x, y) == s.pixel(area.x + x, area.y + y) }
+                    }
+                }
+            }
+        }
+    }
+}

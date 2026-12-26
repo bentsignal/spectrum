@@ -1,0 +1,267 @@
+namespace sp.image
+
+// TIFF files: the kinds and layouts Spectrum's Rust version reads, and no others.
+
+/// How a picture's samples are kept: whole numbers of 8 or 16 bits, or fractions of 32.
+@derive(std.Copy, std.Eq)
+pub enum Depth { Eight, Sixteen, Float }
+
+const TIFF_WIDTH: u32 = 256
+const TIFF_HEIGHT: u32 = 257
+const TIFF_BITS: u32 = 258
+const TIFF_PACKING: u32 = 259
+const TIFF_COLORS: u32 = 262
+const TIFF_STRIPS: u32 = 273
+const TIFF_SAMPLES: u32 = 277
+const TIFF_STRIP_ROWS: u32 = 278
+const TIFF_STRIP_SIZES: u32 = 279
+const TIFF_PLANES: u32 = 284
+const TIFF_PREDICTOR: u32 = 317
+const TIFF_TILE_WIDTH: u32 = 322
+const TIFF_TILE_ROWS: u32 = 323
+const TIFF_TILES: u32 = 324
+const TIFF_TILE_SIZES: u32 = 325
+const TIFF_EXTRAS: u32 = 338
+const TIFF_FORMATS: u32 = 339
+const TIFF_JPEG_TABLES: u32 = 347
+const TIFF_THINNING: u32 = 530
+
+/// One entry of the file's first directory.
+priv struct TiffTag { tag: u32, kind: u32, count: u64, at: u64 }
+
+/// A file's first directory. `large` files (BigTIFF) count with 64 bits.
+priv struct TiffTags { big: bool, large: bool, all: Vec<TiffTag> }
+
+priv fn number_at(d: [u8], at: u64, size: u64, big: bool) -> u64 fails { sp.base.Fault } {
+    if at > d.len() || size > d.len() - at { fail tiff_short() }
+    let v: u64 = 0
+    for i in 0..size { v = (v << 8) | d[if big { at + i } else { at + size - 1 - i }].to_u64() }
+    v
+}
+
+/// Bytes for one value, or 0 for a kind of value TIFF does not have.
+priv fn tag_size(kind: u32) -> u64 {
+    match kind {
+        1 | 2 | 6 | 7 => 1
+        3 | 8 => 2
+        4 | 9 | 11 | 13 => 4
+        5 | 10 | 12 | 16 | 17 | 18 => 8
+        _ => 0
+    }
+}
+
+priv fn TiffTags.read(d: [u8]) -> TiffTags fails { sp.base.Fault } {
+    if d.len() < 2 || d[0] != d[1] || (d[0] != 'I' && d[0] != 'M') { fail tiff_bad("TIFF signature not found") }
+    let big = d[0] == 'M'
+    let version = number_at(d, 2, 2, big)?
+    let large = version == 43
+    if version != 42 && !large { fail tiff_bad("TIFF signature invalid") }
+    if large && (number_at(d, 4, 2, big)? != 8 || number_at(d, 6, 2, big)? != 0) { fail tiff_bad("TIFF signature not found") }
+    let wide: u64 = if large { 8 } else { 4 }
+    let first = number_at(d, if large { 8 } else { 4 }, wide, big)?
+    let at = first
+    let count = number_at(d, at, if large { 8 } else { 2 }, big)?
+    at += if large { 8 } else { 2 }
+    let t = TiffTags { big, large, all: [] }
+    for _ in 0..count {
+        let tag = number_at(d, at, 2, big)?.to_u32()
+        let kind = number_at(d, at + 2, 2, big)?.to_u32()
+        // An entry of an unknown kind counts as 12 bytes even in a large file.
+        if tag_size(kind) == 0 { let _ = number_at(d, at + 4, 8, big)?; at += 12; continue }
+        let many = number_at(d, at + 4, wide, big)?
+        let place = at + 4 + wide
+        let _ = number_at(d, place, wide, big)?
+        if many > wide / tag_size(kind) { place = number_at(d, place, wide, big)? }
+        t.all.push(TiffTag { tag, kind, count: many, at: place })
+        at += 4 + 2 * wide
+    }
+    if number_at(d, at, wide, big)? == first { fail tiff_bad("file contained a cycle in the list of IFDs") }
+    move t
+}
+
+/// The last entry with a number counts.
+priv fn tiff_tag(t: TiffTags, tag: u32) -> Option<TiffTag> {
+    let i = t.all.len()
+    while i > 0 { i -= 1; if t.all[i].tag == tag { let e = t.all[i]; return .Some(TiffTag { tag, kind: e.kind, count: e.count, at: e.at }) } }
+    .None
+}
+
+/// The whole numbers of an entry.
+priv fn tiff_numbers(d: [u8], t: TiffTags, tag: u32) -> Option<Vec<u64>> fails { sp.base.Fault } {
+    let e = tiff_tag(t, tag) ?? { return .None }
+    // The most values Rust makes room for.
+    if e.count > 8388608 { fail tiff_over() }
+    let out: Vec<u64> = []
+    let size = tag_size(e.kind)
+    for i in 0..e.count { out.push(number_at(d, e.at + i * size, size, t.big)?) }
+    if e.count == 0 { return .Some(move out) }
+    if e.kind == 2 { return .Some(tiff_text(out, if t.large { 8 } else { 4 })?) }
+    // One fraction is the two numbers it is made of.
+    if e.kind == 5 && e.count == 1 { return .Some([number_at(d, e.at, 4, t.big)?, number_at(d, e.at + 4, 4, t.big)?]) }
+    if !whole_kind(e.kind) { fail tiff_kind() }
+    .Some(move out)
+}
+
+/// The letters of a text, up to the zero at its end. A short one, inside its entry, must have that zero.
+priv fn tiff_text(letters: [u64], inside: u64) -> Vec<u64> fails { sp.base.Fault } {
+    let out: Vec<u64> = []
+    if letters.len() == 1 && letters[0] == 0 { return move out }
+    for v in letters {
+        if v > 127 { fail tiff_bad("image contains invalid tag") }
+        if v == 0 && (out.len() > 0 || letters.len() > inside) { break }
+        if v != 0 { out.push(v) }
+    }
+    if letters.len() <= inside && letters[letters.len() - 1] != 0 { fail tiff_bad("image contains invalid tag") }
+    move out
+}
+
+/// Whether a kind of value is one whole number.
+priv fn whole_kind(kind: u32) -> bool { kind == 1 || kind == 3 || kind == 4 || kind == 7 || kind == 16 || places_kind(kind) }
+
+/// Whether a kind of value is for the places of directories.
+priv fn places_kind(kind: u32) -> bool { kind == 13 || kind == 18 }
+
+/// The one number of an entry, no larger than `most`.
+priv fn tiff_number(d: [u8], t: TiffTags, tag: u32, most: u64) -> Option<u64> fails { sp.base.Fault } {
+    let v = tiff_numbers(d, t, tag)?
+    let .Some(v) = move v else { return .None }
+    if v.len() != 1 || (tiff_tag(t, tag) is .Some(e) && (!whole_kind(e.kind) || (most <= 65535 && places_kind(e.kind)))) { fail tiff_kind() }
+    if v[0] > most { fail tiff_number_over() }
+    .Some(v[0])
+}
+
+/// The numbers of the entry called `name`, none larger than `most`.
+priv fn tiff_list(d: [u8], t: TiffTags, tag: u32, most: u64, name: str) -> Option<Vec<u64>> fails { sp.base.Fault } {
+    let v = tiff_numbers(d, t, tag)?
+    let .Some(v) = move v else { return .None }
+    for x in v { if x > most { fail tiff_value(name) } }
+    .Some(move v)
+}
+
+/// What samples there are besides the colors.
+priv fn tiff_extras(d: [u8], t: TiffTags) -> Vec<u64> fails { sp.base.Fault } {
+    let v = tiff_numbers(d, t, TIFF_EXTRAS)? ?? { return [] }
+    let e = tiff_tag(t, TIFF_EXTRAS) ?? { return [] }
+    if v.len() > 0 && (!whole_kind(e.kind) || places_kind(e.kind) || (v.len() == 1 && (e.kind == 4 || e.kind == 16))) { fail tiff_kind() }
+    for x in v { if x > 65535 { fail tiff_number_over() } }
+    move v
+}
+
+/// A picture's size, its samples, and where in the file they are.
+priv struct TiffLayout {
+    width: u64, height: u64, big: bool
+    /// Samples for each pixel of the file, and of the picture.
+    samples: u64, used: u64
+    /// Its colors by name, as "RGB(8)", and the kind of its numbers.
+    name: str, format: u64
+    bits: u64, depth: Depth, inked: bool, inverted: bool
+    packing: u64, predictor: u64, tables: Vec<u8>
+    /// Each color in a part of the file of its own.
+    planar: bool
+    tiled: bool, across: u64, rows: u64, places: Vec<u64>, sizes: Vec<u64>
+}
+
+/// Reads and checks everything but the samples, in the order Rust does: a file with several faults is
+/// refused for the same one.
+priv fn tiff_layout(d: [u8]) -> TiffLayout fails { sp.base.Fault } {
+    let t = TiffTags.read(d)?
+    let width = tiff_number(d, t, TIFF_WIDTH, 0xffffffff)? ?? { fail tiff_missing("ImageWidth") }
+    let height = tiff_number(d, t, TIFF_HEIGHT, 0xffffffff)? ?? { fail tiff_missing("ImageLength") }
+    if width == 0 || height == 0 { fail tiff_bad("invalid dimensions: ${width}x$height") }
+    let colors = tiff_number(d, t, TIFF_COLORS, 65535)? ?? 65535
+    if light_name(colors) is .None { fail tiff_beyond("unknown photometric interpretation") }
+    let packing = tiff_number(d, t, TIFF_PACKING, 65535)? ?? 1
+    let tables: Vec<u8> = []
+    if packing == 7 && tiff_tag(t, TIFF_JPEG_TABLES) is .Some(e) {
+        let v = tiff_numbers(d, t, TIFF_JPEG_TABLES)? ?? []
+        if v.len() > 0 && e.kind != 1 && e.kind != 7 { fail tiff_kind() }
+        if v.len() < 2 { fail tiff_value("JPEGTables") }
+        for b in v { tables.push(b.to_u8()) }
+    }
+    let samples = tiff_number(d, t, TIFF_SAMPLES, 65535)? ?? 1
+    if samples == 0 { fail tiff_bad("samples per pixel is zero") }
+    let extras = tiff_extras(d, t)?
+    if extras.len() > samples { fail tiff_sizes() }
+    let formats = tiff_list(d, t, TIFF_FORMATS, 65535, "SampleFormat")?
+    let format: u64 = 1
+    let formatted = false
+    if formats is .Some(f) {
+        if f.len() == 0 { fail tiff_value("SampleFormat") }
+        formatted = true
+        format = f[0]
+        for x in f { if x != format { fail tiff_beyond("sample format ${listed(f.map { v => format_name(v) })} is unsupported") } }
+    }
+    let depths = tiff_list(d, t, TIFF_BITS, 255, "BitsPerSample")? ?? [1]
+    if depths.len() != samples && depths.len() != 1 { fail tiff_sizes() }
+    let bits = depths[0]
+    for x in depths { if x != bits || x == 0 { fail tiff_beyond("inconsistent bits per sample: ${listed(depths.map { v => "$v" })}") } }
+    let predictor = tiff_number(d, t, TIFF_PREDICTOR, 65535)? ?? 1
+    if predictor == 0 || predictor > 3 { fail tiff_bad("unknown predictor “$predictor” encountered") }
+    let planes = tiff_number(d, t, TIFF_PLANES, 65535)? ?? 1
+    if planes == 0 || planes > 2 { fail tiff_bad("unknown planar configuration “$planes”") }
+    let thinning = tiff_list(d, t, TIFF_THINNING, 65535, "ChromaSubsampling")?
+    if thinning is .Some(v) && v.len() != 2 { fail tiff_bad("tag `ChromaSubsampling` with incorrect number of elements (${v.len()}) encountered") }
+
+    let copies = if planes == 2 { samples } else { 1 }
+    let tiled = tiff_tag(t, TIFF_TILES) is .Some(_)
+    let stripped = tiff_tag(t, TIFF_STRIPS) is .Some(_)
+    if tiled == stripped || (tiff_tag(t, TIFF_TILE_SIZES) is .Some(_)) != tiled || (tiff_tag(t, TIFF_STRIP_SIZES) is .Some(_)) != stripped {
+        fail tiff_bad("file should contain either (StripByteCounts and StripOffsets) or (TileByteCounts and TileOffsets), other combination was found")
+    }
+    let (across, rows) = (width, height)
+    if tiled {
+        across = tiff_number(d, t, TIFF_TILE_WIDTH, 0xffffffff)? ?? { fail tiff_missing("TileWidth") }
+        rows = tiff_number(d, t, TIFF_TILE_ROWS, 0xffffffff)? ?? { fail tiff_missing("TileLength") }
+        if across == 0 { fail tiff_value("TileWidth") }
+        if rows == 0 { fail tiff_value("TileLength") }
+    }
+    let places = tiff_numbers(d, t, if tiled { TIFF_TILES } else { TIFF_STRIPS })? ?? []
+    let sizes = tiff_numbers(d, t, if tiled { TIFF_TILE_SIZES } else { TIFF_STRIP_SIZES })? ?? []
+    if !tiled { rows = tiff_number(d, t, TIFF_STRIP_ROWS, 0xffffffff)? ?? height }
+    if rows == 0 || places.len() != sizes.len() { fail tiff_sizes() }
+    if places.len() != ((height - 1) / rows + 1).saturating_mul((width - 1) / across + 1).saturating_mul(copies) { fail tiff_sizes() }
+
+    // Which pictures there are: gray, colors with or without alpha, and inks. The others have names
+    // only to say what is refused.
+    let own = samples - extras.len()
+    let clear = extras.len() > 0 && (extras[0] == 1 || extras[0] == 2)
+    let (kind, used): (str, u64) = match colors {
+        0 | 1 => if samples == 1 { ("Gray", 1) } else { ("Multiband", samples) }
+        2 => if own == 4 || (own == 3 && clear) { ("RGBA", 4) } else if own == 3 { ("RGB", 3) } else { ("", 0) }
+        5 => if own == 5 || (own == 4 && clear) { ("CMYKA", 5) } else if own == 4 { ("CMYK", 4) } else { ("", 0) }
+        6 => if own == 3 { ("YCbCr", 3) } else { ("", 0) }
+        9 => if own == 3 && format == 1 { ("Lab", 3) } else { ("", 0) }
+        _ => ("", 0)
+    }
+    if used == 0 {
+        let each: Vec<str> = []
+        for _ in 0..samples { each.push("$bits") }
+        fail tiff_beyond("Photometric interpretation ${light_name(colors) ?? ""} with bits per sample ${listed(each)} is unsupported")
+    }
+    let name = if kind == "Multiband" { "Multiband { bit_depth: $bits, num_samples: $samples }" } else { "$kind($bits)" }
+    let drawn = kind == "Gray" || kind == "RGB" || kind == "RGBA" || kind == "CMYK"
+    if formatted && !drawn { fail tiff_beyond("Unhandled TIFF color type $name${if kind == "YCbCr" { " for $bits bits" } else { "" }}") }
+    if formatted && !(format == 1 && bits <= 16) && !(format == 3 && bits == 32) { fail tiff_beyond("Unhandled TIFF sample format $format for $bits bits") }
+    let depth: Option<Depth> = match bits {
+        1 => if kind == "Gray" { .Some(.Eight) } else { .None }
+        8 => .Some(.Eight)
+        16 => .Some(.Sixteen)
+        32 => if colors == 2 { .Some(.Float) } else { .None }
+        _ => .None
+    }
+    if !drawn { depth = .None }
+    let .Some(depth) = depth else {
+        let all = if kind == "CMYKA" || kind == "Lab" { 0 } else { bits * std.num.min(used, 255) }
+        fail no_color("Tiff", "Unknown(${std.num.min(all, 255)})")
+    }
+    TiffLayout {
+        width, height, big: t.big, samples, used, name: move name, format, bits, depth, inked: colors == 5, inverted: colors == 0, packing, predictor
+        tables: move tables, planar: planes == 2, tiled, across, rows, places: move places, sizes: move sizes
+    }
+}
+
+/// A TIFF file's size, if Spectrum can read its picture.
+priv fn tiff_dimensions(d: [u8]) -> (u32, u32) fails { sp.base.Fault } {
+    let l = tiff_layout(d)?
+    (l.width.to_u32(), l.height.to_u32())
+}

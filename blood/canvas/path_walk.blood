@@ -1,0 +1,142 @@
+namespace sp.canvas
+
+// The walk goes down the quarter rows of a tile with its active edges kept in order of x, as a
+// linked list through the edges. The order it swaps them in follows tiny-skia.
+
+/// One tile's coverage being added up: rows of `width` bytes, of which spans fill `left` and right.
+priv struct TileCover {
+    width: u32
+    /// The columns the outline can reach.
+    left: u32
+    right: u32
+    cover: Vec<u8>
+}
+
+/// Adds a span of quarter pixels on quarter row `y`.
+@overflow(wrap)
+priv fn cover_span(mut t: TileCover, from: i32, y: u32, length: u32) {
+    let origin = (t.left << FINE).to_i32()
+    let start = std.num.max(from - origin, 0).to_u32()
+    let stop = std.num.min(from + length.to_i32() - origin, ((t.right - t.left) << FINE).to_i32())
+    if stop <= start.to_i32() { return }
+    let end = stop.to_u32()
+    let row = (y >> FINE).to_u64() * t.width.to_u64() + t.left.to_u64()
+    let first = (start >> FINE).to_u64()
+    let last = (end >> FINE).to_u64()
+    let head = start & 3
+    let tail = end & 3
+    if first == last {
+        add_cover(mut t.cover[row + first], (tail - head) << 4)
+        return
+    }
+    if head != 0 {
+        add_cover(mut t.cover[row + first], (4 - head) << 4)
+        first += 1
+    }
+    // Four full quarter rows make 255, so the last one adds one less.
+    let full: u32 = if (y & 3) == 3 { 63 } else { 64 }
+    for i in first..last { add_cover(mut t.cover[row + i], full) }
+    if tail != 0 {
+        let i = row + last
+        t.cover[i] = (t.cover[i].to_u32() + (tail << 4)).to_u8()
+    }
+}
+
+@inline
+priv fn add_cover(mut c: u8, amount: u32) {
+    let sum = c.to_u32() + amount
+    c = (sum - (sum >> 8)).to_u8()
+}
+
+/// Covers what the edges enclose on quarter rows `start` to `stop`.
+@overflow(wrap)
+priv fn walk(mut edges: Vec<Edge>, rule_mask: i32, start: u32, stop: u32, mut t: TileCover) {
+    let right_edge = (t.width << FINE).to_i32()
+    let y = start
+    loop {
+        let row = y.to_i32()
+        let w: i32 = 0
+        let left: i32 = 0
+        let prev_x = edges[0].x
+        let i = edges[0].next
+        while edges[i].first_y <= row {
+            let x = (edges[i].x + 32768) >> 16
+            if (w & rule_mask) == 0 { left = x }
+            w += edges[i].winding
+            if (w & rule_mask) == 0 && x > left { cover_span(mut t, left, y, (x - left).to_u32()) }
+            let next = edges[i].next
+            let goes_on = true
+            if edges[i].last_y == row {
+                goes_on = edges[i].advance()
+            } else {
+                edges[i].x += edges[i].dx
+            }
+            if !goes_on {
+                unlink(mut edges, i)
+            } else if edges[i].x < prev_x {
+                move_back(mut edges, i)
+            } else {
+                prev_x = edges[i].x
+            }
+            i = next
+        }
+        if (w & rule_mask) != 0 && right_edge > left { cover_span(mut t, left, y, (right_edge - left).to_u32()) }
+        y += 1
+        if y >= stop { return }
+        admit(mut edges, i, y.to_i32())
+    }
+}
+
+priv fn unlink(mut edges: Vec<Edge>, i: u32) {
+    let prev = edges[i].prev
+    let next = edges[i].next
+    edges[prev].next = next
+    edges[next].prev = prev
+}
+
+priv fn link_after(mut edges: Vec<Edge>, i: u32, after: u32) {
+    let next = edges[after].next
+    edges[i].prev = after
+    edges[i].next = next
+    edges[next].prev = i
+    edges[after].next = i
+}
+
+/// Moves an edge back past those now to its right.
+priv fn move_back(mut edges: Vec<Edge>, i: u32) {
+    let x = edges[i].x
+    let prev = edges[i].prev
+    while prev != 0 && edges[prev].x > x { prev = edges[prev].prev }
+    if edges[prev].next != i {
+        unlink(mut edges, i)
+        link_after(mut edges, i, prev)
+    }
+}
+
+/// Puts the edges that start on this row in their places among the active ones.
+priv fn admit(mut edges: Vec<Edge>, first: u32, row: i32) {
+    let i = first
+    if edges[i].first_y != row { return }
+    let after = edges[i].prev
+    if edges[after].x <= edges[i].x { return }
+    while edges[after].prev != NO_EDGE {
+        after = edges[after].prev
+        if edges[after].x <= edges[i].x { break }
+    }
+    loop {
+        let next = edges[i].next
+        loop {
+            let candidate = edges[after].next
+            if candidate == i { break }
+            if edges[candidate].x >= edges[i].x {
+                unlink(mut edges, i)
+                link_after(mut edges, i, after)
+                break
+            }
+            after = candidate
+        }
+        after = i
+        i = next
+        if edges[i].first_y != row { return }
+    }
+}

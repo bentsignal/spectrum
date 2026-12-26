@@ -1,0 +1,133 @@
+namespace sp.canvas
+
+/// The selection a stroke is painted within. `Current` is the document's selection when the stroke
+/// is applied; stored strokes carry a copy instead.
+@derive(std.Eq, std.Json)
+@std.Json(tag: "source", rename_all: "snake_case")
+pub enum PaintSelection {
+    Current,
+    None,
+    Snapshot { selection: Selection },
+}
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Alignment { Left, HorizontalCenter, Right, Top, VerticalCenter, Bottom }
+
+/// What a layer is aligned to.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum AlignmentReference {
+    Canvas,
+    Layer { id: u64 },
+}
+
+/// How a new selection joins the one there is.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum SelectionCombineMode { Replace, Add, Subtract, Intersect }
+
+/// Every edit a canvas can take, as the app, the CLI, and stored history write it.
+@derive(std.Eq, std.Json)
+@std.Json(tag: "command", rename_all: "snake_case")
+pub enum Command {
+    AddLinkedImage { path: str, name: str, asset: str },
+    LinkImage { id: u64, asset: str },
+    RenameDocument { name: str },
+    SetCanvas { width: u32, height: u32, background: sp.imaging.Rgba },
+    CropCanvas { x: u32, y: u32, width: u32, height: u32 },
+    CropToSelection,
+    AddRaster { path: str, name: Option<str>, x: f32, y: f32 },
+    AddText {
+        text: str,
+        name: Option<str>,
+        font_size: f32,
+        color: sp.imaging.Rgba,
+        x: f32,
+        y: f32,
+        @std.Json(omit_empty) shaping: Option<TextShaping>,
+    },
+    ImportFont { path: str, source_name: Option<str> },
+    AddRectangle { name: Option<str>, width: u32, height: u32, color: sp.imaging.Rgba, corner_radius: f32, x: f32, y: f32 },
+    AddEllipse { name: Option<str>, width: u32, height: u32, color: sp.imaging.Rgba, x: f32, y: f32 },
+    AddPath { name: Option<str>, geometry: PathGeometry, color: sp.imaging.Rgba, x: f32, y: f32 },
+    AddPaintLayer { name: Option<str>, width: u32, height: u32 },
+    AddPaintLayerWithStroke { name: Option<str>, width: u32, height: u32, stroke: BrushStroke, selection: PaintSelection },
+    AddBrushStroke { id: u64, stroke: BrushStroke, selection: PaintSelection },
+    /// `resolved_source` is what was picked, so replaying the command picks the same.
+    SetCloneSource { id: u64, document_x: f32, document_y: f32, @std.Json(omit_empty) resolved_source: Option<SampledSource> },
+    UpdateText { id: u64, text: str, font_size: f32, color: sp.imaging.Rgba },
+    SetTextTypography { id: u64, typography: TextTypography },
+    UpdateRectangle { id: u64, width: u32, height: u32, color: sp.imaging.Rgba, corner_radius: f32 },
+    UpdateEllipse { id: u64, width: u32, height: u32, color: sp.imaging.Rgba },
+    ReplacePath { id: u64, geometry: PathGeometry },
+    RemoveLayer { id: u64 },
+    DuplicateLayer { id: u64 },
+    InsertLayer { transfer: LayerTransfer, index: Option<u64> },
+    RenameLayer { id: u64, name: str },
+    SelectLayer { id: Option<u64> },
+    SetSelection { selection: Option<Selection> },
+    MagicWandSelection {
+        x: u32,
+        y: u32,
+        tolerance: u8,
+        contiguous: bool,
+        antialias: bool,
+        @std.Json(omit_empty) resolved_selection: Option<Selection>,
+    },
+    /// A stored magic wand, whose result is in the document saved with it.
+    MagicWandSnapshot { x: u32, y: u32, tolerance: u8, contiguous: bool, antialias: bool },
+    LassoSelection { points: LassoPath, mode: SelectionCombineMode, antialias: bool },
+    FillSelection { color: sp.imaging.Rgba, name: Option<str> },
+    DeleteSelectedPixels { id: u64 },
+    /// Hides what the selection covers on any layer, keeping it editable.
+    HideSelection { id: u64 },
+    /// Erases a stroke drawn in canvas coordinates from any layer.
+    EraseLayer { id: u64, stroke: BrushStroke },
+    MoveLayer { id: u64, index: u64 },
+    SetVisibility { id: u64, visible: bool },
+    SetLocked { id: u64, locked: bool },
+    SetOpacity { id: u64, opacity: f32 },
+    SetBlendMode { id: u64, blend_mode: BlendMode },
+    SetDissolveSeed { id: u64, seed: u32 },
+    SetTransform { id: u64, transform: Transform },
+    SetRotation { id: u64, degrees: f32 },
+    AlignLayer { id: u64, alignment: Alignment, reference: AlignmentReference },
+    SetSnapping { enabled: bool },
+    AddGuide { orientation: GuideOrientation, position: f32 },
+    MoveGuide { id: u64, position: f32 },
+    RemoveGuide { id: u64 },
+    AdjustLayer { id: u64, patch: sp.imaging.AdjustmentPatch },
+    /// Replaces all of a layer's adjustments, with the curves and color mixer patches leave out.
+    SetLayerAdjustments { id: u64, adjustments: sp.imaging.Adjustments },
+    ResetLayerAdjustments { id: u64 },
+    SetMask { id: u64, mask: LayerMask },
+    SetVectorMask { id: u64, mask: Option<VectorMask> },
+    SetShapeStroke { id: u64, stroke: ShapeStroke },
+    SetLayerStyle { id: u64, style: LayerStyle },
+    SetShapeFill { id: u64, fill: Option<ShapeFill> },
+    RasterizeShape { id: u64, path: str, scale: f32 },
+    SetClipping { id: u64, enabled: bool },
+    Undo,
+    Redo,
+}
+
+/// What a command did, and the layers and guides it touched.
+@derive(std.Eq, std.Json)
+pub struct CommandOutput {
+    pub action: str
+    pub message: str
+    pub layer_ids: Vec<u64> = []
+    @std.Json(omit_empty) pub guide_ids: Vec<u64> = []
+    @std.Json(omit_empty) pub warnings: Vec<str> = []
+}
+
+priv fn done(action: str, message: str) -> CommandOutput { CommandOutput { action: action.clone(), message: message.clone() } }
+
+priv fn done_to(action: str, message: str, id: u64) -> CommandOutput {
+    CommandOutput { action: action.clone(), message: message.clone(), layer_ids: [id] }
+}
+
+priv fn done_to_guide(action: str, message: str, id: u64) -> CommandOutput {
+    CommandOutput { action: action.clone(), message: message.clone(), guide_ids: [id] }
+}

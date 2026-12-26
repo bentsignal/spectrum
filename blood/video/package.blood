@@ -1,0 +1,5 @@
+/// The video document, its commands, and its timeline.
+Package {
+    name: "sp.video"
+    deps: [Dep { name: "sp.base" }, Dep { name: "sp.imaging" }, Dep { name: "sp.time" }]
+}

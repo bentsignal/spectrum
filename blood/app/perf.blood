@@ -1,0 +1,77 @@
+/// What the interaction benchmark measures: how long an edit takes to reach the screen, how late the
+/// loop runs, and what goes wrong on the way. Outside the benchmark nothing is kept.
+namespace sp.app
+
+pub struct Perf {
+    pub on: bool = false
+    pub samples: Map<str, Vec<f64>> = Map.new()
+    /// When the next tick is due, while the benchmark runs.
+    due: i64 = 0
+    pub ticks: bool = false
+    /// When the last turn ended, for `lap`.
+    pub left: i64 = 0
+}
+
+/// How often the loop is timed.
+priv const TICK: i64 = 4 * MS
+
+/// How long the loop may wait: no longer than until the next tick, in milliseconds.
+pub fn Perf.may_wait(p: Perf, wait: u32) -> u32 { if p.ticks { std.num.min(wait, (TICK / MS).to_u32()) } else { wait } }
+
+/// Counts how late the loop is for its tick: work that holds it up keeps the window from answering.
+pub fn App.tick(mut a: App) {
+    if !a.perf.ticks || a.ui.now < a.perf.due { return }
+    if a.perf.due > 0 { a.record_value("main_thread_lag", (a.ui.now - a.perf.due).to_f64() / MS.to_f64()) }
+    a.perf.due = a.ui.now + TICK
+}
+
+/// Says which part of the loop's turn held the window up, while the benchmark runs. The answer is
+/// now, for the next part.
+pub fn Perf.lap(p: Perf, part: str, since: i64) -> i64 needs { std.sys.Clock, std.sys.Stdio } {
+    if !p.ticks || since == 0 { return std.sys.Clock.now().to_i64() }
+    let now = std.sys.Clock.now().to_i64()
+    if now - since > 40 * MS { std.sys.Stdio.eprintln("held up ${(now - since) / MS} ms: ${part}") }
+    now
+}
+
+/// Keeps one measurement that is not a time, such as a distance.
+pub fn App.record_value(mut a: App, kind: str, value: f64) {
+    if !a.perf.on { return }
+    let kept = a.perf.samples.remove(kind) ?? Vec.new()
+    kept.push(value)
+    a.perf.samples.insert(kind.clone(), kept)
+}
+
+/// Keeps the milliseconds since `started`, a moment of `a.ui.now`'s clock. The names are the Rust
+/// app's, which the budgets use: `image_edit_to_screen`, `canvas_edit_to_screen`, `image_save`, …
+/// Work on another thread sends its own time back with what it made.
+pub fn App.record_since(mut a: App, kind: str, started: i64) needs { std.sys.Clock } {
+    if a.perf.on { a.record_value(kind, ms_since(started)) }
+}
+
+/// The milliseconds since `started`, for work that sends its own time back.
+pub fn ms_since(started: i64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now().to_i64() - started).to_f64() / 1000000.0 }
+
+/// Takes every measurement kept so far, leaving none.
+pub fn App.drain(mut a: App) -> Map<str, Vec<f64>> { std.mem.take(mut a.perf.samples) }
+
+/// Writes a summary of what was kept as JSON, as the Rust app does with the same `SPECTRUM_PERF_LOG`.
+pub fn write_perf(a: App, path: str) needs { std.sys.Fs } {
+    let out = "{\n"
+    let kinds = a.perf.samples.keys()
+    kinds.sort()
+    for i in 0..kinds.len() {
+        let samples = a.perf.samples.get_cloned(kinds[i]) ?? Vec.new()
+        std.slice.sort_f64(mut samples)
+        if samples.is_empty() { continue }
+        out.push("  \"${kinds[i]}\": { \"count\": ${samples.len()}, \"p50\": ${at_share(samples, 0.5)}, \"p95\": ${at_share(samples, 0.95)}, \"p99\": ${at_share(samples, 0.99)}, \"max\": ${at_share(samples, 1.0)} }")
+        out.push(if i + 1 < kinds.len() { ",\n" } else { "\n" })
+    }
+    out.push("}\n")
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(out)
+    let _ = try std.sys.Fs.write(path, bytes)
+}
+
+/// The sample a share of the way through sorted ones.
+priv fn at_share(sorted: [f64], share: f64) -> f64 { sorted[((sorted.len() - 1).to_f64() * share).round().to_u64()] }

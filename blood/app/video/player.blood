@@ -1,0 +1,196 @@
+/// Opening footage and audio, and what plays, pauses, and moves the playhead in it and in a video.
+/// Shortcuts follow video editors: Space plays and pauses, J, K, and L shuttle, the arrows step a
+/// frame, and Home and End jump to the ends.
+namespace sp.app
+
+/// The open footage or audio.
+pub struct Player {
+    pub id: sp.revisions.Id
+    pub media: sp.media.Media
+    /// The drawn waveform of a sound without a picture.
+    pub waveform: Option<sp.window.ImageId> = .None
+}
+
+/// How many levels a sound's whole waveform shows.
+priv const WAVEFORM_LEVELS: u64 = 1024
+
+/// Opens footage or audio in the player.
+pub fn load_player(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let (media, clip) = try {
+        let .Some(s) = a.store else { return }
+        let view = s.service.open_media(id)?
+        (view.media.clone(), s.service.clip_of(id, view))
+    } catch { e => { a.say_error(e.message); return } }
+    a.playback.open_clip(clip)
+    let drawn = media.info.video.is_none() && a.playback.want_whole(clip.asset)
+    a.player = .Some(Player { id, media })
+    if drawn { show_waveform(mut a) }
+    a.opened_at = .Some(a.ui.now)
+    a.shown_time = ""
+}
+
+pub fn close_player(mut a: App) needs { Outside } {
+    let .Some(p) = std.mem.take(mut a.player) else { return }
+    if p.waveform is .Some(image) { a.ui.win.free_image(image) }
+    a.playback.close()
+}
+
+/// Footage that is open: in the player, then in the open video.
+pub fn App.open_footage(a: App) -> Vec<sp.revisions.Id> {
+    let out: Vec<sp.revisions.Id> = []
+    if a.player is .Some(p) { out.push(p.id) }
+    if a.video is .Some(v) {
+        for t in v.doc.tracks {
+            for c in t.clips {
+                if c.source is .Footage { asset } && sp.revisions.Id.parse(asset) is .Some(id) && !out.contains(id) { out.push(id) }
+            }
+        }
+    }
+    out
+}
+
+/// A playback copy of `id` is ready: the open player switches to it where it is, once paused, and
+/// an open video reads that footage from it.
+pub fn copy_ready(mut a: App, id: sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if a.video.is_some() { a.playback.asks.push(.Changed("$id")); return }
+    if a.player is .Some(p) && p.id == id && a.store is .Some(s) {
+        if (try s.service.clip_to_play(id)).ok() is .Some(clip) { a.playback.asks.push(.CopyReady(clip)) }
+    }
+}
+
+/// Plays or pauses. In the video editor, stopping can return to where play began, as After Effects
+/// and Vegas do.
+pub fn toggle_play(mut a: App) -> bool {
+    if !a.can_play() { return false }
+    let playing = a.is_playing()
+    a.playback.play_at(if playing { 0 } else { 1 })
+    let began = a.playhead()
+    let back: Option<sp.time.Time> = .None
+    a.with_video() { mut v =>
+        if playing {
+            back = if v.return_to_start { v.played_from } else { .None }
+            v.played_from = .None
+        } else { v.played_from = .Some(began) }
+    }
+    if back is .Some(to) { a.playback.seek(to) }
+    a.ui.stale = true
+    true
+}
+
+priv fn shuttle(mut a: App, direction: i64) -> bool {
+    if a.can_play() { a.playback.shuttle(direction) }
+    a.can_play()
+}
+
+/// Moves the playhead, pausing.
+pub fn seek(mut a: App, time: sp.time.Time) -> bool {
+    if !a.can_play() { return false }
+    a.playback.seek(time)
+    a.ui.stale = true
+    true
+}
+
+/// Moves the playhead by frames, pausing. Says whether something is open to step.
+pub fn step_frames(mut a: App, by: i32) -> bool needs { Outside } {
+    if !a.can_play() { return false }
+    a.playback.step_by(by.to_i64())
+    a.ui.stale = true
+    true
+}
+
+/// Keys the open player or video takes while no field has the keyboard. Says whether it did.
+pub fn player_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
+    if !a.can_play() { return false }
+    a.ui.stale = true
+    let video = a.video.is_some()
+    let plain = !k.mods.meta && !k.mods.ctrl && !k.mods.alt
+    if video {
+        // Alt+X clears In and Out, as in Premiere.
+        if k.mods.alt && !k.mods.secondary() && k.key == "x" { clear_in_out(mut a); return true }
+        if plain && !k.mods.shift {
+            match k.key {
+                "i" => { set_in_point(mut a); return true }
+                "o" => { set_out_point(mut a); return true }
+                "enter" => { render_video_preview(mut a); return true }
+                _ => {}
+            }
+        }
+        if timeline_key(mut a, k) { return true }
+    }
+    if !plain { return false }
+    match k.key {
+        "space" => toggle_play(mut a)
+        "j" => shuttle(mut a, -1)
+        "k" => shuttle(mut a, 0)
+        "l" => shuttle(mut a, 1)
+        "home" => seek(mut a, sp.time.Time.zero())
+        "end" => { let end = a.playback.end(); seek(mut a, end) }
+        _ => false
+    }
+}
+
+/// A sound's levels came: the open sound's, or a clip's on the timeline.
+priv fn waveform_came(mut a: App, w: sp.program.Waveform) needs { sp.window.Native } {
+    // A clip's sound just long enough to have as many levels has the very same ones.
+    let whole = w.levels.len() == WAVEFORM_LEVELS && a.playback.whole.contains(w.asset)
+    let key = sound_key(w.asset, w.track)
+    if !whole || a.playback.levels.contains(key) { a.playback.levels.insert(key, w.levels.clone()) }
+    if !whole { return }
+    a.playback.whole.insert(w.asset.clone(), w.levels.clone())
+    if a.player is .Some(p) && "${p.id}" == w.asset && p.media.info.video.is_none() { show_waveform(mut a) }
+}
+
+/// A sound's levels could not be read. The window says so for the open sound, whose picture they are.
+priv fn waveform_failed(mut a: App, why: str) needs { std.sys.Stdio } {
+    let open = if a.player is .Some(p) && p.waveform.is_none() && p.media.info.video.is_none() { Option<str>.Some("${p.id}") } else { Option<str>.None }
+    if open is .Some(asset) {
+        // Opened again, it is tried again.
+        let _ = a.playback.whole.remove(asset)
+        a.say_error(why)
+    } else { std.sys.Stdio.eprintln("spectrum: waveform: $why") }
+}
+
+/// Draws the open sound from its levels.
+priv fn show_waveform(mut a: App) needs { sp.window.Native } {
+    let .Some(p) = std.mem.take(mut a.player) else { return }
+    if a.playback.whole.get_view("${p.id}") is .Some(levels) {
+        let picture = waveform_picture(levels)
+        if p.waveform is .Some(image) { a.ui.win.free_image(image) }
+        p.waveform = .Some(a.ui.win.image(picture.data.view_of(), picture.width, picture.height))
+    }
+    a.player = .Some(p)
+}
+
+priv const WAVEFORM_TALL: u32 = 320
+
+/// A sound's levels as gray bars on black, two pixels each.
+priv fn waveform_picture(levels: Vec<f32>) -> sp.imaging.Pixels {
+    let width = std.num.max(levels.len().to_u32() * 2, 2)
+    let row = width.to_u64() * 4
+    let data: Vec<u8> = Vec.filled(row * WAVEFORM_TALL.to_u64(), 0u8)
+    for i in 0..(data.len() / 4) { data[i * 4 + 3] = 255 }
+    let middle = WAVEFORM_TALL.to_f32() / 2.0
+    for bar in 0..levels.len() {
+        let reach = std.num.max(std.f32.sqrt(levels[bar]) * middle * 0.95, 1.0f32)
+        for y in (middle - reach).to_u64()..std.num.min((middle + reach).to_u64(), WAVEFORM_TALL.to_u64()) {
+            for x in bar * 2..bar * 2 + 2 {
+                let at = y * row + x * 4
+                data[at] = 150
+                data[at + 1] = 150
+                data[at + 2] = 150
+            }
+        }
+    }
+    sp.imaging.Pixels { data, width, height: WAVEFORM_TALL }
+}
+
+/// The window lost its pictures: asks for the frame on screen again.
+pub fn show_played_again(mut a: App) needs { sp.window.Native } {
+    a.playback.picture = .None
+    if a.can_play() && !a.is_playing() { let at = a.playhead(); a.playback.seek(at) }
+    let .Some(p) = std.mem.take(mut a.player) else { return }
+    let drawn = p.waveform.is_some()
+    p.waveform = .None
+    a.player = .Some(p)
+    if drawn { show_waveform(mut a) }
+}

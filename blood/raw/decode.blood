@@ -1,0 +1,185 @@
+namespace sp.raw
+
+// The way in: which maker's reader a file needs, and what the rest of Spectrum asks of it.
+
+/// The pictures a file may hold besides the sensor's data, smallest first.
+@derive(std.Copy, std.Eq)
+pub enum Size { Thumbnail, Preview, Full }
+
+@derive(std.Copy, std.Eq)
+priv enum Form { Dng, Arw, Cr2, Cr3, Nef, Raf, Rw2, Orf, Pef, Srw, Tfr, Mef, Erf, Kdc, Mrw, Ari, Qtk, Crw, Iiq, Dcs, Dcr, Mos, Naked }
+
+/// A file as its maker's reader needs it. Some have no directory, and an empty one stands for it.
+priv struct File { form: Form, root: Ifd }
+
+priv fn File.bare(form: Form) -> File { File { form, root: Ifd { offset: 0, base: 0, corr: 0, next: 0, big: false, entries: [], subs: [], chain: [] } } }
+
+/// Who made the camera, as its file has it.
+priv fn maker(root: Ifd) -> str { if root.root_get(0x010f) is .Some(e) { (e.text() ?? "").trim_end() } else { "" } }
+
+priv fn open(d: [u8]) -> File fails { sp.base.Fault } {
+    if has_at(d, 0, b"\x00MRM") { return File.bare(.Mrw) }
+    if has_at(d, 0, b"FUJIFILM") { return File { form: .Raf, root: raf_root(d)? } }
+    if has_at(d, 0, b"ARRI") { return File.bare(.Ari) }
+    if has_at(d, 0, b"qktk") || has_at(d, 0, b"qktn") { return File.bare(.Qtk) }
+    if has_at(d, 6, b"HEAPCCDR") { return File.bare(.Crw) }
+    if has_at(d, 0, b"\xff\xd8\xff\xe1") {
+        let (at, _) = exif_segment(d)?
+        if maker(read_exif(d, at)?) == "Konica Minolta Photo Imaging, Inc." { return File.bare(.Mrw) }
+    }
+    if has_at(d, 0, b"FOVb") { fail x3f_refusal(d) }
+    if is_cr3(d) { return File { form: .Cr3, root: cr3_root(d)? } }
+    let root = try { read_tiff(d, [])? } catch { _ => { return File.bare(.Naked) } }
+    if root.root_get(0xc612) is .Some(_) { return File { form: .Dng, root: move root } }
+    let make = maker(root)
+    if root.root_get(0x0110) is .Some(e) && (e.text() ?? "").trim_end() == "DCS560C" { make = "Canon" }
+    if make.is_empty() && root.root_get(0x010f) is .None {
+        let by = if root.root_get(0x0131) is .Some(e) { e.text() ?? "" } else { "" }
+        return File { form: if by == "Camera Library" { .Mos } else { .Naked }, root: move root }
+    }
+    let form: Form = match make {
+        "SONY" => .Arw
+        "Canon" => .Cr2
+        "NIKON" | "Nikon" | "NIKON CORPORATION" => .Nef
+        "Panasonic" | "LEICA" | "LEICA CAMERA AG" => .Rw2
+        "OLYMPUS IMAGING CORP." | "OLYMPUS CORPORATION" | "OLYMPUS OPTICAL CO.,LTD" | "OM Digital Solutions" => .Orf
+        "PENTAX" | "PENTAX Corporation" | "RICOH IMAGING COMPANY, LTD." => .Pef
+        "SAMSUNG" => .Srw
+        "Hasselblad" => .Tfr
+        "Mamiya-OP Co.,Ltd." => .Mef
+        "SEIKO EPSON CORP." => .Erf
+        "EASTMAN KODAK COMPANY" | "Eastman Kodak Company" => .Kdc
+        "KODAK" => .Dcs
+        "Kodak" => .Dcr
+        "Phase One" | "Phase One A/S" | "Leaf" => .Iiq
+        _ => { fail unsupported_by("Couldn't find a decoder for make \"$make\"", make, if root.root_get(0x0110) is .Some(e) { e.text() ?? "" } else { "" }, "") }
+    }
+    // Some makers keep more directories under a tag of their own.
+    if form == .Cr2 { root = read_tiff(d, [33424])? }
+    File { form, root: move root }
+}
+
+/// The sensor's data. With `dummy`, everything but the samples.
+pub fn decode(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let f = open(d)?
+    match f.form {
+        .Dng => dng_image(d, f.root, dummy)?
+        .Arw => arw_image(d, f.root, dummy)?
+        .Cr2 => cr2_image(d, f.root, dummy)?
+        .Cr3 => cr3_image(d, f.root, dummy)?
+        .Nef => nef_image(d, f.root, dummy)?
+        .Raf => raf_image(d, f.root, dummy)?
+        .Rw2 => rw2_image(d, f.root, dummy)?
+        .Orf => orf_image(d, f.root, dummy)?
+        .Pef => pef_image(d, f.root, dummy)?
+        .Srw => srw_image(d, f.root, dummy)?
+        .Tfr => tfr_image(d, f.root, dummy)?
+        .Mef => mef_image(d, f.root, dummy)?
+        .Erf => erf_image(d, f.root, dummy)?
+        .Kdc => kdc_image(d, f.root, dummy)?
+        .Mrw => mrw_image(d, dummy)?
+        .Ari => ari_image(d, dummy)?
+        .Qtk => qtk_image(d, dummy)?
+        .Crw => crw_image(d, dummy)?
+        .Iiq => iiq_image(d, f.root, dummy)?
+        .Dcs => dcs_image(d, f.root, dummy)?
+        .Dcr => dcr_image(d, f.root, dummy)?
+        .Mos => mos_image(d, f.root, dummy)?
+        .Naked => naked_image(d, dummy)?
+    }
+}
+
+priv fn notes_of(d: [u8]) -> Notes needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let f = open(d)?
+    match f.form {
+        .Dng => dng_notes(f.root)?
+        .Arw => arw_notes(d, f.root)?
+        .Cr2 => cr2_notes(d, f.root)?
+        .Cr3 => cr3_notes(d, f.root)?
+        .Nef => nef_notes(d, f.root)?
+        .Raf => raf_notes(d, f.root)?
+        .Rw2 => rw2_notes(f.root)?
+        .Orf => orf_notes(d, f.root)?
+        .Pef => pef_notes(d, f.root)?
+        .Srw => srw_notes(d, f.root)?
+        .Tfr => tfr_notes(f.root)?
+        .Mef | .Erf | .Kdc | .Dcs | .Dcr => plain_notes(f.root)?
+        .Mrw => mrw_notes(d)?
+        .Ari => ari_notes(d)?
+        .Qtk => Notes { camera: qtk_camera(d)?, exif: Exif {} }
+        .Crw => Notes { camera: crw_camera(d)?, exif: Exif {} }
+        .Iiq => iiq_notes(d, f.root)?
+        .Mos => Notes { camera: mos_camera(f.root)?, exif: Exif.read(f.root) }
+        .Naked => Notes { camera: naked_camera(d)?, exif: Exif {} }
+    }
+}
+
+/// One of the pictures the camera made itself.
+priv fn made_picture(d: [u8], f: File, size: Size) -> Option<Picture> needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    match f.form {
+        .Dng => dng_picture(d, f.root, size)?
+        .Arw => arw_picture(d, f.root, size)?
+        .Cr2 => cr2_picture(d, f.root, size)?
+        .Cr3 => cr3_picture(d, f.root, size)?
+        .Nef => nef_picture(d, f.root, size)?
+        .Raf => raf_picture(d, f.root, size)?
+        .Rw2 => rw2_picture(f.root, size)?
+        .Orf => { let _ = orf_open(d, f.root)?; .None }
+        .Pef => pef_picture(d, f.root, size)?
+        .Srw => { let _ = srw_open(d, f.root)?; .None }
+        .Tfr => tfr_picture(d, f.root, size)?
+        .Mef | .Kdc | .Dcs => { let _ = named_camera(f.root, "")?; .None }
+        .Dcr => { let _ = dcr_open(d, f.root)?; .None }
+        .Mrw => { let _ = mrw_open(d)?; .None }
+        .Ari => { let _ = ari_camera(d)?; .None }
+        .Qtk => { let _ = qtk_camera(d)?; .None }
+        .Crw => { let _ = crw_open(d)?; .None }
+        .Iiq => { let _ = iiq_open(d, f.root)?; .None }
+        .Mos => { let _ = mos_camera(f.root)?; .None }
+        .Naked => { let _ = naked_camera(d)?; .None }
+        .Erf => { let _ = erf_open(d, f.root)?; .None }
+    }
+}
+
+/// The camera's own small picture for lists, or the next larger it has.
+pub fn thumbnail(d: [u8]) -> Picture needs { std.tasks.Tasks } fails { sp.base.Fault } { smallest_from(d, .Thumbnail)? }
+
+/// The camera's own picture for looking at one photo.
+pub fn preview(d: [u8]) -> Picture needs { std.tasks.Tasks } fails { sp.base.Fault } { smallest_from(d, .Preview)? }
+
+priv fn smallest_from(d: [u8], from: Size) -> Picture needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let f = open(d)?
+    if from == .Thumbnail {
+        let p = made_picture(d, f, .Thumbnail)?
+        if move p is .Some(p) { return move p }
+    }
+    let p = made_picture(d, f, .Preview)?
+    if move p is .Some(p) { return move p }
+    let p = made_picture(d, f, .Full)?
+    if move p is .Some(p) { return move p }
+    fail refused("Unable to extract ${if from == .Thumbnail { "thumbnail" } else { "preview" }} image from RAW")
+}
+
+/// Size, camera, and how the photo was taken. `raw` is the file as `decode` describes it.
+pub fn info(d: [u8], raw: RawImage) -> Info needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let notes = notes_of(d)?
+    let (w, h) = (raw.width, raw.height)
+    if raw.crop is .Some(r) { w = r.w; h = r.h } else if raw.active is .Some(r) { w = r.w; h = r.h }
+    let (swap, _, _) = orientation_flips(raw.orientation)
+    let x = notes.exif
+    Info {
+        width: if swap { h } else { w }, height: if swap { w } else { h }
+        make: notes.camera.clean_make.clone(), model: notes.camera.clean_model.clone()
+        lens: if notes.lens is .Some(l) { .Some(l.model.clone()) } else { .None }
+        iso: if x.iso_speed is .Some(v) { .Some(v) } else if x.iso_index is .Some(v) { .Some(v) } else { x.iso_ratings }
+        focal: fraction_of(x.focal)
+        aperture: if x.fnumber is .Some(_) { fraction_of(x.fnumber) } else { fraction_of(x.aperture) }
+        shutter: fraction_of(x.exposure)
+        captured: if x.taken is .Some(t) { .Some(t.clone()) } else if x.created is .Some(t) { .Some(t.clone()) } else { .None }
+    }
+}
+
+priv fn fraction_of(r: Option<Rational>) -> Option<f32> {
+    let .Some(v) = r else { return .None }
+    if v.d == 0 { .None } else { .Some(v.to_f32()) }
+}

@@ -1,0 +1,299 @@
+namespace sp.canvas
+
+// Widens a path into the outline of its stroke, with round ends and corners. Each side of a curve
+// is followed by quadratics, split until they are close enough. The steps follow tiny-skia so
+// that strokes come out the same to the last pixel.
+
+/// A stroke being drawn: its two sides, and where the last segment left off.
+priv struct Stroker {
+    radius: f32
+    /// The scale the stroke is drawn at.
+    scale: f32
+    /// How far off a side may be, and that squared.
+    slack: f32
+    slack_squared: f32
+    first: Pt = ZERO
+    first_normal: Pt = ZERO
+    first_unit: Pt = ZERO
+    first_outer: Pt = ZERO
+    first_outer_index: u64 = 0
+    prev: Pt = ZERO
+    prev_normal: Pt = ZERO
+    prev_unit: Pt = ZERO
+    segments: i32 = -1
+    outer: Outline = Outline {}
+    inner: Outline = Outline {}
+    /// Circles over points where a curve turns back on itself.
+    cusps: Outline = Outline {}
+    /// The side being followed.
+    on_outer: bool = true
+    depth: u32 = 0
+    found_tangents: bool = false
+    joined: bool = false
+}
+
+/// The outline of a path's stroke, precise enough to be drawn at `scale`.
+priv fn stroke_outline(o: Outline, width: f32, scale: f32) -> Outline {
+    let slack = 1.0 / (scale * 4.0)
+    let s = Stroker { radius: width * 0.5, scale, slack, slack_squared: slack * slack }
+    let p: u64 = 0
+    for verb in o.verbs {
+        match verb {
+            .Move => {
+                move_stroke(mut s, o.points[p])
+                p += 1
+            }
+            .Line => {
+                line_stroke(mut s, o.points[p])
+                p += 1
+            }
+            // Paths are made of cubics; the same quadratic as a cubic draws the same curve.
+            .Quad => {
+                let a = o.points[p - 1]
+                let b = o.points[p]
+                let c = o.points[p + 1]
+                cubic_stroke(mut s, a.toward(b, 2.0 / 3.0), c.toward(b, 2.0 / 3.0), c)
+                p += 2
+            }
+            .Cubic => {
+                cubic_stroke(mut s, o.points[p], o.points[p + 1], o.points[p + 2])
+                p += 3
+            }
+            .Close => close_stroke(mut s)
+        }
+    }
+    finish_contour(mut s, false)
+    move s.outer
+}
+
+priv fn move_stroke(mut s: Stroker, p: Pt) {
+    if s.segments > 0 { finish_contour(mut s, false) }
+    s.segments = 0
+    s.first = p
+    s.prev = p
+    s.joined = false
+}
+
+priv fn close_stroke(mut s: Stroker) {
+    if s.segments == 0 {
+        let at = s.first
+        line_stroke(mut s, at)
+        return
+    }
+    if stays_put(s.inner, 0) && stays_put(s.outer, s.first_outer_index) { return }
+    finish_contour(mut s, true)
+}
+
+/// Whether every point from `start` on is the same.
+priv fn stays_put(o: Outline, start: u64) -> bool {
+    for i in start..o.points.len() { if o.points[i] != o.points[start] { return false } }
+    true
+}
+
+priv fn line_stroke(mut s: Stroker, p: Pt) {
+    let near = NEARLY_ZERO * s.slack
+    if std.f32.abs(s.prev.x - p.x) <= near && std.f32.abs(s.prev.y - p.y) <= near && s.joined { return }
+    let unit = begin_segment(mut s, p)
+    let normal = unit.times(s.radius)
+    s.outer.line_to(p.plus(normal))
+    s.inner.line_to(p.minus(normal))
+    end_segment(mut s, p, normal, unit)
+}
+
+/// Joins the segment before to one that leaves toward `p`, and returns its unit normal.
+priv fn begin_segment(mut s: Stroker, p: Pt) -> Pt {
+    let unit = unit_normal(p.minus(s.prev).times(s.scale)) ?? pt(1.0, 0.0)
+    let normal = unit.times(s.radius)
+    if s.segments == 0 {
+        s.first_normal = normal
+        s.first_unit = unit
+        s.first_outer = s.prev.plus(normal)
+        s.outer.move_to(s.prev.plus(normal))
+        s.inner.move_to(s.prev.minus(normal))
+    } else {
+        round_join(mut s, unit)
+    }
+    unit
+}
+
+priv fn end_segment(mut s: Stroker, p: Pt, normal: Pt, unit: Pt) {
+    s.joined = true
+    s.prev = p
+    s.prev_unit = unit
+    s.prev_normal = normal
+    s.segments += 1
+}
+
+/// The unit vector a quarter turn from `v`.
+priv fn unit_normal(v: Pt) -> Option<Pt> {
+    let .Some(unit) = v.with_length(1.0) else { return .None }
+    .Some(pt(unit.y, -unit.x))
+}
+
+priv fn finish_contour(mut s: Stroker, closed: bool) {
+    if s.segments > 0 {
+        if closed {
+            let unit = s.first_unit
+            round_join(mut s, unit)
+            s.outer.close()
+            s.outer.move_to(s.inner.last_point())
+            s.outer.append_reversed(s.inner)
+        } else {
+            round_cap(mut s.outer, s.prev, s.prev_normal, s.inner.last_point())
+            s.outer.append_reversed(s.inner)
+            round_cap(mut s.outer, s.first, s.first_normal.reversed(), s.first_outer)
+        }
+        s.outer.close()
+        if s.cusps.verbs.len() > 0 {
+            for v in s.cusps.verbs { s.outer.verbs.push(v) }
+            for p in s.cusps.points { s.outer.points.push(p) }
+            s.cusps.clear()
+        }
+    }
+    s.inner.clear()
+    s.segments = -1
+    s.first_outer_index = s.outer.points.len()
+}
+
+priv fn round_cap(mut o: Outline, center: Pt, normal: Pt, stop: Pt) {
+    let tip = center.plus(pt(-normal.y, normal.x))
+    conic_to(mut o, tip.plus(normal), tip, QUARTER)
+    conic_to(mut o, tip.minus(normal), stop, QUARTER)
+}
+
+/// The weight of a conic that draws a quarter circle.
+priv const QUARTER: f32 = 0.707106781
+
+priv fn round_join(mut s: Stroker, next_unit: Pt) {
+    let dot = s.prev_unit.dot(next_unit)
+    if dot >= 0.0 && nearly_zero(1.0 - dot) { return }
+    let clockwise = s.prev_unit.x * next_unit.y > s.prev_unit.y * next_unit.x
+    let before = if clockwise { s.prev_unit } else { s.prev_unit.reversed() }
+    let after = if clockwise { next_unit } else { next_unit.reversed() }
+    let arc = unit_arc(before, after, clockwise, s.radius, s.prev)
+    if arc.len() == 0 { return }
+    for c in arc {
+        if clockwise { conic_to(mut s.outer, c.b, c.c, c.weight) } else { conic_to(mut s.inner, c.b, c.c, c.weight) }
+    }
+    let end = s.prev.minus(after.times(s.radius))
+    if clockwise {
+        s.inner.line_to(s.prev)
+        s.inner.line_to(end)
+    } else {
+        s.outer.line_to(s.prev)
+        s.outer.line_to(end)
+    }
+}
+
+/// A part of an ellipse from `a` to `c`, bent toward `b`.
+@derive(Copy)
+priv struct Conic { a: Pt, b: Pt, c: Pt, weight: f32 }
+
+/// The arc between two unit vectors, `radius` out from `center`.
+priv fn unit_arc(from: Pt, to: Pt, clockwise: bool, radius: f32, center: Pt) -> Vec<Conic> {
+    let arc: Vec<Conic> = []
+    let x = from.dot(to)
+    let y = from.cross(to)
+    if std.f32.abs(y) <= NEARLY_ZERO && x > 0.0 && (if clockwise { y >= 0.0 } else { y <= 0.0 }) { return arc }
+    if !clockwise { y = -y }
+    let quadrant: u64 = 0
+    if y == 0.0 {
+        quadrant = 2
+    } else if x == 0.0 {
+        quadrant = if y > 0.0 { 1 } else { 3 }
+    } else {
+        if y < 0.0 { quadrant += 2 }
+        if (x < 0.0) != (y < 0.0) { quadrant += 1 }
+    }
+    let circle = [
+        pt(1.0, 0.0), pt(1.0, 1.0), pt(0.0, 1.0), pt(-1.0, 1.0),
+        pt(-1.0, 0.0), pt(-1.0, -1.0), pt(0.0, -1.0), pt(1.0, -1.0),
+    ]
+    for i in 0..quadrant {
+        arc.push(Conic { a: circle[i * 2], b: circle[i * 2 + 1], c: circle[(i * 2 + 2) % 8], weight: QUARTER })
+    }
+    let end = pt(x, y)
+    let last = circle[quadrant * 2]
+    let dot = last.dot(end)
+    if dot < 1.0 {
+        let half = std.f32.sqrt((1.0 + dot) / 2.0)
+        let bend = last.plus(end).with_length(1.0 / half) ?? ZERO
+        if last.minus(bend).has_direction() { arc.push(Conic { a: last, b: bend, c: end, weight: half }) }
+    }
+    let flip = if clockwise { 1.0f32 } else { -1.0f32 }
+    for i in 0..arc.len() {
+        arc[i].a = turned_point(arc[i].a, from, flip, radius, center)
+        arc[i].b = turned_point(arc[i].b, from, flip, radius, center)
+        arc[i].c = turned_point(arc[i].c, from, flip, radius, center)
+    }
+    arc
+}
+
+@inline
+priv fn turned_point(p: Pt, from: Pt, flip: f32, radius: f32, center: Pt) -> Pt {
+    pt(
+        p.x * (from.x * radius) + p.y * (-from.y * flip * radius) + center.x,
+        p.x * (from.y * radius) + p.y * (from.x * flip * radius) + center.y,
+    )
+}
+
+/// Draws a conic as quadratics, two at least.
+priv fn conic_to(mut o: Outline, b: Pt, c: Pt, weight: f32) {
+    if weight == 1.0 {
+        o.quad_to(b, c)
+        return
+    }
+    let a = o.last_point()
+    let bend = weight - 1.0
+    let k = bend / (4.0 * (2.0 + bend))
+    let x = k * (a.x - 2.0 * b.x + c.x)
+    let y = k * (a.y - 2.0 * b.y + c.y)
+    let error = std.f32.sqrt(x * x + y * y)
+    let halvings: u32 = 0
+    while halvings < 4 && error > 0.25 {
+        error *= 0.25
+        halvings += 1
+    }
+    halve_conic(mut o, Conic { a, b, c, weight }, std.num.max(halvings, 1))
+}
+
+priv fn halve_conic(mut o: Outline, k: Conic, times: u32) {
+    if times == 0 {
+        o.quad_to(k.b, k.c)
+        return
+    }
+    let scale = 1.0 / (1.0 + k.weight)
+    let weight = std.f32.sqrt(0.5 + k.weight * 0.5)
+    let wb = k.b.times(k.weight)
+    let first = k.a.plus(wb).times(scale)
+    let middle = k.a.plus(wb.plus(wb)).plus(k.c).times(scale).times(0.5)
+    let second = wb.plus(k.c).times(scale)
+    // A conic that only goes down must stay that way once it is cut.
+    if in_order(k.a.y, k.b.y, k.c.y) {
+        if !in_order(k.a.y, middle.y, k.c.y) {
+            middle.y = if std.f32.abs(middle.y - k.a.y) < std.f32.abs(middle.y - k.c.y) { k.a.y } else { k.c.y }
+        }
+        if !in_order(k.a.y, first.y, middle.y) { first.y = k.a.y }
+        if !in_order(middle.y, second.y, k.c.y) { second.y = k.c.y }
+    }
+    halve_conic(mut o, Conic { a: k.a, b: first, c: middle, weight }, times - 1)
+    halve_conic(mut o, Conic { a: middle, b: second, c: k.c, weight }, times - 1)
+}
+
+priv fn in_order(a: f32, b: f32, c: f32) -> bool { (a - b) * (c - b) <= 0.0 }
+
+/// A full circle, for cusps.
+priv fn circle_to(mut o: Outline, center: Pt, radius: f32) {
+    let left = center.x - radius
+    let top = center.y - radius
+    let right = left + (radius + radius)
+    let bottom = top + (radius + radius)
+    let cx = left * 0.5 + right * 0.5
+    let cy = top * 0.5 + bottom * 0.5
+    o.move_to(pt(right, cy))
+    conic_to(mut o, pt(right, bottom), pt(cx, bottom), QUARTER)
+    conic_to(mut o, pt(left, bottom), pt(left, cy), QUARTER)
+    conic_to(mut o, pt(left, top), pt(cx, top), QUARTER)
+    conic_to(mut o, pt(right, top), pt(right, cy), QUARTER)
+    o.close()
+}

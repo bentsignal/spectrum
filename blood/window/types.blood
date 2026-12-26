@@ -1,0 +1,219 @@
+namespace sp.window
+
+priv const MAC: bool = std.os.target() is .MacOs
+
+/// A place on the window in logical pixels.
+@derive(Copy, std.Eq)
+pub struct Rect { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0.0 || r.h <= 0.0 }
+
+pub fn Rect.scaled(r: Rect, k: f32) -> Rect { Rect { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k } }
+
+/// What two places share; empty when they are apart.
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    let x = std.f32.max(a.x, b.x)
+    let y = std.f32.max(a.y, b.y)
+    let right = std.f32.min(a.x + a.w, b.x + b.w)
+    let bottom = std.f32.min(a.y + a.h, b.y + b.h)
+    Rect { x, y, w: right - x, h: bottom - y }
+}
+
+/// The smallest place that holds both.
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    let x = std.f32.min(a.x, b.x)
+    let y = std.f32.min(a.y, b.y)
+    let right = std.f32.max(a.x + a.w, b.x + b.w)
+    let bottom = std.f32.max(a.y + a.h, b.y + b.h)
+    Rect { x, y, w: right - x, h: bottom - y }
+}
+
+pub fn Rect.touches(a: Rect, b: Rect) -> bool { a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y }
+
+pub fn Rect.contains(r: Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+/// How round each corner is.
+@derive(Copy, std.Eq)
+pub struct Corners { pub tl: f32 = 0.0, pub tr: f32 = 0.0, pub br: f32 = 0.0, pub bl: f32 = 0.0 }
+
+/// How thick each side is.
+@derive(Copy, std.Eq)
+pub struct Sides { pub top: f32 = 0.0, pub right: f32 = 0.0, pub bottom: f32 = 0.0, pub left: f32 = 0.0 }
+
+/// Straight sRGB from 0 to 1.
+@derive(Copy, std.Eq)
+pub struct Color { pub r: f32 = 0.0, pub g: f32 = 0.0, pub b: f32 = 0.0, pub a: f32 = 0.0 }
+
+/// `0x1a2b3c`.
+pub fn Color.hex(rgb: u32) -> Color {
+    Color { r: ((rgb >> 16) & 255).to_f32() / 255.0, g: ((rgb >> 8) & 255).to_f32() / 255.0, b: (rgb & 255).to_f32() / 255.0, a: 1.0 }
+}
+
+/// The same color, this see-through.
+pub fn Color.alpha(c: Color, a: f32) -> Color { Color { a, ..c } }
+
+/// Hue, saturation, lightness, and alpha, each from 0 to 1.
+pub fn Color.hsla(h: f32, s: f32, l: f32, a: f32) -> Color {
+    to_rgb(Hsla { h: unit(h), s: unit(s), l: unit(l), a: unit(a) })
+}
+
+priv fn unit(v: f32) -> f32 { std.f32.max(std.f32.min(v, 1.0), 0.0) }
+
+/// Colors travel to the graphics card this way, as GPUI's do, so they round the same.
+@derive(Copy)
+priv struct Hsla { h: f32 = 0.0, s: f32 = 0.0, l: f32 = 0.0, a: f32 = 0.0 }
+
+priv fn to_hsla(c: Color) -> Hsla {
+    let max = std.f32.max(c.r, std.f32.max(c.g, c.b))
+    let min = std.f32.min(c.r, std.f32.min(c.g, c.b))
+    let delta = max - min
+    let l = (max + min) / 2.0
+    let s = if l == 0.0 || l == 1.0 { 0.0 } else if l < 0.5 { delta / (2.0 * l) } else { delta / (2.0 - 2.0 * l) }
+    let h = if delta == 0.0 {
+        0.0
+    } else if max == c.r {
+        std.f32.rem_euclid((c.g - c.b) / delta, 6.0) / 6.0
+    } else if max == c.g {
+        ((c.b - c.r) / delta + 2.0) / 6.0
+    } else {
+        ((c.r - c.g) / delta + 4.0) / 6.0
+    }
+    Hsla { h, s, l, a: c.a }
+}
+
+priv fn to_rgb(c: Hsla) -> Color {
+    let chroma = (1.0 - std.f32.abs(2.0 * c.l - 1.0)) * c.s
+    let six = c.h * 6.0
+    let turn = six - 2.0 * std.f32.trunc(six / 2.0)
+    let x = chroma * (1.0 - std.f32.abs(turn - 1.0))
+    let m = c.l - chroma / 2.0
+    let cm = chroma + m
+    let xm = x + m
+    let (r, g, b) = match std.f32.floor(six).to_i32() {
+        0 | 6 => (cm, xm, m)
+        1 => (xm, cm, m)
+        2 => (m, cm, xm)
+        3 => (m, xm, cm)
+        4 => (xm, m, cm)
+        _ => (cm, m, xm)
+    }
+    Color { r: unit(r), g: unit(g), b: unit(b), a: c.a }
+}
+
+/// What a shape is painted with. A gradient runs along `angle` in degrees, 0 upward and 90 to the
+/// right, from one color at `from_at` of the way to the other at `to_at`.
+@derive(Copy, std.Eq)
+pub enum Fill {
+    Clear
+    Solid(Color)
+    Gradient { angle: f32, from: Color, from_at: f32, to: Color, to_at: f32 }
+}
+
+/// A font to ask for. An empty family is the system's own.
+@derive(std.Eq)
+pub struct Font { pub family: str = "", pub weight: u16 = 400, pub italic: bool = false }
+
+/// A picture the window holds.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub struct ImageId { pub n: u32 }
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Mods { pub ctrl: bool = false, pub shift: bool = false, pub alt: bool = false, pub meta: bool = false }
+
+/// The key for commands: ctrl on Windows, command on a Mac.
+pub fn Mods.secondary(m: Mods) -> bool { if MAC { m.meta } else { m.ctrl } }
+
+/// Adds the key shortcuts use on this system.
+pub fn Mods.hold_secondary(mut m: Mods) { if MAC { m.meta = true } else { m.ctrl = true } }
+
+priv fn mods_of(bits: u32) -> Mods { Mods { ctrl: bits & 1 != 0, shift: bits & 2 != 0, alt: bits & 4 != 0, meta: bits & 8 != 0 } }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Button { Left, Right, Middle, Back, Forward }
+
+@derive(Copy, std.Eq)
+pub enum Cursor {
+    Arrow
+    Pointer
+    Text
+    Crosshair
+    Grab
+    Grabbing
+    ResizeColumn
+    ResizeRow
+    ResizeEw
+    ResizeNs
+    NotAllowed
+    None
+}
+
+/// The system's own pointers, in the order window.h numbers them. GPUI has none for a grab on Windows,
+/// and a Mac has its hands.
+pub fn Cursor.native(c: Cursor) -> i32 {
+    match c {
+        .Grab if MAC => 8
+        .Grabbing if MAC => 9
+        .Arrow | .Grab | .Grabbing => 0
+        .Pointer => 1
+        .Text => 2
+        .Crosshair => 3
+        .ResizeColumn | .ResizeEw => 4
+        .ResizeRow | .ResizeNs => 5
+        .NotAllowed => 6
+        .None => 7
+    }
+}
+
+pub struct Options {
+    pub title: str
+    pub w: f32
+    pub h: f32
+    pub min_w: f32 = 0.0
+    pub min_h: f32 = 0.0
+    /// The bytes of an .ico or .png file; empty is the program's own.
+    pub icon: Vec<u8> = []
+    /// Off the screen, never the active window, and not in the taskbar: for scripted checks.
+    pub hidden_run: bool = false
+    /// Where a Mac's three round buttons start, in a title bar the app draws. 0, 0 leaves them alone.
+    pub lights_x: f32 = 0.0
+    pub lights_y: f32 = 0.0
+}
+
+/// The wheel turned by a finger or by a wheel.
+@derive(Copy, std.Eq, std.Show)
+pub enum Phase { Started, Moved, Ended }
+
+/// Something that happened. Places are logical pixels inside the window.
+pub enum Event {
+    Down { button: Button, x: f32, y: f32, mods: Mods, clicks: u32 }
+    Up { button: Button, x: f32, y: f32, mods: Mods, clicks: u32 }
+    Move { x: f32, y: f32, mods: Mods, pressed: Option<Button> }
+    /// The pointer left the window.
+    Left
+    /// Lines when `lines`, else logical pixels.
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, lines: bool, mods: Mods, phase: Phase }
+    /// `key` is GPUI's name for it: "left", "space", "a", ";". `text` is what it types, if anything.
+    Key { key: str, mods: Mods, repeat: bool, text: str }
+    KeyUp { key: str, mods: Mods }
+    Mods(Mods)
+    /// Text an input method is still working on, with its caret as a byte in it.
+    Composing { text: str, sel: Option<u32> }
+    Committed(str)
+    Resized
+    Scale
+    Moved
+    Active(bool)
+    FilesOver { x: f32, y: f32, count: u32 }
+    FilesGone
+    Dropped { paths: Vec<str>, x: f32, y: f32 }
+    /// The person asked to close the window. It stays open until `close`.
+    Close
+    /// The system wants the window drawn again.
+    Redraw
+    /// Someone called `wake`.
+    Wake
+    /// The graphics card started over: give the window its images and masks again.
+    Lost
+    /// What `ask_files` or `ask_save` asked for; empty when the person changed their mind.
+    Picked(Vec<str>)
+}

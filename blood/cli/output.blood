@@ -1,0 +1,103 @@
+/// JSON as the Rust command line prints it: keys in alphabetical order, two spaces to a level, and
+/// 32-bit numbers written out as the 64-bit ones they widen to.
+namespace sp.cli
+
+/// An answer being put together: its members' names and their JSON text.
+pub struct Answer { text: str }
+
+priv fn answer() -> Answer { Answer { text: "" } }
+
+/// Adds a member holding `value`.
+pub fn Answer.with<T: std.Json>(move a: Answer, key: str, value: T) -> Answer { (move a).with_text(key, std.json.encode(value)) }
+
+/// Adds a member that is JSON text already.
+pub fn Answer.with_text(move a: Answer, key: str, json: str) -> Answer {
+    if !a.text.is_empty() { a.text.push(",") }
+    a.text.push("${std.json.encode(key)}:$json")
+    a
+}
+
+priv fn done(a: Answer) -> str { "{${a.text}}" }
+
+/// Lays JSON text out for printing. `widen` writes numbers with fractions as 32-bit ones widened.
+priv fn laid_out(json: str, widen: bool) -> str fails { sp.base.Fault } {
+    let value = std.json.Value.parse(json) catch { e => fail sp.base.json(e, "could not write the answer") }
+    let out = ""
+    lay_out(value, widen, 0, mut out)
+    out
+}
+
+priv fn new_line(level: u64, mut out: str) {
+    out.push("\n")
+    for _ in 0..level { out.push("  ") }
+}
+
+priv fn lay_out(value: std.json.Value, widen: bool, level: u64, mut out: str) {
+    match value {
+        .Object { keys, values } => {
+            let order: Vec<u64> = []
+            for i in 0..keys.len() {
+                let at = order.len()
+                while at > 0 && keys[i] < keys[order[at - 1]] { at -= 1 }
+                order.insert(at, i) catch { _ => order.push(i) }
+            }
+            if order.is_empty() {
+                out.push("{}")
+                return
+            }
+            out.push("{")
+            for n in 0..order.len() {
+                if n > 0 { out.push(",") }
+                new_line(level + 1, mut out)
+                out.push("${std.json.encode(keys[order[n]])}: ")
+                lay_out(values[order[n]], widen, level + 1, mut out)
+            }
+            new_line(level, mut out)
+            out.push("}")
+        }
+        .List { items } => {
+            if items.len() == 0 {
+                out.push("[]")
+                return
+            }
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                new_line(level + 1, mut out)
+                lay_out(items[i], widen, level + 1, mut out)
+            }
+            new_line(level, mut out)
+            out.push("]")
+        }
+        .Number { .. } => {
+            let text = value.encode()
+            let fraction = std.text.contains(text, ".") || std.text.contains(text, "e")
+            out.push(if widen && fraction { widened(text) } else { text })
+        }
+        _ => out.push(value.encode())
+    }
+}
+
+priv fn widened(text: str) -> str {
+    let narrow = try std.json.decode<f32>(text)
+    if narrow is .Ok(n) { std.json.encode(n.to_f64()) } else { text.clone() }
+}
+
+/// Why a file could not be reached, after what was being attempted, which names the file.
+priv fn unreached(e: std.sys.IoError, attempt: str) -> sp.base.Fault { sp.base.Fault.new("$attempt: ${e.kind.message()}") }
+
+/// Why JSON someone typed could not be read, and where in it, after what was being attempted.
+priv fn unreadable(e: std.json.Bad, text: str, attempt: str) -> sp.base.Fault {
+    if e.found is .Missing && e.field is .Some(name) { return sp.base.Fault.new("$attempt: missing field `$name`") }
+    if e.expected == "a known field" && e.field is .Some(name) { return sp.base.Fault.new("$attempt: unknown field `$name`") }
+    // A name that is none of a type's own: the type's name says nothing to the person.
+    if e.found is .Str && !e.expected.is_empty() && e.expected.byte(0) >= 'A' && e.expected.byte(0) <= 'Z' {
+        let rest = std.text.split(text[std.num.min(e.at, text.len())..].clone(), "\"")
+        if rest.len() > 2 { return sp.base.Fault.new("$attempt: unknown variant `${rest[1]}`") }
+    }
+    // What a package's own reader refuses comes as a sentence; what the JSON reader expected, in a word or two.
+    if std.text.split(e.expected, " ").len() > 4 { return sp.base.Fault.new("$attempt: ${e.expected}") }
+    let near = text[std.num.min(e.at, text.len())..std.num.min(e.at + 24, text.len())].clone()
+    let member = if e.field is .Some(name) { "\"$name\": " } else { "" }
+    sp.base.Fault.new("$attempt: ${member}expected ${e.expected} at character ${e.at + 1}, before '$near'")
+}

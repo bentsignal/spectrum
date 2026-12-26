@@ -1,0 +1,76 @@
+namespace sp.fonts
+
+/// Upright, or how it leans. Written in documents as `normal`, `italic`, or `oblique`.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Slant { Normal, Italic, Oblique }
+
+/// What a font's own metadata says about putting it inside a document. Not legal advice.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Embedding { Installable, Editable, PreviewAndPrint, Restricted }
+
+/// What to tell someone importing a font with this permission, if anything.
+pub fn Embedding.advisory(e: Embedding) -> Option<str> {
+    match e {
+        .PreviewAndPrint => .Some("Preview/print embedding metadata may limit editable-project portability.")
+        .Restricted => .Some("Restricted embedding metadata disables optimized font copies and may limit sharing.")
+        .Installable | .Editable => .None
+    }
+}
+
+pub fn Embedding.portable_editing_verified(e: Embedding) -> bool { e is .Installable | .Editable }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Alignment { Left, Center, Right }
+
+/// An outline and a drop shadow drawn under the text, in the pixels it is laid out in.
+@derive(Copy, std.Eq, std.Json)
+pub struct TextEffects {
+    pub outline_width: f32 = 0.0
+    pub outline_color: sp.imaging.Rgba = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 255 }
+    pub shadow_offset_x: f32 = 0.0
+    pub shadow_offset_y: f32 = 0.0
+    pub shadow_color: sp.imaging.Rgba = sp.imaging.Rgba { r: 0, g: 0, b: 0, a: 0 }
+}
+
+/// How to set a piece of text.
+pub struct TextStyle {
+    /// Pixels per em.
+    pub size: f32
+    /// A BCP 47 language from `canonical_language`, or empty for none in particular.
+    pub language: str = ""
+    pub alignment: Alignment = .Left
+    /// Line spacing as a multiple of the font's natural height.
+    pub line_height: f32 = 1.25
+    /// Extra pixels between characters.
+    pub tracking: f32 = 0.0
+    /// Wraps and aligns within this many pixels; without it only line breaks start a line.
+    pub box_width: Option<f32> = .None
+    pub effects: TextEffects = TextEffects {}
+}
+
+/// Where laid-out text sits inside its rendered image.
+@derive(Copy, std.Eq)
+pub struct TextGeometry {
+    pub width: u32
+    pub height: u32
+    pub visual_left: f32
+    pub visual_top: f32
+    pub visual_width: f32
+    pub visual_height: f32
+    /// The lines and the box they wrap in, which ink can stick out of.
+    pub layout_left: f32
+    pub layout_top: f32
+    pub layout_width: f32
+    pub layout_height: f32
+}
+
+pub fn TextGeometry.visual_center(g: TextGeometry) -> (f32, f32) {
+    (g.visual_left + g.visual_width * 0.5, g.visual_top + g.visual_height * 0.5)
+}
+
+/// Part of an image, in pixels.
+@derive(Copy, std.Eq)
+pub struct Region { pub x: u32, pub y: u32, pub width: u32, pub height: u32 }

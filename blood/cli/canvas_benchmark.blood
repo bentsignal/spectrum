@@ -1,0 +1,410 @@
+/// `canvas benchmark`: commands, selections, text, and paths. The drawing workloads are in
+/// canvas_benchmark_scenes.blood and the ones that follow a pointer in canvas_benchmark_drags.blood.
+namespace sp.cli
+
+priv fn canvas_benchmark(strict: bool, p: Profile) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let folder = work_folder("spectrum-canvas-bench")?
+    let r = Report { metrics: [], shortened: [], setup: answer() }
+    let measured = try measure_canvas(mut r, folder, p)
+    let _ = try std.sys.Fs.remove_tree(folder)
+    measured?
+    let missed: Vec<str> = []
+    for m in r.metrics { if !m.pass { missed.push("${m.name} p95 ${shown_ms(m.p95_ms, 3)} ms > ${shown_ms(m.budget_ms, 3)} ms") } }
+    if strict && !missed.is_empty() {
+        fail sp.base.Fault.new("canvas benchmark exceeded a strict regression budget: ${std.text.join(missed, ", ")}")
+    }
+    r.setup = (move r.setup).with("stopped_early", r.shortened)
+    done(answer().with("ok", true).with("action", "benchmark").with("strict", strict).with("profile", profile_name(p))
+        .with("passed", missed.is_empty()).with_text("output", "[1600,1200]").with_text("setup", done(r.setup)).with("metrics", r.metrics))
+}
+
+priv fn measure_canvas(mut r: Report, folder: str, p: Profile) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let font = sp.revisions.join(folder, "font.ttf")
+    save_file(font, sp.fonts.bundled_font())?
+    time_gradients(mut r, p)?
+    time_selections(mut r, folder, p)?
+    time_outline(mut r)?
+    time_commands(mut r)?
+    time_text(mut r, font, p)?
+    time_paths(mut r, p)?
+    time_scenes(mut r, folder, font)?
+    time_viewports(mut r, folder, p)?
+    time_painting(mut r, p)?
+    time_cloning(mut r, folder, p)?
+    time_drags(mut r, folder, font, p)?
+}
+
+priv fn rgba(r: u8, g: u8, b: u8, a: u8) -> sp.imaging.Rgba { sp.imaging.Rgba { r, g, b, a } }
+
+priv fn area(x: u32, y: u32, width: u32, height: u32) -> sp.imaging.PixelRegion { sp.imaging.PixelRegion { x, y, width, height } }
+
+/// Applies a command as an editor does, returning nothing.
+priv fn perform(mut d: sp.canvas.Document, c: sp.canvas.Command) needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let _ = sp.canvas.apply(mut d, c)?
+}
+
+/// Draws part of a canvas as many times as asked, and notes how long each took.
+priv fn time_region(d: sp.canvas.Document, scale: f32, part: sp.imaging.PixelRegion, count: u64) -> Samples needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let s = samples(count)
+    let most = staging_budget(d, scale, part)?
+    while s.more() {
+        let start = std.sys.Clock.now()
+        let pictures = sp.canvas.Pictures.new()
+        defer pictures.release()
+        used(sp.canvas.render_document_region_with(d, scale, part, pictures)?)
+        s.add(start)
+        check_staging(pictures, most)?
+    }
+    s
+}
+
+/// `time_region` for a canvas whose image files were read before, as they are while it is open.
+priv fn time_open_region(
+    d: sp.canvas.Document, scale: f32, part: sp.imaging.PixelRegion, count: u64, pictures: sp.canvas.Pictures,
+) -> Samples needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let s = samples(count)
+    let most = staging_budget(d, scale, part)?
+    pictures.measure_afresh()
+    while s.more() {
+        let start = std.sys.Clock.now()
+        used(sp.canvas.render_document_region_with(d, scale, part, pictures)?)
+        s.add(start)
+        check_staging(pictures, most)?
+    }
+    s
+}
+
+/// Fails when more of a layer's source was drawn than what the window sees is made from.
+priv fn check_staging(pictures: sp.canvas.Pictures, most: u64) fails { sp.base.Fault } {
+    if pictures.largest().source > most { fail sp.base.Fault.new("a layer drew ${pictures.largest().source} pixels of its source, and $most are enough") }
+}
+
+/// The most pixels of a layer's source that drawing `part` may take.
+priv fn staging_budget(d: sp.canvas.Document, scale: f32, part: sp.imaging.PixelRegion) -> u64 fails { sp.base.Fault } {
+    let most: u64 = 0
+    for layer in d.layers {
+        if !layer.visible || layer.opacity <= 0.0 { continue }
+        let grown = sp.canvas.source_scale(d, layer, scale)?
+        // A shadow in the window can be cast from outside it.
+        let around: f32 = if layer.style.drop_shadow is .Some(shadow) {
+            (std.f32.max(std.f32.abs(shadow.offset_x), std.f32.abs(shadow.offset_y)) + shadow.blur_radius * 3.0) * scale * 2.0
+        } else {
+            0.0
+        }
+        let (w, h) = turned_box((part.width.to_f32() + around).to_f64(), (part.height.to_f32() + around).to_f64(), layer.transform.rotation)
+        // Turning keeps up to 3 pixels more on every side for rounding.
+        let slack: f64 = if layer.transform.rotation == 0.0 { 0.0 } else { 6.0 }
+        let (w, h) = (resized_extent(w + slack, grown.0), resized_extent(h + slack, grown.1))
+        // Denoising reads 4 pixels around, sharpening 2 more, and straightening one between two. A
+        // spot reads all of the ring it is mended from.
+        let a = layer.adjustments
+        let rings: f64 = 0.0
+        for spot in a.spots { rings += std.f64.ceil((spot.radius * 1.9).to_f64() * std.num.min(d.width, d.height).to_f64()) * 2.0 }
+        let (sw, sh) = turned_box(w + 12.0 + rings, h + 12.0 + rings, a.straighten)
+        let between: f64 = if std.f32.abs(a.straighten) > 0.01 { 2.0 } else { 0.0 }
+        let source = (std.f64.ceil(sw) + between) * (std.f64.ceil(sh) + between)
+        most = std.num.max(most, std.f64.max(w * h, source).to_u64())
+    }
+    most
+}
+
+/// The size of the box around a `width` by `height` one once turned.
+priv fn turned_box(width: f64, height: f64, degrees: f32) -> (f64, f64) {
+    let (sin, cos) = std.f64.sin_cos(degrees.to_f64() * 0.017453292519943295)
+    (width * std.f64.abs(cos) + height * std.f64.abs(sin), width * std.f64.abs(sin) + height * std.f64.abs(cos))
+}
+
+/// How many source pixels resizing reads for this many resized ones.
+priv fn resized_extent(resized: f64, scale: f32) -> f64 {
+    let shrunk = 1.0 / std.f64.max(std.f32.abs(scale).to_f64(), 0.00000011920929)
+    std.f64.ceil(resized * shrunk + std.f64.max(shrunk, 1.0) * 2.0 + 2.0)
+}
+
+/// Time to change selections, delete through one, and trace one.
+priv fn time_selections(mut r: Report, folder: str, p: Profile) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let wand = samples(1)
+    let wide = sp.canvas.Document.new("Magic wand bound", 4096, 4096)
+    let start = std.sys.Clock.now()
+    perform(mut wide, .MagicWandSelection { x: 2048, y: 2048, tolerance: 0, contiguous: true, antialias: true, resolved_selection: .None })?
+    wand.add(start)
+    if wide.selection != .Some(sp.canvas.Selection.Rectangle { x: 0, y: 0, width: 4096, height: 4096 }) {
+        fail sp.base.Fault.new("the magic wand did not select the whole canvas")
+    }
+    // The drawn canvas, its distance from the picked color, what is joined, and what is selected take
+    // 7 bytes a pixel, and the pixels to go on from 8 MiB more, as Rust counts it.
+    let planes: u64 = 4096 * 4096 * 7
+    r.add("4096_square_contiguous_magic_wand", wand, budget(p, 5000.0, 15000.0), planes <= 112 << 20 && planes + (8 << 20) <= 120 << 20)
+
+    let fill = samples(17)
+    while fill.more() {
+        let d = sp.canvas.Document.new("Selection fill", 4096, 4096)
+        perform(mut d, .SetSelection { selection: .Some(.Rectangle { x: 1024, y: 960, width: 640, height: 480 }) })?
+        let start = std.sys.Clock.now()
+        perform(mut d, .FillSelection { color: rgba(93, 216, 199, 220), name: .None })?
+        fill.add(start)
+    }
+    r.add("nondestructive_selection_fill_command", fill, 5.0)
+    r.add("16384_canvas_color_mask_raster_selection_delete", time_delete(folder, 16384, 164, 3.0, 17)?, budget(p, 75.0, 225.0))
+    r.add("near_cap_straightened_color_mask_raster_selection_delete", time_delete(folder, 4080, 4080, 1.0, 1)?, budget(p, 5000.0, 15000.0))
+
+    let points: Vec<sp.canvas.LassoPoint> = []
+    let corners = [(8000.0f32, 8000.0f32), (8192.0f32, 8000.0f32), (8000.0f32, 8192.0f32)]
+    for edge in 0..3u64 {
+        let (from, to) = (corners[edge], corners[(edge + 1) % 3])
+        for i in 0..2730u32 {
+            let t = i.to_f32() / 2730.0
+            points.push(sp.canvas.LassoPoint.from_canvas(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)?)
+        }
+    }
+    let path = sp.canvas.LassoPath.new(move points)?
+    let d = sp.canvas.Document.new("Lasso bound", 16384, 16384)
+    let lasso = samples(1)
+    let start = std.sys.Clock.now()
+    perform(mut d, .LassoSelection { points: move path, mode: .Replace, antialias: true })?
+    lasso.add(start)
+    let bounded = if d.selection is .Some(s) { s.bounds() == area(8000, 8000, 192, 192) && s.alpha_len() == 192 * 192 } else { false }
+    if !bounded { fail sp.base.Fault.new("the lasso's mask is not as small as the lasso") }
+    r.add("16384_canvas_bounded_lasso_selection", lasso, 500.0, d.selection is .Some(s) && s.alpha_len() <= 192 * 192)
+}
+
+/// Deletes everything of a straightened image through a mask.
+priv fn time_delete(folder: str, canvas: u32, edge: u32, straighten: f32, count: u64) -> Samples needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let path = sp.revisions.join(folder, "delete-$edge.png")
+    save_file(path, sp.image.encode(sp.imaging.Pixels.filled(edge, edge, [80, 120, 220, 255]), .Png, 100)?)?
+    let pixels = edge.to_u64() * edge.to_u64()
+    let s = samples(count)
+    while s.more() {
+        let d = sp.canvas.Document.new("Raster delete bound", canvas, canvas)
+        perform(mut d, .AddRaster { path: path.clone(), name: .None, x: 0.0, y: 0.0 })?
+        perform(mut d, .AdjustLayer { id: 1, patch: sp.imaging.AdjustmentPatch { straighten: .Some(straighten) } })?
+        perform(mut d, .SetSelection { selection: .Some(.ColorMask { x: 0, y: 0, width: edge, height: edge, alpha: sp.canvas.Alpha.of(Vec.filled(pixels, 255u8)) }) })?
+        let start = std.sys.Clock.now()
+        perform(mut d, .DeleteSelectedPixels { id: 1 })?
+        s.add(start)
+        let .Some(mask) = d.layers[0].pixel_mask else { fail sp.base.Fault.new("deleting a selection made no mask") }
+        if mask.alpha.bytes.len() != pixels || mask.at(edge / 2, edge / 2) != 0 { fail sp.base.Fault.new("deleting a selection made the wrong mask") }
+    }
+    s
+}
+
+/// The outline of a checkerboard, the most edges a mask can have, and one frame of its dashes.
+priv fn time_outline(mut r: Report) needs { std.sys.Clock } fails { sp.base.Fault } {
+    let edge: u32 = 1024
+    let whole = area(0, 0, edge, edge)
+    let alpha: Vec<u8> = Vec.filled(edge.to_u64() * edge.to_u64(), 0u8)
+    for y in 0..edge { for x in 0..edge { if (x + y) % 2 == 0 { alpha[(y * edge + x).to_u64()] = 255 } } }
+    let s = samples(9)
+    while s.more() {
+        let phase = s.ms.len().to_f32()
+        let start = std.sys.Clock.now()
+        let complex = sp.canvas.selection_mask_outline(whole, alpha) is .Complex
+        let paths = sp.canvas.complex_selection_mask_outline(whole, alpha, whole)
+        let screen = sp.canvas.Box { min: sp.imaging.Point.new(0.0, 0.0), max: sp.imaging.Point.new(1024.0, 768.0) }
+        let frame = sp.canvas.marching_ants(paths, 1.0, sp.imaging.Point.new(0.0, 0.0), screen, phase, 4.0)
+        s.add(start)
+        if !complex || paths.len() <= 1 || frame.contrast.is_empty() || frame.light.is_empty() { fail sp.base.Fault.new("the checkerboard has no outline") }
+    }
+    let close = sp.canvas.complex_selection_mask_outline(whole, alpha, area(400, 300, 64, 48))
+    if close.len() != 64 * 48 / 2 * 4 { fail sp.base.Fault.new("the outline seen from close up is not exact") }
+    r.add("pathological_selection_contour_and_animated_frame", s, 100.0)
+}
+
+/// Commands on their own, without drawing.
+priv fn time_commands(mut r: Report) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let batch = samples(9)
+    while batch.more() {
+        let start = std.sys.Clock.now()
+        let _ = stacked_rectangles()?
+        batch.add(start)
+    }
+    r.add("24_layer_command_batch", batch, 50.0)
+
+    let d = stacked_rectangles()?
+    let top = d.layers[d.layers.len() - 1].id
+    let moves = samples(240)
+    while moves.more() {
+        let frame = moves.ms.len().to_f32()
+        let grown = 1.0 + frame / 1000.0
+        let start = std.sys.Clock.now()
+        perform(mut d, .SetTransform { id: top, transform: sp.canvas.Transform { x: frame * 2.0, y: frame, scale_x: grown, scale_y: grown } })?
+        moves.add(start)
+    }
+    r.add("live_transform_preview", moves, 8.0)
+
+    let text = sp.canvas.Document.new("Text benchmark", 1600, 1200)
+    perform(mut text, .AddText { text: "Canvas interaction benchmark", name: .Some("Text"), font_size: 144.0, color: rgba(255, 255, 255, 255), x: 100.0, y: 100.0, shaping: .None })?
+    let text_moves = samples(240)
+    while text_moves.more() {
+        let frame = text_moves.ms.len().to_f32()
+        let start = std.sys.Clock.now()
+        perform(mut text, .SetTransform { id: 1, transform: sp.canvas.Transform { x: 100.0 + frame * 2.0, y: 100.0 + frame } })?
+        text_moves.add(start)
+    }
+    r.add("live_text_move_preview", text_moves, 1.0)
+
+    let flat = samples(240)
+    while flat.more() {
+        let frame = flat.ms.len().to_f32()
+        let look = sp.imaging.Adjustments { exposure: frame / 48.0 - 2.5, contrast: (flat.ms.len() % 100).to_f32() - 50.0 }
+        let start = std.sys.Clock.now()
+        used(sp.imaging.render(sp.imaging.Pixels.filled(1, 1, [93, 216, 199, 255]), look, 0))
+        flat.add(start)
+    }
+    r.add("flat_shape_adjustment_preview", flat, 0.5)
+}
+
+/// Twenty-four overlapping rectangles, added a command at a time.
+priv fn stacked_rectangles() -> sp.canvas.Document needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let d = sp.canvas.Document.new("Benchmark", 1600, 1200)
+    for i in 0..24u32 {
+        perform(mut d, .AddRectangle {
+            name: .Some("Layer $i"), width: 720, height: 480, color: rgba((40 + i * 6).to_u8(), 90, 180, 180), corner_radius: 24.0
+            x: (i * 17).to_f32(), y: (i * 11).to_f32()
+        })?
+    }
+    d
+}
+
+/// Finding fonts, and measuring and drawing text. The bundled font stands in for an imported one.
+priv fn time_text(mut r: Report, font: str, p: Profile) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let families: Vec<str> = []
+    for i in 0..10_000u64 {
+        let digits = "$i"
+        while digits.len() < 5 { digits = "0$digits" }
+        families.push("Collection Family $digits")
+    }
+    let search = samples(60)
+    while search.more() {
+        let start = std.sys.Clock.now()
+        let found: Vec<(str, u64)> = []
+        for i in 0..families.len() {
+            let bold = i % 4 == 0
+            let matches = sp.fonts.font_matches(families[i], if bold { "Bold Italic" } else { "Regular" }, if bold { 700 } else { 400 }, if bold { .Italic } else { .Normal }, "collection")
+            if matches { found.push((families[i].clone(), i)) }
+        }
+        found.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+        let _ = std.u64.black_box(found[search.ms.len() % 512].1)
+        search.add(start)
+    }
+    r.add("10k_font_search_and_reversible_hover_dispatch", search, 50.0)
+
+    let import = samples(1)
+    let start = std.sys.Clock.now()
+    let asset = sp.canvas.FontAsset.import(911, font)?
+    import.add(start)
+    r.add("cold_imported_font_identity", import, 50.0)
+
+    let english = sp.canvas.TextShaping { language: .Some("en") }
+    let edited = text_canvas(repeated("Cold imported text edit ", 128), 96.0, sp.canvas.TextTypography { font_id: .Some(911), shaping: .Some(english.clone()) }, .Some(asset.clone()))
+    r.add("cold_imported_text_edit_geometry", time_measuring(edited, 9)?, 100.0)
+
+    time_long_text(mut r, font, english)?
+
+    let numbers = repeated("1111 ", 3000)
+    let wrapped = text_canvas(numbers.trim().clone(), 20.0, sp.canvas.TextTypography { box_width: .Some(1_000_000.0), shaping: .Some(english.clone()) }, .None)
+    r.add("common_only_14999_grapheme_3000_break_wide_shaped_wrap", time_measuring(wrapped, 7)?, budget(p, 250.0, 750.0))
+    r.setup = (move r.setup).with("shaped_wrap_graphemes", numbers.trim().len()).with("shaped_wrap_break_opportunities", 3000u64)
+
+    let styled = text_canvas("Portable typography wraps with measured rhythm and bounded effects", 72.0, sp.canvas.TextTypography {
+        font_id: .Some(911), alignment: .Center, line_height: 1.35, tracking: 2.0, box_width: .Some(720.0), shaping: .Some(move english)
+        effects: sp.fonts.TextEffects { outline_width: 2.0, shadow_offset_x: 4.0, shadow_offset_y: 6.0, shadow_color: rgba(0, 0, 0, 128) }
+    }, .Some(move asset))
+    let whole = area(0, 0, 760, 420)
+    used(sp.canvas.render_document_region(styled, 1.0, whole)?)
+    r.add("portable_harfbuzz_v1_typography_effect_raster", time_region(styled, 1.0, whole, 7)?, 75.0)
+}
+
+/// Whether a frame of dragging a million letters around does nothing about them. Their font's file is
+/// gone, so looking at it would fail.
+priv fn time_long_text(mut r: Report, font: str, shaping: sp.canvas.TextShaping) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read(font) catch { e => fail sp.base.io(e, "could not read $font") }
+    let gone = "$font-gone.ttf"
+    save_file(gone, move bytes)?
+    let asset = sp.canvas.FontAsset.import(911, gone)?
+    std.sys.Fs.remove(gone) catch { e => fail sp.base.io(e, "could not remove $gone") }
+    let d = text_canvas(repeated("Cold imported preview geometry ", 32768), 96.0, sp.canvas.TextTypography { font_id: .Some(911), shaping: .Some(shaping.clone()) }, .Some(move asset))
+    let kept: sp.canvas.TextPreviews<(u32, u32)> = sp.canvas.TextPreviews.new()
+    kept.put(1, (2048, 512))
+    let s = samples(240)
+    while s.more() {
+        let start = std.sys.Clock.now()
+        let frame = kept.schedule(d.layers[0], true, true, false, { => d.layers[0].kind.clone() })
+        s.add(start)
+        if !(frame is .ReuseText) { fail sp.base.Fault.new("dragging text that did not change looked at the text again") }
+    }
+    r.add("gui_long_text_cold_face_cached_preview_frame", s, 0.05)
+}
+
+priv fn repeated(text: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(text) }
+    out
+}
+
+/// A canvas holding only a text layer.
+priv fn text_canvas(text: str, font_size: f32, typography: sp.canvas.TextTypography, font: Option<sp.canvas.FontAsset>) -> sp.canvas.Document {
+    let d = sp.canvas.Document.new("Text", 1600, 1200)
+    if font is .Some(f) { d.font_assets.push(f.clone()) }
+    d.layers.push(sp.canvas.Layer { id: 1, kind: .Text { text: text.clone(), font_size, color: rgba(245, 242, 235, 255), typography: typography.clone() } })
+    d.next_id = 2
+    d
+}
+
+priv fn time_measuring(d: sp.canvas.Document, count: u64) -> Samples needs { std.sys.Fs, std.sys.Clock, sp.fonts.Native } fails { sp.base.Fault } {
+    let s = samples(count)
+    while s.more() {
+        let start = std.sys.Clock.now()
+        let g = sp.canvas.layer_geometry(d, d.layers[0])?
+        s.add(start)
+        let _ = std.f32.black_box(g.bounds.max.x)
+    }
+    s
+}
+
+/// A circle of 256 curves: drawn sixteen times as large, and dragged a point at a time.
+priv fn time_paths(mut r: Report, p: Profile) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let step = 6.2831855f32 / 256.0
+    let handle = 54.0f32 * 4.0 / 3.0 * std.f32.tan(step / 4.0)
+    let anchors: Vec<sp.canvas.PathAnchor> = []
+    for i in 0..256u32 {
+        let (sin, cos) = std.f32.sin_cos(i.to_f32() * step)
+        anchors.push(sp.canvas.PathAnchor {
+            point: sp.imaging.Point.new(1024.0 + cos * 54.0, 1024.0 + sin * 54.0)
+            handle_in: sp.imaging.Point.new(sin * handle, -cos * handle)
+            handle_out: sp.imaging.Point.new(-sin * handle, cos * handle)
+        })
+    }
+    let geometry = sp.canvas.PathGeometry.new(2048, 2048, true, anchors.clone())?
+    let color = rgba(53, 201, 220, 238)
+    let d = sp.canvas.Document.new("Path viewport benchmark", 4096, 4096)
+    d.background = rgba(0, 0, 0, 0)
+    d.layers.push(sp.canvas.Layer {
+        id: 1
+        shape_fill: .Some(.Gradient(sp.imaging.Gradient { angle: 31.0, stops: [
+            sp.imaging.GradientStop { position: 0.0, color }, sp.imaging.GradientStop { position: 1.0, color: rgba(188, 74, 231, 214) },
+        ] }))
+        stroke: sp.canvas.ShapeStroke { enabled: true, width: 2.0, color: rgba(246, 224, 132, 255) }
+        kind: .Path { geometry: geometry.clone(), color }
+    })
+    // The circle's right edge at this scale, so there is something on one side and nothing on the other.
+    let part = area(17120, 16294, 320, 180)
+    let seen = sp.canvas.render_document_region(d, 16.0, part)?
+    let (solid, clear) = (false, false)
+    for i in 0..seen.data.len() / 4 { if seen.data[i * 4 + 3] > 0 { solid = true } else { clear = true } }
+    if !solid || !clear { fail sp.base.Fault.new("the path's edge is not where it should be") }
+    r.add("16x_256_anchor_cubic_path_viewport", time_region(d, 16.0, part, 5)?, budget(p, 250.0, 750.0))
+
+    let small = sp.canvas.Document.new("Path edit benchmark", 512, 512)
+    perform(mut small, .AddPath { name: .Some("256-anchor cubic path"), geometry: geometry.clone(), color, x: 128.0, y: 128.0 })?
+    let edits = samples(240)
+    while edits.more() {
+        let frame = edits.ms.len()
+        let start = std.sys.Clock.now()
+        let anchor = anchors[frame % 256]
+        anchor.point.x += std.f32.sin(frame.to_f32() * 0.07) * 3.0
+        anchor.point.y += std.f32.cos(frame.to_f32() * 0.11) * 3.0
+        perform(mut small, .ReplacePath { id: 1, geometry: geometry.replacing_anchor(frame % 256, anchor)? })?
+        edits.add(start)
+    }
+    r.add("256_anchor_path_edit_preview", edits, budget(p, 5.0, 15.0))
+}

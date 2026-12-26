@@ -1,0 +1,105 @@
+namespace sp.fonts
+
+/// One step of a glyph's outline, in font units with y up.
+@derive(Copy, std.Eq)
+pub enum Segment {
+    Move(f32, f32)
+    Line(f32, f32)
+    Quad(f32, f32, f32, f32)
+    Cubic(f32, f32, f32, f32, f32, f32)
+    Close
+}
+
+/// A glyph's outline and the box around its points, control points included.
+pub struct Outline {
+    pub segments: Vec<Segment>
+    pub x_min: i16
+    pub y_min: i16
+    pub x_max: i16
+    pub y_max: i16
+}
+
+priv const LOWEST: f32 = -3.4028235e38
+
+/// An outline being traced.
+priv struct Pen {
+    segments: Vec<Segment> = []
+    x_min: f32 = std.f32.MAX
+    y_min: f32 = std.f32.MAX
+    x_max: f32 = LOWEST
+    y_max: f32 = LOWEST
+}
+
+@inline
+priv fn cover(mut p: Pen, x: f32, y: f32) {
+    p.x_min = std.f32.min(p.x_min, x)
+    p.y_min = std.f32.min(p.y_min, y)
+    p.x_max = std.f32.max(p.x_max, x)
+    p.y_max = std.f32.max(p.y_max, y)
+}
+
+priv fn pen_move(mut p: Pen, x: f32, y: f32) {
+    cover(mut p, x, y)
+    p.segments.push(.Move(x, y))
+}
+
+priv fn pen_line(mut p: Pen, x: f32, y: f32) {
+    cover(mut p, x, y)
+    p.segments.push(.Line(x, y))
+}
+
+priv fn pen_quad(mut p: Pen, x1: f32, y1: f32, x: f32, y: f32) {
+    cover(mut p, x1, y1)
+    cover(mut p, x, y)
+    p.segments.push(.Quad(x1, y1, x, y))
+}
+
+priv fn pen_cubic(mut p: Pen, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+    cover(mut p, x1, y1)
+    cover(mut p, x2, y2)
+    cover(mut p, x, y)
+    p.segments.push(.Cubic(x1, y1, x2, y2, x, y))
+}
+
+/// Box edges lose their fraction toward zero, as in the Rust version.
+priv fn finish_outline(move p: Pen) -> Outline fails { Absent } {
+    if p.x_min > p.x_max { fail Absent {} }
+    Outline {
+        x_min: whole_edge(p.x_min)?
+        y_min: whole_edge(p.y_min)?
+        x_max: whole_edge(p.x_max)?
+        y_max: whole_edge(p.y_max)?
+        segments: move p.segments
+    }
+}
+
+priv fn whole_edge(v: f32) -> i16 fails { Absent } {
+    let n = v.to_i32()
+    if n < -32768 || n > 32767 { fail Absent {} }
+    n.to_i16()
+}
+
+/// Where a face keeps its outlines.
+priv enum OutlineSource {
+    Nowhere
+    TrueType { offsets: Span, long: bool, glyphs: Span }
+    Compact(CompactFont)
+}
+
+/// The outline of `glyph`, or none when it is blank or cannot be read.
+pub fn Face.outline(f: Face, glyph: u16) -> Option<Outline> {
+    let r = try {
+        match f.outlines {
+            .Nowhere => fail Absent {}
+            .TrueType { offsets, long, glyphs } => {
+                let pen = Pen {}
+                let g = TrueType { offsets: f.data[offsets.start..offsets.end], long, glyphs: f.data[glyphs.start..glyphs.end] }
+                let own = glyph_bytes(g, glyph)?
+                trace_true_type(g, own, IDENTITY, 0, mut pen)?
+                finish_outline(move pen)?
+            }
+            .Compact(font) => compact_outline(f.data, font, glyph)?
+        }
+    }
+    r.ok()
+}

@@ -1,0 +1,261 @@
+namespace sp.fonts
+
+// TrueType outlines, from the `glyf` and `loca` tables. A variable font draws its default instance.
+
+@derive(Copy)
+priv struct TrueType { offsets: [u8], long: bool, glyphs: [u8] }
+
+@derive(Copy)
+priv struct Affine { a: f32, b: f32, c: f32, d: f32, e: f32, f: f32 }
+
+priv const IDENTITY: Affine = Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+
+priv const MAX_NESTED_GLYPHS: u32 = 32
+
+priv fn combined(p: Affine, q: Affine) -> Affine {
+    Affine {
+        a: p.a * q.a + p.c * q.b
+        b: p.b * q.a + p.d * q.b
+        c: p.a * q.c + p.c * q.d
+        d: p.b * q.c + p.d * q.d
+        e: p.a * q.e + p.c * q.f + p.e
+        f: p.b * q.e + p.d * q.f + p.f
+    }
+}
+
+@inline
+priv fn moved(t: Affine, p: Spot) -> Spot {
+    Spot { x: t.a * p.x + t.c * p.y + t.e, y: t.b * p.x + t.d * p.y + t.f }
+}
+
+/// The bytes that describe `glyph`; absent for one with nothing to draw.
+priv fn glyph_bytes(t: TrueType, glyph: u16) -> [u8] fails { Absent } {
+    let i = glyph.to_u64()
+    let start: u64 = 0
+    let end: u64 = 0
+    if t.long {
+        start = u32_at(t.offsets, i * 4)?.to_u64()
+        end = u32_at(t.offsets, i * 4 + 4)?.to_u64()
+    } else {
+        start = u16_at(t.offsets, i * 2)?.to_u64() * 2
+        end = u16_at(t.offsets, i * 2 + 2)?.to_u64() * 2
+    }
+    if start >= end || end > t.glyphs.len() { fail Absent {} }
+    t.glyphs[start..end]
+}
+
+priv fn trace_true_type(t: TrueType, glyph: [u8], placed: Affine, depth: u32, mut pen: Pen) fails { Absent } {
+    if depth >= MAX_NESTED_GLYPHS { fail Absent {} }
+    let contours = i16_at(glyph, 0)?
+    if contours > 0 {
+        trace_contours(glyph, contours.to_u64(), placed, mut pen)?
+    } else if contours < 0 {
+        let at: u64 = 10
+        let _ = rest(glyph, at)?
+        loop {
+            // A component cut short ends the glyph with what came before it.
+            let part = try component(glyph, mut at)
+            let .Ok(c) = part else { break }
+            let bytes = (try glyph_bytes(t, c.glyph)).ok()
+            if bytes is .Some(b) { trace_true_type(t, b, combined(placed, c.placed), depth + 1, mut pen)? }
+            if !c.more { break }
+        }
+    }
+}
+
+priv struct Component { glyph: u16, placed: Affine, more: bool }
+
+priv fn component(g: [u8], mut at: u64) -> Component fails { Absent } {
+    let flags = u16_at(g, at)?
+    let glyph = u16_at(g, at + 2)?
+    let words = flags & 0x0001 != 0
+    let offsets = flags & 0x0002 != 0
+    at += 4
+    let t = IDENTITY
+    // Components placed by matching points stay where they are, and their point numbers are read
+    // as what follows, as in the Rust version.
+    if offsets && words {
+        t.e = i16_at(g, at)?.to_f32()
+        t.f = i16_at(g, at + 2)?.to_f32()
+        at += 4
+    } else if offsets {
+        t.e = byte_at(g, at)?.to_i8().to_f32()
+        t.f = byte_at(g, at + 1)?.to_i8().to_f32()
+        at += 2
+    }
+    if flags & 0x0080 != 0 {
+        t.a = fraction_at(g, at)?
+        t.b = fraction_at(g, at + 2)?
+        t.c = fraction_at(g, at + 4)?
+        t.d = fraction_at(g, at + 6)?
+        at += 8
+    } else if flags & 0x0040 != 0 {
+        t.a = fraction_at(g, at)?
+        t.d = fraction_at(g, at + 2)?
+        at += 4
+    } else if flags & 0x0008 != 0 {
+        t.a = fraction_at(g, at)?
+        t.d = t.a
+        at += 2
+    }
+    Component { glyph, placed: t, more: flags & 0x0020 != 0 }
+}
+
+@inline
+priv fn fraction_at(g: [u8], at: u64) -> f32 fails { Absent } { i16_at(g, at)?.to_f32() / 16384.0 }
+
+priv const ON_CURVE: u8 = 0x01
+priv const X_SHORT: u8 = 0x02
+priv const Y_SHORT: u8 = 0x04
+priv const REPEATED: u8 = 0x08
+priv const X_SAME: u8 = 0x10
+priv const Y_SAME: u8 = 0x20
+
+priv fn trace_contours(g: [u8], contours: u64, placed: Affine, mut pen: Pen) fails { Absent } {
+    need(g, 10, contours * 2)?
+    let last = u16_at(g, 10 + (contours - 1) * 2)?.to_u64()
+    if last == 0xFFFF { fail Absent {} }
+    let points = last + 1
+    if points == 1 { return }
+    let at = 10 + contours * 2
+    at += 2 + u16_at(g, at)?.to_u64()
+
+    let flags: Vec<u8> = Vec.with_capacity(points)
+    let x_bytes: u64 = 0
+    let y_bytes: u64 = 0
+    while flags.len() < points {
+        let flag = byte_at(g, at)?
+        at += 1
+        let count: u64 = 1
+        if flag & REPEATED != 0 {
+            count += byte_at(g, at)?.to_u64()
+            at += 1
+        }
+        if count > points - flags.len() { fail Absent {} }
+        for _ in 0..count { flags.push(flag) }
+        x_bytes += count * coordinate_bytes(flag, X_SHORT, X_SAME)
+        y_bytes += count * coordinate_bytes(flag, Y_SHORT, Y_SAME)
+    }
+    need(g, at, x_bytes + y_bytes)?
+    let x_at = at
+    let y_at = at + x_bytes
+
+    let x: i32 = 0
+    let y: i32 = 0
+    let contour: u64 = 1
+    let left = u16_at(g, 10)?
+    let c = Contour {}
+    for i in 0..points {
+        let flag = flags[i]
+        // Coordinates wrap at 16 bits.
+        x = (x + coordinate(g, mut x_at, flag, X_SHORT, X_SAME)?).to_i16().to_i32()
+        y = (y + coordinate(g, mut y_at, flag, Y_SHORT, Y_SAME)?).to_i16().to_i32()
+        c.push(Spot { x: x.to_f32(), y: y.to_f32() }, flag & ON_CURVE != 0, placed, mut pen)
+        if left > 0 {
+            left -= 1
+            continue
+        }
+        c.finish(placed, mut pen)
+        if contour < contours {
+            let before = u16_at(g, 10 + (contour - 1) * 2)?
+            let end = u16_at(g, 10 + contour * 2)?
+            left = if end > before { end - before - 1 } else { 0 }
+        }
+        contour += 1
+    }
+}
+
+@inline
+priv fn coordinate_bytes(flag: u8, short: u8, same: u8) -> u64 {
+    if flag & short != 0 { 1 } else if flag & same != 0 { 0 } else { 2 }
+}
+
+@inline
+priv fn coordinate(g: [u8], mut at: u64, flag: u8, short: u8, same: u8) -> i32 fails { Absent } {
+    if flag & short != 0 {
+        at += 1
+        let n = byte_at(g, at - 1)?.to_i32()
+        return if flag & same != 0 { n } else { 0 - n }
+    }
+    if flag & same != 0 { return 0 }
+    at += 2
+    i16_at(g, at - 2)?.to_i32()
+}
+
+@derive(Copy)
+priv struct Spot { x: f32, y: f32 }
+
+@inline
+priv fn between(a: Spot, b: Spot) -> Spot { Spot { x: a.x + 0.5 * (b.x - a.x), y: a.y + 0.5 * (b.y - a.y) } }
+
+/// A contour being drawn. Two off-curve points in a row have an on-curve one halfway between, and a
+/// contour may start with either kind.
+priv struct Contour {
+    first_on: Option<Spot> = .None
+    first_off: Option<Spot> = .None
+    last_off: Option<Spot> = .None
+}
+
+priv fn Contour.push(mut c: Contour, p: Spot, on: bool, t: Affine, mut pen: Pen) {
+    if c.first_on is .None {
+        if on {
+            c.first_on = .Some(p)
+            draw_move(t, p, mut pen)
+        } else if c.first_off is .Some(first) {
+            let mid = between(first, p)
+            c.first_on = .Some(mid)
+            c.last_off = .Some(p)
+            draw_move(t, mid, mut pen)
+        } else {
+            c.first_off = .Some(p)
+        }
+        return
+    }
+    if c.last_off is .Some(bend) {
+        if on {
+            c.last_off = .None
+            draw_quad(t, bend, p, mut pen)
+        } else {
+            c.last_off = .Some(p)
+            draw_quad(t, bend, between(bend, p), mut pen)
+        }
+    } else if on {
+        draw_line(t, p, mut pen)
+    } else {
+        c.last_off = .Some(p)
+    }
+}
+
+priv fn Contour.finish(mut c: Contour, t: Affine, mut pen: Pen) {
+    if c.first_off is .Some(first) && c.last_off is .Some(last) {
+        c.last_off = .None
+        draw_quad(t, last, between(last, first), mut pen)
+    }
+    if c.first_on is .Some(start) {
+        if c.first_off is .Some(bend) {
+            draw_quad(t, bend, start, mut pen)
+        } else if c.last_off is .Some(bend) {
+            draw_quad(t, bend, start, mut pen)
+        } else {
+            draw_line(t, start, mut pen)
+        }
+    }
+    c = Contour {}
+    pen.segments.push(.Close)
+}
+
+priv fn draw_move(t: Affine, p: Spot, mut pen: Pen) {
+    let q = moved(t, p)
+    pen_move(mut pen, q.x, q.y)
+}
+
+priv fn draw_line(t: Affine, p: Spot, mut pen: Pen) {
+    let q = moved(t, p)
+    pen_line(mut pen, q.x, q.y)
+}
+
+priv fn draw_quad(t: Affine, bend: Spot, p: Spot, mut pen: Pen) {
+    let b = moved(t, bend)
+    let q = moved(t, p)
+    pen_quad(mut pen, b.x, b.y, q.x, q.y)
+}

@@ -1,0 +1,88 @@
+namespace sp.fonts
+
+// The parts of a font file: big-endian numbers in tables found by a four-letter tag. Reading past
+// the end of a table fails with `Absent`, and the caller decides whether that part was needed.
+
+priv struct Absent {}
+
+/// Bytes `start..end` of the font file.
+@derive(Copy)
+priv struct Span { start: u64, end: u64 }
+
+@inline
+priv fn need(data: [u8], at: u64, count: u64) fails { Absent } {
+    if at > data.len() || data.len() - at < count { fail Absent {} }
+}
+
+@inline
+priv fn byte_at(data: [u8], at: u64) -> u8 fails { Absent } {
+    if at >= data.len() { fail Absent {} }
+    data[at]
+}
+
+@inline
+priv fn u16_at(data: [u8], at: u64) -> u16 fails { Absent } {
+    need(data, at, 2)?
+    std.bytes.load_u16_be(data, at)
+}
+
+@inline
+priv fn i16_at(data: [u8], at: u64) -> i16 fails { Absent } { u16_at(data, at)?.to_i16() }
+
+priv fn u24_at(data: [u8], at: u64) -> u32 fails { Absent } {
+    need(data, at, 3)?
+    (data[at].to_u32() << 16) | (data[at + 1].to_u32() << 8) | data[at + 2].to_u32()
+}
+
+@inline
+priv fn u32_at(data: [u8], at: u64) -> u32 fails { Absent } {
+    need(data, at, 4)?
+    std.bytes.load_u32_be(data, at)
+}
+
+/// `data` from `at` to its end.
+priv fn rest(data: [u8], at: u64) -> [u8] fails { Absent } {
+    need(data, at, 0)?
+    data[at..]
+}
+
+priv fn tag(name: [u8; 4]) -> u32 { std.bytes.load_u32_be(name, 0) }
+
+priv const COLLECTION: u32 = 0x74746366
+
+priv fn is_font_magic(magic: u32) -> bool { magic == 0x00010000 || magic == 0x74727565 || magic == 0x4F54544F }
+
+/// Where face `index`'s table directory starts.
+priv fn directory(data: [u8], index: u32) -> u64 fails { Absent } {
+    let magic = u32_at(data, 0)?
+    let at: u64 = 0
+    if magic == COLLECTION {
+        let count = u32_at(data, 8)?
+        need(data, 12, count.to_u64() * 4)?
+        if index >= count { fail Absent {} }
+        at = u32_at(data, 12 + index.to_u64() * 4)?.to_u64()
+        magic = u32_at(data, at)?
+    } else if index != 0 {
+        fail Absent {}
+    }
+    if !is_font_magic(magic) { fail Absent {} }
+    let count = u16_at(data, at + 4)?.to_u64()
+    need(data, at + 12, count * 16)?
+    at + 4
+}
+
+/// The table called `name`; the last one when a file has several.
+priv fn table(data: [u8], directory: u64, name: [u8; 4]) -> Option<Span> {
+    let wanted = tag(name)
+    let count = std.bytes.load_u16_be(data, directory).to_u64()
+    let found: Option<Span> = .None
+    for i in 0..count {
+        let record = directory + 8 + i * 16
+        if std.bytes.load_u32_be(data, record) == wanted {
+            let start = std.bytes.load_u32_be(data, record + 8).to_u64()
+            let end = start + std.bytes.load_u32_be(data, record + 12).to_u64()
+            found = if end <= data.len() { .Some(Span { start, end }) } else { .None }
+        }
+    }
+    found
+}

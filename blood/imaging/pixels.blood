@@ -1,0 +1,29 @@
+namespace sp.imaging
+
+/// An image in memory: straight RGBA, 8 bits a channel, rows from the top, tightly packed.
+@derive(std.Eq)
+pub struct Pixels { pub width: u32, pub height: u32, pub data: Vec<u8> }
+
+pub fn Pixels.new(width: u32, height: u32) -> Pixels {
+    Pixels { width, height, data: Vec.filled(width.to_u64() * height.to_u64() * 4, 0u8) }
+}
+
+pub fn Pixels.filled(width: u32, height: u32, color: [u8; 4]) -> Pixels {
+    let bytes = width.to_u64() * height.to_u64() * 4
+    if color[0] == color[1] && color[1] == color[2] && color[2] == color[3] {
+        return Pixels { width, height, data: Vec.filled(bytes, color[0]) }
+    }
+    let row: Vec<u8> = Vec.with_capacity<u8>(width.to_u64() * 4)
+    for _ in 0..width { for c in 0..4u64 { row.push(color[c]) } }
+    let data: Vec<u8> = Vec.with_capacity<u8>(bytes)
+    for _ in 0..height { data.push_bytes(row) }
+    Pixels { width, height, data: move data }
+}
+
+@inline
+pub fn Pixels.at(p: Pixels, x: u32, y: u32) -> u64 { (y.to_u64() * p.width.to_u64() + x.to_u64()) * 4 }
+
+pub fn Pixels.pixel(p: Pixels, x: u32, y: u32) -> [u8; 4] {
+    let i = p.at(x, y)
+    [p.data[i], p.data[i + 1], p.data[i + 2], p.data[i + 3]]
+}

@@ -1,0 +1,114 @@
+namespace sp.raw
+
+/// Codes of up to 16 bits that say how many bits of a difference follow them.
+pub struct Huff {
+    /// For the next 13 bits: the difference (low half) and how many bits code and difference take
+    /// (third byte), or 0 when they do not fit in 13.
+    fast: Vec<u32>
+    /// For the next `width` bits: the code's length, the difference's, and its shift, a byte each.
+    slow: Vec<u32>
+    /// The longest code, or 0 when the file gives no table.
+    width: u32
+    /// Old DNG files spend 16 more bits on a difference of 32768.
+    long_max: bool
+}
+
+const FAST_BITS: u32 = 13
+
+pub fn Huff.none() -> Huff { Huff { fast: Vec.filled(8192u64, 0u32), slow: [0], width: 0, long_max: false } }
+
+/// `counts[n]` codes of n bits each, whose lengths of difference (and shifts, if any) follow in order.
+pub fn Huff.new(counts: [u32], lengths: [u32], shifts: [u32], long_max: bool) -> Huff fails { sp.base.Fault } {
+    let width: u32 = 16
+    while width > 0 && counts[width.to_u64()] == 0 { width -= 1 }
+    if width == 0 { fail cut_short() }
+    let size = 1u64 << width
+    let slow: Vec<u32> = Vec.with_capacity(size)
+    let next: u64 = 0
+    for n in 1..width + 1 {
+        for _ in 0..counts[n.to_u64()] {
+            let copies = 1u64 << (width - n)
+            if slow.len() + copies > size || next >= lengths.len() { fail cut_short() }
+            let shift = if next < shifts.len() { shifts[next] } else { 0 }
+            let v = n | ((lengths[next] & 0xff) << 8) | (shift << 16)
+            for _ in 0..copies { slow.push(v) }
+            next += 1
+        }
+    }
+    while slow.len() < size { slow.push(0) }
+    Huff.quick(Huff { fast: Vec.filled(8192u64, 0u32), slow: move slow, width, long_max })
+}
+
+/// Codes in the order of their bits: how long each is, and its difference.
+pub fn Huff.listed(codes: [(u32, u32)], width: u32) -> Huff fails { sp.base.Fault } {
+    let slow: Vec<u32> = []
+    for c in codes { for _ in 0..1u64 << (width - c.0) { slow.push(c.0 | (c.1 << 8)) } }
+    if slow.len() != 1u64 << width { fail cut_short() }
+    Huff.quick(Huff { fast: Vec.filled(8192u64, 0u32), slow: move slow, width, long_max: false })
+}
+
+/// Fills the table for short codes from the one for all.
+priv fn Huff.quick(move h: Huff) -> Huff {
+    let (width, long_max) = (h.width, h.long_max)
+    for i in 0..8192u64 {
+        // Tried on data that is only these 13 bits; what needs more is left to the slow way.
+        let top = i << 51
+        let v = h.slow[top >> (64 - width)]
+        let n = v & 0xff
+        let len = (v >> 8) & 0xff
+        let used = if len == 16 && !long_max { n } else { n + len }
+        if used <= FAST_BITS && used > 0 {
+            let bits = if len == 0 || len >= 16 { 0 } else { ((top << n) >> (64 - len)).to_u32() }
+            h.fast[i] = (used << 16) | (difference(bits, len, v >> 16) & 0xffff).to_u32()
+        }
+    }
+    move h
+}
+
+/// The difference `bits` stand for.
+@inline
+@overflow(wrap)
+priv fn difference(bits: u32, len: u32, shift: u32) -> i32 {
+    if len == 0 { return 0 }
+    if len >= 16 { return -32768 }
+    let full = len + shift
+    let d = (((bits << 1) + 1) << shift).to_i32() >> 1
+    if (d & ((1u32 << (full - 1)).to_i32())) == 0 { d - (1u32 << full).to_i32() + (if shift == 0 { 1 } else { 0 }) } else { d }
+}
+
+/// The next difference.
+@inline(always)
+pub fn Huff.next(h: Huff, mut p: Bits, src: [u8]) -> i32 {
+    let e = h.fast[p.peek(src, FAST_BITS).to_u64()]
+    if e != 0 {
+        p.skip(e >> 16)
+        return e.to_i16().to_i32()
+    }
+    slow_next(h, mut p, src)
+}
+
+@inline(never)
+priv fn slow_next(h: Huff, mut p: Bits, src: [u8]) -> i32 {
+    let v = h.code(mut p, src)
+    h.rest_of(mut p, src, v)
+}
+
+/// The next code: its length, its difference's, and the shift, a byte each.
+pub fn Huff.code(h: Huff, mut p: Bits, src: [u8]) -> u32 {
+    if h.width == 0 { p.over = true; return 0 }
+    let v = h.slow[p.peek(src, h.width).to_u64()]
+    p.skip(v & 0xff)
+    v
+}
+
+/// The difference that follows a code.
+pub fn Huff.rest_of(h: Huff, mut p: Bits, src: [u8], code: u32) -> i32 {
+    let len = (code >> 8) & 0xff
+    if len == 0 { return 0 }
+    if len == 16 {
+        if h.long_max { let _ = p.take(src, 16) }
+        return -32768
+    }
+    if len > 16 { p.over = true; return 0 }
+    difference(p.take(src, len), len, code >> 16)
+}

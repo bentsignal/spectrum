@@ -1,0 +1,190 @@
+namespace sp.raw
+
+// Phase One's IIQ and Leaf's newer files. The camera keeps its own directory at byte 8, and with it
+// how its sensor differs from an ideal one; `iiq_fix.blood` puts that right.
+
+/// A value of the camera's directory: a number, or a text.
+priv struct IiqNote { tag: u32, size: u64, value: u32, text: Option<str> }
+
+priv struct IiqNotes { all: Vec<IiqNote> }
+
+/// Where the camera's directory starts, which its offsets count from.
+priv const IIQ_BASE: u64 = 8
+
+priv fn iiq_open(d: [u8], root: Ifd) -> (Camera, IiqNotes) fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let _ = part(d, 0, 20)?
+    let at = IIQ_BASE + le32(d, IIQ_BASE + 8).to_u64()
+    let _ = part(d, at, 8)?
+    let count = le32(d, at).to_u64()
+    let _ = part(d, at + 8, count * 16)?
+    let n = IiqNotes { all: [] }
+    for i in 0..count {
+        let e = at + 8 + i * 16
+        let tag = le32(d, e)
+        let size = le32(d, e + 8).to_u64()
+        let value = le32(d, e + 12)
+        match le32(d, e + 4) {
+            1 => {
+                if tag == 0x110 { n.all.push(IiqNote { tag, size, value: value + 8, text: .None }) }
+                else { n.all.push(IiqNote { tag, size, value: 0, text: .Some(text_of(part(d, IIQ_BASE + value.to_u64(), size)?)) }) }
+            }
+            2 | 4 => { n.all.push(IiqNote { tag, size, value, text: .None }) }
+            _ => ()
+        }
+    }
+    (move camera, move n)
+}
+
+/// The value of `tag`; of two, the later.
+priv fn iiq_note(n: view IiqNotes, tag: u32) -> Option<view IiqNote> {
+    let i = n.all.len()
+    while i > 0 { i -= 1; if n.all[i].tag == tag { return n.all.get_view(i) } }
+    .None
+}
+
+priv fn iiq_number(n: IiqNotes, tag: u32) -> Option<u32> { if iiq_note(n, tag) is .Some(e) { .Some(e.value) } else { .None } }
+
+/// The part of the file `tag` tells of.
+priv fn iiq_part(n: IiqNotes, d: [u8], tag: u32) -> [u8] from { d } fails { sp.base.Fault } {
+    let e = iiq_note(n, tag) ?? { fail refused("Unable to find ${if tag == 0x21c { "strip" } else { "data" }} offset in IIQ makernotes") }
+    let at = IIQ_BASE + e.value.to_u64()
+    if at > d.len() || e.size > d.len() - at { fail behind_in("load IIQ ${if tag == 0x21c { "strips" } else { "data" }}", at, e.size) }
+    d[at..at + e.size]
+}
+
+pub fn iiq_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (camera, notes) = iiq_open(d, root)?
+    let way = iiq_number(notes, 0x10e) ?? { fail refused("Unable to find compression mode in IIQ makernotes") }
+    if way != 0 && way != 3 && way != 5 && way != 6 && way != 8 { fail misfit() }
+    let wb_at = iiq_number(notes, 0x107) ?? { fail refused("Unable to find whitebalance offset in IIQ makernotes") }
+    let width = (iiq_number(notes, 0x108) ?? { fail refused("Unable to find width/height in IIQ makernotes") }).to_u64()
+    let height = (iiq_number(notes, 0x109) ?? { fail refused("Unable to find width/height in IIQ makernotes") }).to_u64()
+    if width == 0 || height == 0 { fail refused("IIQ: couldn't find width and height") }
+    let data = iiq_part(notes, d, 0x10f)?
+    let rows = if way == 0 { d[0..0] } else { iiq_part(notes, d, 0x21c)? }
+    let s = Samples.new(width, height, dummy)?
+    if !dummy {
+        if way == 0 {
+            if data.len() < width * height * 2 { fail cut_short() }
+            std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
+                for i in 0..line.len() { line[i] = std.bytes.load_u16_le(data, (row * width + i) * 2) << 2 }
+            }
+        } else {
+            if rows.len() < height * 4 { fail cut_short() }
+            // A row that ends too soon leaves its mark here.
+            let bad = Atomic.new(0u32)
+            let shift: u16 = if way == 3 || way == 6 { 2 } else { 0 }
+            std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
+                let p = Bits { order: .Little, at: le32(rows, row * 4).to_u64() }
+                if way == 6 { iiq_groups(data, mut p, mut line) } else { iiq_steps(data, mut p, mut line, shift) }
+                if way == 5 {
+                    for i in 0..line.len() {
+                        let v = line[i].to_f32()
+                        if line[i] < 256 { line[i] = (v * v / 3.969 + 0.5).to_u16() << 2 }
+                    }
+                }
+                if p.over { let _ = bad.fetch_add(1, .Relaxed) }
+            }
+            if bad.load(.Relaxed) != 0 { fail cut_short() }
+        }
+        let black = iiq_number(notes, 0x21d) ?? 0
+        iiq_correct(d, notes, camera, if black > 0xffff { 0 } else { black.to_i32() }, mut s)?
+    }
+    let w = part(d, IIQ_BASE + wb_at.to_u64(), 12)?
+    let wb: [f32; 4] = [std.f32.from_bits(le32(w, 0)), std.f32.from_bits(le32(w, 4)), std.f32.from_bits(le32(w, 8)), NO_WB]
+    let black = cfa_black(camera, [0; 4])?
+    mosaic(camera, wb, .Some(move black), .None, move s, dummy)?
+}
+
+priv const IIQ_LENGTHS: [u32; 10] = [8, 7, 6, 9, 11, 10, 5, 12, 14, 13]
+
+/// A row whose steps change their length every eight samples, for even and odd ones apart.
+@overflow(wrap)
+priv fn iiq_steps(src: [u8], mut p: Bits, mut line: [u16], shift: u16) {
+    let last: [u32; 2] = [0; 2]
+    let len: [u32; 2] = [0; 2]
+    let whole = line.len() / 8 * 8
+    for col in 0..line.len() {
+        let k = col & 1
+        if col >= whole { len = [14, 14] }
+        else if col & 7 == 0 {
+            for i in 0..2u64 {
+                let j: u64 = 0
+                while j < 5 && p.take(src, 1) == 0 { j += 1 }
+                if j > 0 { len[i] = IIQ_LENGTHS[(j - 1) * 2 + p.take(src, 1).to_u64()] }
+            }
+        }
+        let n = len[k]
+        last[k] = if n == 14 { p.take(src, 16) } else { last[k] + p.take(src, n) + 1 - (1u32 << ((n - 1) & 31)) }
+        line[col] = last[k].to_u16() << shift
+    }
+}
+
+priv const IIQ_SIZES: [u32; 32] = [9, 8, 0, 7, 6, 6, 5, 5, 1, 1, 1, 1, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2]
+priv const IIQ_SKIPS: [u32; 32] = [5, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+priv const IIQ_USED: [u32; 8] = [3, 3, 3, 3, 1, 1, 1, 1]
+priv const IIQ_EXTRA: [u32; 8] = [1, 2, 3, 4, 0, 0, 0, 0]
+
+/// The newer packing: groups of eight samples that share how long and how coarse their steps are.
+@overflow(wrap)
+priv fn iiq_groups(src: [u8], mut p: Bits, mut line: [u16]) {
+    let base = p.take(src, 16) & 7
+    let size: [u32; 2] = [0; 2]
+    let last: [u32; 2] = [0; 2]
+    let whole = line.len() / 8 * 8
+    for g in 0..whole / 8 {
+        for i in 0..2u64 {
+            let v = p.peek(src, 7)
+            p.skip(2)
+            if v >= 32 { size[i] = (v >> 5) + size[i] - 2 } else { size[i] = IIQ_SIZES[v.to_u64()]; p.skip(IIQ_SKIPS[v.to_u64()]) }
+        }
+        let saved = p
+        let x = p.peek(src, 3).to_u64()
+        p.skip(IIQ_USED[x])
+        let n = base + IIQ_EXTRA[x]
+        let up: [u32; 2] = [0; 2]
+        let off: [u32; 2] = [0; 2]
+        for i in 0..2u64 {
+            up[i] = (if size[i] > IIQ_EXTRA[x] { size[i] - IIQ_EXTRA[x] } else { 0 }) & 31
+            off[i] = 0xffffu32 >> ((17 - base - size[i]) & 31)
+        }
+        let seen: u32 = 0
+        for i in 0..8u64 {
+            let k = i & 1
+            let v = if size[k] == 9 { p.take(src, 14) } else {
+                let v = last[k] + (p.take(src, n) << up[k]) - off[k]
+                seen = seen | v
+                v
+            }
+            line[g * 8 + i] = v.to_u16() << 2
+            last[k] = v
+        }
+        if seen & 0x3fff != seen {
+            // Some value left its range. rawler reads the group again from here, holding values to it.
+            p = saved
+            for i in 0..8u64 {
+                let k = i & 1
+                let v = if size[k] == 9 { p.take(src, 14) } else {
+                    let v = last[k].to_i32() + (p.take(src, n) << up[k]).to_i32() - off[k].to_i32()
+                    if v < 0 { 0u32 } else if v > 0x3fff { 0x3fffu32 } else { v.to_u32() }
+                }
+                line[g * 8 + i] = v.to_u16() << 2
+                last[k] = v
+            }
+        }
+    }
+    for i in whole..line.len() { line[i] = p.take(src, 14).to_u16() << 2 }
+}
+
+pub fn iiq_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
+    let (camera, notes) = iiq_open(d, root)?
+    let lens: Option<Lens> = .None
+    if iiq_note(notes, 0x412) is .Some(e) && e.text is .Some(t) {
+        let q = LensQuery.camera(camera)
+        if q.key.is_empty() { q.key = t.clone() }
+        q.mounts = ["phaseone"]
+        lens = find_lens(q)
+    }
+    Notes { camera: move camera, exif: Exif.read(root), lens: move lens }
+}

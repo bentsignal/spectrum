@@ -1,0 +1,243 @@
+namespace sp.app
+
+/// `spectrum-desktop [--library DIR]`. For checks: `--script FILE` on a window nobody sees, see
+/// `script.blood`, or with `--shown` on one everybody does; `--benchmark`, see `benchmark/options.blood`.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native, sp.program.Wave } {
+        if updates_startup() { return 0 }
+        sp.window.full_speed()
+        if called_spectrum() { return sp.cli.command_line() }
+        sp.window.warm()
+        let args = std.os.args()
+        if args.contains("--version") {
+            say_line("${sp.library.app_name()} ${current_version() ?? VERSION}")
+            return 0
+        }
+        let bench: Option<Bench> = .None
+        if bench_options(args) is .Some(options) {
+            let fixtures = make_benchmark(options) catch { e => return refuse(e) }
+            bench = .Some(Bench { options, fixtures })
+        }
+        let script: Option<Script> = .None
+        let root = ""
+        try {
+            if option(args, "--script") is .Some(path) { script = .Some(Script.read(path)?) }
+            root = if bench is .Some(b) { b.fixtures.root.clone() } else if option(args, "--library") is .Some(dir) { dir.clone() } else { sp.assets.default_root()? }
+        } catch { e => return refuse(e) }
+        // Nothing nobody sees is heard.
+        let unseen = script.is_some() || (if bench is .Some(b) { b.options.hidden } else { false })
+        let output: sp.program.Output = if unseen { .Silent } else { .Speakers }
+        let works = Works.new()
+        let hidden = unseen && !args.contains("--shown")
+        let code: u8 = try { begin(root, move script, bench, output, hidden, works)?; 0 } catch { e => refuse(e) }
+        if bench is .Some(b) { clear_benchmark(b.fixtures.folder) }
+        works.release()
+        code
+    }
+}
+
+/// Whether the app was started as `spectrum`, which is the command line.
+priv fn called_spectrum() -> bool needs { std.sys.Env } {
+    let .Some(raw) = std.os.argv0_bytes() else { return false }
+    let letters: Vec<u8> = []
+    letters.push_bytes(raw.view_of())
+    let name = std.text.from_utf8(letters) catch { _ => return false }
+    let from = 0u64
+    // After the last slash, of either kind.
+    for i in 0..name.len() { if name.byte(i) == 47 || name.byte(i) == 92 { from = i + 1 } }
+    let last = name[from..]
+    last == "spectrum" || (std.os.target() is .Windows && last.lower() == "spectrum.exe")
+}
+
+priv fn refuse(e: sp.base.Fault) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(e.message)
+    1
+}
+
+pub const VERSION: str = "0.1.0"
+
+priv fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) } }
+    .None
+}
+
+/// What the app's own loop needs beside `Outside`: the playback engine's files and sound.
+priv bundle Program = { Outside, std.sys.Process, sp.program.Wave, sp.program.Files, sp.program.Loop, Desk }
+
+/// The playback engine ends the loop's wait.
+priv layer WindowLoop: sp.program.Loop needs { sp.window.Native } { fn wake() { sp.window.wake() } }
+
+priv fn begin(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, hidden: bool, works: Works) needs { Outside, std.sys.Process, sp.program.Wave } fails { sp.base.Fault } {
+    provide { Office(works), sp.assets.LibraryFiles(root, works.images), WindowLoop } { start(root, move script, bench, output, hidden, works)? }
+}
+
+priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, hidden: bool, works: Works) needs { Program } fails { sp.base.Fault } {
+    let (w, h) = if script is .Some(s) { s.size() } else { (1280.0f32, 820.0f32) }
+    let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: hidden, lights_x: 18.0, lights_y: 19.0 })?
+    let ui = Ui { win: move win, text: Lettering { text: sp.window.Text.open() }, tree: sp.flex.Tree.new(), scene: .Some(sp.window.Scene.new()), now: std.sys.Clock.now().to_i64(), wall: std.sys.Clock.wall().ns / 1000000000 }
+    let a = App { ui: move ui, root: root.clone() }
+    a.ui.caret.active = a.ui.win.active()
+    a.ui.steady_bars = a.ui.win.keeps_scroll_bars()
+    add_fields(mut a)
+    a.updates.track = a.saved_track()
+    a.updates.current = current_version()
+    load_color_format(mut a)
+    open_library(mut a, false)
+    start_following(mut a)
+    if bench is .None { watch_for_updates(mut a) }
+    // Beside the playback engine, whose threads end with it.
+    let held = move script
+    sp.program.run(sp.program.Options { output }) { mut engine => run(mut a, mut engine, std.mem.take(mut held), bench, works) }
+    a.ui.win.close()
+}
+
+/// How many threads each lane has. Those that wait for work cost nothing.
+priv const WORKERS: [(Lane, u64); 5] = [(.Now, 4), (.Behind, 4), (.Thumbs, 1), (.Copies, 1), (.Export, 1)]
+
+priv fn Lane.at(l: Lane) -> u64 { match l { .Now => 0, .Behind => 1, .Thumbs => 2, .Copies => 3, .Export => 4 } }
+
+/// `App.flags` as every thread can read them.
+priv struct Flags {
+    a: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    b: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    c: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    d: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    e: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+}
+
+priv fn Flags.get(f: Flags, i: u64) -> u64 {
+    match i { 0 => f.a.load(.Acquire), 1 => f.b.load(.Acquire), 2 => f.c.load(.Acquire), 3 => f.d.load(.Acquire), _ => f.e.load(.Acquire) }
+}
+
+priv fn Flags.put(f: Flags, i: u64, to: u64) {
+    match i { 0 => f.a.store(to, .Release), 1 => f.b.store(to, .Release), 2 => f.c.store(to, .Release), 3 => f.d.store(to, .Release), _ => f.e.store(to, .Release) }
+}
+
+/// The way to the other threads and back: work for each lane, what is done, and the flags; and what
+/// drawing canvases keeps.
+pub struct Works {
+    priv lanes: Vec<std.sync.Channel<Work>>
+    priv done: std.sync.Channel<Done>
+    priv flags: Flags
+    priv pictures: sp.canvas.Pictures
+    priv images: sp.assets.KnownImages
+}
+
+priv fn Works.new() -> Works {
+    let lanes: Vec<std.sync.Channel<Work>> = Vec.new_linear<std.sync.Channel<Work>>()
+    for _ in WORKERS { lanes.push_linear(std.sync.Channel.unbounded<Work>()) }
+    Works { lanes: move lanes, done: std.sync.Channel.unbounded<Done>(), flags: Flags {}, pictures: sp.canvas.Pictures.interactive(), images: sp.assets.KnownImages.new() }
+}
+
+priv fn Works.release(move w: Works) {
+    let Works { lanes, done, pictures, images, .. } = move w
+    pictures.release()
+    images.release()
+    Vec.drain_with(move lanes) { move c => c.release() }
+    done.release()
+}
+
+/// What work on another thread is told, and what it says.
+priv layer Office(works: Works): Desk needs { sp.window.Native } {
+    fn flag(f: Flag) -> u64 { works.flags.get(f.at()) }
+    fn tell(move d: Done) {
+        let _ = works.done.send(d)
+        sp.window.wake()
+    }
+    fn pictures() -> sp.canvas.Pictures { works.pictures.share() }
+    fn images() -> sp.assets.KnownImages { works.images.share() }
+}
+
+priv fn worker(root: str, jobs: std.sync.Channel<Work>) needs { Away } {
+    while (try jobs.recv()).ok() is .Some(w) { Desk.tell(run_work(root, w)) }
+}
+
+priv fn run(mut a: App, mut engine: sp.program.Engine, move script: Option<Script>, bench: Option<Bench>, works: Works) needs { Outside, std.sys.Process, Desk } {
+    let root = a.root.clone()
+    if a.store is .Some(s) { works.images.keep(root, s.service) }
+    scope {
+        let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for i in 0..WORKERS.len() {
+            for _ in 0..WORKERS[i].1 { crew.push_linear(fork { worker(root, works.lanes[i]) }) }
+        }
+        let code: u8 = 0
+        if bench is .Some(b) {
+            let outcomes = run_scenarios(mut a, mut engine, works, b.fixtures, b.options.only)
+            if !bench_report(outcomes, b.options) { code = 1 }
+            a.ui.closing = true
+        }
+        let wait = 0u32
+        while !a.ui.closing { one_turn(mut a, mut engine, mut script, works, mut wait) }
+        finish_saving(mut a, works)
+        for i in 0..works.lanes.len_linear() { works.lanes[i].close() }
+        // Work still under way, such as an export, ends here, as it does when any app is closed.
+        if bench is .Some(b) { clear_benchmark(b.fixtures.folder) }
+        std.sys.Process.exit(code)
+        Vec.drain_with(move crew) { move t => t.join_ok() }
+    }
+}
+
+/// One turn of the loop: what happened in the window and in other threads, what is due, a pass of
+/// the engine, and a frame if anything changed. `wait` is how long the next turn may wait for
+/// something to happen, in milliseconds.
+pub fn one_turn(mut a: App, mut engine: sp.program.Engine, mut script: Option<Script>, works: Works, mut wait: u32) needs { Outside } {
+    // What happens is answered at once, though the last frame may still wait for the screen.
+    let drawing = (a.ui.stale || a.ui.moving) && !a.ui.win.minimized()
+    let started = a.perf.lap("between turns", a.perf.left)
+    let events = a.ui.win.poll(a.perf.may_wait(wait), drawing)
+    let _ = a.perf.lap("poll", started)
+    a.ui.now = std.sys.Clock.now().to_i64()
+    let lap = a.ui.now
+    a.tick()
+    a.ui.wall = std.sys.Clock.wall().ns / 1000000000
+    for e in move events { handle(mut a, move e) }
+    lap = a.perf.lap("events", lap)
+    let now = std.mem.take(mut script)
+    if move now is .Some(s) {
+        if !s.step(mut a) { a.ui.closing = true }
+        script = .Some(s)
+    }
+    while works.done.try_recv() is .Ok(d) { on_done(mut a, move d) }
+    lap = a.perf.lap("done", lap)
+    let next = run_timers(mut a)
+    lap = a.perf.lap("timers", lap)
+    wait = std.num.min(next, run_stage(mut a, mut engine))
+    lap = a.perf.lap("stage", lap)
+    if script.is_some() { wait = std.num.min(wait, 5) }
+    hand_out(mut a, works)
+    lap = a.perf.lap("hand_out", lap)
+    if (a.ui.stale || a.ui.moving) && !a.ui.win.minimized() && a.ui.win.may_draw() { draw(mut a) }
+    lap = a.perf.lap("draw", lap)
+    hand_out(mut a, works)
+    a.perf.left = a.perf.lap("hand_out", lap)
+}
+
+/// Saves the last edits before the app goes, waiting a little for a save under way.
+priv fn finish_saving(mut a: App, works: Works) needs { Outside } {
+    let until = std.sys.Clock.now() + 3000000000
+    let saving = if a.video is .Some(v) { v.saving } else { false }
+    save_now(mut a)
+    save_canvas_now(mut a)
+    close_video(mut a)
+    while (saving || !a.parting.is_empty() || !a.photos_saved() || !a.canvases_saved()) && std.sys.Clock.now() < until {
+        hand_out(mut a, works)
+        match works.done.try_recv() {
+            .Ok(d) => {
+                if d is .Video(_) { saving = false }
+                on_done(mut a, move d)
+                if !a.parting.is_empty() || !a.outbox.is_empty() { saving = true }
+            }
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+}
+
+priv fn hand_out(mut a: App, works: Works) {
+    for i in 0..FLAGS { works.flags.put(i, a.flags[i]) }
+    for s in move std.mem.take(mut a.outbox) {
+        let Sending { lane, work } = move s
+        let _ = works.lanes[lane.at()].send(move work)
+    }
+}
+
+pub fn say_line(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }

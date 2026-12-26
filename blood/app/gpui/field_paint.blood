@@ -1,0 +1,142 @@
+/// Where a field's text and caret go, and drawing them.
+namespace sp.app
+
+/// A field as it was last laid out.
+@derive(Copy)
+pub struct Drawn {
+    /// The text as shaped, or the placeholder, and how many bytes it has.
+    pub line: Option<sp.window.TextLine> = .None
+    pub len: u64 = 0
+    pub at: sp.window.Rect = NOWHERE
+    /// How wide the text is, without the placeholder.
+    pub wide: f32 = 0.0
+    /// How far the text is moved: at or below zero.
+    pub scroll: f32 = 0.0
+    /// Where it is to be moved in the next frame.
+    pub next: Option<f32> = .None
+    /// The selection then: the caret is only followed when it changes, so the wheel can leave it.
+    pub selection: Option<(u64, u64)> = .None
+    pub turn: u64 = 0
+}
+
+/// Room kept between the caret and the end of the box.
+priv const MARGIN: f32 = 10.0
+priv const CARET_WIDTH: f32 = 1.5
+/// A selection is at least this wide.
+priv const LEAST: f32 = 6.0
+
+priv const SELECTION: u32 = 0x444444
+
+/// The box of a field's text: as wide as it can be, and one line high.
+pub fn Ui.field_style(ui: Ui, key: FieldKey, s: sp.flex.Style, w: Type) -> sp.flex.Style {
+    sp.flex.Style { width: .Part(1.0), height: .Px(line_of(w)), ..s }
+}
+
+/// GPUI rounds a line's height where it is asked for in pixels.
+priv fn line_of(w: Type) -> f32 { w.line_height().round() }
+
+/// The scroll that brings `x` into view with some room beside it, for a box `w` wide.
+pub fn brought_into_view(scroll: f32, x: Option<f32>, w: f32) -> f32 {
+    let .Some(at) = x else { return std.f32.min(scroll, 0.0) }
+    let to = if at - MARGIN < -scroll { MARGIN - at } else if at + MARGIN > w - scroll { w - at - MARGIN } else { scroll }
+    std.f32.min(to, 0.0)
+}
+
+/// The scroll that keeps the caret in view after the selection changed. All three are places in
+/// the text, and the caret is one of the selection's ends.
+pub fn followed(scroll: f32, caret: f32, start: f32, end: f32, reversed: bool, w: f32) -> f32 {
+    let to = if scroll + caret > w - MARGIN { w - MARGIN - caret } else if scroll + caret < 0.0 { scroll - caret } else { scroll }
+    if reversed {
+        if to + start < 0.0 { -start } else { to }
+    } else if to + end <= 0.0 {
+        -end
+    } else {
+        to
+    }
+}
+
+/// A scroll no further than the text goes.
+pub fn within(scroll: f32, wide: f32, w: f32) -> f32 {
+    let all = if wide + MARGIN > w { wide + MARGIN } else { wide }
+    std.f32.min(std.f32.max(scroll, std.f32.min(w - all, 0.0)), 0.0)
+}
+
+/// Shapes a field's text for its place in the new frame, and moves it so the caret is in view.
+pub fn Ui.place_field(mut ui: Ui, key: FieldKey, at: sp.window.Rect, words: Type) needs { sp.window.Native } {
+    let .Some(n) = ui.fields.index_of_opt(key) else { return }
+    let i = ui.fields.values_view()[n]
+    let shown = if i.value.is_empty() { i.placeholder.clone() } else { i.value.clone() }
+    let d = i.drawn
+    d.len = shown.len()
+    // A line break takes a space's room, so every byte keeps its place.
+    let lines = ui.text.lines(if shown.contains("\n") { std.text.replace(shown, "\n", " ") } else { shown }, words)
+    d.line = if lines.is_empty() { .None } else { .Some(lines[0]) }
+    d.at = at
+    d.wide = if i.value.is_empty() { 0.0 } else if d.line is .Some(l) { l.width } else { 0.0 }
+    let picked = if i.marked is .Some(m) { (m.1, m.1) } else { (i.from, i.to) }
+    if d.next is .Some(next) {
+        d.scroll = next
+    } else if d.selection != .Some(picked) && picked.1 - picked.0 != i.value.len() && d.line is .Some(l) {
+        let caret = ui.text.x_at(l, i.caret().to_u32())
+        let start = ui.text.x_at(l, picked.0.to_u32())
+        let end = ui.text.x_at(l, picked.1.to_u32())
+        d.scroll = followed(d.scroll, caret, start, end, i.reversed, at.w)
+    }
+    d.scroll = within(d.scroll, d.wide, at.w)
+    d.next = .None
+    d.selection = .Some((i.from, i.to))
+    d.turn = ui.turn
+    ui.fields.with_value_mut(n) { mut i => i.drawn = d }
+}
+
+/// Draws a field's selection, text, and caret.
+pub fn paint_field(ui: Ui, key: FieldKey, s: Spot, mut pen: Pen) needs { sp.window.Native } {
+    let .Some(i) = ui.fields.get_view(key) else { return }
+    let .Some(line) = i.drawn.line else { return }
+    let tall = line_of(s.words)
+    let left = s.at.x + i.drawn.scroll
+    let picked = if i.marked is .Some(m) && m.0 != m.1 { (m.1, m.1) } else { (i.from, i.to) }
+    if ui.caret.active && picked.0 != picked.1 {
+        let start = pen.text.x_at(line, picked.0.to_u32())
+        let end = std.f32.max(pen.text.x_at(line, picked.1.to_u32()), start + LEAST)
+        pen.path(box_path(rect(left + start, s.at.y, end - start, tall)), rgb(SELECTION))
+    }
+    pen.letters(line, left, s.at.y, tall, rgb(if i.value.is_empty() { KIT_MUTED } else { KIT_TEXT }))
+    if ui.has_caret(key) && ui.caret.active && (i.blink.paused || i.blink.visible) {
+        let h = tall * caret_part(s.node.style.height)
+        let x = pen.text.x_at(line, i.caret().to_u32())
+        pen.fill(rect(left + x, s.at.y + (tall - h) / 2.0, CARET_WIDTH, h), rgb(KIT_TEXT))
+    }
+}
+
+/// Draws a shaped line in a row `tall` high whose top left corner is `x`, `y`.
+pub fn Pen.letters(mut p: Pen, line: sp.window.TextLine, x: f32, y: f32, tall: f32, c: sp.window.Color) {
+    let color = p.shade(c)
+    // Emoji have colors of their own, which only the opacity fades.
+    p.scene.emoji_opacity = p.opacity
+    p.scene.glyphs(line, x, y, tall, p.clip, color)
+}
+
+/// `field` keeps how much of the line the caret takes where the element's height would be, which
+/// `field_style` puts in its place.
+priv fn caret_part(h: sp.flex.Len) -> f32 { if h is .Part(n) { n } else { 0.85 } }
+
+/// GPUI draws a selection as a path, whose edges blend differently from a box's.
+priv fn box_path(r: sp.window.Rect) -> sp.window.Path {
+    let b = sp.window.PathBuilder.fill()
+    b.move_to(r.x + r.w, r.y)
+    b.line_to(r.x + r.w, r.y + r.h)
+    b.line_to(r.x, r.y + r.h)
+    b.line_to(r.x, r.y)
+    b.build()
+}
+
+/// Where the caret is, for `Window.ime`. None when no field takes text.
+pub fn Ui.ime_at(ui: Ui) -> Option<sp.window.Rect> {
+    let .Field(key) = ui.focus else { return .None }
+    let .Some(i) = ui.fields.get_view(key) else { return .None }
+    let .Some(line) = i.drawn.line else { return .None }
+    if i.drawn.turn != ui.turn { return .None }
+    let x = ui.text.x_at(line, i.from.to_u32())
+    .Some(rect(i.drawn.at.x + i.drawn.scroll + x, i.drawn.at.y, 0.0, i.drawn.at.h))
+}

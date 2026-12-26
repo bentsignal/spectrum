@@ -1,0 +1,268 @@
+/// The video editor's scenarios, on a 4K edit of camera footage with cuts, a photo, and a song: it
+/// opens, scrubs, plays across its cuts and through a speed ramp, trims under the pointer, and every
+/// tool and edit works, is saved, and undoes.
+namespace sp.app
+
+priv fn video_open(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    enter_project(mut a, f.motion)
+    open_item(mut a, .Video(f.video))
+    match until(mut a, mut e, w, 20000, { a => a.video.is_some() && a.play_settled() }) {
+        .Some(took) => outcome(mut a, "video_open", [("elapsed", took)])
+        .None => outcome(mut a, "video_open", [], .Some("the video never showed"))
+    }
+}
+
+/// Drags the playhead across the edit and back, as on the ruler.
+priv fn video_scrub(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
+    let seen = scrub_along(mut a, mut e, w) { t => (1.0 - std.f64.abs(t * 2.0 - 1.0)) * 0.95 }
+    let caught_up = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    let extra: Vec<(str, f64)> = [("frames_seen", seen.to_f64())]
+    if caught_up is .Some(took) { extra.push(("caught_up", took)) }
+    let problem: Option<str> = if caught_up.is_none() {
+        .Some("the monitor never caught up with the playhead")
+    } else if seen < 8 { .Some("only $seen frames showed during the scrub") } else { .None }
+    outcome(mut a, "video_scrub", extra, problem)
+}
+
+/// Plays three seconds from the start, across two cuts and the photo.
+priv fn video_play(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
+    let _ = seek(mut a, sp.time.Time.zero())
+    let _ = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    // Where it stops is what is checked, not where it began.
+    a.with_video() { mut v => v.return_to_start = false }
+    let played = play_for(mut a, mut e, w, 3000)
+    let reached = a.frame_shown() ?? 0
+    a.with_video() { mut v => v.return_to_start = true }
+    let problem: Option<str> = if reached.to_f64() < a.playback.timing.rate.fps() * 3.0 * 0.85 { .Some("playing three seconds reached frame $reached") } else { .None }
+    played_outcome(mut a, "video_play", move played, [], problem)
+}
+
+/// Plays through the speed ramp (slowing to a quarter, then backward), then pauses in the slow part,
+/// where the paused frame is made between source frames by following their motion.
+priv fn video_speed(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
+    let rate = a.playback.timing.rate
+    let _ = seek(mut a, frame_near(rate, 6.0))
+    let _ = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    let played = play_for(mut a, mut e, w, 3000)
+    let _ = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    // A quarter speed lands between source frames. It shows once the frame made by following the motion
+    // does, after the quick one.
+    let _ = seek(mut a, frame_near(rate, 7.3))
+    match until(mut a, mut e, w, 10000, { a => a.shows_sharp() }) {
+        .Some(took) => played_outcome(mut a, "video_speed", move played, [("slow_frame", took)], .None)
+        .None => played_outcome(mut a, "video_speed", move played, [], .Some("the slow-motion frame never showed"))
+    }
+}
+
+/// The open video as it is now.
+pub fn App.edit_now(a: App) -> sp.video.Video { if a.video is .Some(v) { v.doc.clone() } else { sp.video.Video.new("", 2, 2, sp.time.FrameRate { numerator: 30, denominator: 1 }) } }
+
+/// A clip on the first video track, by its place, and the track.
+priv fn first_track_clip(v: sp.video.Video, index: u64) -> Option<(u64, sp.video.Clip)> {
+    let .Some(i) = v.track_named("V1") else { return .None }
+    let clips = v.tracks[i].clips
+    if index < clips.len() { .Some((v.tracks[i].id, clips[index].clone())) } else { .None }
+}
+
+/// Where a time on a track is in the window.
+pub fn App.line_spot(a: App, track: u64, time: sp.time.Time) -> Option<(f32, f32)> {
+    let .Some(v) = a.video else { return .None }
+    let view = v.view()
+    let .Some(row) = v.lines(view).row(track) else { return .None }
+    .Some((view.at.x + view.x_of(time), view.at.y + row.top + row.height / 2.0))
+}
+
+/// Presses at `from`, moves to `to` over `steps` moves at 60 a second, and lets go.
+priv fn drag_line(mut a: App, mut e: sp.program.Engine, w: Works, from: (f32, f32), to: (f32, f32), steps: u32) needs { Outside } {
+    press_at(mut a, from)
+    spin(mut a, mut e, w, 0)
+    for step in 1..std.num.max(steps, 1) + 1 {
+        move_to(mut a, along(from, to, step.to_f32() / std.num.max(steps, 1).to_f32()), true)
+        pause(mut a, mut e, w, 16)
+    }
+    release_at(mut a, to)
+}
+
+/// Drags the end of the first clip back and forth, as a person trims.
+priv fn video_trim(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
+    let _ = until(mut a, mut e, w, 10000, { a => a.video_idle() })
+    let _ = a.drain()
+    let .Some((track, clip)) = first_track_clip(a.edit_now(), 0) else { return outcome(mut a, "video_trim", [], .Some("the video closed")) }
+    let end = clip.end()
+    let .Some(from) = a.line_spot(track, end) else { return outcome(mut a, "video_trim", [], .Some("the clip is not on the timeline")) }
+    let to = a.line_spot(track, sp.time.Time { flicks: end.flicks / 2 }) ?? from
+    drag_line(mut a, mut e, w, from, to, 60)
+    let saved = until(mut a, mut e, w, 20000, { a => a.video_idle() })
+    let trimmed = if first_track_clip(a.edit_now(), 0) is .Some((_, now)) { now.end() != end } else { false }
+    let problem: Option<str> = if saved.is_none() { .Some("the trim was not saved") } else if !trimmed { .Some("dragging the clip's end did not trim it") } else { .None }
+    // Back as it was, for the checks after.
+    set_focus(mut a, .Workspace)
+    strike(mut a, "secondary-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
+    outcome(mut a, "video_trim", [], problem)
+}
+
+/// Whether two edits look the same: tracks, background, size, and rate.
+priv fn same_edit(a: sp.video.Video, b: sp.video.Video) -> bool { a.tracks == b.tracks && a.background == b.background && a.width == b.width && a.height == b.height && a.rate == b.rate }
+
+/// The edit as it is saved, read through the library the app has open: opening it anew on the main
+/// thread would count as the app's own lateness.
+priv fn App.saved_edit(a: App, video: sp.revisions.Id) -> sp.video.Video needs { Outside } fails { sp.base.Fault } {
+    let .Some(s) = a.store else { fail sp.base.Fault.new("the library closed") }
+    s.service.video(video)?
+}
+
+/// Waits for an edit made at `began` to show and save, then checks that it changed the video, matches
+/// what was saved, and undoes and redoes.
+priv fn check_edit(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.revisions.Id, before: sp.video.Video, began: i64) -> Option<str> needs { Outside } {
+    if until(mut a, mut e, w, 20000, { a => a.play_settled() }).is_none() { return .Some("was not shown within 20 s") }
+    a.record_value("feature_shown", ms_since(began))
+    if until(mut a, mut e, w, 20000, { a => a.video_idle() }).is_none() { return .Some("was not saved within 20 s") }
+    a.record_value("feature_saved", ms_since(began))
+    let after = a.edit_now()
+    if same_edit(after, before) { return .Some("changed nothing") }
+    match try a.saved_edit(video) {
+        .Ok(saved) => if saved != after { return .Some("what was saved differs from what is shown") }
+        .Err(f) => return .Some("the saved video could not be read: ${f.message}")
+    }
+    strike(mut a, "secondary-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
+    if !same_edit(a.edit_now(), before) { return .Some("undo did not restore the edit") }
+    strike(mut a, "secondary-shift-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
+    if !same_edit(a.edit_now(), after) { return .Some("redo did not bring the change back") }
+    .None
+}
+
+/// Undoes a check's edit, so the next starts from the same video.
+priv fn restore_edit(mut a: App, mut e: sp.program.Engine, w: Works, before: sp.video.Video) needs { Outside } {
+    set_focus(mut a, .Workspace)
+    if same_edit(a.edit_now(), before) { return }
+    strike(mut a, "secondary-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
+}
+
+/// What a check of the timeline's tools presses: a clip by its place on V1, how far along it (0 to 1),
+/// and how far to drag.
+priv struct LineCheck { name: str, tool: VideoTool, clip: u64, share: f64, by: f32 }
+
+priv fn line_check(name: str, tool: VideoTool, clip: u64, share: f64, by: f32) -> LineCheck { LineCheck { name: name.clone(), tool, clip, share, by } }
+
+/// Edits a key makes, or a button when there is no key.
+@derive(Copy, std.Eq)
+priv enum EditButton { Freeze, Reverse, KeyInRemap }
+
+/// Each tool and edit, used once, then checked.
+priv fn video_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    let _ = until(mut a, mut e, w, 10000, { a => a.video_idle() })
+    let _ = a.drain()
+    let problems: Vec<str> = []
+    let checks: Vec<LineCheck> = [
+        line_check("Select: move", .Select, 1, 0.5, 40.0), line_check("Select: trim", .Select, 0, 1.0, -30.0), line_check("Ripple edit", .Ripple, 1, 1.0, -30.0)
+        line_check("Rolling edit", .Roll, 0, 1.0, 25.0), line_check("Slip", .Slip, 1, 0.5, 40.0), line_check("Slide", .Slide, 1, 0.5, 40.0)
+        line_check("Razor", .Razor, 0, 0.5, 0.0)
+    ]
+    for c in checks {
+        let before = a.edit_now()
+        set_video_tool(mut a, c.tool)
+        let spot: Option<(f32, f32)> = .None
+        if first_track_clip(before, c.clip) is .Some((track, clip)) {
+            spot = a.line_spot(track, sp.time.Time { flicks: clip.start.flicks + (clip.duration.flicks.to_f64() * c.share).to_i64() })
+        }
+        let .Some(from) = spot else { problems.push("${c.name}: nothing to use it on"); continue }
+        drag_line(mut a, mut e, w, from, (from.0 + c.by, from.1), if c.tool == .Razor { 0 } else { 20 })
+        // Timed from the release, as a person feels it.
+        let began = clock_now()
+        if check_edit(mut a, mut e, w, f.video, before, began) is .Some(p) { problems.push("${c.name}: $p") }
+        restore_edit(mut a, mut e, w, before)
+    }
+    let keyed: Vec<(str, str, Option<EditButton>)> = [
+        ("Cut at playhead", "s", .None), ("Delete", "delete", .None), ("Ripple delete", "shift-delete", .None), ("Insert media", ",", .None)
+        ("Overwrite media", ".", .None), ("Enable or disable", "shift-e", .None), ("Link or unlink", "secondary-l", .None)
+        ("Freeze frame", "", .Some(.Freeze)), ("Reverse", "", .Some(.Reverse)), ("Keyframe added in the other view", "", .Some(.KeyInRemap))
+    ]
+    for (name, key, button) in keyed {
+        let before = a.edit_now()
+        set_video_tool(mut a, .Select)
+        choose_second_clip(mut a, before)
+        let began = clock_now()
+        match button {
+            .None => strike(mut a, key)
+            .Some(.Freeze) => freeze_frame(mut a)
+            .Some(.Reverse) => reverse_clip(mut a)
+            // Adds a speed keyframe from the time remap view, which keeps the clip's timing as remap
+            // keyframes first, in one edit.
+            .Some(.KeyInRemap) => {
+                a.with_video() { mut v => v.speed_view = .Remap }
+                add_speed_key(mut a)
+                a.with_video() { mut v => v.speed_view = .Velocity }
+            }
+        }
+        if check_edit(mut a, mut e, w, f.video, before, began) is .Some(p) { problems.push("$name: $p") }
+        restore_edit(mut a, mut e, w, before)
+    }
+    // Footage dragged from the sidebar onto the empty track above.
+    let before = a.edit_now()
+    let began = clock_now()
+    let above = before.tracks[1]
+    let free = if above.clips.is_empty() { sp.time.Time.zero() } else { above.clips[above.clips.len() - 1].end() }
+    match a.line_spot(above.id, free.plus(sp.time.Time.from_seconds(1.0))) {
+        .None => problems.push("Drop media: no room to drop it")
+        .Some((x, y)) => {
+            drop_media(mut a, f.footage, x, y)
+            if check_edit(mut a, mut e, w, f.video, before, began) is .Some(p) { problems.push("Drop media: $p") }
+        }
+    }
+    restore_edit(mut a, mut e, w, before)
+    for p in timeline_problems(mut a, mut e, w, f) { problems.push(p.clone()) }
+    outcome(mut a, "video_tools", [], all_problems(problems))
+}
+
+/// The second clip, selected, with the playhead inside it, and the footage chosen in the Media sidebar.
+priv fn choose_second_clip(mut a: App, doc: sp.video.Video) needs { Outside } {
+    if first_track_clip(doc, 1) is .Some((_, clip)) {
+        a.with_video() { mut v => v.selected = v.doc.linked(clip.id) }
+        let _ = seek(mut a, clip.start.plus(sp.time.Time { flicks: clip.duration.flicks / 2 }))
+        let media = used_asset(clip)
+        a.with_video() { mut v => v.media = media }
+    }
+    set_focus(mut a, .Workspace)
+}
+
+priv fn used_asset(c: sp.video.Clip) -> Option<sp.revisions.Id> { sp.revisions.Id.parse(c.source.asset()) }
+
+/// A second rendered ahead, then played from memory without falling behind; an edit to one clip loses
+/// only its frames, and undoing it finds them again.
+priv fn video_preview(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
+    let _ = until(mut a, mut e, w, 10000, { a => a.video_idle() })
+    let rate = a.playback.timing.rate
+    let second = rate.time_of(rate.frame_at(sp.time.Time.from_seconds(1.0)))
+    let _ = seek(mut a, sp.time.Time.zero())
+    spin(mut a, mut e, w, 0)
+    set_in_point(mut a)
+    let _ = seek(mut a, second)
+    spin(mut a, mut e, w, 0)
+    set_out_point(mut a)
+    let _ = seek(mut a, sp.time.Time.zero())
+    render_video_preview(mut a)
+    let rendered = until(mut a, mut e, w, 120000, { a => a.playback.asks.is_empty() && a.playback.rendering.is_none() && a.playback.rendered > 0 })
+    let .Some(took) = rendered else { return outcome(mut a, "video_preview", [], .Some("the preview never rendered")) }
+    let _ = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    let played = play_for(mut a, mut e, w, 900)
+    let hits = (played.get_cloned("preview_frame") ?? []).len()
+    let problem: Option<str> = if hits == 0 { .Some("no frame played from the render") } else { .None }
+    // An edit to the first clip loses its frames; undo finds them.
+    let doc = a.edit_now()
+    if first_track_clip(doc, 0) is .Some((_, clip)) { video_commands(mut a, [.SetClip { clip: clip.id, opacity: .Some(0.5) }]) }
+    set_focus(mut a, .Workspace)
+    let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
+    let changed = e.previews.has(a.edit_now(), a.playback.size, 10)
+    strike(mut a, "secondary-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.video_idle() })
+    let undone = e.previews.has(a.edit_now(), a.playback.size, 10)
+    if changed || !undone { problem = .Some("an edit should lose its frames and undo find them: after the edit $changed, after undo $undone") }
+    clear_in_out(mut a)
+    let out = played_outcome(mut a, "video_preview", move played, [("preview_render", took)], problem)
+    if hits < 20 { out.slow = .Some("only $hits frames played from the render") }
+    out
+}

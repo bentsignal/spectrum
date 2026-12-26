@@ -1,0 +1,224 @@
+namespace sp.canvas
+
+/// A layer resized and turned, ready to draw: `image` holds region `part` of an output box `size`
+/// pixels large whose corner is at `left`, `top` on the canvas.
+pub struct Placed {
+    left: i64
+    top: i64
+    size: (u32, u32)
+    part: sp.imaging.PixelRegion
+    image: sp.imaging.Pixels
+    /// Every row is the image's first, which is all it holds.
+    repeats: bool
+    /// Whether a drop shadow's blur may spread past the box, as it does for text.
+    spills: bool
+}
+
+/// Whether the mask shows a pixel of a layer that is `size` pixels large.
+@inline
+pub fn LayerMask.shows(m: LayerMask, x: u32, y: u32, size: (u32, u32)) -> bool {
+    if !m.enabled { return true }
+    let nx = x.to_f32() / std.num.max(size.0, 1).to_f32()
+    let ny = y.to_f32() / std.num.max(size.1, 1).to_f32()
+    (nx >= m.x && nx <= m.x + m.width && ny >= m.y && ny <= m.y + m.height) != m.invert
+}
+
+/// Places a layer for drawing `area` of the canvas at `scale`; nothing when none of it can show
+/// there. `style` is the layer's at that scale.
+priv fn place_layer(
+    d: Document, layer: Layer, style: LayerStyle, scale: f32, area: sp.imaging.PixelRegion, mut drawing: Drawing,
+) -> Option<Placed> needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let (source, place) = if layer.kind is .Text { text, font_size, color, typography } {
+        text_source(d, layer, scale, text, font_size, color, typography)?
+    } else {
+        placed_source(d, layer, scale, mut drawing)?
+    }
+    let .Some(part) = needed_part(place, style, area) else { return .None }
+    let repeats = false
+    let image = if source.plain_color(layer) is .Some(color) {
+        repeats = !place.turned && style.drop_shadow is .None && !style.has_effects()
+        if repeats { sp.imaging.Pixels.filled(part.width, 1, color) } else { turned_color(place, part, color) }
+    } else {
+        placed_pixels(d, layer, source, place, part, mut drawing)?
+    }
+    .Some(Placed { left: place.left, top: place.top, size: place.output, part, image: move image, repeats, spills: layer.kind is .Text { .. } })
+}
+
+/// How many canvas pixels at `scale` one pixel of what a layer is drawn from becomes, across and down.
+pub fn source_scale(d: Document, layer: Layer, scale: f32) -> (f32, f32) fails { sp.base.Fault } {
+    let own = (layer.transform.scale_x * scale, layer.transform.scale_y * scale)
+    let raster = recommended_text_raster_scale(layer, scale)
+    let shape: (f32, f32) = if layer.kind.is_shape() {
+        let wanted = (std.f32.max(std.f32.abs(own.0), 1.0), std.f32.max(std.f32.abs(own.1), 1.0))
+        constrained_shape_scale(layer, wanted, std.num.max(d.width, d.height))?
+    } else {
+        (1.0, 1.0)
+    }
+    (own.0 / raster / shape.0, own.1 / raster / shape.1)
+}
+
+/// What a layer other than text draws from, and where that goes.
+priv fn placed_source(
+    d: Document, layer: Layer, scale: f32, mut drawing: Drawing,
+) -> (Source, Placement) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let shape_scale: (f32, f32) = if layer.kind.is_shape() {
+        let wanted = (
+            std.f32.max(std.f32.abs(layer.transform.scale_x) * scale, 1.0),
+            std.f32.max(std.f32.abs(layer.transform.scale_y) * scale, 1.0),
+        )
+        constrained_shape_scale(layer, wanted, std.num.max(d.width, d.height))?
+    } else {
+        (1.0, 1.0)
+    }
+    let t = Transform {
+        x: layer.transform.x * scale
+        y: layer.transform.y * scale
+        scale_x: layer.transform.scale_x * scale / shape_scale.0
+        scale_y: layer.transform.scale_y * scale / shape_scale.1
+        rotation: layer.transform.rotation
+    }
+    if path_bounds(layer) is .Some(bounds) {
+        t.x += bounds.origin * shape_scale.0 * t.scale_x
+        t.y += bounds.origin * shape_scale.1 * t.scale_y
+    }
+    let source = layer_source(layer, shape_scale, mut drawing)?
+    let place = Placement.new(source.size, t)
+    (move source, place)
+}
+
+/// `part` of a layer's output box: its source resized and turned.
+priv fn placed_pixels(
+    d: Document, layer: Layer, source: Source, place: Placement, part: sp.imaging.PixelRegion, mut drawing: Drawing,
+) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let wanted = place.scaled_part(part)
+    let key: Option<PartKey> = if drawing.pictures.keeps_parts { source.key(layer, wanted, place.scaled, drawing) } else { .None }
+    let painted = paints_after_resize(layer) && layer.vector_mask is .Some(m) && m.enabled && m.alpha is .Some(_)
+    if key is .Some(k) {
+        if drawing.find(k) is .Some(kept) {
+            defer kept.release()
+            if place.turned && !painted { return std.sync.Shared.with(kept) { p => turned(place, part, p) } }
+            return finished(layer, place, part, std.sync.Shared.with(kept) { p => copied_part(p) })
+        }
+    }
+    let resized = resized_source(d, layer, source, place, wanted, key, mut drawing)?
+    if move key is .Some(k) { drawing.keep(move k, resized) }
+    finished(layer, place, part, move resized)
+}
+
+/// The part of the scaled image that shows, from the source or from one that was kept before it was
+/// resized.
+priv fn resized_source(
+    d: Document, layer: Layer, source: Source, place: Placement, wanted: sp.imaging.PixelRegion, key: Option<PartKey>,
+    mut drawing: Drawing,
+) -> Part needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let from = resize_support(source.size, place.scaled, wanted)
+    if source.size == place.scaled { return source.part(layer, from, d.sampled_sources, mut drawing)? }
+    if source.bare_file(layer) is .Some(at) && drawing.resized(at, from, place.scaled, wanted) is .Some(p) { return p }
+    // Only adjustments make keeping what is resized worth its room.
+    let .Some(k) = key else { return resized_part(source.part(layer, from, d.sampled_sources, mut drawing)?, place.scaled, wanted) }
+    if layer.adjustments.is_identity() {
+        return resized_part(source.part(layer, from, d.sampled_sources, mut drawing)?, place.scaled, wanted)
+    }
+    let own = k.clone()
+    own.from = from
+    own.scaled = (0, 0)
+    if drawing.find(own) is .Some(kept) {
+        defer kept.release()
+        return std.sync.Shared.with(kept) { p => resized_part(p, place.scaled, wanted) }
+    }
+    let drawn = source.part(layer, from, d.sampled_sources, mut drawing)?
+    drawing.keep(move own, drawn)
+    resized_part(drawn, place.scaled, wanted)
+}
+
+/// Applies what is left once a layer is resized: what was painted out of an image, and its turn.
+priv fn finished(
+    layer: Layer, place: Placement, part: sp.imaging.PixelRegion, move resized: Part,
+) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
+    if paints_after_resize(layer) && layer.vector_mask is .Some(mask) {
+        apply_painted_part(mut resized.image, mask, place.scaled, resized.part)
+    }
+    if place.turned { return turned(place, part, resized) }
+    move resized.image
+}
+
+/// The output pixels of a layer that drawing `area`, with its shadow and effects, reads.
+priv fn needed_part(p: Placement, s: LayerStyle, area: sp.imaging.PixelRegion) -> Option<sp.imaging.PixelRegion> {
+    let left = area.x.to_i64() - p.left
+    let top = area.y.to_i64() - p.top
+    let right = left + area.width.to_i64()
+    let bottom = top + area.height.to_i64()
+    let need = (left, top, right, bottom)
+    if s.has_effects() {
+        // Effects draw this far out and look as far around what they draw.
+        let reach = effects_reach(s) * 2
+        need = (left - reach, top - reach, right + reach, bottom + reach)
+    }
+    if s.drop_shadow is .Some(shadow) {
+        let dx = std.f32.round(shadow.offset_x).to_i64()
+        let dy = std.f32.round(shadow.offset_y).to_i64()
+        let reach = blur_reach(shadow.blur_radius)
+        need = (
+            std.num.min(need.0, left - dx - reach),
+            std.num.min(need.1, top - dy - reach),
+            std.num.max(need.2, right - dx + reach),
+            std.num.max(need.3, bottom - dy + reach),
+        )
+    }
+    let x0 = std.num.max(need.0, 0)
+    let y0 = std.num.max(need.1, 0)
+    let x1 = std.num.min(need.2, p.output.0.to_i64())
+    let y1 = std.num.min(need.3, p.output.1.to_i64())
+    if x1 <= x0 || y1 <= y0 { return .None }
+    .Some(sp.imaging.PixelRegion { x: x0.to_u32(), y: y0.to_u32(), width: (x1 - x0).to_u32(), height: (y1 - y0).to_u32() })
+}
+
+/// The pixels of the scaled image that show in `part` of the output box.
+pub fn Placement.scaled_part(p: Placement, part: sp.imaging.PixelRegion) -> sp.imaging.PixelRegion {
+    if !p.turned { return part }
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for (x, y) in [
+        (part.x, part.y), (part.x + part.width, part.y),
+        (part.x, part.y + part.height), (part.x + part.width, part.y + part.height),
+    ] {
+        let (sx, sy) = p.unturned(x, y)
+        min = sp.imaging.Point.new(std.f32.min(min.x, sx), std.f32.min(min.y, sy))
+        max = sp.imaging.Point.new(std.f32.max(max.x, sx), std.f32.max(max.y, sy))
+    }
+    // Two pixels of slack cover every rounding.
+    let left = std.num.min(std.f32.max(std.f32.floor(min.x) - 2.0, 0.0).to_u32(), p.scaled.0 - 1)
+    let top = std.num.min(std.f32.max(std.f32.floor(min.y) - 2.0, 0.0).to_u32(), p.scaled.1 - 1)
+    let right = std.num.clamp(std.f32.max(std.f32.ceil(max.x) + 2.0, 0.0).to_u32(), left + 1, p.scaled.0)
+    let bottom = std.num.clamp(std.f32.max(std.f32.ceil(max.y) + 2.0, 0.0).to_u32(), top + 1, p.scaled.1)
+    sp.imaging.PixelRegion { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/// `part` of the output box, read from the scaled image.
+priv fn turned(p: Placement, part: sp.imaging.PixelRegion, scaled: Part) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
+    let out = sp.imaging.Pixels.new(part.width, part.height)
+    let held = scaled.part
+    let from = scaled.image.data
+    std.tasks.par_for_chunks_mut(mut out.data, std.num.max(part.width.to_u64() * 4, 1)) { row, mut line =>
+        for column in 0..part.width {
+            let .Some((x, y)) = p.scaled_at(part.x + column, part.y + row.to_u32()) else { continue }
+            let at = ((y - held.y).to_u64() * held.width.to_u64() + (x - held.x).to_u64()) * 4
+            let c = from[at..at + 4]
+            for i in 0..4u64 { line[column.to_u64() * 4 + i] = c[i] }
+        }
+    }
+    out
+}
+
+/// `part` of the output box where the whole image has one color.
+priv fn turned_color(p: Placement, part: sp.imaging.PixelRegion, color: [u8; 4]) -> sp.imaging.Pixels needs { std.tasks.Tasks } {
+    if !p.turned { return sp.imaging.Pixels.filled(part.width, part.height, color) }
+    let out = sp.imaging.Pixels.new(part.width, part.height)
+    std.tasks.par_for_chunks_mut(mut out.data, std.num.max(part.width.to_u64() * 4, 1)) { row, mut line =>
+        for column in 0..part.width {
+            if p.scaled_at(part.x + column, part.y + row.to_u32()) is .None { continue }
+            for i in 0..4u64 { line[column.to_u64() * 4 + i] = color[i] }
+        }
+    }
+    out
+}

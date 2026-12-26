@@ -1,0 +1,174 @@
+/// Preview renders, as After Effects makes them: a stretch of the edit (In to Out, or all of it)
+/// rendered ahead at the monitor's size and full quality, then played from memory so it plays
+/// perfectly however heavy it is. Frames are kept as JPEG and found by what makes them (the clips
+/// over that moment, their settings and tracks, and the size), so an edit only loses the frames it
+/// changes, and undoing it finds them again.
+namespace sp.program
+
+/// The most memory rendered frames may take.
+priv const PREVIEW_MEMORY: u64 = 2147483648
+priv const PREVIEW_QUALITY: u32 = 90
+
+/// Rendered frames, shared by the app, the thread that renders them, and the picture thread.
+priv struct PreviewStore {
+    frames: std.Map<u64, Vec<u8>>
+    bytes: u64
+}
+
+priv struct PreviewJob { video: sp.video.Video, width: u32, height: u32, from: i64, to: i64 }
+
+priv struct PreviewDesk {
+    job: Option<PreviewJob>
+    running: bool
+    stop: bool
+    done: u64
+    total: u64
+    problem: Option<sp.base.Fault>
+}
+
+/// Renders stretches of an edit ahead, and says which frames are ready.
+pub linear struct Previews { priv desk: Desk<PreviewDesk>, priv store: std.sync.Shared<std.sync.Mutex<PreviewStore>> }
+
+/// Renders frames `from` up to `to` of `video` in the background, for a monitor whose long edge is
+/// `long` pixels, skipping those already rendered. Replaces any render running.
+pub fn Previews.render(p: Previews, video: sp.video.Video, long: u32, frames: (i64, i64)) {
+    let (width, height) = shown_size(video, long)
+    Desk.ask(p.desk) { mut d =>
+        d.stop = d.running
+        d.done = 0
+        d.total = std.num.max(frames.1 - frames.0, 0).to_u64()
+        d.job = .Some(PreviewJob { video: video.clone(), width, height, from: frames.0, to: frames.1 })
+    }
+}
+
+/// How far along the render is, from 0 to 1, or nothing when none runs.
+pub fn Previews.progress(p: Previews) -> Option<f32> {
+    Desk.look(p.desk) { mut d =>
+        if (d.running || d.job.is_some()) && d.total > 0 { Option.Some(d.done.to_f32() / d.total.to_f32()) } else { Option<f32>.None }
+    }
+}
+
+pub fn Previews.cancel(p: Previews) {
+    Desk.ask(p.desk) { mut d =>
+        d.job = .None
+        d.stop = true
+    }
+}
+
+/// Why the last render stopped short, said once.
+pub fn Previews.problem(p: Previews) -> Option<sp.base.Fault> { Desk.look(p.desk) { mut d => std.mem.take(mut d.problem) } }
+
+/// How many frames are rendered. Changes whenever `has` may answer differently for the same edit.
+pub fn Previews.count(p: Previews) -> u64 { std.sync.Shared.with_mutex(p.store) { mut s => s.frames.len() } }
+
+/// Whether frame `index` of `video` is rendered, for a monitor whose long edge is `long` pixels.
+pub fn Previews.has(p: Previews, video: sp.video.Video, long: u32, index: i64) -> bool {
+    let (width, height) = shown_size(video, long)
+    let key = preview_key(video, width, height, index)
+    std.sync.Shared.with_mutex(p.store) { mut s => s.frames.contains(key) }
+}
+
+/// Lets go of every rendered frame.
+pub fn Previews.clear(p: Previews) {
+    std.sync.Shared.with_mutex(p.store) { mut s => s = PreviewStore { frames: std.Map.new(), bytes: 0 } }
+}
+
+pub fn Previews.close(move p: Previews) {
+    let Previews { desk, store } = move p
+    let _ = Desk.look(desk) { mut d => d.stop = true }
+    Desk.close(move desk)
+    std.sync.Shared.release_mutex(move store)
+}
+
+/// The frames a range covers: In to Out where set, otherwise the edit.
+pub fn range_frames(video: sp.video.Video, in_point: Option<sp.time.Time>, out_point: Option<sp.time.Time>) -> (i64, i64) {
+    let last = frame_count(video)
+    let from = if in_point is .Some(t) { std.num.clamp(video.rate.frame_at(t), 0, last) } else { 0 }
+    let to = if out_point is .Some(t) { std.num.clamp(video.rate.frame_at(t), from, last) } else { last }
+    (from, to)
+}
+
+/// What makes frame `index` of `video` at a size: the picture clips over it (all their settings),
+/// their tracks' order and visibility, the frame's place in each, and the size.
+priv fn preview_key(video: sp.video.Video, width: u32, height: u32, index: i64) -> u64 {
+    let time = video.rate.time_of(index)
+    let hash = std.hash.Xxh64.new(0)
+    let color = video.background
+    let about = "${video.width} ${video.height} ${video.rate.numerator}/${video.rate.denominator} ${color.red} ${color.green} ${color.blue} $width $height"
+    hash.update(about)
+    for order in 0..video.tracks.len() {
+        if video.tracks[order].kind != .Video || video.tracks[order].muted { continue }
+        for c in 0..video.tracks[order].clips.len() {
+            if !video.tracks[order].clips[c].covers(time) { continue }
+            let place = " $order ${time.minus(video.tracks[order].clips[c].start).flicks} "
+            hash.update(place)
+            hash.update(std.json.encode(video.tracks[order].clips[c]))
+            // A crossfade shows the clip before too.
+            if video.tracks[order].clips[c].crossfading(time) && video.tracks[order].before(c) is .Some(b) {
+                hash.update(std.json.encode(video.tracks[order].clips[b]))
+            }
+        }
+    }
+    hash.finish()
+}
+
+/// A rendered frame, in the order it was rendered in.
+priv fn previewed(store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, key: u64) -> Option<sp.imaging.Pixels> needs { std.tasks.Tasks } {
+    let kept = std.sync.Shared.with_mutex(store) { mut s => s.frames.get_cloned(key) }
+    let .Some(bytes) = kept else { return .None }
+    try { Option.Some(sp.image.decode(bytes)?) } catch { _ => Option<sp.imaging.Pixels>.None }
+}
+
+/// Renders what is asked at `desk` until nobody will ring `bell` again.
+priv fn render_previews(desk: std.sync.Shared<std.sync.Mutex<PreviewDesk>>, bell: std.sync.Channel<u8>, store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, bgra: bool) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
+    while wait_for_bell(bell, .None) != .Closed {
+        let job = std.sync.Shared.with_mutex(desk) { mut d =>
+            let job = std.mem.take(mut d.job)
+            if job is .Some(_) {
+                d.running = true
+                d.stop = false
+            }
+            job
+        }
+        let .Some(work) = move job else { continue }
+        let program = player_program(bgra)
+        let failed = try render_frames(desk, store, mut program, work)
+        program.close()
+        std.sync.Shared.with_mutex(desk) { mut d =>
+            d.running = false
+            if failed is .Err(e) { d.problem = .Some(e.clone()) }
+        }
+        // Another may have been asked for meanwhile.
+        if !bell.is_closed() { let _ = bell.try_send(1) }
+    }
+}
+
+priv fn render_frames(desk: std.sync.Shared<std.sync.Mutex<PreviewDesk>>, store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, mut program: Program, job: PreviewJob) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } fails { sp.base.Fault } {
+    let stills: Vec<(str, u32)> = []
+    for index in job.from..job.to {
+        if (std.sync.Shared.with_mutex(desk) { mut d => d.stop }) { return }
+        let key = preview_key(job.video, job.width, job.height, index)
+        if !(std.sync.Shared.with_mutex(store) { mut s => s.frames.contains(key) }) {
+            let time = job.video.rate.time_of(index)
+            find_showing(mut program, mut stills, job.video, time, std.num.max(job.width, job.height), true)
+            let picture = program.frame(job.video, time, job.width, job.height, .Final)?
+            let jpeg = sp.image.encode(picture, .Jpeg, PREVIEW_QUALITY)?
+            if !keep_preview(store, key, move jpeg) { return }
+        }
+        std.sync.Shared.with_mutex(desk) { mut d => d.done += 1 }
+    }
+}
+
+/// Keeps a rendered frame. False when there is no more room.
+priv fn keep_preview(store: std.sync.Shared<std.sync.Mutex<PreviewStore>>, key: u64, move jpeg: Vec<u8>) -> bool {
+    let held: Option<Vec<u8>> = .Some(move jpeg)
+    std.sync.Shared.with_mutex(store) { mut s =>
+        if s.bytes > PREVIEW_MEMORY { return false }
+        let bytes = std.mem.take(mut held)
+        if move bytes is .Some(b) {
+            s.bytes += b.len()
+            s.frames.insert(key, move b)
+        }
+        true
+    }
+}

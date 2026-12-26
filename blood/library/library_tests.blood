@@ -1,0 +1,253 @@
+namespace sp.library
+
+priv fn add(l: Library, kind: AssetKind, name: str) -> Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = sp.revisions.join(l.root, "$name.spectrum")
+    std.sys.Fs.write(path, [1]) catch { e => fail sp.base.io(e, "test") }
+    l.register(kind, name, path)?
+}
+
+test "the trash hides assets until they are restored or purged" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.path())?
+        let image = add(l, .Image, "image")?
+        let canvas = add(l, .Canvas, "canvas")?
+        let links: Vec<Link> = [Link { slot: "layer", target: image.id }]
+        l.references(canvas.id, links)?
+        let project = l.create_project("Trip")?
+        l.add_to_project(project.id, [image.id])?
+
+        let trashed = l.trash(image.id, .Some((40, 30)))?
+        let again = try l.trash(image.id, .None)
+        assert again is .Err(_)
+        assert trashed.purge_after - trashed.deleted == TRASH_DAYS * 86_400
+        let found = try l.get(image.id)
+        assert found is .Err(_)
+        assert l.list()? == [canvas.clone()]
+        assert l.project(project.id)?.assets == 0
+        assert l.unassigned()? == [canvas.clone()]
+        // Canvases are indexed as before while the image is in the trash.
+        l.references(canvas.id, links)?
+        assert l.expired(trashed.purge_after - 1)?.is_empty()
+        assert l.expired(trashed.purge_after)?.len() == 1
+
+        assert l.restore(image.id)? == image
+        assert l.project_assets(project.id)? == [image.clone()]
+        assert l.dependents(image.id)? == [canvas.id]
+        let twice = try l.restore(image.id)
+        assert twice is .Err(_)
+
+        let _ = l.trash(image.id, .Some((40, 30)))?
+        l.forget(image.id)?
+        assert l.trashed()?.is_empty()
+        let .Some(removed) = l.removed(image.id)? else { return }
+        assert removed.purged
+        assert removed.size == .Some((40, 30))
+        let gone = try l.restore(image.id)
+        assert gone is .Err(_)
+        // Canvases that still name a purged image are indexed without it.
+        l.references(canvas.id, links)?
+        assert l.dependents(image.id)?.is_empty()
+        let kept = try l.forget(canvas.id)
+        assert kept is .Err(_)
+    }
+}
+
+test "projects group assets without owning them" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.path())?
+        let a = add(l, .Image, "a")?
+        let b = add(l, .Image, "b")?
+        assert l.unassigned()?.len() == 2
+        let trip = l.create_project("Trip")?
+        let same = try l.create_project(" trip ")
+        assert same is .Err(_)
+        let blank = try l.create_project("  ")
+        assert blank is .Err(_)
+        let other = l.create_project("Other")?
+        l.add_to_project(trip.id, [a.id, b.id])?
+        l.add_to_project(other.id, [a.id])?
+        l.add_to_project(trip.id, [a.id])?
+        assert l.project(trip.id)?.assets == 2
+        assert l.asset_projects(a.id)?.len() == 2
+        assert l.unassigned()?.is_empty()
+        l.remove_from_project(trip.id, [b.id])?
+        assert l.project_assets(trip.id)? == [a.clone()]
+        assert l.unassigned()? == [b.clone()]
+        assert l.list()?.len() == 2
+        let taken = try l.rename_project(other.id, "TRIP")
+        assert taken is .Err(_)
+        assert l.rename_project(trip.id, "trip")?.name == "trip"
+        l.delete_project(other.id)?
+        assert l.projects()?.len() == 1
+        assert l.asset_projects(a.id)?.len() == 1
+        let missing = try l.add_to_project(other.id, [a.id])
+        assert missing is .Err(_)
+    }
+}
+
+test "imports record what arrived together, each asset once" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.path())?
+        let a = add(l, .Image, "a")?.id
+        let b = add(l, .Image, "b")?.id
+        let c = add(l, .Image, "c")?.id
+        let first = l.record_import([a, b])?
+        let second = l.record_import([c])?
+        let again = try l.record_import([a])
+        assert again is .Err(_)
+        let all = l.imports()?
+        assert all.len() == 2
+        for batch in all {
+            if batch.id == first.id { assert batch.assets.len() == 2 && batch.assets.contains(a) && batch.assets.contains(b) }
+            if batch.id == second.id { assert batch.assets == [c] }
+        }
+    }
+}
+
+test "references accept only sensible kinds and never form a cycle" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.path())?
+        let image = add(l, .Image, "image")?.id
+        let canvas = add(l, .Canvas, "canvas")?.id
+        let video = add(l, .Video, "video")?.id
+        l.references(canvas, [Link { slot: "layer", target: image }])?
+        l.references(video, [Link { slot: "clip", target: canvas }])?
+        assert l.dependents(image)?.len() == 2
+        let bad = try l.references(canvas, [Link { slot: "bad", target: video }])
+        assert bad is .Err(_)
+        let cycle = try l.references(video, [Link { slot: "cycle", target: video }])
+        assert cycle is .Err(_)
+        assert l.dependents(image)?.len() == 2
+        assert l.rename(image, " renamed ")?.name == "renamed"
+        let blank = try l.rename(image, "  ")
+        assert blank is .Err(_)
+    }
+}
+
+test "a newer library is refused and left alone" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.path())?
+        assert newer_format(tmp.path()).is_none() && newer_format("${tmp.path()}/none").is_none()
+        writing(l) { mut x => try exec(mut x, "PRAGMA user_version=3") }?
+        assert newer_format(tmp.path()) == .Some(3)
+        let refused = try Library.open(tmp.path())
+        let .Err(e) = refused else {
+            assert false
+            return
+        }
+        assert "$e".starts_with("this library was saved by a newer Spectrum (format 3)")
+        let opened = Library.open(tmp.path(), true)?
+        assert opened.list()?.is_empty()
+        assert reading(l) { mut x => try { number(query(mut x, "PRAGMA user_version", [])?)? } }? == 3
+    }
+}
+
+test "media goes with the last asset that uses it" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.path())?
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let file = "$hash.mp4"
+        assert is_store_name(file) && !is_store_name("../library.sqlite") && !is_store_name("$hash.MP4")
+        let dir = sp.revisions.join(l.root, "media")
+        std.sys.Fs.make_dir_all(dir)?
+        let path = sp.revisions.join(dir, file)
+        std.sys.Fs.write(path, [1])?
+        // An import still under way keeps its file.
+        assert l.delete_unused_media()?.is_empty()
+        let one = add(l, .Footage, "one")?.id
+        let two = add(l, .Footage, "two")?.id
+        for id in [one, two] { l.use_media(id, file)? }
+        for id in [one, two] {
+            let _ = l.trash(id, .None)?
+            l.forget(id)?
+            assert l.delete_unused_media()?.is_empty() == (id == one)
+        }
+        assert !sp.revisions.exists(path)
+    }
+}
+
+/// `path`, written with slashes, inside `root`.
+priv fn at_path(root: str, path: str) -> str {
+    let at = root.clone()
+    for name in path.split("/") { at = sp.revisions.join(at, name) }
+    at
+}
+
+test "an older library is backed up, then upgraded step by step" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.join("Library")?)?
+        for dir in ["images", "media", "previews", "images/.cache"] { std.sys.Fs.make_dir_all(at_path(l.root, dir))? }
+        for file in ["images/a.spectrum", "media/clip.mov", "images/.cache/x"] { std.sys.Fs.write(at_path(l.root, file), [1, 2, 3])? }
+        writing(l) { mut x => try exec(mut x, "CREATE TABLE notes(text TEXT); INSERT INTO notes VALUES ('one')") }?
+        let backup = upgrade(l, 1, 3) { _root, mut x, to => try { exec(mut x, "UPDATE notes SET text = text || ' $to'")?; true } }?
+        let read_note = "SELECT text FROM notes"
+        assert reading(l) { mut x => try { text_at(query(mut x, read_note, [])?.rows[0], 0)? } }? == "one 2 3"
+        assert newer_format(l.root) == .Some(3)
+        assert sp.revisions.exists(at_path(backup, "images/a.spectrum"))
+        assert !sp.revisions.exists(at_path(backup, "images/.cache"))
+        assert !sp.revisions.exists(at_path(backup, "media"))
+        assert !sp.revisions.exists(at_path(backup, "previews"))
+        assert reading(Library { root: backup }) { mut x => try { text_at(query(mut x, read_note, [])?.rows[0], 0)? } }? == "one"
+        // Without a step, nothing is lost and the format stays.
+        let failed = try upgrade(l, 3, 4) { _root, mut _x, _to => .Ok(false) }
+        assert failed is .Err(_)
+        assert newer_format(l.root) == .Some(3)
+        assert sp.revisions.exists(at_path(l.root, "images/a.spectrum"))
+    }
+}
+
+test "a look at the library is what each question answers alone" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-lib")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = Library.open(tmp.path())?
+        let a = add(l, .Image, "a")?.id
+        let b = add(l, .Image, "b")?.id
+        let c = add(l, .Image, "c")?.id
+        let trip = l.create_project("Trip")?.id
+        let empty = l.create_project("Empty")?.id
+        l.add_to_project(trip, [b, a])?
+        let batch = l.record_import([a, b, c])?
+        let _ = l.trash(c, .None)?
+
+        let inside = l.look(.Project(trip))?
+        assert inside.projects == l.projects()?
+        assert inside.assets == l.project_assets(trip)?
+        assert inside.covers == [(trip, inside.assets[0].id)]
+        let joined = l.project_added(trip)?
+        assert inside.added.len() == 3 + joined.len()
+        assert inside.added[3..] == joined[..]
+        assert inside.added[0..3].all({ one => one.1 == batch.created })
+
+        assert l.look(.All)?.assets == l.list()?
+        assert l.look(.Unassigned)?.assets == l.unassigned()?
+        let trash = l.look(.Trash)?
+        assert trash.assets.is_empty()
+        assert trash.trashed.len() == 1 && trash.trashed[0].asset.id == c
+        // A project that is gone shows everything instead.
+        l.delete_project(empty)?
+        assert l.look(.Project(empty))?.shelf == .All
+    }
+}
+
+/// Every release since 0.1.5 has kept people's work here.
+test "the library is where it has always been" {
+    assert on_windows("C:/Users/me/AppData/Roaming", false) == "C:/Users/me/AppData/Roaming/Spectrum/data"
+    assert on_windows("C:/Users/me/AppData/Roaming", true) == "C:/Users/me/AppData/Roaming/SpectrumDev/data"
+    assert on_mac("/Users/me", false) == "/Users/me/Library/Application Support/Spectrum"
+    assert on_mac("/Users/me", true) == "/Users/me/Library/Application Support/Spectrum Dev"
+}

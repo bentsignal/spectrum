@@ -1,0 +1,72 @@
+/// Color: a histogram above one section of controls at a time, so the sidebar never stacks every
+/// tool at once. On a canvas the same controls act on the selected layer.
+namespace sp.app
+
+/// Puts every slider's thumb at its value, after the edits changed some other way.
+pub fn settle_color_sliders(mut a: App) {
+    for i in 0..COLOR_SLIDERS.len() { a.ui.settle_slider("color-slider", i) }
+    a.ui.settle_slider("straighten", 0)
+}
+
+pub fn color_sidebar(a: App) -> El {
+    let e = div().flex().flex_col().gap(u(5.0))
+    if a.open is .Canvas(_) {
+        let .Some(layer) = a.color_layer() else { return div().text_sm().text_color(rgb(FAINT)).say("Select a layer to adjust its color.") }
+        e = e.child(layer_scope(a, layer))
+    }
+    if a.open is .Image(_) { e = e.child(histogram_view(SIDEBAR_WIDTH - 32.0, 72.0)) }
+    let chips = div().flex().flex_wrap().gap(u(1.5))
+    for i in 0..COLOR_SECTIONS { chips = chips.child(chip(COLOR_NAMES[i], COLOR_NAMES[i], i == a.image.section).flex_none().px(u(2.5)).on_click(.Image(.Section(i)))) }
+    e.child(chips).child(section_body(a))
+}
+
+/// Which layer is edited, and for one showing an image whether edits stay in this canvas or change
+/// the image everywhere.
+priv fn layer_scope(a: App, l: ColorLayer) -> El {
+    let e = div().flex().flex_col().gap(u(3.0)).child(div().text_sm().text_color(rgb(MUTED)).say("Editing ${l.name}"))
+    if l.image.is_none() { return e }
+    let caption = if l.everywhere { "Changes the image in every canvas that uses it (${a.image.canvases.len()}) and in the library." } else { "Changes apply only to this canvas." }
+    let choices: Vec<Segment> = [Segment { label: "Edit locally", msg: .Image(.Everywhere(false)) }, Segment { label: "Edit globally", msg: .Image(.Everywhere(true)) }]
+    e.child(div().flex().flex_col().gap(u(2.0)).child(segmented("scope", choices, if l.everywhere { 1 } else { 0 })).child(div().text_xs().text_color(rgb(MUTED)).say(caption)))
+}
+
+priv fn color_sliders(a: App, mut e: El) {
+    for i in 0..COLOR_SLIDERS.len() {
+        let s = COLOR_SLIDERS[i]
+        if s.section != a.image.section { continue }
+        let v = color_value(a.image.adjust, s.key, a.image.band, a.image.range)
+        e.n[0].kids.push(slider_row(a, s.label, signed(v, s.decimals), Slide { id: "color-slider", which: i, value: v, min: s.min, max: s.max, step: s.step, on: .Image(.Color(i)) }))
+    }
+}
+
+priv fn section_body(a: App) -> El {
+    let section = a.image.section
+    let reset = button("reset-section").ghost().xsmall().label("Reset").on_click(.Image(.ResetSection)).el().text_color(rgb(MUTED))
+    let e = group(COLOR_NAMES[section], .Some(reset))
+    if section == CURVES_SECTION {
+        let channels: Vec<Segment> = []
+        for i in 0..CURVE_CHANNELS.len() { channels.push(Segment { label: CURVE_CHANNELS[i], msg: .Image(.Channel(i)) }) }
+        return e.child(segmented("curve-channel", channels, a.image.channel)).child(curve_editor(a, 256.0))
+            .child(div().text_xs().text_color(rgb(FAINT)).say("Click to add a point. Drag to move it. Double-click to remove it."))
+    }
+    e = e.gap(u(4.0))
+    if section == MIXER_SECTION { e = e.child(band_row(a.image.band)).child(div().text_sm().text_color(rgb(MUTED)).say(MIX_BANDS[a.image.band].clone())) }
+    if section == GRADING_SECTION {
+        let ranges: Vec<Segment> = []
+        for i in 0..GRADE_RANGES.len() { ranges.push(Segment { label: GRADE_RANGES[i], msg: .Image(.Range(i)) }) }
+        e = e.child(segmented("grade-range", ranges, a.image.range))
+    }
+    color_sliders(a, mut e)
+    e
+}
+
+/// A dot for each of the mixer's colors, the chosen one in a ring.
+priv fn band_row(chosen: u64) -> El {
+    let e = div().flex().justify_between()
+    for i in 0..MIX_BANDS.len() {
+        e = e.child(div().id_of("band", i).size(26.0).rounded_full().flex().items_center().justify_center().border_2()
+            .border_color(if i == chosen { rgb(0xececec) } else { CLEAR })
+            .child(div().size(16.0).rounded_full().bg(rgb(MIX_COLORS[i]))).on_click(.Image(.Band(i))))
+    }
+    e
+}

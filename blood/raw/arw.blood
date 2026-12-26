@@ -1,0 +1,344 @@
+namespace sp.raw
+
+// Sony's ARW, SR2, and SRF.
+
+/// What Sony keeps scrambled: white balance and the levels of black and white.
+priv struct SonyLevels { wb: [f32; 4], black: Option<[u32; 4]>, white: Option<u32> }
+
+priv fn arw_note(d: [u8], root: Ifd) -> Ifd fails { sp.base.Fault } {
+    let exif = root.first_with(MAKER_NOTE) ?? { fail no_note() }
+    let note = exif.maker_note(d, false, [])?
+    match move note { .Some(n) => move n, .None => { fail no_note() } }
+}
+
+pub fn arw_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let _ = arw_note(d, root)?
+    let raw = root.first_with(0x0111) ?? {
+        if camera.model == "DSLR-A100" { return arw_first(d, root, camera, dummy)? }
+        return arw_scrambled(d, root, camera, dummy)?
+    }
+    let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
+    let rows = height
+    let offset = raw.need(0x0111)?.uint(0)
+    let count = raw.need(0x0117)?.uint(0)
+    let packing = raw.need(COMPRESSION)?.u32(0)
+    let bits = camera.bits ?? raw.need(0x0102)?.u32(0)
+    let levels = sony_levels(d, root)?
+    let src = rest(d, offset)?
+    let cpp: u64 = 1
+    let samples = match packing {
+        1 => if camera.model == "DSC-R1" { unpack(src, .Be14Low, width, height, width * 2, dummy)? } else { unpack16(src, false, width, height, dummy)? }
+        7 => {
+            cpp = raw.need(0x0115)?.uint(0)
+            arw_tiles(d, camera, raw, cpp, dummy)?
+        }
+        32767 => {
+            if width * height * bits.to_u64() != count * 8 {
+                rows = height + 8
+                arw_columns(src, width, rows, dummy)?
+            } else if bits == 8 {
+                arw_pairs(src, width, height, arw_curve(raw)?, dummy)?
+            } else if bits == 12 {
+                // Its table has the levels for 14 bits.
+                if levels.white is .Some(w) { levels.white = .Some(w >> 2) }
+                if levels.black is .Some(b) { levels.black = .Some([b[0] >> 2, b[1] >> 2, b[2] >> 2, b[3] >> 2]) }
+                unpack12(src, false, width, height, dummy)?
+            } else { fail refused("ARW2: Don't know how to decode images with $bits bps") }
+        }
+        _ => { fail refused("ARW: Don't know how to decode type $packing") }
+    }
+    let black: Option<Black> = .None
+    if levels.black is .Some(b) {
+        if cpp == 3 { black = .Some(Black.flat(b[0] * 2, 3)) } else { black = .Some(Black.four(b)) }
+    }
+    let white: Option<Vec<u32>> = if levels.white is .Some(w) { .Some(Vec.filled(cpp, w)) } else { .None }
+    let kind: Kind = if cpp == 3 { .Linear } else { .Mosaic }
+    let wb: [f32; 4] = if cpp == 3 { [1.0, 1.0, 1.0, NO_WB] } else { levels.wb }
+    let out = RawImage.new(camera, move samples, cpp, wb, kind, Cfa.new(camera.cfa)?, move black, move white, dummy)?
+    // Borders count from the size without the rows some packings add.
+    if raw.get(0x7038) is .Some(e) { out.active = .Some(Rect { x: 0, y: 0, w: e.uint(0), h: e.uint(1) }) }
+    else if camera.active is .Some(b) { out.active = .Some(Rect.inside(width, height, b)?) }
+    if Rect.default_crop(raw) is .Some(c) { out.crop = .Some(c) }
+    else if camera.crop is .Some(b) { out.crop = .Some(Rect.inside(width, height, b)?) }
+    move out
+}
+
+/// Unscrambles `len` bytes at `at`.
+@overflow(wrap)
+priv fn sony_unscramble(d: [u8], at: u64, len: u64, key: u32) -> Vec<u8> fails { sp.base.Fault } {
+    if at + len / 4 * 4 > d.len() { fail refused("sony_decrypt() failed: buffer to short") }
+    let src = d[at..at + len / 4 * 4]
+    let pad: [u32; 128] = [0; 128]
+    let k = key
+    for p in 0..4u64 { k = k * 48828125 + 1; pad[p] = k }
+    pad[3] = (pad[3] << 1) | ((pad[0] ^ pad[2]) >> 31)
+    for p in 4..127u64 { pad[p] = ((pad[p - 4] ^ pad[p - 2]) << 1) | ((pad[p - 3] ^ pad[p - 1]) >> 31) }
+    for p in 0..127u64 { pad[p] = pad[p].swap_bytes() }
+    let out: Vec<u8> = Vec.filled(src.len(), 0u8)
+    for i in 0..len / 4 {
+        let p = i + 127
+        pad[p & 127] = pad[(p + 1) & 127] ^ pad[(p + 65) & 127]
+        let v = std.bytes.load_u32_le(src, i * 4) ^ pad[p & 127]
+        std.bytes.store_u32_le_slice(mut out[0..src.len()], i * 4, v)
+    }
+    move out
+}
+
+priv fn sony_levels(d: [u8], root: Ifd) -> SonyLevels fails { sp.base.Fault } {
+    let hidden = le32((root.root_get(0xc634) ?? { fail missing(0xc634) }).data, 0)
+    let own = Ifd.read(d, hidden, 0, 0, false, [])?
+    let offset = own.need(0x7200)?.u32(0)
+    let len = own.need(0x7201)?.uint(0)
+    let key = le32(own.need(0x7221)?.data, 0)
+    let clear = sony_unscramble(d, offset.to_u64(), len, key)?
+    let sr2 = Ifd.read(clear, 0, 0, (0 - offset.to_i64()).to_i32(), false, [])?
+    let wb: [f32; 4] = if sr2.get(0x7303) is .Some(e) { sony_balance([e.u32(1), e.u32(0), e.u32(3), e.u32(2)]) }
+        else if sr2.get(0x7313) is .Some(e) { sony_balance([e.u32(0), e.u32(1), e.u32(2), e.u32(3)]) }
+        else { fail refused("ARW: Couldn't find GRGB or RGGB levels") }
+    let black: Option<[u32; 4]> = if four_levels(sr2, 0x7310) is .Some(b) { .Some(b) } else { four_levels(sr2, 0x7300) }
+    let white: Option<u32> = if four_levels(sr2, 0x787f) is .Some(w) { .Some(w[0]) } else { .None }
+    SonyLevels { wb, black, white }
+}
+
+/// Four values, or one for all four.
+priv fn four_levels(ifd: Ifd, tag: u32) -> Option<[u32; 4]> {
+    let .Some(e) = ifd.get(tag) else { return .None }
+    if e.count == 4 { .Some([e.u16(0), e.u16(1), e.u16(2), e.u16(3)]) } else { .Some([e.u16(0); 4]) }
+}
+
+/// Red, two greens, and blue, as factors of the first green.
+priv fn sony_balance(v: [u32; 4]) -> [f32; 4] {
+    let f: [f32; 4] = [0.0; 4]
+    let by = v[1].to_f32()
+    for i in 0..4u64 { f[i] = v[i].to_f32(); if v[i] != 0 { f[i] = f[i] / by } }
+    [f[0], (f[1] + f[2]) / 2.0, f[3], NO_WB]
+}
+
+/// The curve of the packing in bytes: five straight lines, each twice as steep as the last.
+priv fn arw_curve(raw: Ifd) -> Dither fails { sp.base.Fault } {
+    let e = raw.need(0x7010)?
+    let ends: [u64; 6] = [0, 0, 0, 0, 0, 4095]
+    for i in 0..4u64 { ends[i + 1] = ((e.u32(i) >> 2) & 0xfff).to_u64() }
+    sony_curve(ends)?
+}
+
+@overflow(wrap)
+pub fn sony_curve(ends: [u64; 6]) -> Dither fails { sp.base.Fault } {
+    let out: Vec<u16> = Vec.filled(ends[5] + 1, 0u16)
+    for i in 0..5u64 {
+        for j in ends[i] + 1..std.num.max(ends[i + 1], ends[i]) + 1 {
+            if j >= out.len() { fail misfit() }
+            out[j] = out[j - 1] + (1u32 << i.to_u32()).to_u16()
+        }
+    }
+    Dither.new(out, 0)?
+}
+
+/// The first packing: differences down each column, last column first, even rows before odd ones.
+@overflow(wrap)
+pub fn arw_columns(src: [u8], width: u64, height: u64, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    if height < 2 { fail misfit() }
+    let p = Bits {}
+    let sum: i32 = 0
+    for x in 0..width {
+        let col = width - 1 - x
+        for half in 0..2u64 {
+            let row = half
+            while row < height {
+                let len = 4 - p.take(src, 2)
+                if len == 3 && p.take(src, 1) != 0 { len = 0 }
+                else if len == 4 {
+                    let zeros = p.peek(src, 13).leading_zeros() - 19
+                    len += zeros
+                    p.skip(std.num.min(13, zeros + 1))
+                }
+                let diff = p.take(src, len).to_i32()
+                sum += diff
+                if len > 0 && (diff & (1u32 << (len - 1)).to_i32()) == 0 { sum -= (1u32 << len).to_i32() - 1 }
+                s.data[row * width + col] = sum.to_u16()
+                row += 2
+            }
+        }
+        if p.over { fail cut_short() }
+    }
+    move s
+}
+
+/// The later packing: 16 samples of one color in 16 bytes, as steps between their least and most.
+pub fn arw_pairs(src: [u8], width: u64, height: u64, curve: Dither, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy || width == 0 || height == 0 { return move s }
+    if (height - 1) * width + width / 32 * 32 > src.len() || curve.steps.len() < 4096 { fail cut_short() }
+    std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line => arw_pair_row(src[row * width..], curve, mut line) }
+    move s
+}
+
+@overflow(wrap)
+priv fn arw_pair_row(src: [u8], curve: Dither, mut line: [u16]) {
+    let random = le16(src, 0)
+    let bit: u64 = 0
+    for block in 0..line.len() / 32 * 2 {
+        // One color's 16 samples: 11 bits each of most and least, where they are, and steps of 7 bits
+        // for the rest. Should both be at one place, there is a step more and the next block starts late.
+        let head = bits_at(src, bit)
+        let most = (head & 0x7ff).to_u32()
+        let least = ((head >> 11) & 0x7ff).to_u32()
+        let spread = 32 - (most - least).leading_zeros()
+        let shift = if spread > 7 { spread - 7 } else { 0 }
+        let most_at = (head >> 22) & 15
+        let least_at = (head >> 26) & 15
+        bit += 30
+        let held: u64 = 0
+        let left: u32 = 0
+        let first = block / 2 * 32 + block % 2
+        for i in 0..16u64 {
+            let v = if i == most_at { most } else if i == least_at { least } else {
+                if left == 0 { held = bits_at(src, bit); left = 8 }
+                let step = (held & 0x7f).to_u32()
+                held = held >> 7
+                left -= 1
+                bit += 7
+                std.num.min(0x7ff, (step << shift) + least)
+            }
+            line[first + i * 2] = curve.at((v << 1).to_u64() & 0xffff, mut random)
+        }
+    }
+}
+
+/// At least 57 bits from bit `bit` on, lowest first.
+@inline(always)
+@overflow(wrap)
+priv fn bits_at(src: [u8], bit: u64) -> u64 {
+    let at = bit >> 3
+    let v = if at + 8 <= src.len() { std.bytes.load_u64_le(src, at) } else { le32(src, at).to_u64() | (le32(src, at + 4).to_u64() << 32) }
+    v >> (bit & 7)
+}
+
+/// Lossless tiles: of the filter's four colors side by side, or already of light and color.
+priv fn arw_tiles(d: [u8], camera: Camera, raw: Ifd, cpp: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let places = raw.get(0x0144) ?? { fail refused("Unable to find TileOffsets") }
+    let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
+    let (tile, rows) = (raw.need(0x0142)?.uint(0), raw.need(0x0143)?.uint(0))
+    if width == 0 || height == 0 || tile == 0 || rows == 0 { fail misfit() }
+    let across = (width - 1) / tile + 1
+    let count = across * ((height - 1) / rows + 1)
+    if count != places.count { fail unsupported(camera, "ARW LJPEG: trying to decode $count tiles from ${places.count} offsets") }
+    if cpp != 1 && cpp != 3 { fail unsupported(camera, "NRW files with LJPEG compression and unsupported cpp: $cpp") }
+    let s = Samples.new(width * cpp, height, dummy)?
+    if dummy { return move s }
+    let wanted: Vec<(u64, u64)> = []
+    for i in 0..places.count { wanted.push((places.uint(i), i)) }
+    // Every tile is 512 by 512 pixels, and the last ones may not reach past the picture.
+    if (across - 1) * tile + 512 > width || height % rows != 0 || rows < 512 { fail misfit() }
+    let done = std.tasks.par_map_dynamic(wanted, 1) { w => try arw_tile(d, w.0, cpp, w.1 / across, w.1 % across) }
+    let tiles: Vec<Vec<u16>> = []
+    for t in move done { tiles.push(t?) }
+    let line = width * cpp
+    std.tasks.par_for_chunks_mut(mut s.data, line) { row, mut to =>
+        let y = row % rows
+        if y < 512 {
+            for i in 0..across {
+                let from: [u16] = tiles[row / rows * across + i]
+                let start = i * tile * cpp
+                if cpp == 3 { let _ = std.slice.copy_from(mut to[start..start + 1536], from[y * 1536..(y + 1) * 1536]) }
+                else {
+                    let base = y / 2 * 1024 + y % 2 * 2
+                    for x in 0..256u64 {
+                        to[start + x * 2] = from[base + x * 4]
+                        to[start + x * 2 + 1] = from[base + x * 4 + 1]
+                    }
+                }
+            }
+        }
+    }
+    if cpp == 3 { colors_from_light(mut s.data) }
+    move s
+}
+
+priv fn arw_tile(d: [u8], at: u64, cpp: u64, row: u64, col: u64) -> Vec<u16> fails { sp.base.Fault } {
+    let src = rest(d, at)?
+    let j = LJpeg.open(src, false, false) catch { e => fail refused("Creating LJPEG decompressor for ARW LJPEG tile ($row,$col) failed: ${reason(e)}") }
+    let line: u64 = if cpp == 3 { 1536 } else { 1024 }
+    let rows: u64 = if cpp == 3 { 512 } else { 256 }
+    let out: Vec<u16> = Vec.filled(line * rows, 0u16)
+    if cpp == 3 {
+        j.decode_sony(src, mut out, 0, line, line, rows)?
+        spread_colors(j.across, j.down, line, mut out)
+    } else { j.decode(src, mut out, 0, line, line, rows)? }
+    move out
+}
+
+/// The A100, whose file says little of its data.
+priv fn arw_first(d: [u8], root: Ifd, camera: Camera, dummy: bool) -> RawImage fails { sp.base.Fault } {
+    let holder = root.first_with(SUB_IFDS) ?? { fail refused("ARW: Couldn't find the data IFD!") }
+    let samples = arw_columns(rest(d, holder.need(SUB_IFDS)?.uint(0))?, 3880, 2608, dummy)?
+    let hidden = root.root_get(0xc634) ?? { fail missing(0xc634) }
+    let own = rest(d, le32(hidden.data, 0).to_u64())?
+    if hidden.kind != BYTE || be32(own, 0) != 0x4d5249 { fail refused("Invalid DNGPRIVATEDATA tag: 0x${hexed(be32(own, 0), true)}, expected 0x4D5249 ") }
+    let wb: [f32; 4] = [1.0, 1.0, 1.0, NO_WB]
+    let at: u64 = 8
+    while at + 20 < own.len() {
+        if be32(own, at) == 0x574247 {
+            wb = sony_balance([le16(own, at + 12), le16(own, at + 14), le16(own, at + 14), le16(own, at + 18)])
+            break
+        }
+        at += le32(own, at + 4).to_u64() + 8
+    }
+    if at + 20 >= own.len() { wb = [1.0, 1.0, 1.0, NO_WB] }
+    mosaic(camera, wb, .None, .None, move samples, dummy)?
+}
+
+/// The F828, whose file is scrambled whole.
+priv fn arw_scrambled(d: [u8], root: Ifd, camera: Camera, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let raw = root.first_with(0x0100) ?? { fail refused("ARW: Couldn't find the data IFD!") }
+    let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
+    let samples = Samples.new(width, height, true)?
+    if !dummy {
+        let place = 200896 + byte(d, 200896).to_u64() * 4
+        if place + 4 > d.len() { fail cut_short() }
+        let first = be32(d, place)
+        let head = sony_unscramble(d, 164600, 40, first)?
+        let clear = sony_unscramble(d, 862144, width * height * 2, le32(head, 22))?
+        samples = unpack16(clear, true, width, height, false)?
+    }
+    mosaic(camera, [NO_WB; 4], .None, .None, move samples, dummy)?
+}
+
+pub fn arw_notes(d: [u8], root: Ifd) -> Notes fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let note = arw_note(d, root)?
+    let exif = Exif.read(root)
+    if root.first_with(MAKER_NOTE) is .Some(x) { exif.extend(x) }
+    let lens = arw_lens(note, camera)
+    Notes { camera, exif: move exif, lens: move lens }
+}
+
+priv fn arw_lens(note: Ifd, camera: Camera) -> Option<Lens> {
+    for place in [(0x9416u32, 0x4bu64), (0x9050u32, 263u64), (0x940cu32, 9u64)] {
+        if note.get(place.0) is .Some(e) && e.kind == UNDEFINED && (place.0 != 0x9050 || e.count >= 265) {
+            let id = sony_clear(byte(e.data, place.1)) | (sony_clear(byte(e.data, place.1 + 1)) << 8)
+            let q = LensQuery.camera(camera)
+            q.id = .Some((id, 0))
+            q.mounts = ["e-mount", "a-mount"]
+            return find_lens(q)
+        }
+    }
+    .None
+}
+
+/// Undoes the cubing Sony hides these bytes with.
+priv fn sony_clear(v: u32) -> u32 {
+    if v >= 249 { return v }
+    for i in 0..249u32 { if i * i * i % 249 == v { return i } }
+    0
+}
+
+pub fn arw_picture(d: [u8], root: Ifd, size: Size) -> Option<Picture> fails { sp.base.Fault } {
+    let _ = named_camera(root, "")?
+    let _ = arw_note(d, root)?
+    if size != .Full || !root.has(0x0201) || !root.has(0x0202) { return .None }
+    .Some(linked_jpeg(d, root)?)
+}

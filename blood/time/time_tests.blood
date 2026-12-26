@@ -1,0 +1,59 @@
+namespace sp.time
+
+test "common rates land on exact flicks" {
+    let rates: Vec<(u32, u32)> = [(24000, 1001), (25, 1), (30000, 1001), (60000, 1001), (120, 1)]
+    for (n, d) in rates {
+        let rate = FrameRate.new(n, d)
+        assert rate.frame_duration().flicks * n.to_i64() == FLICKS_PER_SECOND * d.to_i64()
+        let frames: Vec<i64> = [0, 1, 59, 3600, 1000003]
+        for frame in frames {
+            assert rate.frame_at(rate.time_of(frame)) == frame
+            assert rate.frame_at(rate.time_of(frame + 1).minus(Time.of(1))) == frame
+        }
+    }
+    let samples: Vec<u32> = [44100, 48000, 96000]
+    for rate in samples {
+        assert Time.from_samples(rate.to_i64(), rate) == Time.of(FLICKS_PER_SECOND)
+        assert Time.from_samples(12345, rate).samples(rate) == 12345
+    }
+}
+
+test "negative times round down like the Rust engine" {
+    let rate = FrameRate.new(30000, 1001)
+    assert rate.frame_at(Time.of(-1)) == -1
+    assert rate.frame_at(rate.time_of(-5)) == -5
+    assert Time.of(-1).samples(48000) == -1
+    assert Time.from_ratio(-1, 2) == Time.of(-352800000)
+}
+
+test "typed times and timecode" {
+    let rate = FrameRate.new(30000, 1001)
+    assert Time.parse("1.5", .None)? == Time.from_seconds(1.5)
+    assert Time.parse("2s", .None)? == Time.from_seconds(2.0)
+    assert Time.parse("1:02.5", .None)? == Time.from_seconds(62.5)
+    assert Time.parse("36f", .Some(rate))? == rate.time_of(36)
+    let time = Time.parse("00:01:02:12", .Some(rate))?
+    assert time == rate.time_of(62 * 30 + 12)
+    assert time.timecode(rate) == "00:01:02:12"
+    assert (try Time.parse("00:00:01:30", .Some(rate))).is_err()
+    assert (try Time.parse("12f", .None)).is_err()
+    assert (try Time.parse("-1:00", .None)).is_err()
+    assert std.json.encode(Time.of(5)) == "5"
+    assert std.json.decode<Time>("5")? == Time.of(5)
+}
+
+test "typed rates land on the nearest standard one" {
+    assert FrameRate.new(2997003, 100000).standardized() == FrameRate.new(30000, 1001)
+    let typed: Vec<(str, FrameRate)> = [
+        ("24", FrameRate.new(24, 1)),
+        ("23.976", FrameRate.new(24000, 1001)),
+        ("29.97", FrameRate.new(30000, 1001)),
+        ("59.94 fps", FrameRate.new(60000, 1001)),
+        ("30000/1001", FrameRate.new(30000, 1001)),
+        ("25", FrameRate.new(25, 1)),
+    ]
+    for (text, rate) in typed { assert FrameRate.from_text(text)? == rate }
+    assert (try FrameRate.from_text("fast")).is_err()
+    assert "${FrameRate.new(30000, 1001)}" == "29.970 fps"
+    assert "${FrameRate.new(25, 1)}" == "25 fps"
+}

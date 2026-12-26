@@ -1,0 +1,178 @@
+/// The window's shortcuts: modes and sections, selection, nudging (or frame steps in the player),
+/// undo, the palette, and the one-key tools.
+namespace sp.app
+
+@derive(Copy, std.Eq)
+pub enum Shortcut {
+    Quit
+    Mode(u64)
+    Section(u64)
+    Palette
+    SelectAll
+    Clear
+    Undo
+    Redo
+    Delete
+    RippleDelete
+    Nudge { x: i32, y: i32 }
+    ModeStep(i32)
+    CopyEdits
+    PasteEdits
+    EditText
+    Tools
+    CopyLayer
+    PasteLayer
+    Guides
+    Snapping
+    Deselect
+    Invert
+    ZoomIn
+    ZoomOut
+    ZoomFit
+    ZoomActual
+}
+
+/// What a key press is a shortcut for. Ctrl+S stays free: people press it by habit, and Spectrum
+/// saves as it goes.
+pub fn shortcut_of(k: KeyIn) -> Option<Shortcut> {
+    let cmd = k.mods.secondary()
+    let shift = k.mods.shift
+    let alt = k.mods.alt
+    let other = if std.os.target() is .MacOs { k.mods.ctrl } else { k.mods.meta }
+    if other { return .None }
+    let b: [u8] = k.key
+    let digit: Option<u64> = if b.len() == 1 && b[0] >= '1' && b[0] <= '6' { .Some((b[0] - '1').to_u64()) } else { .None }
+    if cmd && alt { return if !shift && k.key == "0" { .Some(.ZoomActual) } else { .None } }
+    if alt { return if digit is .Some(n) && !shift { .Some(.Section(n)) } else { .None } }
+    if cmd && shift {
+        return match k.key {
+            "z" => .Some(.Redo)
+            "c" => .Some(.CopyEdits)
+            "v" => .Some(.PasteEdits)
+            "i" => .Some(.Invert)
+            ";" => .Some(.Snapping)
+            "=" => .Some(.ZoomIn)
+            _ => .None
+        }
+    }
+    if cmd {
+        if digit is .Some(n) { return .Some(.Mode(n)) }
+        return match k.key {
+            "q" => .Some(.Quit)
+            "k" => .Some(.Palette)
+            "a" => .Some(.SelectAll)
+            "z" => .Some(.Undo)
+            "e" => .Some(.EditText)
+            "p" => .Some(.Tools)
+            "c" => .Some(.CopyLayer)
+            "v" => .Some(.PasteLayer)
+            ";" => .Some(.Guides)
+            "d" => .Some(.Deselect)
+            "=" => .Some(.ZoomIn)
+            "-" => .Some(.ZoomOut)
+            "0" => .Some(.ZoomFit)
+            "up" => .Some(.ModeStep(-1))
+            "down" => .Some(.ModeStep(1))
+            _ => .None
+        }
+    }
+    let far = if shift { 10 } else { 1 }
+    match k.key {
+        "escape" => if shift { .None } else { .Some(.Clear) }
+        "backspace" | "delete" => .Some(if shift { .RippleDelete } else { .Delete })
+        "left" => .Some(.Nudge { x: -far, y: 0 })
+        "right" => .Some(.Nudge { x: far, y: 0 })
+        "up" => .Some(.Nudge { x: 0, y: -far })
+        "down" => .Some(.Nudge { x: 0, y: far })
+        _ => .None
+    }
+}
+
+/// A key was pressed anywhere in the window. The order is GPUI's: what floats over the screen, the
+/// field being typed in, shortcuts, then whatever listens for keys.
+pub fn key_down(mut a: App, k: KeyIn) needs { Outside } {
+    // An open menu has the keyboard; a popover leaves it to the fields inside.
+    let menu = if a.ui.menu is .Some(m) { !(m.what is .Panel { .. }) } else { false }
+    if a.ui.focus is .Field(key) && !menu && field_key(mut a, key, k) { return }
+    if overlay_key(mut a, k) { return }
+    // A list's search and the fields of a popover get what the list or popover itself does not take.
+    if a.ui.focus is .Field(key) && a.ui.menu.is_some() && field_key(mut a, key, k) { return }
+    let plain = !k.mods.ctrl && !k.mods.shift && !k.mods.alt && !k.mods.meta
+    if a.palette.open && plain && (k.key == "up" || k.key == "down") && palette_key(mut a, k.key) { return }
+    if a.ui.focus == .Field(.Slider) && plain && k.key == "escape" { finish_typing(mut a, false); set_focus(mut a, .Workspace); return }
+    if canvas_key(mut a, k) || video_key(mut a, k) { return }
+    if shortcut_of(k) is .Some(s) { do_shortcut(mut a, s); return }
+    // Any other key while Ctrl is held is a shortcut, not a hold.
+    a.hold += 1
+    if a.palette.open && palette_key(mut a, k.key) { return }
+    let free = a.ui.focus == .Workspace
+    if free && player_key(mut a, k) { return }
+    if k.key == "space" && free { hold_space(mut a, true); return }
+    // Enter closes a shape being drawn with the Pen.
+    if k.key == "enter" && a.pen_started() { finish_pen(mut a); return }
+    if free { tool_key(mut a, k) }
+}
+
+pub fn key_up(mut a: App, k: KeyIn) needs { Outside } {
+    if click_by_key(mut a, k) { return }
+    if k.key == "space" { hold_space(mut a, false) }
+}
+
+pub fn do_shortcut(mut a: App, s: Shortcut) needs { Outside } {
+    a.ui.stale = true
+    match s {
+        .Quit => a.ui.closing = true
+        .Mode(n) => nth_mode(mut a, n)
+        .Section(n) => nth_section(mut a, n)
+        .Palette => { if a.palette.open { close_palette(mut a) } else { open_palette(mut a) } }
+        .SelectAll => { if a.open is .Canvas(_) && a.place != .Home { select_canvas(mut a) } else { select_all(mut a) } }
+        .Clear => clear_something(mut a)
+        .Undo => step_history(mut a, false)
+        .Redo => step_history(mut a, true)
+        .Delete => delete_selection(mut a)
+        .RippleDelete => { if a.video.is_some() { delete_video_clips(mut a, true) } }
+        .Nudge { x, y } => nudge_or_step(mut a, x, y)
+        .ModeStep(by) => step_mode(mut a, by)
+        .CopyEdits => copy_edits(mut a, .None)
+        .PasteEdits => paste_edits(mut a, .None)
+        .EditText => edit_text(mut a)
+        .Tools => open_tools(mut a)
+        .CopyLayer => copy_layer(mut a)
+        .PasteLayer => paste_layer(mut a)
+        .Guides => toggle_guides(mut a)
+        .Snapping => toggle_snapping(mut a)
+        .Deselect => deselect(mut a)
+        .Invert => invert_selection(mut a)
+        .ZoomIn => { if a.video.is_some() { zoom_timeline(mut a, 1) } else { zoom_by(mut a, 1) } }
+        .ZoomOut => { if a.video.is_some() { zoom_timeline(mut a, -1) } else { zoom_by(mut a, -1) } }
+        .ZoomFit => { if a.video.is_some() { zoom_timeline(mut a, 0) } else { zoom_any(mut a, .None) } }
+        .ZoomActual => zoom_any(mut a, .Some(1.0))
+    }
+}
+
+/// Arrows step frames in the player and jump between cuts in a video, move through the mode list
+/// while it is open, and nudge the selected layer otherwise.
+priv fn nudge_or_step(mut a: App, x: i32, y: i32) needs { Outside } {
+    if x != 0 && step_frames(mut a, x) { return }
+    if (y == 1 || y == -1) && a.mode_menu { step_mode(mut a, y); return }
+    if (y == 1 || y == -1) && a.video.is_some() { jump_to_cut(mut a, y > 0); return }
+    nudge(mut a, x.to_f32(), y.to_f32())
+}
+
+/// Escape ends the innermost thing under way.
+priv fn clear_something(mut a: App) needs { Outside } {
+    if close_adding(mut a) || close_key_field(mut a) || stop_sampling(mut a) || drop_pen(mut a) { return }
+    if !a.picker.open && !a.palette.open && a.has_canvas_selection() { deselect(mut a); return }
+    if a.picker.open { close_picker(mut a); return }
+    if a.palette.open { close_palette(mut a); return }
+    clear_selection(mut a)
+}
+
+/// Undo and redo in whatever is open.
+priv fn step_history(mut a: App, forward: bool) needs { Outside } {
+    match a.open {
+        .Video(_) => step_video_history(mut a, forward)
+        .Canvas(_) => step_canvas_history(mut a, forward)
+        _ => step_image_history(mut a, forward)
+    }
+}

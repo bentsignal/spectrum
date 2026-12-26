@@ -7,7 +7,7 @@ skill to all writing. Keep replies concise.
 
 ## Where things stand
 
-Spectrum is one GPUI app (`apps/spectrum-desktop`) over an app-managed library.
+Spectrum is one app (`blood/app`) over an app-managed library.
 Home lists projects; a project shows its images and canvases. Images open in the
 image editor (Color with Light, Color, Curves, Mixer, Grading, and Detail
 sections; Crop; Info; Compare; Export). Canvases open in the canvas editor
@@ -31,8 +31,8 @@ asks. The [agent guide](../../AGENTS.md) and [Development](../DEVELOPMENT.md),
 
 ## Decisions to preserve
 
-The user chose native GPUI with GPUI Component 0.5.1; Spectrum controls the
-theme. The style reference is the ChatGPT desktop app: minimal gray, spacious,
+The app draws natively. The user approved the look of GPUI Component's controls,
+which Spectrum's own follow to the pixel; Spectrum controls the theme. The style reference is the ChatGPT desktop app: minimal gray, spacious,
 softly rounded, restrained; no colorful branding. The reference image is at
 `/home/shawn/.t3/userdata/attachments/fa0938c1-00c7-4d33-87c2-958909e04540-717dd324-e038-4a31-a89c-de8407a0a933.png`.
 
@@ -42,26 +42,13 @@ typeable, and layouts must not shift. An image is its own asset with color and
 crop; layered work happens on a canvas. Placed images default to local editing;
 global editing needs a deliberate entry ("Edit locally", "Edit globally").
 
-GPUI notes: Component sliders place thumbs from the previous frame's bounds, so
-the workspace renders an extra frame after a mode change. Component emits
-`InputEvent::Change` even from `set_value`; handlers must compare values.
-Dropdowns use its popup menu rather than `Select`.
-
 ## Verification and local setup
 
-Use `nix develop` for Rust and native dependencies. Run the app with
-`nix develop -c cargo run --release -p spectrum-desktop --locked`, against a test
-library via `SPECTRUM_LIBRARY`; never the user's real library.
-
-For automated Linux interaction, use Xvfb with xdotool and ImageMagick from
-`nixpkgs`. Hardware Vulkan cannot present into Xvfb; lavapipe works: unset
-`WAYLAND_DISPLAY` and `WAYLAND_SOCKET`, set `DISPLAY` to a private display and
-`VK_ICD_FILENAMES=/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json`,
-and run with `GPUI_X11_SCALE_FACTOR=2`. Kill test processes with a bracketed
-`pkill -f` pattern such as `release/spectrum-deskto[p]`: `pkill -x` cannot match
-names over 15 characters, and an unbracketed pattern matches the calling shell.
-Stray app processes skew benchmarks. Direct xdotool control of the KDE desktop
-triggers a portal permission prompt; the isolated display avoids it.
+[Development](../DEVELOPMENT.md) has the setup and commands. Run the app against a
+test library via `--library`; never the user's real library. To look at a screen
+without a person at the computer, write a script of clicks and typing and run it
+with `--script` ([blood/screens](../../blood/screens/README.md)). Stray app processes
+skew benchmarks.
 
 Finish work as a pull request, as the [agent guide](../../AGENTS.md) says.
 Run the full validation loop after code, packaging, or CI changes, and the

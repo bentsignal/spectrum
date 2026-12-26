@@ -1,0 +1,258 @@
+namespace sp.canvas
+
+pub const MAX_CANVAS_DIMENSION: u32 = 16384
+pub const MAX_INLINE_PIXEL_MASK_BYTES: u64 = 64 * 1024 * 1024
+pub const MAX_DOCUMENT_NAME_CHARS: u64 = 128
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum GuideOrientation { Horizontal, Vertical }
+
+/// A line across the canvas that layers snap to.
+@derive(Copy, std.Eq, std.Json)
+pub struct Guide { pub id: u64, pub orientation: GuideOrientation, pub position: f32 }
+
+/// A canvas: its size, its layers from bottom to top, and what they share.
+@derive(std.Eq, std.Json)
+pub struct Document {
+    pub name: str = "Untitled"
+    pub width: u32 = 1920
+    pub height: u32 = 1080
+    pub background: sp.imaging.Rgba = sp.imaging.Rgba { r: 24, g: 25, b: 29, a: 255 }
+    pub guides: Vec<Guide> = []
+    pub snapping_enabled: bool = true
+    pub font_assets: Vec<FontAsset> = []
+    @std.Json(omit_empty) pub selection: Option<Selection> = .None
+    /// The picked Clone Stamp source, one of `sampled_sources`.
+    @std.Json(omit_empty) pub clone_source: Option<str> = .None
+    /// Every Clone Stamp source by id, in id order.
+    @std.Json(omit_empty) pub sampled_sources: Map<str, SampledSource> = Map.new()
+    pub layers: Vec<Layer> = []
+    pub selected: Option<u64> = .None
+    pub next_id: u64 = 1
+    pub next_guide_id: u64 = 1
+    pub next_font_id: u64 = 1
+}
+
+pub fn Document.new(name: str, width: u32, height: u32) -> Document {
+    Document {
+        name: name.clone()
+        width: std.num.clamp(width, 1, MAX_CANVAS_DIMENSION)
+        height: std.num.clamp(height, 1, MAX_CANVAS_DIMENSION)
+    }
+}
+
+/// Where layer `id` is in the stack, counting from the bottom.
+pub fn Document.layer_index(d: Document, id: u64) -> u64 fails { sp.base.Fault } {
+    for i in 0..d.layers.len() {
+        if d.layers[i].id == id { return i }
+    }
+    fail fault("layer $id is not in this document")
+}
+
+/// Where guide `id` is in the list of guides.
+pub fn Document.guide_index(d: Document, id: u64) -> u64 fails { sp.base.Fault } {
+    for i in 0..d.guides.len() {
+        if d.guides[i].id == id { return i }
+    }
+    fail fault("guide $id is not in this document")
+}
+
+/// Which of the document's fonts has this id.
+pub fn Document.font_index(d: Document, id: u64) -> u64 fails { sp.base.Fault } {
+    for i in 0..d.font_assets.len() {
+        if d.font_assets[i].id == id { return i }
+    }
+    fail fault("font asset $id is not in this document")
+}
+
+/// A layer id nothing has used yet.
+pub fn Document.allocate_id(mut d: Document) -> u64 {
+    let id = d.next_id
+    d.next_id += 1
+    id
+}
+
+/// Puts a layer on top with a new id, selects it, and returns the id.
+pub fn Document.add_layer(mut d: Document, move layer: Layer) -> u64 {
+    layer.id = d.allocate_id()
+    let id = layer.id
+    d.layers.push(move layer)
+    d.selected = .Some(id)
+    id
+}
+
+/// Adds a Clone Stamp source if it is new, and returns its id.
+pub fn Document.add_sampled_source(mut d: Document, move source: SampledSource) -> str fails { sp.base.Fault } {
+    let id = source.stable_id()?
+    if d.sampled_sources.contains(id) { return id }
+    if d.sampled_sources.len() >= MAX_SAMPLED_SOURCES_PER_DOCUMENT {
+        fail fault("document exceeds the sampled-source registry limit")
+    }
+    insert_in_order(mut d.sampled_sources, id, move source)
+    d.validate_sampled_sources()?
+    id
+}
+
+// Documents list sources in id order, and maps write what they hold in insertion order.
+priv fn insert_in_order(mut sources: Map<str, SampledSource>, id: str, move source: SampledSource) {
+    sources.insert(id.clone(), move source)
+    let ids = sources.keys()
+    ids.sort()
+    let sorted: Map<str, SampledSource> = Map.new()
+    for key in ids {
+        if sources.remove(key) is .Some(held) { sorted.insert(key.clone(), held.clone()) }
+    }
+    sources = move sorted
+}
+
+priv fn validate_source_map(sources: Map<str, SampledSource>, holder: str) fails { sp.base.Fault } {
+    if sources.len() > MAX_SAMPLED_SOURCES_PER_DOCUMENT { fail fault("$holder exceeds the sampled-source registry limit") }
+    let mask_bytes: u64 = 0
+    let metadata: u64 = 0
+    for id in sources.keys_view() {
+        let .Some(source) = sources.get_view(id) else { continue }
+        if source.pixel_mask is .Some(mask) { mask_bytes += mask.alpha.bytes.len() }
+        if source.stable_id()? != id { fail fault("sampled-source registry key does not match its stable identity") }
+        metadata += std.json.encode(source).len()
+    }
+    if mask_bytes > MAX_SAMPLED_SOURCE_INLINE_MASK_BYTES {
+        fail fault("$holder exceeds the 16 MiB sampled-source inline-mask limit")
+    }
+    if metadata > MAX_SAMPLED_SOURCE_METADATA_BYTES {
+        fail fault("$holder exceeds the 8 MiB sampled-source metadata limit")
+    }
+}
+
+/// Fails when a Clone Stamp source is malformed, or one in use is missing.
+pub fn Document.validate_sampled_sources(d: Document) fails { sp.base.Fault } {
+    validate_source_map(d.sampled_sources, "document")?
+    if d.clone_source is .Some(active) && !d.sampled_sources.contains(active) {
+        fail fault("active Clone Stamp source is missing from the sampled-source registry")
+    }
+    for layer in d.layers {
+        if layer.kind is .Paint { program } {
+            for id in program.source_ids() {
+                if !d.sampled_sources.contains(id) { fail fault("Paint layer ${layer.id} references missing sampled source $id") }
+            }
+        }
+    }
+}
+
+/// Fails when the document's masks, with `selection` in place of its own and `extra` more bytes,
+/// would be too large to store.
+pub fn Document.validate_mask_budget(d: Document, selection: Option<Selection>, extra: u64) fails { sp.base.Fault } {
+    let total = extra
+    if selection is .Some(s) { total += s.alpha_len() }
+    for layer in d.layers {
+        if layer.pixel_mask is .Some(mask) { total += mask.alpha.bytes.len() }
+        if layer.vector_mask is .Some(mask) && mask.alpha is .Some(alpha) { total += alpha.alpha.bytes.len() }
+        if layer.kind is .Paint { program } { total += program.clip_bytes() }
+    }
+    if total > MAX_INLINE_PIXEL_MASK_BYTES {
+        fail fault("document inline pixel masks exceed the 64 MiB aggregate limit")
+    }
+}
+
+/// Fails when the document's strokes, not counting layer `replaced`, plus `adding` would be too many
+/// to draw.
+pub fn Document.validate_paint_budget(d: Document, replaced: Option<u64>, adding: Option<BrushProgram>) fails { sp.base.Fault } {
+    let samples: u64 = 0
+    let dabs: u64 = 0
+    for layer in d.layers {
+        if replaced == .Some(layer.id) { continue }
+        if layer.kind is .Paint { program } {
+            samples += program.sample_count()
+            dabs += program.dab_count()?
+        }
+    }
+    if adding is .Some(p) {
+        samples += p.sample_count()
+        dabs += p.dab_count()?
+    }
+    if samples > MAX_BRUSH_SAMPLES_PER_DOCUMENT { fail fault("document exceeds the aggregate Paint sample limit") }
+    if dabs > MAX_BRUSH_DABS_PER_PROGRAM { fail fault("document exceeds the aggregate Paint dab limit") }
+}
+
+/// Checks and tidies a document read from storage.
+pub fn Document.sanitize(mut d: Document) needs { std.sys.Fs } fails { sp.base.Fault } {
+    for layer in d.layers {
+        if layer.kind is .Paint { program } && program.contains_current_clone() {
+            fail fault("stored canvases cannot contain the authoring-only CurrentClone marker")
+        }
+    }
+    d.width = std.num.clamp(d.width, 1, MAX_CANVAS_DIMENSION)
+    d.height = std.num.clamp(d.height, 1, MAX_CANVAS_DIMENSION)
+    for guide in d.guides { require_finite("guide position", guide.position)? }
+    d.clamp_guides()
+    let fonts: Vec<u64> = []
+    for font in d.font_assets { fonts.push(font.id) }
+    for layer in mut d.layers {
+        layer.validate_pixel_mask()?
+        layer.sanitize()?
+        if layer.kind is .Text { text, font_size, color, typography } {
+            let tidy = typography.sanitized()?
+            if tidy.font_id is .Some(id) && !fonts.contains(id) { tidy.font_id = .None }
+            layer.kind = .Text { text: text.clone(), font_size, color, typography: move tidy }
+        }
+        if layer.kind is .Paint { program } { program.validate()? }
+    }
+    d.validate_paint_budget(.None, .None)?
+    d.validate_sampled_sources()?
+    if d.selection is .Some(selection) { d.selection = .Some(selection.validated(d.width, d.height)?) }
+    d.validate_mask_budget(d.selection, 0)?
+    for layer in d.layers { d.next_id = std.num.max(d.next_id, layer.id + 1) }
+    for guide in d.guides { d.next_guide_id = std.num.max(d.next_guide_id, guide.id + 1) }
+    for font in d.font_assets { d.next_font_id = std.num.max(d.next_font_id, font.id + 1) }
+    if d.selected is .Some(id) && (try d.layer_index(id)).is_err() { d.select_top() }
+}
+
+/// Selects the top layer, if there is one.
+pub fn Document.select_top(mut d: Document) {
+    d.selected = if d.layers.is_empty() { .None } else { .Some(d.layers[d.layers.len() - 1].id) }
+}
+
+/// How far a guide of this direction can go.
+priv fn guide_extent(orientation: GuideOrientation, width: u32, height: u32) -> f32 {
+    match orientation {
+        .Horizontal => height.to_f32()
+        .Vertical => width.to_f32()
+    }
+}
+
+/// Moves guides that are off the canvas to its nearest edge.
+pub fn Document.clamp_guides(mut d: Document) {
+    let width = d.width
+    let height = d.height
+    for g in mut d.guides { g.position = sp.imaging.clamp(g.position, 0.0, guide_extent(g.orientation, width, height)) }
+}
+
+/// Follows a crop whose new corner is at `x`, `y`, dropping guides left outside.
+pub fn Document.crop_guides(mut d: Document, x: u32, y: u32) {
+    let kept: Vec<Guide> = []
+    for guide in d.guides {
+        let g = guide
+        g.position -= match g.orientation {
+            .Horizontal => y.to_f32()
+            .Vertical => x.to_f32()
+        }
+        if g.position >= 0.0 && g.position <= guide_extent(g.orientation, d.width, d.height) { kept.push(g) }
+    }
+    d.guides = move kept
+}
+
+/// Adds a guide and returns its id.
+pub fn Document.add_guide(mut d: Document, orientation: GuideOrientation, position: f32) -> u64 fails { sp.base.Fault } {
+    require_finite("guide position", position)?
+    let id = d.next_guide_id
+    d.next_guide_id += 1
+    let position = sp.imaging.clamp(position, 0.0, guide_extent(orientation, d.width, d.height))
+    d.guides.push(Guide { id, orientation, position })
+    id
+}
+
+pub fn Document.move_guide(mut d: Document, id: u64, position: f32) fails { sp.base.Fault } {
+    require_finite("guide position", position)?
+    let i = d.guide_index(id)?
+    d.guides[i].position = sp.imaging.clamp(position, 0.0, guide_extent(d.guides[i].orientation, d.width, d.height))
+}

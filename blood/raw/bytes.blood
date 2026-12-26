@@ -1,0 +1,83 @@
+namespace sp.raw
+
+// Files come from strangers: every read here is safe past the end of the data, and gives zeros.
+
+/// The byte at `at`, or 0 past the end.
+@inline
+priv fn byte(d: [u8], at: u64) -> u32 { if at < d.len() { d[at].to_u32() } else { 0 } }
+
+@inline
+priv fn le16(d: [u8], at: u64) -> u32 {
+    if at < d.len() && d.len() - at >= 2 { std.bytes.load_u16_le(d, at).to_u32() } else { byte(d, at) }
+}
+
+@inline
+priv fn be16(d: [u8], at: u64) -> u32 {
+    if at < d.len() && d.len() - at >= 2 { std.bytes.load_u16_be(d, at).to_u32() } else { byte(d, at) << 8 }
+}
+
+@inline
+priv fn le32(d: [u8], at: u64) -> u32 {
+    if at < d.len() && d.len() - at >= 4 { return std.bytes.load_u32_le(d, at) }
+    le16(d, at) | (le16(d, at.saturating_add(2)) << 16)
+}
+
+@inline
+priv fn be32(d: [u8], at: u64) -> u32 {
+    if at < d.len() && d.len() - at >= 4 { return std.bytes.load_u32_be(d, at) }
+    (be16(d, at) << 16) | be16(d, at.saturating_add(2))
+}
+
+@inline
+priv fn read16(d: [u8], at: u64, big: bool) -> u32 { if big { be16(d, at) } else { le16(d, at) } }
+
+@inline
+priv fn read32(d: [u8], at: u64, big: bool) -> u32 { if big { be32(d, at) } else { le32(d, at) } }
+
+/// Sign-extends the low 16 bits.
+@inline
+priv fn signed16(v: u32) -> i32 { v.to_i16().to_i32() }
+
+/// `len` bytes at `at`, or a fault when the file is too short.
+priv fn part(d: [u8], at: u64, len: u64) -> [u8] from { d } fails { sp.base.Fault } {
+    if at > d.len() || len > d.len() - at { fail behind("subview", "$at+$len") }
+    d[at..at + len]
+}
+
+/// Like `part`, with up to 16 bytes more. Decoders may look a little past the end of their data, and
+/// samples there count when a file gives its data's length too short.
+priv fn roomy(d: [u8], at: u64, len: u64) -> [u8] from { d } fails { sp.base.Fault } {
+    if at > d.len() || len > d.len() - at { fail behind("subview_padded", "$at+$len") }
+    d[at..std.num.min(at + len + 16, d.len())]
+}
+
+/// Everything from `at` on.
+priv fn rest(d: [u8], at: u64) -> [u8] from { d } fails { sp.base.Fault } {
+    if at > d.len() { fail behind("subview_until_eof", "$at") }
+    d[at..]
+}
+
+/// Like `rest`, where rawler wants at least one byte.
+priv fn some_rest(d: [u8], at: u64) -> [u8] from { d } fails { sp.base.Fault } {
+    if at >= d.len() { fail behind("subview_until_eof_padded", "$at") }
+    d[at..]
+}
+
+/// Whether `d` holds `sign` at `at`.
+priv fn has_at(d: [u8], at: u64, sign: [u8]) -> bool {
+    at <= d.len() && sign.len() <= d.len() - at && d[at..at + sign.len()].eq(sign)
+}
+
+/// Text up to the first zero byte. Text that is not UTF-8 reads as rawler's mark for it.
+priv fn text_of(d: [u8]) -> str {
+    let end: u64 = 0
+    while end < d.len() && d[end] != 0 { end += 1 }
+    std.bytes.to_str(d[0..end]) ?? "!!!INVALID UTF8!!!"
+}
+
+/// Where `needle` first is.
+pub fn place_of(d: [u8], needle: [u8]) -> Option<u64> {
+    if needle.len() > d.len() { return .None }
+    for i in 0..d.len() - needle.len() + 1 { if d[i] == needle[0] && d[i..i + needle.len()] == needle { return .Some(i) } }
+    .None
+}

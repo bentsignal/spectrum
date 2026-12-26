@@ -1,0 +1,207 @@
+/// The library index: every asset's identity, kind, name, and document, the references between
+/// assets, projects, imports, and the trash. What is inside each document belongs to its engine.
+/// The Rust version reads and writes the same index.
+namespace sp.library
+
+/// How long to wait for another program to finish with the index.
+const PATIENCE_NS: i64 = 5_000_000_000
+
+/// A library's index. It holds no open file: each call opens the index, works, and closes it. Other
+/// programs, the Rust version too, may have the same index open and change it.
+pub struct Library {
+    pub root: str
+    /// Where the library was copied before opening it upgraded it from an older format.
+    pub backup: Option<str> = .None
+}
+
+/// The index, open for one piece of work.
+priv linear struct Index {
+    db: bsqlite.Database
+    /// Whether something failed because another program had the index meanwhile.
+    interrupted: bool = false
+}
+
+const TABLES: i64 = 9
+
+/// The tables, spelled as the Rust version creates them.
+priv fn schema() -> Vec<str> {
+    [
+        "CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY, kind TEXT NOT NULL,\n              name TEXT NOT NULL, document TEXT NOT NULL UNIQUE)"
+        "CREATE TABLE IF NOT EXISTS refs(owner TEXT NOT NULL REFERENCES assets(id),\n              slot TEXT NOT NULL, target TEXT NOT NULL REFERENCES assets(id),\n              PRIMARY KEY(owner,slot))"
+        "CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,\n      name TEXT NOT NULL UNIQUE COLLATE NOCASE, created INTEGER NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS project_assets(\n      project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,\n      asset TEXT NOT NULL REFERENCES assets(id), added INTEGER NOT NULL,\n      PRIMARY KEY(project,asset))"
+        "CREATE TABLE IF NOT EXISTS imports(id TEXT PRIMARY KEY, created INTEGER NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS import_assets(asset TEXT PRIMARY KEY REFERENCES assets(id),\n      batch TEXT NOT NULL REFERENCES imports(id))"
+        "CREATE TABLE IF NOT EXISTS removed(asset TEXT PRIMARY KEY, kind TEXT NOT NULL,\n      name TEXT NOT NULL, width INTEGER, height INTEGER, deleted INTEGER NOT NULL,\n      purged INTEGER)"
+        "CREATE TABLE IF NOT EXISTS media_uses(asset TEXT NOT NULL REFERENCES assets(id),\n      file TEXT NOT NULL, PRIMARY KEY(asset, file))"
+        "CREATE TABLE IF NOT EXISTS media_released(file TEXT PRIMARY KEY)"
+    ]
+}
+
+const COUNT_TABLES: str = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('assets','refs','projects','project_assets','imports','import_assets','removed','media_uses','media_released')"
+
+/// Opens the library at `root`, creating it if there is none. One a newer Spectrum saved is refused
+/// unless `newer_anyway`; its format is then left as it is. An older one is backed up and upgraded.
+pub fn Library.open(root: str, newer_anyway: bool = false) -> Library needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    std.sys.Fs.make_dir_all(root) catch { e => fail sp.base.io(e, "could not make the library folder $root") }
+    let full = sp.revisions.canonical(root) catch { e => fail sp.base.io(e, "could not open the library $root") }
+    let l = Library { root: full }
+    if sp.revisions.exists(l.index_path()) {
+        let (found, tables) = reading(l) { mut x => try {
+            (number(query(mut x, "PRAGMA user_version", [])?)?, number(query(mut x, COUNT_TABLES, [])?)?)
+        } }?
+        if found > FORMAT && !newer_anyway {
+            fail sp.base.Fault.new("this library was saved by a newer Spectrum (format $found); this version reads format $FORMAT. Update Spectrum, or open it anyway at your own risk")
+        }
+        if found != 0 && found < FORMAT { l.backup = .Some(upgrade(l, found, FORMAT) { root, mut x, to => try upgrade_step(root, mut x, to) }?) }
+        if found != 0 && tables == TABLES { return l }
+    }
+    writing(l) { mut x => try prepare(mut x) }?
+    l
+}
+
+/// The format of the library at `root` when it is newer than this version reads, which is why
+/// opening it was refused.
+pub fn newer_format(root: str) -> Option<i64> needs { std.sys.Fs, std.sys.Clock } {
+    let l = Library { root: root.clone() }
+    if !sp.revisions.exists(l.index_path()) { return .None }
+    let found = try reading(l) { mut x => try { number(query(mut x, "PRAGMA user_version", [])?)? } }
+    if found is .Ok(format) && format > FORMAT { .Some(format) } else { .None }
+}
+
+priv fn prepare(mut x: Index) needs { std.sys.Fs } fails { sp.base.Fault } {
+    // The log mode is part of the file, so the Rust version finds it as it would have made it.
+    exec(mut x, "PRAGMA journal_mode=WAL")?
+    for table in schema() { exec(mut x, table)? }
+    if number(query(mut x, "PRAGMA user_version", [])?)? == 0 { exec(mut x, "PRAGMA user_version=$FORMAT")? }
+}
+
+priv fn Library.index_path(l: Library) -> str { sp.revisions.join(l.root, "library.sqlite") }
+
+/// The index's file and its log. While neither changes, nor does anything the index says.
+pub fn Library.files(l: Library) -> (str, str) {
+    let path = l.index_path()
+    (path, "$path-wal")
+}
+
+/// Reads the index. `body` may run again when another program changes the index meanwhile.
+priv fn reading<T>(l: Library, body: |mut Index| -> Result<T, sp.base.Fault> from {}) -> T needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { opened(l, false, body)? }
+
+/// Changes the index with statements that each stand alone.
+priv fn writing<T>(l: Library, body: |mut Index| -> Result<T, sp.base.Fault> from {}) -> T needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { opened(l, true, body)? }
+
+/// Changes the index in one transaction: all of `body`, or when it fails none of it.
+priv fn changing<T>(l: Library, body: |mut Index| -> Result<T, sp.base.Fault> from {}) -> T needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    opened(l, true) { mut x => in_transaction(mut x, body) }?
+}
+
+/// Runs `body` on the open index and closes it. Tries for a few seconds while another program has
+/// the index.
+priv fn opened<T>(l: Library, write: bool, body: |mut Index| -> Result<T, sp.base.Fault> from {}) -> T needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let path = l.index_path()
+    let start = std.sys.Clock.wall().ns
+    loop {
+        match move try open_index(path, write) {
+            .Ok(x) => {
+                let done = body(mut x)
+                let interrupted = x.interrupted
+                close(move x)
+                if done is .Ok(_) || !interrupted || out_of_patience(start) { return done? }
+            }
+            .Err(e) => { if !(e is .Busy) || out_of_patience(start) { fail database_fault(e) } }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn out_of_patience(start: i64) -> bool needs { std.sys.Clock } { std.sys.Clock.wall().ns - start > PATIENCE_NS }
+
+priv fn in_transaction<T>(mut x: Index, body: |mut Index| -> Result<T, sp.base.Fault> from {}) -> Result<T, sp.base.Fault> needs { std.sys.Fs } {
+    try {
+        exec(mut x, "BEGIN IMMEDIATE")?
+        let committed = false
+        defer { if !committed { let _ = try x.db.exec("ROLLBACK") } }
+        let value = body(mut x)?
+        exec(mut x, "COMMIT")?
+        committed = true
+        value
+    }
+}
+
+priv fn open_index(path: str, write: bool) -> Index needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !write { return Index { db: bsqlite.Database.open_waiting(path, sp.revisions.PATIENCE_MS)? } }
+    let x = Index { db: bsqlite.Database.open_rw_waiting(path, sp.revisions.PATIENCE_MS)? }
+    let ready = try x.db.exec("PRAGMA foreign_keys=ON")
+    if ready is .Err(e) {
+        close(move x)
+        fail e
+    }
+    x
+}
+
+priv fn close(move x: Index) needs { std.sys.Fs } {
+    let Index { db, .. } = move x
+    db.close()
+}
+
+priv fn database_fault(e: bsqlite.Error) -> sp.base.Fault {
+    match e {
+        .Busy => sp.base.Fault.new("another program has this library open; close it there, or try again in a moment")
+        _ => sp.base.Fault.new("library index error: ${bsqlite.error_text(e)}")
+    }
+}
+
+priv fn query(mut x: Index, sql: str, params: [bsqlite.OwnedVal]) -> bsqlite.RowSet needs { std.sys.Fs } fails { sp.base.Fault } {
+    x.db.query_params(sql, params) catch {
+        e => {
+            if e is .Busy { x.interrupted = true }
+            fail database_fault(e)
+        }
+    }
+}
+
+/// Runs a statement and returns how many rows it changed.
+priv fn run(mut x: Index, sql: str, params: [bsqlite.OwnedVal]) -> i64 needs { std.sys.Fs } fails { sp.base.Fault } {
+    x.db.exec_params(sql, params) catch {
+        e => {
+            if e is .Busy { x.interrupted = true }
+            fail database_fault(e)
+        }
+    }
+}
+
+priv fn exec(mut x: Index, sql: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let _ = x.db.exec(sql) catch {
+        e => {
+            if e is .Busy { x.interrupted = true }
+            fail database_fault(e)
+        }
+    }
+}
+
+priv fn text(value: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(value) }
+priv fn key(id: sp.revisions.Id) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text("$id") }
+
+priv fn number(rows: bsqlite.RowSet) -> i64 fails { sp.base.Fault } {
+    if rows.len() == 0 { fail sp.base.Fault.new("library index error: a number is missing") }
+    int_at(rows.rows[0], 0)?
+}
+
+priv fn int_at(row: bsqlite.OutRow, at: u64) -> i64 fails { sp.base.Fault } {
+    let .Some(n) = row.vals[at].as_i64() else { fail sp.base.Fault.new("library index error: a number is missing") }
+    n
+}
+
+priv fn text_at(row: bsqlite.OutRow, at: u64) -> str fails { sp.base.Fault } {
+    let .Some(t) = row.vals[at].as_str() else { fail sp.base.Fault.new("library index error: a text is missing") }
+    t.clone()
+}
+
+priv fn id_at(row: bsqlite.OutRow, at: u64) -> sp.revisions.Id fails { sp.base.Fault } {
+    let found = text_at(row, at)?
+    let .Some(id) = sp.revisions.Id.parse(found) else { fail sp.base.Fault.new("library index error: \"$found\" is not an id") }
+    id
+}
+
+/// Seconds since 1970.
+pub fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }

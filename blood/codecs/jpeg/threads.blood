@@ -1,0 +1,175 @@
+/// Decoding a large baseline JPEG on every thread.
+///
+/// A scan is one long run of variable-length codes, so a thread that starts in the middle does not
+/// know where a code begins or which block it is in. But codes read from a wrong place soon fall in
+/// step with the right ones. So each thread reads a piece of the scan, noting where every MCU seems
+/// to begin, and a little of the next piece too. Where the notes of two pieces agree on a place, all
+/// that follows in the second is right if the first is. The first piece starts at the beginning, so
+/// from there it is known where each row of MCUs begins and the color it goes on from, and the rows
+/// can be decoded apart. Pieces that never agree, or anything wrong with the file, leave it to one
+/// thread, so the pixels and errors are always the same.
+namespace sp.codecs.jpeg
+
+/// A scan shorter than this is faster on one thread.
+priv const LEAST_SCAN: u64 = 128 * 1024
+priv const LEAST_PIECE: u64 = 48 * 1024
+priv const MOST_PIECES: u64 = 48
+/// How far a piece reads into the next one to agree with it.
+priv const OVERLAP: u64 = 8 * 1024
+/// Rows of MCUs decoded together, at least.
+priv const LEAST_ROWS: u32 = 12
+priv const MOST_BANDS: u32 = 32
+
+/// A place between two MCUs: the next byte to take and the bits taken but not used, as `at << 6 |
+/// bits`, and the color each component goes on from.
+@derive(Copy)
+pub struct Mark { at: u64, y: i32, cb: i32, cr: i32 }
+
+/// A piece of the scan to read ahead.
+@derive(Copy)
+priv struct Piece { from: u64, until: u64 }
+
+/// Which tables the components use, and how many blocks of the first are in an MCU.
+@derive(Copy)
+pub struct Layout { y: ScanComponent, cb: ScanComponent, cr: ScanComponent, luma: u32 }
+
+/// Where the next unused bit is, however much was taken ahead of it.
+@overflow(wrap)
+priv fn Mark.place(m: Mark, data: [u8], first: u64) -> u64 {
+    let at = m.at >> 6
+    let bits = m.at & 63
+    while bits > 0 && at > first {
+        at -= 1
+        // A 0 after 255 is not part of the codes.
+        if data[at] == 0 && at > first && data[at - 1] == 0xff { at -= 1 }
+        if bits < 8 { return (at << 3) | (8 - bits) }
+        bits -= 8
+    }
+    at << 3
+}
+
+/// The state to go on decoding from.
+@overflow(wrap)
+pub fn Mark.state(m: Mark, data: [u8], first: u64) -> DecState {
+    let place = m.place(data, first)
+    let at = place >> 3
+    let used = place & 7
+    if used == 0 || at >= data.len() { return DecState { at, buf: 0, cnt: 0, dirty: false } }
+    let byte = data[at]
+    DecState { at: at + if byte == 0xff { 2 } else { 1 }, buf: byte.to_u64() << (56 + used), cnt: 8 - used, dirty: false }
+}
+
+/// Passes over one block and returns how much its DC differs from the last one's.
+@inline
+@overflow(wrap)
+priv fn pass_block(seg: [u8], mut st: DecState, dc: view Huffman, ac: view Huffman, mut block: [i16; 256]) -> i32 fails { sp.codecs.Error } {
+    let (diff, ad, bd, cd) = dc_diff_built(seg, st.at, st.buf, st.cnt, dc, true)?
+    let (k, at, buf, cnt) = decode_ac_fast_loop(seg, ad, bd, cd, ac, mut block, ac.safe_k)?
+    if k <= 63 {
+        let (_, a, b, c) = decode_ac_tail(seg, at, buf, cnt, ac, mut block, k)?
+        at = a; buf = b; cnt = c
+    }
+    st.at = at
+    st.buf = buf
+    st.cnt = cnt
+    diff
+}
+
+@overflow(wrap)
+priv fn pass_mcu(seg: [u8], mut st: DecState, dc: [Huffman], ac: [Huffman], l: Layout, m: Mark, mut block: [i16; 256]) -> Mark fails { sp.codecs.Error } {
+    let (y, cb, cr) = (m.y, m.cb, m.cr)
+    for _ in 0..l.luma { y = y.wrapping_add(pass_block(seg, mut st, dc[l.y.dc], ac[l.y.ac], mut block)?) }
+    cb = cb.wrapping_add(pass_block(seg, mut st, dc[l.cb.dc], ac[l.cb.ac], mut block)?)
+    cr = cr.wrapping_add(pass_block(seg, mut st, dc[l.cr.dc], ac[l.cr.ac], mut block)?)
+    Mark { at: (st.at << 6) | st.cnt, y, cb, cr }
+}
+
+/// Where the MCUs of a piece seem to begin.
+priv fn read_ahead(seg: [u8], p: Piece, dc: [Huffman], ac: [Huffman], l: Layout) -> Vec<Mark> {
+    let marks: Vec<Mark> = Vec.with_capacity((p.until - p.from) / 8)
+    let block = [0i16; 256]
+    let from = p.from
+    while from < p.until {
+        marks.clear()
+        let st = DecState { at: from, buf: 0, cnt: 0, dirty: false }
+        let mark = Mark { at: from << 6, y: 0, cb: 0, cr: 0 }
+        marks.push(mark)
+        while st.at < p.until {
+            match try pass_mcu(seg, mut st, dc, ac, l, mark, mut block) {
+                .Ok(next) => { mark = next; marks.push(next) }
+                .Err(_) => break
+            }
+        }
+        // What was read from a wrong place can make no sense. Then it is read from the next byte.
+        if marks.len() > 64 || st.at >= p.until { break }
+        from += 1
+        if seg[from - 1] == 0xff { from += 1 }
+    }
+    marks
+}
+
+/// Where each row of MCUs begins, or nothing if the pieces do not agree.
+priv fn row_starts(seg: [u8], pieces: Vec<Piece>, read: Vec<Vec<Mark>>, first: u64, cols: u64, rows: u64) -> Vec<Mark> {
+    let starts: Vec<Mark> = Vec.with_capacity(rows)
+    // How many MCUs came before mark `from` of piece `i`, and what to add to the colors it has.
+    let count = 0u64
+    let from = 0u64
+    let (y, cb, cr) = (0i32, 0i32, 0i32)
+    for i in 0..pieces.len() {
+        let own = read[i].view_of()
+        let until = own.len()
+        let next = 0u64
+        if i + 1 < pieces.len() {
+            let other = read[i + 1].view_of()
+            let place = pieces[i + 1].from << 3
+            // The marks are in order. The first of these is at or before the next piece.
+            let a = from
+            let step = own.len() - from
+            while step > 1 {
+                step /= 2
+                if a + step < own.len() && own[a + step].at >> 6 < pieces[i + 1].from { a += step }
+            }
+            while a < own.len() && own[a].place(seg, first) < place { a += 1 }
+            let found = false
+            while a < own.len() && next < other.len() && !found {
+                let (here, there) = (own[a].place(seg, first), other[next].place(seg, first))
+                if here == there { found = true } else if here < there { a += 1 } else { next += 1 }
+            }
+            if !found && count + (own.len() - from) < cols * rows { return [] }
+            until = a
+        }
+        while starts.len() < rows && starts.len() * cols < count + (until - from) {
+            let m = own[from + starts.len() * cols - count]
+            starts.push(Mark { at: m.at, y: m.y.wrapping_add(y), cb: m.cb.wrapping_add(cb), cr: m.cr.wrapping_add(cr) })
+        }
+        if starts.len() == rows { return move starts }
+        if i + 1 == pieces.len() { return [] }
+        let (had, has) = (own[until], read[i + 1][next])
+        y = y.wrapping_add(had.y).wrapping_sub(has.y)
+        cb = cb.wrapping_add(had.cb).wrapping_sub(has.cb)
+        cr = cr.wrapping_add(had.cr).wrapping_sub(has.cr)
+        count += until - from
+        from = next
+    }
+    []
+}
+
+/// Where each row of MCUs of a scan begins, found on every thread, or nothing if it is not worth it
+/// or cannot be told.
+pub fn find_rows(data: [u8], s: Segment, dc: [Huffman], ac: [Huffman], l: Layout, cols: u32, rows: u32) -> Vec<Mark> needs { std.tasks.Tasks } {
+    if s.end > data.len() || s.start > s.end || s.end - s.start < LEAST_SCAN || rows < LEAST_ROWS * 2 { return [] }
+    let seg = data[0..s.end]
+    let count = std.num.min((s.end - s.start) / LEAST_PIECE, MOST_PIECES)
+    let size = (s.end - s.start) / count
+    let pieces: Vec<Piece> = []
+    for i in 0..count {
+        let from = s.start + i * size
+        if i > 0 && seg[from - 1] == 0xff { from += 1 }
+        pieces.push(Piece { from, until: if i + 1 == count { s.end } else { std.num.min(from + size + OVERLAP, s.end) } })
+    }
+    let read = std.tasks.par_map_dynamic(pieces, 1) { p => read_ahead(seg, p, dc, ac, l) }
+    row_starts(seg, pieces, read, s.start, cols.to_u64(), rows.to_u64())
+}
+
+/// How many rows of MCUs to decode at a time.
+pub fn rows_together(rows: u32) -> u32 { std.num.max(ceil_div(rows, MOST_BANDS), LEAST_ROWS) }

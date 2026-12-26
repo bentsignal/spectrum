@@ -1,0 +1,107 @@
+/// The benchmark's report: every outcome against its budgets.
+namespace sp.app
+
+/// One scenario's measurements.
+pub struct Outcome {
+    pub name: str
+    pub samples: Map<str, Vec<f64>>
+    /// A failure the scenario found itself, such as input with no effect.
+    pub problem: Option<str> = .None
+    /// A failure that depends on how fast the computer is: it fails a strict run, not the gate.
+    pub slow: Option<str> = .None
+}
+
+priv fn in_order(samples: Vec<f64>) -> Vec<f64> {
+    let out = samples.clone()
+    std.slice.sort_f64(mut out)
+    out
+}
+
+/// The sample that share of the way up the ordered samples.
+priv fn quantile(ordered: Vec<f64>, share: f64) -> f64 { ordered[std.f64.round((ordered.len() - 1).to_f64() * share).to_u64()] }
+
+priv fn statistic(samples: Vec<f64>, stat: str) -> f64 {
+    if samples.is_empty() { return 0.0 }
+    if stat == "count" { return samples.len().to_f64() }
+    quantile(in_order(samples), match stat { "p50" => 0.5, "p95" => 0.95, "p99" => 0.99, _ => 1.0 })
+}
+
+@derive(std.Json)
+priv struct Summary { count: u64, p50: f64, p95: f64, p99: f64, max: f64 }
+
+@derive(std.Json)
+priv struct Checked { metric: str, stat: str, value: f64, budget: f64, pass: bool }
+
+@derive(std.Json)
+priv struct Played { scenario: str, problem: Option<str>, checks: Vec<Checked>, metrics: Map<str, Summary> }
+
+@derive(std.Json)
+priv struct BenchReport {
+    ok: bool
+    pass: bool
+    gate_pass: bool
+    gate_failures: Vec<str>
+    profile: str
+    failures: Vec<str>
+    scenarios: Vec<Played>
+}
+
+priv fn spread_of(samples: Vec<f64>) -> Summary {
+    let s = in_order(samples)
+    Summary { count: s.len(), p50: quantile(s, 0.5), p95: quantile(s, 0.95), p99: quantile(s, 0.99), max: s[s.len() - 1] }
+}
+
+/// To one decimal, always written.
+priv fn tenths(v: f64) -> str {
+    let n = std.f64.round(v * 10.0).to_i64()
+    "${n / 10}.${std.num.max(n % 10, -(n % 10))}"
+}
+
+/// Checks every outcome against its budgets, prints a summary, and writes the whole report to a file.
+/// The answer is whether the run passed, as far as the options judge it.
+pub fn bench_report(outcomes: Vec<Outcome>, o: BenchOptions) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let failures: Vec<str> = []
+    let gate_failures: Vec<str> = []
+    let scenarios: Vec<Played> = []
+    let all = budgets()
+    for out in outcomes {
+        if out.problem is .Some(p) {
+            failures.push("${out.name}: $p")
+            gate_failures.push("${out.name}: $p")
+        }
+        if out.slow is .Some(p) { failures.push("${out.name}: $p") }
+        let checks: Vec<Checked> = []
+        for b in all {
+            if b.scenario != out.name { continue }
+            let limit = limit_of(b, o.profile)
+            let value = statistic(out.samples.get_cloned(b.metric) ?? [], b.stat)
+            let pass = value <= limit
+            if !pass {
+                let failure = "${out.name} ${b.metric} ${b.stat} = ${tenths(value)} (budget $limit)"
+                if b.metric == "error_shown" { gate_failures.push(failure.clone()) }
+                failures.push(failure)
+            }
+            checks.push(Checked { metric: b.metric.clone(), stat: b.stat.clone(), value: std.f64.round(value * 10.0) / 10.0, budget: limit, pass })
+        }
+        let kinds: Vec<str> = []
+        for k in out.samples.keys() { kinds.push(k.clone()) }
+        kinds.sort_by() { a, b => a.cmp(b) }
+        let metrics: Map<str, Summary> = Map.new()
+        for k in kinds { metrics.insert(k.clone(), spread_of(out.samples.get_cloned(k) ?? [])) }
+        scenarios.push(Played { scenario: out.name.clone(), problem: out.problem.clone(), checks, metrics })
+    }
+    let pass = failures.is_empty()
+    let gate_pass = gate_failures.is_empty()
+    let report = BenchReport { ok: true, pass, gate_pass, gate_failures: gate_failures.clone(), profile: o.profile.name(), failures: failures.clone(), scenarios }
+    say_line(if pass { "Benchmark passed." } else { "Benchmark failed:" })
+    for f in failures { say_line("  $f") }
+    let path = o.report ?? sp.revisions.join(std.sys.temp_dir(), "spectrum-benchmark.json")
+    let wrong = ""
+    std.sys.write_text(path, std.json.encode_pretty(report)) catch { e => wrong = "$e" }
+    say_line(if wrong == "" { "Full report: $path" } else { "Could not write the report to $path: $wrong" })
+    if o.gate {
+        say_line(if gate_pass { "Every feature worked, and no error was shown." } else { "Gate failed:" })
+        for f in gate_failures { say_line("  $f") }
+    }
+    (!o.strict || pass) && (!o.gate || gate_pass)
+}

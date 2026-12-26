@@ -1,0 +1,113 @@
+/// The canvas size dialog: the width and height in pixels, held in proportion if wanted, with common
+/// sizes a click away. And cropping, by dragging the area to keep.
+namespace sp.app
+
+pub enum CanvasDialog { Size }
+
+priv const CANVAS_SIZES: [(str, u32, u32); 6] = [
+    ("HD, 1920 × 1080", 1920, 1080)
+    ("4K, 3840 × 2160", 3840, 2160)
+    ("Square, 1080 × 1080", 1080, 1080)
+    ("Portrait, 1080 × 1350", 1080, 1350)
+    ("Story, 1080 × 1920", 1080, 1920)
+    ("Letter, 2550 × 3300", 2550, 3300)
+]
+/// The largest edge the dialog takes.
+priv const LARGEST_EDGE: u32 = 16384
+
+pub fn add_canvas_fields(mut a: App) {
+    a.ui.add_field(.CanvasSize(.Width), "")
+    a.ui.add_field(.CanvasSize(.Height), "")
+    add_side_fields(mut a)
+}
+
+/// Asks for a new size for the open canvas.
+pub fn open_canvas_size(mut a: App) needs { Outside } {
+    if !a.canvas.is_open() { return }
+    let (width, height) = (a.canvas.doc.width, a.canvas.doc.height)
+    write_canvas_size(mut a, width, height)
+    open_dialog(mut a, Dialog { kind: .Canvas(.Size), title: "Canvas size", width: 380.0, ok_text: "Resize", on_ok: .Canvas(.Resize) })
+}
+
+priv fn write_canvas_size(mut a: App, width: u32, height: u32) {
+    a.canvas_ui.size_ratio = width.to_f32() / std.num.max(height, 1).to_f32()
+    a.ui.set_value(.CanvasSize(.Width), "$width")
+    a.ui.set_value(.CanvasSize(.Height), "$height")
+}
+
+priv fn typed_edge(s: str) -> Option<u32> {
+    let n = std.num.parse_u32(s.trim()) catch { _ => return .None }
+    if n >= 1 && n <= LARGEST_EDGE { .Some(n) } else { .None }
+}
+
+/// The other edge follows the one typed. Writing to a field tells of a change as well, so only the
+/// one with the keyboard counts.
+pub fn size_field(mut a: App, f: SizeField, what: FieldEvent) needs { Outside } {
+    if what != .Change || !a.canvas_ui.keep_proportions || !a.ui.is_focused(.CanvasSize(f)) { return }
+    let .Some(n) = typed_edge(a.ui.value(.CanvasSize(f))) else { return }
+    let other: SizeField = if f == .Width { .Height } else { .Width }
+    let to = edge_beside(n, f, a.canvas_ui.size_ratio)
+    if typed_edge(a.ui.value(.CanvasSize(other))) != .Some(to) { a.ui.set_value(.CanvasSize(other), "$to") }
+}
+
+priv fn edge_beside(n: u32, f: SizeField, ratio: f32) -> u32 {
+    let v = if f == .Width { n.to_f32() / ratio } else { n.to_f32() * ratio }
+    sp.imaging.clamp(std.f32.round(v), 1.0, LARGEST_EDGE.to_f32()).to_u32()
+}
+
+priv fn typed_canvas_size(a: App) -> Option<(u32, u32)> {
+    let .Some(w) = typed_edge(a.ui.value(.CanvasSize(.Width))) else { return .None }
+    let .Some(h) = typed_edge(a.ui.value(.CanvasSize(.Height))) else { return .None }
+    .Some((w, h))
+}
+
+priv fn flip_keep_proportions(mut a: App) {
+    a.canvas_ui.keep_proportions = !a.canvas_ui.keep_proportions
+    if typed_canvas_size(a) is .Some((w, h)) { a.canvas_ui.size_ratio = w.to_f32() / h.to_f32() }
+}
+
+priv fn open_canvas_sizes(mut a: App) needs { Outside } {
+    let m = menu()
+    for s in CANVAS_SIZES { m = m.item(s.0.clone(), .Canvas(.SizePreset { width: s.1, height: s.2 })) }
+    open_menu(mut a, m, .Under(named("size-presets")))
+}
+
+/// The dialog's button: it stays open while a size makes no sense.
+priv fn resize_canvas(mut a: App, mut ev: Ev) needs { Outside } {
+    let .Some((width, height)) = typed_canvas_size(a) else { ev.stop = true; return }
+    let background = a.canvas.doc.background
+    canvas_commands(mut a, [.SetCanvas { width, height, background }])
+}
+
+pub fn canvas_dialog_body(a: App, d: CanvasDialog) -> El {
+    let presets = button("size-presets-button").ghost().small().label("Presets").dropdown_caret(true).el()
+    div().flex().flex_col().gap(u(4.0))
+        .child(div().flex().gap(u(3.0)).child(edge_field(a, .Width, "Width")).child(edge_field(a, .Height, "Height")))
+        .child(div().flex().items_center().justify_between()
+            .child(toggle("keep-proportions", "Keep proportions", a.canvas_ui.keep_proportions).on_click(.Canvas(.KeepProportions)))
+            .child(dropdown(a.ui, "size-presets", .TopLeft, presets, .Canvas(.SizePresets))))
+}
+
+priv fn edge_field(a: App, f: SizeField, label: str) -> El {
+    div().flex().flex_col().gap(u(1.5)).flex_1().child(div().text_xs().text_color(rgb(MUTED)).say(label.clone()))
+        .child(field(a.ui, .CanvasSize(f), FieldLook { suffix: .Some(div().text_xs().text_color(rgb(FAINT)).say("px")) }))
+}
+
+/// Crops the canvas to what was dragged with the Crop tool.
+priv fn crop_canvas_to(mut a: App, from: (f32, f32), to: (f32, f32)) needs { Outside } {
+    a.canvas.tool = .Move
+    if crop_command(from, to, a.canvas.doc.width, a.canvas.doc.height) is .Some(c) { canvas_commands(mut a, [c]) }
+}
+
+/// The box between two corners, whichever they are.
+pub fn dragged_box(from: (f32, f32), to: (f32, f32)) -> sp.canvas.Box {
+    box_of(std.f32.min(from.0, to.0), std.f32.min(from.1, to.1), std.f32.max(from.0, to.0), std.f32.max(from.1, to.1))
+}
+
+test "the other edge follows in proportion" {
+    assert edge_beside(1920, .Width, 16.0 / 9.0) == 1080
+    assert edge_beside(1080, .Height, 16.0 / 9.0) == 1920
+    assert edge_beside(1, .Width, 40.0) == 1
+    assert typed_edge(" 640 ") == .Some(640)
+    assert typed_edge("0").is_none() && typed_edge("20000").is_none() && typed_edge("x").is_none()
+}

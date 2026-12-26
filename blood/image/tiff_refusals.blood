@@ -1,0 +1,82 @@
+namespace sp.image
+
+// Why a TIFF file cannot be read, in the words Spectrum's Rust version has from its image and tiff
+// crates: a person and a program get the same answer from either edition.
+
+/// The file contradicts itself.
+@cold
+priv fn tiff_bad(why: str) -> sp.base.Fault {
+    sp.base.Fault.new("Format error decoding Tiff: format error: $why: format error: $why: $why")
+}
+
+/// A value or entry is not of the kind it must be.
+@cold
+priv fn tiff_kind() -> sp.base.Fault { tiff_bad("tag has invalid type") }
+
+@cold
+priv fn tiff_value(name: str) -> sp.base.Fault { tiff_bad("tag `$name` did not have the expected value type") }
+
+@cold
+priv fn tiff_missing(name: str) -> sp.base.Fault { tiff_bad("required tag `$name` not found") }
+
+@cold
+priv fn tiff_sizes() -> sp.base.Fault { tiff_bad("inconsistent sizes encountered") }
+
+/// A number too large for its place.
+@cold
+priv fn tiff_number_over() -> sp.base.Fault {
+    sp.base.Fault.new("Format error decoding Tiff: platform or format size limits exceeded: platform or format size limits exceeded")
+}
+
+/// The file ends too early.
+@cold
+priv fn tiff_short() -> sp.base.Fault { sp.base.Fault.new("failed to fill whole buffer") }
+
+/// The picture takes more room than there is for one.
+@cold
+priv fn tiff_over() -> sp.base.Fault { sp.base.Fault.new("Memory limit exceeded") }
+
+/// A kind of file neither edition reads.
+@cold
+priv fn tiff_beyond(what: str) -> sp.base.Fault {
+    sp.base.Fault.new("The decoder for Tiff does not support the format features $what")
+}
+
+/// Colors a kind of file has no place for.
+@cold
+priv fn no_color(kind: str, color: str) -> sp.base.Fault {
+    sp.base.Fault.new("The encoder or decoder for $kind does not support the color type `$color`")
+}
+
+/// What `n` in the file says about how numbers become light.
+priv fn light_name(n: u64) -> Option<str> {
+    .Some(match n {
+        0 => "WhiteIsZero"
+        1 => "BlackIsZero"
+        2 => "RGB"
+        3 => "RGBPalette"
+        4 => "TransparencyMask"
+        5 => "CMYK"
+        6 => "YCbCr"
+        8 => "CIELab"
+        9 => "IccLab"
+        10 => "CIELab"
+        _ => { return .None }
+    })
+}
+
+priv fn format_name(n: u64) -> str {
+    match n { 1 => "Uint", 2 => "Int", 3 => "IEEEFP", 4 => "Void", _ => "Unknown($n)" }
+}
+
+/// A way to pack samples that is not read.
+priv fn way_name(n: u64) -> str {
+    match n { 2 => "Huffman", 3 => "Fax3", 6 => "JPEG", 50000 => "ZSTD", 50001 => "WebP", _ => "Unknown($n)" }
+}
+
+priv fn listed(all: [str]) -> str {
+    let out = "["
+    for i in 0..all.len() { if i > 0 { out.push(", ") }; out.push(all[i]) }
+    out.push("]")
+    move out
+}

@@ -1,0 +1,53 @@
+/// A canvas's Overview, which its sidebar starts with: the tool and its settings, the selected layer,
+/// the foreground and background colors, and what can be done with a selection.
+namespace sp.app
+
+pub fn tool_sidebar(a: App) -> El {
+    if !a.canvas.is_open() { return div() }
+    let selected = a.has_canvas_selection()
+    let e = div().flex().flex_col().gap(u(6.0)).child(tool_button(a))
+    e = e.maybe(tool_settings(a))
+        .child(group("Selected layer", .None).child(selected_layer_row(a)))
+        .child(group("Colors", .None).child(color_pair(a)))
+    if !selected && !a.canvas.tool.selects() { return e }
+    let does = group("Selection", .None).gap(u(1.5)).child(div().flex().gap(u(1.5))
+        .child(chip("select-all", "All", false).on_click(.Canvas(.SelectAll)))
+        .child(chip("select-none", "None", false).on_click(.Canvas(.SelectNone)))
+        .child(chip("select-invert", "Invert", false).on_click(.Canvas(.SelectInvert))))
+    if selected {
+        does = does.child(div().flex().gap(u(1.5))
+            .child(chip("selection-fill", "Fill", false).on_click(.Canvas(.FillSelection)))
+            .child(chip("selection-delete", "Hide", false).on_click(.Canvas(.HideSelection)))
+            .child(chip("selection-crop", "Crop", false).on_click(.Canvas(.CropSelection))))
+    }
+    e.child(does)
+}
+
+/// The selected layer; a click opens the list of layers.
+priv fn selected_layer_row(a: App) -> El {
+    let e = div().id("overview-layer").h(40.0).px(u(3.0)).flex().items_center().gap(u(2.5)).rounded_md().border_1().border_color(rgb(BORDER))
+        .bg(rgb(SURFACE)).hover(lit(HOVER))
+    if a.canvas.selected_index() is .Some(i) {
+        let l = a.canvas.doc.layers[i]
+        e = e.child(icon_small(layer_icon(l.kind)).text_color(rgb(MUTED))).child(div().flex_1().min_w(0.0).truncate().text_sm().say(l.name.clone()))
+    } else {
+        e = e.child(div().flex_1().text_sm().text_color(rgb(FAINT)).say("No layer selected"))
+    }
+    e.child(icon_small(.ChevronRight).text_color(rgb(FAINT))).on_click(.Shell(.SetMode(.Layers)))
+}
+
+/// The current tool's own settings, if it has any.
+priv fn tool_settings(a: App) -> Option<El> {
+    let c = a.canvas_ui
+    match a.canvas.tool {
+        .Brush | .Eraser => .Some(group(if a.canvas.tool == .Brush { "Brush" } else { "Eraser" }, .None).gap(u(3.0))
+            .child(slider_row(a, "Size", fixed(c.brush_size, 0), Slide { id: "brush-size", value: c.brush_size, min: 1.0, max: 400.0, on: .Canvas(.BrushSize) }))
+            .child(slider_row(a, "Hardness", "${fixed(c.brush_hardness, 0)}%", Slide { id: "brush-hardness", value: c.brush_hardness, on: .Canvas(.BrushHardness) }))
+            .child(slider_row(a, "Opacity", "${fixed(c.brush_opacity, 0)}%", Slide { id: "brush-opacity", value: c.brush_opacity, min: 1.0, on: .Canvas(.BrushOpacity) })))
+        .Wand => .Some(group("Magic wand", .None).gap(u(3.0))
+            .child(slider_row(a, "Tolerance", fixed(std.f32.round(c.tolerance), 0), Slide { id: "wand-tolerance", value: c.tolerance, max: 255.0, on: .Canvas(.Tolerance) }))
+            .child(toggle("wand-contiguous", "Contiguous", c.contiguous).on_click(.Canvas(.Contiguous))))
+        .Move => .Some(toggle("auto-select", "Select layer on click", c.auto_select).on_click(.Canvas(.AutoSelect)))
+        _ => .None
+    }
+}

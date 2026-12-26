@@ -1,0 +1,174 @@
+/// Where the canvas and each of its layers' pictures are on screen in this frame.
+namespace sp.app
+
+/// The canvas on screen. Its corner is on a whole device pixel, so that a layer looks the same while it
+/// moves as when it rests.
+@derive(Copy)
+pub struct Board {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    /// Points for each canvas unit, and device pixels for each point.
+    pub scale: f32
+    pub pixel: f32
+}
+
+/// `at` is the area the canvas shows in.
+pub fn App.board(a: App, at: sp.window.Rect) -> Board {
+    let (r, scale) = a.canvas_rect()
+    let pixel = a.ui.scale
+    Board { x: at.x + std.f32.round((r.x - at.x) * pixel) / pixel, y: at.y + std.f32.round((r.y - at.y) * pixel) / pixel, w: r.w, h: r.h, scale, pixel }
+}
+
+pub fn Board.at(b: Board, p: (f32, f32)) -> (f32, f32) { (b.x + p.0 * b.scale, b.y + p.1 * b.scale) }
+
+pub fn Board.rect(b: Board) -> sp.window.Rect { rect(b.x, b.y, b.w, b.h) }
+
+/// Where a box on screen is drawn: from whole pixel to whole pixel, as everything laid out is.
+pub fn Board.settled(b: Board, r: sp.window.Rect) -> sp.window.Rect {
+    let x = std.f32.round(r.x * b.pixel)
+    let y = std.f32.round(r.y * b.pixel)
+    rect(x / b.pixel, y / b.pixel, (std.f32.round((r.x + r.w) * b.pixel) - x) / b.pixel, (std.f32.round((r.y + r.h) * b.pixel) - y) / b.pixel)
+}
+
+/// A box on the canvas as one on screen.
+pub fn Board.box(b: Board, c: sp.canvas.Box) -> sp.window.Rect {
+    rect(b.x + c.min.x * b.scale, b.y + c.min.y * b.scale, box_width(c) * b.scale, box_height(c) * b.scale)
+}
+
+/// Where a layer is now, following any drag: moved, resized, or while it is turned, where its latest
+/// picture has it.
+pub fn App.bounds_now(a: App, id: u64) -> Option<sp.canvas.Box> { a.bounds_after(id, if a.canvas.drag is .Some(d) && d.id == id { a.drag_delta() } else { .None }) }
+
+/// `bounds_now` for a drag that has come `by`.
+priv fn App.bounds_after(a: App, id: u64, by: Option<(f32, f32)>) -> Option<sp.canvas.Box> {
+    let c = a.canvas
+    let drawn: Option<sp.canvas.Box> = if c.art.layers.get_cloned(id) is .Some(s) { .Some(s.bounds) } else { .None }
+    // One that is only in the stroke being drawn is where its picture is.
+    let known = c.bounds.get_cloned(id)
+    if known.is_none() { known = drawn }
+    let .Some(b) = known else { return .None }
+    let .Some(d) = c.drag else { return .Some(b) }
+    if d.id != id { return .Some(b) }
+    if d.rotate { return .Some(drawn ?? b) }
+    if d.corner is .Some(corner) { return .Some(resized_box(b, corner, d.start, d.now).0) }
+    let (dx, dy) = by ?? ORIGIN
+    .Some(moved_box(b, dx, dy))
+}
+
+/// Where a picture goes for a layer now at `now`, from the canvas's corner: moved by whole pixels when
+/// it was drawn at this scale and size, or stretched over the layer while that is resized or its
+/// picture is for another scale.
+pub fn place_picture(s: Hung, now: sp.canvas.Box, scale: f32, pixel: f32) -> sp.window.Rect {
+    let device = scale * pixel
+    let factor = box_width(now) / std.f32.max(box_width(s.bounds), 0.001)
+    if std.f32.abs(factor - 1.0) < 0.001 && std.f32.abs(s.density - device) <= device * 0.002 {
+        // A layer that moved and moved back is a hair off a whole pixel.
+        let x = std.f32.round(s.x + (now.min.x - s.bounds.min.x) * s.density)
+        let y = std.f32.round(s.y + (now.min.y - s.bounds.min.y) * s.density)
+        return rect(x / pixel, y / pixel, s.wide / pixel, s.tall / pixel)
+    }
+    let x = now.min.x + (s.x / s.density - s.bounds.min.x) * factor
+    let y = now.min.y + (s.y / s.density - s.bounds.min.y) * factor
+    rect(x * scale, y * scale, s.w * factor * scale, s.h * factor * scale)
+}
+
+/// A picture of layer `layer` and where it goes, from the canvas's corner.
+@derive(Copy)
+priv struct Placed { layer: u64, image: sp.window.ImageId, at: sp.window.Rect, clip: Option<sp.window.Rect> = .None }
+
+/// Every picture of a canvas put together from its layers, from the bottom to the top.
+pub fn App.stack(a: App, scale: f32, pixel: f32) -> Vec<Placed> {
+    let c = a.canvas
+    let by = a.drag_delta()
+    let d = c.shown()
+    let out: Vec<Placed> = Vec.with_capacity(d.layers.len())
+    for i in 0..d.layers.len() {
+        // Those inside another are in its picture.
+        if !d.layers[i].visible || is_inside(d, i) { continue }
+        let id = d.layers[i].id
+        let .Some(now) = a.bounds_after(id, by) else { continue }
+        if c.art.unit is .Some(u) && u.holder == id && u.moved && u.rest is .Some(rest) && u.alone is .Some(alone) && a.bounds_after(u.member, by) is .Some(inner) {
+            // One moves inside this: the rest, then it, cut to this one's box.
+            let clip = rect(now.min.x * scale, now.min.y * scale, box_width(now) * scale, box_height(now) * scale)
+            out.push(Placed { layer: id, image: rest.image, at: place_picture(rest, now, scale, pixel) })
+            out.push(Placed { layer: id, image: alone.image, at: place_picture(alone, inner, scale, pixel), clip: .Some(clip) })
+            continue
+        }
+        if c.art.layers.get_cloned(id) is .Some(s) { out.push(Placed { layer: id, image: s.image, at: place_picture(s, now, scale, pixel) }) }
+        // Over it, the sharp part of one too large to draw whole.
+        if c.art.details.get_cloned(id) is .Some(s) { out.push(Placed { layer: id, image: s.image, at: place_picture(s, now, scale, pixel) }) }
+    }
+    out
+}
+
+/// The topmost layer under a point that shows and is not locked. A Paint layer covers the canvas, so it
+/// counts only where it has paint.
+pub fn CanvasState.layer_at(c: CanvasState, x: f32, y: f32) -> Option<u64> {
+    for back in 0..c.doc.layers.len() {
+        let l = c.doc.layers[c.doc.layers.len() - 1 - back]
+        if !l.visible || l.locked { continue }
+        let .Some(b) = c.bounds.get_cloned(l.id) else { continue }
+        if x < b.min.x || x > b.max.x || y < b.min.y || y > b.max.y { continue }
+        if l.kind is .Paint { program } && !is_painted_at(program, l.transform, x, y) { continue }
+        return .Some(l.id)
+    }
+    .None
+}
+
+/// Whether a stroke passes within its brush's reach of a point on the canvas.
+priv fn is_painted_at(p: sp.canvas.BrushProgram, t: sp.canvas.Transform, x: f32, y: f32) -> bool {
+    let px = (x - t.x) / std.f32.max(t.scale_x, 0.001)
+    let py = (y - t.y) / std.f32.max(t.scale_y, 0.001)
+    for s in p.strokes {
+        if s.style.mode == .Erase { continue }
+        let reach = s.style.size / 2.0 + 2.0
+        for i in 0..s.samples.len() {
+            let from = s.samples[if i == 0 { 0 } else { i - 1 }]
+            let to = s.samples[i]
+            let (dx, dy) = (to.x - from.x, to.y - from.y)
+            let long = dx * dx + dy * dy
+            let along = if long > 0.0 { sp.imaging.clamp(((px - from.x) * dx + (py - from.y) * dy) / long, 0.0, 1.0) } else { 0.0 }
+            if std.f32.hypot(from.x + dx * along - px, from.y + dy * along - py) <= reach { return true }
+        }
+    }
+    false
+}
+
+/// The layer a press with the Move tool takes. The first press takes a layer with all that is inside
+/// it, a second one, or one with Ctrl, what is under the pointer. When layers are not to be picked by
+/// pressing them, the selected one moves wherever the drag starts.
+pub fn App.picked_layer(a: App, x: f32, y: f32, deep: bool) -> Option<u64> {
+    let c = a.canvas
+    if !a.canvas_ui.auto_select && !deep && c.selected.is_some() { return c.selected }
+    let .Some(under) = c.layer_at(x, y) else { return .None }
+    if deep { return .Some(under) }
+    let holder = holder_of(c.doc, under)
+    if c.selected is .Some(s) && holder_of(c.doc, s) == holder { return .Some(under) }
+    holder
+}
+
+test "a picture for the scale on screen moves by whole pixels and another stretches" {
+    let s = Hung { image: sp.window.ImageId { n: 1 }, wide: 40.0, tall: 20.0, x: 20.0, y: 10.0, w: 20.0, h: 10.0, density: 2.0, bounds: box_of(10.0, 5.0, 30.0, 15.0) }
+    assert place_picture(s, box_of(10.6, 5.0, 30.6, 15.0), 1.0, 2.0) == rect(10.5, 5.0, 20.0, 10.0)
+    assert place_picture(s, box_of(10.0, 5.0, 50.0, 25.0), 1.0, 2.0) == rect(10.0, 5.0, 40.0, 20.0)
+    let back = s.moved(33.35, 7.77).moved(-33.35, -7.76)
+    assert place_picture(back, back.bounds, 1.0, 2.0) == rect(10.0, 5.0, 20.0, 10.0)
+    assert place_picture(s, box_of(10.0, 5.0, 30.0, 15.0), 3.0, 2.0) == rect(30.0, 15.0, 60.0, 30.0)
+}
+
+test "a press finds the topmost layer that shows, and paint only where there is some" {
+    let c = CanvasState {}
+    let program = sp.canvas.BrushProgram { version: 1, width: 100, height: 100, strokes: [] }
+    let stroke = sp.canvas.BrushStroke { style: sp.canvas.BrushStyle { size: 10.0 }, samples: [sp.canvas.BrushSample { x: 10.0, y: 10.0, pressure: 1.0 }, sp.canvas.BrushSample { x: 50.0, y: 10.0, pressure: 1.0 }] }
+    program.strokes.push(stroke)
+    c.doc.layers = [sp.canvas.Layer { id: 1 }, sp.canvas.Layer { id: 2, kind: .Paint { program } }]
+    c.bounds.insert(1, box_of(0.0, 0.0, 60.0, 60.0))
+    c.bounds.insert(2, box_of(0.0, 0.0, 100.0, 100.0))
+    assert c.layer_at(30.0, 14.0) == .Some(2)
+    assert c.layer_at(30.0, 40.0) == .Some(1)
+    assert c.layer_at(80.0, 80.0).is_none()
+    c.doc.layers[1].locked = true
+    assert c.layer_at(30.0, 14.0) == .Some(1)
+}

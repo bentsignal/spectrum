@@ -1,0 +1,219 @@
+/// Part of a developed photo at its own size, worked out from no more of the photo than it needs:
+/// for looking closely at a large photo without developing all of it.
+namespace sp.imaging
+
+/// Where each pixel of a turned, flipped, straightened, and cropped photo comes from.
+@derive(Copy)
+priv struct Geometry {
+    width: u32
+    height: u32
+    /// The size once turned, before the crop.
+    turned_w: u32
+    turned_h: u32
+    keep: PixelRegion
+    rotation: i32
+    flip_x: bool
+    flip_y: bool
+    straight: bool
+    sin: f32
+    cos: f32
+    zoom: f32
+}
+
+priv fn Geometry.of(width: u32, height: u32, a: Adjustments) -> Geometry {
+    let turned = a.rotation == 90 || a.rotation == 270
+    let (w, h) = if turned { (height, width) } else { (width, height) }
+    let keep = PixelRegion { x: 0, y: 0, width: w, height: h }
+    if a.crop is .Some(c) { keep = c.pixels(w, h) }
+    let (sin, cos) = std.f32.sin_cos(a.straighten * (std.f32.PI / 180.0))
+    let aspect = w.to_f32() / std.num.max(h, 1).to_f32()
+    let (asin, acos) = (std.f32.abs(sin), std.f32.abs(cos))
+    let zoom = std.f32.max(std.f32.max(acos + aspect * asin, acos + asin / aspect), 1.0)
+    Geometry {
+        width, height, turned_w: w, turned_h: h, keep, rotation: a.rotation, flip_x: a.flip_horizontal
+        flip_y: a.flip_vertical, straight: std.f32.abs(a.straighten) <= 0.01, sin, cos, zoom
+    }
+}
+
+/// Which pixel of the photo shows at a pixel of the turned photo.
+@inline
+priv fn Geometry.source(g: Geometry, x: u32, y: u32) -> (u32, u32) {
+    let y = if g.flip_y { g.turned_h - 1 - y } else { y }
+    let x = if g.flip_x { g.turned_w - 1 - x } else { x }
+    match g.rotation {
+        90 => (y, g.height - 1 - x)
+        180 => (g.width - 1 - x, g.height - 1 - y)
+        270 => (g.width - 1 - y, x)
+        _ => (x, y)
+    }
+}
+
+/// Where in the turned photo a pixel of the straightened one is read, before rounding.
+@inline
+priv fn Geometry.level(g: Geometry, x: u32, y: u32) -> (f32, f32) {
+    let right = g.turned_w.to_f32() - 1.0
+    let bottom = g.turned_h.to_f32() - 1.0
+    let (cx, cy) = (right * 0.5, bottom * 0.5)
+    let dx = (x.to_f32() - cx) / g.zoom
+    let dy = (y.to_f32() - cy) / g.zoom
+    (clamp(g.cos * dx + g.sin * dy + cx, 0.0, right), clamp((0.0 - g.sin) * dx + g.cos * dy + cy, 0.0, bottom))
+}
+
+/// The part of the photo that `part` of the placed photo is made from.
+priv fn Geometry.needs(g: Geometry, part: PixelRegion) -> PixelRegion {
+    let (left, top) = (g.keep.x + part.x, g.keep.y + part.y)
+    let (right, bottom) = (left + part.width - 1, top + part.height - 1)
+    let (x0, y0, x1, y1) = (left, top, right, bottom)
+    if !g.straight {
+        let (low_x, low_y) = (std.f32.INFINITY, std.f32.INFINITY)
+        let (high_x, high_y) = (0.0f32, 0.0f32)
+        for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+            let (sx, sy) = g.level(x, y)
+            low_x = std.f32.min(low_x, sx)
+            low_y = std.f32.min(low_y, sy)
+            high_x = std.f32.max(high_x, sx)
+            high_y = std.f32.max(high_y, sy)
+        }
+        // A pixel of slack covers rounding, and one more the neighbor each point blends with.
+        x0 = std.f32.max(low_x - 1.0, 0.0).to_u32()
+        y0 = std.f32.max(low_y - 1.0, 0.0).to_u32()
+        x1 = std.num.min(high_x.to_u32() + 2, g.turned_w - 1)
+        y1 = std.num.min(high_y.to_u32() + 2, g.turned_h - 1)
+    }
+    let (ax, ay) = g.source(x0, y0)
+    let (bx, by) = g.source(x1, y1)
+    let (sx, sy) = (std.num.min(ax, bx), std.num.min(ay, by))
+    PixelRegion { x: sx, y: sy, width: std.num.max(ax, bx) - sx + 1, height: std.num.max(ay, by) - sy + 1 }
+}
+
+/// `part` of the placed photo, from `image`, which holds region `held` of the photo.
+priv fn Geometry.cut(g: Geometry, image: Pixels, held: PixelRegion, part: PixelRegion) -> Pixels needs { std.tasks.Tasks } {
+    let out = Pixels.new(part.width, part.height)
+    let stride = part.width.to_u64() * 4
+    if stride == 0 { return out }
+    std.tasks.par_for_chunks_mut(mut out.data, stride * 8) { index, mut chunk =>
+        for r in 0..chunk.len() / stride {
+            let y = g.keep.y + part.y + (index * 8 + r).to_u32()
+            if g.straight {
+                g.copy_row(image.data, held, g.keep.x + part.x, y, mut chunk[r * stride..(r + 1) * stride])
+            } else {
+                g.level_row(image.data, held, g.keep.x + part.x, y, mut chunk[r * stride..(r + 1) * stride])
+            }
+        }
+    }
+    out
+}
+
+/// A row of the turned photo from column `left`, which is a row or a column of the photo.
+priv fn Geometry.copy_row(g: Geometry, data: [u8], held: PixelRegion, left: u32, y: u32, mut line: [u8]) {
+    let n = line.len() / 4
+    let (sx, sy) = g.source(left, y)
+    let from = ((sy - held.y).to_u64() * held.width.to_u64() + (sx - held.x).to_u64()) * 4
+    if g.rotation == 0 && !g.flip_x {
+        let _ = std.slice.copy_from(mut line[0..n * 4], data[from..from + n * 4])
+        return
+    }
+    if n < 2 {
+        for c in 0..4u64 { line[c] = data[from + c] }
+        return
+    }
+    let (nx, ny) = g.source(left + 1, y)
+    let step = ((ny.to_i64() - sy.to_i64()) * held.width.to_i64() + nx.to_i64() - sx.to_i64()) * 4
+    let at = from.to_i64()
+    for i in 0..n {
+        let here = data[at.to_u64()..at.to_u64() + 4]
+        for c in 0..4u64 { line[i * 4 + c] = here[c] }
+        at += step
+    }
+}
+
+/// A row of the straightened photo from column `left`, each pixel blended from four.
+priv fn Geometry.level_row(g: Geometry, data: [u8], held: PixelRegion, left: u32, y: u32, mut line: [u8]) {
+    for column in 0..line.len() / 4 {
+        let (sx, sy) = g.level(left + column.to_u32(), y)
+        let (x0, y0) = (sx.to_u32(), sy.to_u32())
+        let x1 = std.num.min(x0 + 1, g.turned_w - 1)
+        let y1 = std.num.min(y0 + 1, g.turned_h - 1)
+        let (tx, ty) = (sx - x0.to_f32(), sy - y0.to_f32())
+        let corners: [simd<f32, 4>; 4] = [std.simd.f32x4.splat(0.0); 4]
+        let places = [g.source(x0, y0), g.source(x1, y0), g.source(x0, y1), g.source(x1, y1)]
+        for i in 0..4u64 {
+            let p = places[i]
+            let at = ((p.1 - held.y).to_u64() * held.width.to_u64() + (p.0 - held.x).to_u64()) * 4
+            corners[i] = std.simd.f32x4.from_array([data[at].to_f32(), data[at + 1].to_f32(), data[at + 2].to_f32(), data[at + 3].to_f32()])
+        }
+        let (right, across) = (std.simd.f32x4.splat(tx), std.simd.f32x4.splat(1.0 - tx))
+        let above = corners[0] * across + corners[1] * right
+        let below = corners[2] * across + corners[3] * right
+        let mixed = (above * std.simd.f32x4.splat(1.0 - ty) + below * std.simd.f32x4.splat(ty) + std.simd.f32x4.splat(0.5)).to_array()
+        for c in 0..4u64 { line[column * 4 + c] = mixed[c].to_u8() }
+    }
+}
+
+priv fn PixelRegion.grown(r: PixelRegion, by: u32, width: u32, height: u32) -> PixelRegion {
+    let x = if r.x > by { r.x - by } else { 0u32 }
+    let y = if r.y > by { r.y - by } else { 0u32 }
+    PixelRegion { x, y, width: std.num.min(r.x + r.width + by, width) - x, height: std.num.min(r.y + r.height + by, height) - y }
+}
+
+/// The part of `image` inside `r`, both placed in the whole picture.
+priv fn Pixels.narrowed(move image: Pixels, was: PixelRegion, r: PixelRegion) -> Pixels {
+    if was == r { return move image }
+    image.cropped(PixelRegion { x: r.x - was.x, y: r.y - was.y, width: r.width, height: r.height })
+}
+
+/// What each step of rendering a part works on: every step reads a little around what it makes.
+@derive(Copy)
+priv struct Steps {
+    /// What sharpening starts from.
+    sharp: PixelRegion
+    /// What color and spots start from: with the rings of the spots that show.
+    spotted: PixelRegion
+    /// What noise reduction starts from.
+    noisy: PixelRegion
+}
+
+priv fn Steps.of(g: Geometry, a: Adjustments, part: PixelRegion) -> Steps {
+    let (w, h) = (g.keep.width, g.keep.height)
+    let sharp = part.grown(if a.sharpening > 0.0 { 2 } else { 0 }, w, h)
+    let spotted = with_rings(sharp, a.spots, w, h)
+    Steps { sharp, spotted, noisy: spotted.grown(if a.noise_reduction > 0.0 { 4 } else { 0 }, w, h) }
+}
+
+/// The part of a `width` x `height` image that `part` of it rendered with `adjustments` is made
+/// from. `part` is not empty and lies inside the result, whose size `adjusted_size` gives.
+pub fn region_needed(width: u32, height: u32, adjustments: Adjustments, part: PixelRegion) -> PixelRegion {
+    let a = adjustments.sanitized()
+    let g = Geometry.of(width, height, a)
+    g.needs(Steps.of(g, a, part).noisy)
+}
+
+/// `part` of `render(image, adjustments, 0)`, to the same pixels. `part` lies inside the result,
+/// whose size `adjusted_size` gives.
+pub fn render_region(image: Pixels, adjustments: Adjustments, part: PixelRegion) -> Pixels needs { std.tasks.Tasks } {
+    render_held(image, PixelRegion { x: 0, y: 0, width: image.width, height: image.height }, (image.width, image.height), adjustments, part)
+}
+
+/// `render_region` of an image of `size` of which only region `held` is at hand, which has to hold
+/// what `region_needed` asks for.
+pub fn render_held(image: Pixels, held: PixelRegion, size: (u32, u32), adjustments: Adjustments, part: PixelRegion) -> Pixels needs { std.tasks.Tasks } {
+    let a = adjustments.sanitized()
+    let g = Geometry.of(size.0, size.1, a)
+    let (w, h) = (g.keep.width, g.keep.height)
+    let steps = Steps.of(g, a, part)
+    let out = g.cut(image, held, steps.noisy)
+    if a.noise_reduction > 0.0 {
+        let soft = blur(out, 1.6)
+        blend_toward(mut out, soft, a.noise_reduction / 100.0 * 0.75)
+    }
+    out = out.narrowed(steps.noisy, steps.spotted)
+    let at = Placement { x: steps.spotted.x, y: steps.spotted.y, full_width: w, full_height: h }
+    apply_color(mut out, a, at)
+    if !a.spots.is_empty() { repair_spots(mut out, a.spots, at, steps.sharp) }
+    out = out.narrowed(steps.spotted, steps.sharp)
+    if a.sharpening > 0.0 {
+        let soft = blur(out, 1.1)
+        unsharp(mut out, soft, a.sharpening / 100.0 * 1.8)
+    }
+    out.narrowed(steps.sharp, part)
+}

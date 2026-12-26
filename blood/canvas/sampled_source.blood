@@ -1,0 +1,231 @@
+namespace sp.canvas
+
+pub const SAMPLED_SOURCE_VERSION: u32 = 2
+pub const MAX_SAMPLED_SOURCE_NAME_CHARS: u64 = 256
+pub const MAX_SAMPLED_SOURCES_PER_DOCUMENT: u64 = 1024
+pub const MAX_SAMPLED_SOURCE_METADATA_BYTES: u64 = 8 * 1024 * 1024
+pub const MAX_SAMPLED_SOURCE_INLINE_MASK_BYTES: u64 = 16 * 1024 * 1024
+
+/// The largest image a canvas reads as one source.
+pub const MAX_RASTER_FILE_BYTES: u64 = 512 * 1024 * 1024
+
+/// A raster layer as it was when Clone Stamp picked it, so later edits to the layer do not change
+/// what was already stamped.
+@derive(std.Eq, std.Json)
+pub struct SampledSource {
+    pub version: u32
+    pub source_layer_id: u64
+    pub source_layer_name: str
+    pub path: str
+    pub content_hash: str
+    pub width: u32
+    pub height: u32
+    /// The picked point, in the image's own pixels.
+    pub anchor_local: sp.imaging.Point
+    pub source_transform: Transform
+    pub adjustments: sp.imaging.Adjustments
+    @std.Json(omit_empty) pub pixel_mask: Option<PixelMask> = .None
+    @std.Json(omit_empty) pub vector_mask: Option<VectorMask> = .None
+}
+
+/// Picks `point` of the canvas on a raster layer.
+pub fn SampledSource.capture(layer: Layer, point: sp.imaging.Point) -> SampledSource needs { std.sys.Fs } fails { sp.base.Fault } {
+    let .Raster { path } = layer.kind else { fail fault("Clone Stamp source must be a Raster layer") }
+    if !point.is_finite() { fail fault("Clone Stamp source point must be finite") }
+    layer.transform.validate()?
+    validate_plain_adjustments(layer.adjustments)?
+    let resolved = std.sys.Fs.resolve(path) catch { e => fail sp.base.io(e, "could not capture Clone Stamp source $path") }
+    let bytes = read_raster_file(resolved)?
+    let size = checked_dimensions(bytes)?
+    let local = document_to_local(point, size, layer.transform)
+    if local.x < 0.0 || local.y < 0.0 || local.x >= size.0.to_f32() || local.y >= size.1.to_f32() {
+        fail fault("Clone Stamp source point is outside the Raster source")
+    }
+    let name = ""
+    let taken: u64 = 0
+    for c in layer.name.chars() {
+        if taken == MAX_SAMPLED_SOURCE_NAME_CHARS { break }
+        name.push_char(c)
+        taken += 1
+    }
+    let source = SampledSource {
+        version: SAMPLED_SOURCE_VERSION
+        source_layer_id: layer.id
+        source_layer_name: move name
+        path: move resolved
+        content_hash: std.enc.hex_str(std.crypto.sha256(bytes))
+        width: size.0
+        height: size.1
+        anchor_local: local
+        source_transform: layer.transform
+        adjustments: layer.adjustments.clone()
+        pixel_mask: layer.pixel_mask.clone()
+        vector_mask: layer.vector_mask.clone()
+    }
+    source.validate()?
+    source
+}
+
+/// Fails when the record does not make sense; does not look at the file.
+pub fn SampledSource.validate(s: SampledSource) fails { sp.base.Fault } {
+    if s.version != SAMPLED_SOURCE_VERSION {
+        fail fault("unsupported sampled source version ${s.version} (expected $SAMPLED_SOURCE_VERSION)")
+    }
+    if s.source_layer_id == 0 { fail fault("sampled source layer identity must be nonzero") }
+    if count_chars(s.source_layer_name) > MAX_SAMPLED_SOURCE_NAME_CHARS {
+        fail fault("sampled source layer name exceeds its character limit")
+    }
+    if s.content_hash.len() != 64 || !std.enc.is_lower_hex(s.content_hash) {
+        fail fault("sampled source content hash must be lowercase SHA-256")
+    }
+    if s.width == 0 || s.height == 0 || s.width > MAX_CANVAS_DIMENSION || s.height > MAX_CANVAS_DIMENSION {
+        fail fault("sampled source dimensions are outside canvas limits")
+    }
+    if !s.anchor_local.is_finite() { fail fault("sampled source anchor must be finite") }
+    s.source_transform.validate()?
+    let a = s.anchor_local
+    if a.x < 0.0 || a.y < 0.0 || a.x >= s.width.to_f32() || a.y >= s.height.to_f32() {
+        fail fault("sampled source anchor is outside its Raster source")
+    }
+    validate_plain_adjustments(s.adjustments)?
+    if s.pixel_mask is .Some(mask) {
+        let pixels = mask.width.to_u64() * mask.height.to_u64()
+        if mask.width != s.width || mask.height != s.height || pixels > MAX_COLOR_SELECTION_PIXELS
+            || pixels != mask.alpha.bytes.len() || !mask.has_valid_identity() {
+            fail fault("sampled source pixel mask is malformed or has mismatched dimensions")
+        }
+    }
+    if s.vector_mask is .Some(mask) { mask.validate()? }
+}
+
+/// Fails when the image file is no longer the one that was picked.
+pub fn SampledSource.validate_file(s: SampledSource) needs { std.sys.Fs } fails { sp.base.Fault } {
+    s.validate()?
+    let bytes = read_raster_file(s.path) catch { e => fail e.because("could not validate Clone Stamp source ${s.path}") }
+    s.validate_bytes(bytes)?
+}
+
+/// Fails when `bytes` are not the image that was picked.
+pub fn SampledSource.validate_bytes(s: SampledSource, bytes: [u8]) fails { sp.base.Fault } {
+    if std.enc.hex_str(std.crypto.sha256(bytes)) != s.content_hash {
+        fail fault("Clone Stamp source bytes do not match their captured SHA-256")
+    }
+    let size = checked_dimensions(bytes)?
+    if size.0 != s.width || size.1 != s.height { fail fault("Clone Stamp source dimensions changed after capture") }
+}
+
+/// The source's id: the hash of everything but where its file is.
+pub fn SampledSource.stable_id(s: SampledSource) -> str fails { sp.base.Fault } {
+    s.validate()?
+    let canonical = s.clone()
+    canonical.path = ""
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(canonical))))
+}
+
+/// Where stamped pixels come from: a point of the painted layer to a point of the source.
+@derive(Copy, std.Eq, std.Json)
+pub struct SampledSourceMapping {
+    pub xx: f32
+    pub xy: f32
+    pub yx: f32
+    pub yy: f32
+    pub tx: f32
+    pub ty: f32
+}
+
+/// The mapping that puts the source's picked point at `anchor` and keeps canvas distances.
+pub fn SampledSourceMapping.capture(
+    source: SampledSource, anchor: sp.imaging.Point, size: (u32, u32), transform: Transform,
+) -> SampledSourceMapping fails { sp.base.Fault } {
+    transform.validate()?
+    if !anchor.is_finite() { fail fault("Clone Stamp destination anchor must be finite") }
+    let source_size = (source.width, source.height)
+    if source.source_transform.scale_x <= 0.0 || source.source_transform.scale_y <= 0.0 {
+        fail fault("Clone Stamp affine mapping is singular")
+    }
+    let from = local_to_document(source.anchor_local, source_size, source.source_transform)
+    let to = local_to_document(anchor, size, transform)
+    let mapped: [sp.imaging.Point; 3] = [ORIGIN, ORIGIN, ORIGIN]
+    let points = [ORIGIN, sp.imaging.Point.new(1.0, 0.0), sp.imaging.Point.new(0.0, 1.0)]
+    for i in 0..3u64 {
+        let p = local_to_document(points[i], size, transform)
+        let at = sp.imaging.Point.new(from.x + p.x - to.x, from.y + p.y - to.y)
+        mapped[i] = document_to_local(at, source_size, source.source_transform)
+    }
+    let origin = mapped[0]
+    let mapping = SampledSourceMapping {
+        xx: mapped[1].x - origin.x
+        xy: mapped[2].x - origin.x
+        yx: mapped[1].y - origin.y
+        yy: mapped[2].y - origin.y
+        tx: origin.x
+        ty: origin.y
+    }
+    mapping.validate()?
+    mapping
+}
+
+pub fn SampledSourceMapping.validate(m: SampledSourceMapping) fails { sp.base.Fault } {
+    for value in [m.xx, m.xy, m.yx, m.yy, m.tx, m.ty] {
+        if !std.f32.is_finite(value) { fail fault("Clone Stamp destination-to-source mapping must be finite") }
+    }
+    let determinant = m.xx * m.yy - m.xy * m.yx
+    if !std.f32.is_finite(determinant) || std.f32.abs(determinant) <= 1.0e-8 {
+        fail fault("Clone Stamp destination-to-source mapping must be invertible")
+    }
+}
+
+/// The source point stamped at `p`.
+@inline
+pub fn SampledSourceMapping.map(m: SampledSourceMapping, p: sp.imaging.Point) -> sp.imaging.Point {
+    sp.imaging.Point.new(m.xx * p.x + m.xy * p.y + m.tx, m.yx * p.x + m.yy * p.y + m.ty)
+}
+
+/// What a Clone Stamp stroke paints from. `CurrentClone` stands for the document's picked source
+/// until the stroke is applied, and never appears in a stored document.
+@derive(std.Eq, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum BrushSource {
+    CurrentClone,
+    CloneStamp { source_id: str, mapping: SampledSourceMapping },
+}
+
+// Clone Stamp maps pixels one to one, so anything that moves the source's pixels must be off.
+priv fn validate_plain_adjustments(a: sp.imaging.Adjustments) fails { sp.base.Fault } {
+    validate_adjustments(a)?
+    if a.rotation != 0 || a.flip_horizontal || a.flip_vertical || std.f32.abs(a.straighten) > 0.01 || a.crop is .Some(_) {
+        fail fault("Clone Stamp source cannot have crop, flip, rotation, or straighten adjustments; reset them before setting the source")
+    }
+}
+
+priv fn document_to_local(p: sp.imaging.Point, size: (u32, u32), t: Transform) -> sp.imaging.Point {
+    let cx = size.0.to_f32() * t.scale_x * 0.5
+    let cy = size.1.to_f32() * t.scale_y * 0.5
+    let dx = p.x - t.x - cx
+    let dy = p.y - t.y - cy
+    let (sin, cos) = std.f32.sin_cos(-radians(t.rotation))
+    sp.imaging.Point.new((dx * cos - dy * sin + cx) / t.scale_x, (dx * sin + dy * cos + cy) / t.scale_y)
+}
+
+priv fn local_to_document(p: sp.imaging.Point, size: (u32, u32), t: Transform) -> sp.imaging.Point {
+    let cx = size.0.to_f32() * t.scale_x * 0.5
+    let cy = size.1.to_f32() * t.scale_y * 0.5
+    let dx = p.x * t.scale_x - cx
+    let dy = p.y * t.scale_y - cy
+    let (sin, cos) = rotation_sin_cos(t.rotation)
+    sp.imaging.Point.new(t.x + cx + dx * cos - dy * sin, t.y + cy + dx * sin + dy * cos)
+}
+
+priv fn read_raster_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let stat = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not open $path") }
+    if stat.len > MAX_RASTER_FILE_BYTES { fail fault("$path is larger than the 512 MiB a canvas reads") }
+    std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not open $path") }
+}
+
+priv fn checked_dimensions(bytes: [u8]) -> (u32, u32) fails { sp.base.Fault } {
+    let size = sp.image.dimensions(bytes)?
+    if size.0 == 0 || size.1 == 0 || size.0 > MAX_CANVAS_DIMENSION || size.1 > MAX_CANVAS_DIMENSION {
+        fail fault("Clone Stamp raster dimensions are outside canvas limits")
+    }
+    size
+}

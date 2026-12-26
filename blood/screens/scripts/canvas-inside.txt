@@ -1,0 +1,68 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+click 700 580
+wait 300
+move 700 580
+down 700 580
+drag 720 500
+drag 783 330
+up 783 330
+wait 1200
+shot text-over
+key ctrl-1
+wait 500
+shot list
+key ctrl-3
+wait 500
+wheel 140 600 0 -20
+wait 500
+shot inside-button
+click 140 696
+wait 1200
+shot inside
+move 760 300
+down 760 300
+drag 790 330
+drag 830 350
+wait 300
+shot holder-or-text
+up 830 350
+wait 1200
+shot inside-moved
+key down
+key down
+wait 900
+key ctrl-1
+key ctrl-1
+key escape
+wait 300
+move 783 250
+down 783 250
+drag 783 300
+drag 760 400
+wait 300
+shot unit-moving
+up 760 400
+wait 1200
+shot unit-moved
+key ctrl-z
+wait 1000
+move 800 640
+wait 300
+shot unit-undone
+click 650 200
+wait 300
+key m
+move 520 100
+down 520 100
+drag 700 300
+up 700 300
+wait 500
+key ctrl-3
+wait 700
+shot mask-buttons
+click 141 454
+wait 1200
+shot masked

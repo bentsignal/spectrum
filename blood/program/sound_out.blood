@@ -1,0 +1,178 @@
+/// Playing sound: one thread decodes or mixes ahead, and another keeps the output fed, so a slow
+/// read is never heard. What the output has played is the playback clock, so pictures follow the
+/// sound.
+namespace sp.program
+
+/// Sound kept ahead of the output: half a second.
+priv const SOUND_AHEAD: u64 = 48000
+/// Stereo frames read at a time.
+priv const SOUND_PIECE: u64 = 4096
+
+/// What the sound threads play.
+priv enum SoundScene {
+    Nothing
+    File { path: str }
+    Edit { video: sp.video.Video }
+}
+
+@derive(Copy)
+priv struct SoundStart { from: sp.time.Time, track: u64, generation: u64 }
+
+priv struct SoundDesk {
+    scene: Option<SoundScene>
+    /// The new scene is another version of the last: files stay open.
+    edited: bool
+    start: Option<SoundStart>
+    /// Grows on every start and stop, so stale sound is dropped.
+    generation: u64
+    /// Sound of this generation is ready to play or playing.
+    playing: bool
+    /// All of it is read; the output runs on in silence.
+    ended: bool
+    /// Interleaved stereo waiting to play, from `taken` on.
+    waiting: Vec<f32>
+    taken: u64
+    volume: f32
+    /// Frames heard since playing began, and when that was so.
+    heard: u64
+    heard_ns: u64
+    /// No output could be opened for what plays now.
+    unavailable: bool
+    /// The player is gone: the threads here ring each other, so their bells alone never say.
+    closed: bool
+}
+
+pub fn SoundDesk.new() -> SoundDesk {
+    SoundDesk {
+        scene: .None, edited: false, start: .None, generation: 0, playing: false, ended: false, waiting: [], taken: 0
+        volume: 1.0, heard: 0, heard_ns: 0, unavailable: false, closed: false
+    }
+}
+
+/// Stops the sound at once, or starts it over from `from`.
+pub fn SoundDesk.restart(mut d: SoundDesk, from: Option<(sp.time.Time, u64)>) {
+    d.generation += 1
+    d.playing = false
+    d.ended = false
+    d.waiting.clear()
+    d.taken = 0
+    d.heard = 0
+    // An output may be there by now.
+    d.unavailable = false
+    d.start = if from is .Some(f) { .Some(SoundStart { from: f.0, track: f.1, generation: d.generation }) } else { .None }
+}
+
+/// How long the sound has played, in nanoseconds: nothing until it begins.
+pub fn SoundDesk.heard_for(d: SoundDesk, now_ns: u64) -> Option<u64> {
+    if !d.playing { return .None }
+    let heard = d.heard * 1000000 / 48
+    // The output says where it is every few milliseconds; between, it goes on.
+    if d.heard > 0 && now_ns > d.heard_ns { heard += std.num.min(now_ns - d.heard_ns, 30000000) }
+    .Some(heard)
+}
+
+priv linear struct SoundStage {
+    scene: SoundScene
+    /// The open file: none, or one, and which track of it.
+    readers: Vec<sp.media.AudioReader>
+    track: u64
+    program: Program
+    position: sp.time.Time
+}
+
+/// Reads or mixes sound ahead until the player closes.
+priv fn make_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.sync.Channel<u8>, output: std.sync.Channel<u8>) needs { sp.media.Native, Files } {
+    let out = output.sink()
+    let stage = SoundStage { scene: .Nothing, readers: Vec.new_linear(), track: 0, program: Program.new(), position: sp.time.Time.zero() }
+    let active: Option<u64> = .None
+    let piece: Vec<f32> = Vec.filled(SOUND_PIECE * 2, 0.0f32)
+    let full = false
+    loop {
+        if active is .None { let _ = wait_for_bell(bell, .None) } else if full { let _ = wait_for_bell(bell, .Some(20000000)) }
+        let (scene, edited, start, room, generation, closed) = std.sync.Shared.with_mutex(desk) { mut d =>
+            let start = d.start
+            d.start = .None
+            (std.mem.take(mut d.scene), d.edited, start, d.waiting.len() - d.taken < SOUND_AHEAD, d.generation, d.closed)
+        }
+        if closed { break }
+        if move scene is .Some(new) { stage.take_up(move new, edited) }
+        if active is .Some(g) && g != generation { active = .None }
+        if start is .Some(s) {
+            active = try { stage.start(s)?; Option.Some(s.generation) } catch { _ => Option<u64>.None }
+        }
+        let .Some(playing) = active else { continue }
+        full = !room
+        if full { continue }
+        let frames = try { stage.read(mut piece)? } catch { _ => 0u64 }
+        let kept = std.sync.Shared.with_mutex(desk) { mut d =>
+            if d.generation != playing { return false }
+            d.make_room()
+            for i in 0..frames * 2 { d.waiting.push(piece[i]) }
+            d.playing = true
+            d.ended = frames < SOUND_PIECE
+            true
+        }
+        if !kept || frames < SOUND_PIECE { active = .None }
+        ring(out)
+    }
+    std.sync.Sink.release(move out)
+    let SoundStage { readers, program, .. } = move stage
+    readers.drain_with { move r => r.close() }
+    program.close()
+}
+
+/// Drops what has played once it is worth moving the rest.
+priv fn SoundDesk.make_room(mut d: SoundDesk) {
+    if d.taken < SOUND_AHEAD { return }
+    let rest = d.waiting.len() - d.taken
+    for i in 0..rest { d.waiting[i] = d.waiting[d.taken + i] }
+    d.waiting.truncate(rest)
+    d.taken = 0
+}
+
+priv fn SoundStage.take_up(mut s: SoundStage, move scene: SoundScene, edited: bool) needs { sp.media.Native } {
+    if !edited {
+        while s.readers.try_pop() is .Some(r) { r.close() }
+        let old = std.mem.replace(mut s.program, Program.new())
+        old.close()
+    }
+    s.scene = move scene
+}
+
+priv fn SoundStage.start(mut s: SoundStage, start: SoundStart) needs { sp.media.Native } fails { sp.base.Fault } {
+    s.position = start.from
+    let .File { path } = s.scene else { return }
+    if s.readers.len() > 0 && s.track != start.track { while s.readers.try_pop() is .Some(r) { r.close() } }
+    if s.readers.len() == 0 {
+        s.readers.push_linear(sp.media.AudioReader.open(path, start.track)?)
+        s.track = start.track
+    }
+    s.readers[0].seek(start.from)?
+}
+
+/// Fills `out` and returns the stereo frames written; fewer than asked means the sound ended.
+priv fn SoundStage.read(mut s: SoundStage, mut out: [f32]) -> u64 needs { sp.media.Native, Files } fails { sp.base.Fault } {
+    if s.readers.len() > 0 { return s.readers[0].read(mut out)? }
+    let .Edit { video } = s.scene else { return 0 }
+    if s.position >= video.duration() { return 0 }
+    let frames = out.len() / 2
+    let end = s.position.plus(sp.time.Time.from_samples(frames.to_i64(), RATE))
+    find_sounding(mut s.program, video, s.position, end)
+    s.program.sound(video, s.position, mut out)?
+    s.position = end
+    frames
+}
+
+/// Tells a program where the files behind the sound between two times are.
+priv fn find_sounding(mut p: Program, video: sp.video.Video, from: sp.time.Time, to: sp.time.Time) needs { sp.media.Native, Files } {
+    let none: Vec<(str, u32)> = []
+    for track in video.tracks {
+        if track.kind != .Audio || track.muted { continue }
+        for at in 0..track.clips.len() {
+            if track.clips[at].start >= to || track.clips[at].end() <= from { continue }
+            find_file(mut p, mut none, track.clips[at].source, 0, false)
+            // A crossfade plays the clip before too.
+            if track.clips[at].crossfade && track.before(at) is .Some(b) { find_file(mut p, mut none, track.clips[b].source, 0, false) }
+        }
+    }
+}

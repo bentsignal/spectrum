@@ -1,0 +1,276 @@
+/// `canvas benchmark`: drawing whole canvases, and what a window sees of huge ones.
+namespace sp.cli
+
+/// Gradients of 32 stops over a 16K canvas at 8x: the slowest kinds to find a color in.
+priv fn time_gradients(mut r: Report, p: Profile) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let stops: Vec<sp.imaging.GradientStop> = []
+    for i in 0..32u32 {
+        let color = rgba((i * 71 % 256).to_u8(), (i * 43 % 256).to_u8(), (i * 19 % 256).to_u8(), (55 + i * 6).to_u8())
+        stops.push(sp.imaging.GradientStop { position: i.to_f32() / 31.0, color })
+    }
+    let small = area(41357, 29113, 320, 180)
+    let large = area(67891, 52347, 640, 400)
+    for (name, kind) in [("radial", sp.imaging.GradientKind.Radial), ("angle", sp.imaging.GradientKind.Angle)] {
+        let d = sp.canvas.Document.new("Adversarial gradient", 16384, 16384)
+        d.layers.push(sp.canvas.Layer {
+            id: 1
+            shape_fill: .Some(.Gradient(sp.imaging.Gradient {
+                kind, angle: 137.0, stops: stops.clone(), center: sp.imaging.Point.new(0.37, 0.63), radius: 0.41, spread: .Reflect, offset: -0.173, extent: 0.731
+            }))
+            kind: .Rectangle { width: 16384, height: 16384, color: rgba(255, 255, 255, 255), corner_radius: 0.0 }
+        })
+        check_strips(d, small)?
+        check_strips(d, large)?
+        r.add("8x_16k_32_stop_${name}_gradient_320x180_arbitrary_viewport", time_region(d, 8.0, small, 7)?, budget(p, 30.0, 150.0))
+        r.add("8x_16k_32_stop_${name}_gradient_640x400_uneven_strips", time_region(d, 8.0, large, 7)?, budget(p, 100.0, 500.0))
+    }
+}
+
+/// Fails unless a region drawn in uneven strips is the region drawn at once.
+priv fn check_strips(d: sp.canvas.Document, whole: sp.imaging.PixelRegion) needs { std.sys.Fs, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let full = sp.canvas.render_document_region(d, 8.0, whole)?
+    let widths: [u32; 11] = [1, 17, 3, 89, 2, 131, 7, 53, 197, 5, 211]
+    let x: u32 = 0
+    let n: u64 = 0
+    while x < whole.width {
+        let width = std.num.min(widths[n % 11], whole.width - x)
+        let strip = sp.canvas.render_document_region(d, 8.0, area(whole.x + x, whole.y, width, whole.height))?
+        if strip.data != full.cropped(area(x, 0, width, whole.height)).data { fail sp.base.Fault.new("a gradient drawn in strips differs from one drawn whole") }
+        x += width
+        n += 1
+    }
+}
+
+/// Whole canvases of many layers, and single shapes and layers.
+priv fn time_scenes(mut r: Report, folder: str, font: str) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    r.add("1600x1200_24_layer_composite", time_region(stacked_rectangles()?, 1.0, area(0, 0, 1600, 1200), 7)?, 2000.0)
+
+    let dissolve = sp.canvas.Document.new("Direct Dissolve benchmark", 960, 540)
+    dissolve.background = rgba(17, 23, 31, 255)
+    dissolve.layers.push(sp.canvas.Layer {
+        id: 1, opacity: 0.5, blend_mode: .Dissolve, dissolve_seed: 0x12345678
+        kind: .Ellipse { width: 480, height: 320, color: rgba(230, 80, 150, 255) }
+    })
+    let s = samples(15)
+    while s.more() {
+        let frame = s.ms.len().to_f32()
+        dissolve.layers[0].transform = sp.canvas.Transform {
+            x: 165.0 + frame * 2.0, y: 100.0 + frame, scale_x: 1.0 + frame / 100.0, scale_y: 1.0 - frame / 200.0, rotation: frame * 2.0
+        }
+        let start = std.sys.Clock.now()
+        used(for_screen(sp.canvas.render_document_region(dissolve.clone(), 2.0, area(0, 0, 1920, 1080))?))
+        s.add(start)
+    }
+    r.add("seeded_dissolve_direct_transform_composite", s, 100.0)
+
+    let shape = sp.canvas.Document.new("Scaled shape", 800, 600)
+    shape.layers.push(sp.canvas.Layer { id: 1, kind: .Ellipse { width: 32, height: 24, color: rgba(93, 216, 199, 255) } })
+    let drawn = samples(9)
+    while drawn.more() {
+        let start = std.sys.Clock.now()
+        used(sp.canvas.rasterized_shape(shape, 1, 16.0)?.0)
+        drawn.add(start)
+    }
+    r.add("16x_parametric_shape_raster", drawn, 16.0)
+
+    let modes = sp.canvas.BlendMode.all()
+    let blend = sp.canvas.Document.new("Blend benchmark", 960, 540)
+    for i in 0..12u32 {
+        perform(mut blend, .AddRectangle {
+            name: .Some("Blend $i"), width: 640, height: 360, color: rgba((45 + i * 14).to_u8(), (190 - i * 9).to_u8(), (80 + i * 8).to_u8(), 210)
+            corner_radius: 28.0, x: (i * 23).to_f32() - 80.0, y: (i * 17).to_f32() - 60.0
+        })?
+        let id = i.to_u64() + 1
+        perform(mut blend, .SetBlendMode { id, blend_mode: modes[(i.to_u64() * 2 + 1) % 27] })?
+        if i % 3 == 1 { perform(mut blend, .SetClipping { id, enabled: true })? }
+        if i % 4 == 2 {
+            perform(mut blend, .SetMask { id, mask: sp.canvas.LayerMask { enabled: true, x: 0.15, y: 0.1, width: 0.7, height: 0.8, invert: i % 8 == 6 } })?
+        }
+    }
+    r.add("960x540_12_layer_blend_mask_composite", time_region(blend, 1.0, area(0, 0, 960, 540), 7)?, 500.0)
+
+    let huge = sp.canvas.Document.new("Viewport", 16384, 16384)
+    for i in 0..6u32 {
+        perform(mut huge, .AddRectangle {
+            name: .Some("Viewport blend $i"), width: 16384, height: 16384, color: rgba((60 + i * 20).to_u8(), (180 - i * 14).to_u8(), (100 + i * 17).to_u8(), 210)
+            corner_radius: 0.0, x: 0.0, y: 0.0
+        })?
+        let id = i.to_u64() + 1
+        perform(mut huge, .SetBlendMode { id, blend_mode: modes[5 + i.to_u64() * 3] })?
+        if i == 3 { perform(mut huge, .SetClipping { id, enabled: true })? }
+        if i == 4 { perform(mut huge, .SetMask { id, mask: sp.canvas.LayerMask { enabled: true, invert: true, x: 0.2, y: 0.2, width: 0.6, height: 0.6 } })? }
+    }
+    r.add("8x_zoom_16k_document_viewport_composite", time_region(huge, 8.0, area(512, 448, 960, 540), 5)?, 500.0)
+
+    // A wide image and a long line of text, turned, then with adjustments.
+    let path = sp.revisions.join(folder, "wide.png")
+    save_file(path, gray_photo(16384, 1025, 17, 31).encode(.Png, 100)?)?
+    let wide = sp.canvas.Document.new("Bounded sources", 16384, 2048)
+    wide.layers.push(sp.canvas.Layer {
+        id: 100, kind: .Raster { path: move path }
+        transform: sp.canvas.Transform { x: 7760.0, y: 260.0, scale_x: 1.15, scale_y: 1.1, rotation: 3.0 }
+    })
+    wide.layers.push(sp.canvas.Layer {
+        id: 101, opacity: 0.78, blend_mode: .Overlay, transform: sp.canvas.Transform { x: 7940.0, y: 380.0, rotation: 11.0 }
+        kind: .Text { text: repeated("Bounded viewport text ", 320), font_size: 48.0, color: rgba(242, 207, 116, 230), typography: sp.canvas.TextTypography {} }
+    })
+    let part = area(8000, 400, 960, 540)
+    r.add("large_rotated_raster_text_bounded_staging", time_region(wide, 1.0, part, 3)?, 750.0)
+    wide.layers[0].adjustments = sp.imaging.Adjustments { exposure: 0.22, vignette: -14.0, noise_reduction: 10.0, sharpening: 8.0, rotation: 90, straighten: 3.0 }
+    wide.layers[1].adjustments = sp.imaging.Adjustments { contrast: 11.0, vignette: -9.0, rotation: 270, straighten: -2.0 }
+    r.add("large_adjusted_raster_text_bounded_staging", time_region(wide, 1.0, part, 3)?, 1000.0)
+}
+
+/// What a window sees of 16K shapes and of photos at 8x and 16x.
+priv fn time_viewports(mut r: Report, folder: str, p: Profile) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let shapes = sp.canvas.Document.new("Vector viewport", 16384, 16384)
+    let blue = rgba(64, 142, 220, 218)
+    shapes.layers.push(sp.canvas.Layer {
+        id: 110, opacity: 0.83, transform: sp.canvas.Transform { rotation: 17.0 }
+        style: sp.canvas.LayerStyle { drop_shadow: .Some(sp.canvas.DropShadow { color: rgba(0, 0, 0, 150), offset_x: 18.0, offset_y: 16.0, blur_radius: 12.0 }) }
+        shape_fill: .Some(.Gradient(sp.imaging.Gradient { angle: 28.0, stops: [
+            sp.imaging.GradientStop { position: 0.0, color: blue }, sp.imaging.GradientStop { position: 1.0, color: rgba(181, 92, 220, 218) },
+        ] }))
+        stroke: sp.canvas.ShapeStroke { enabled: true, width: 12.0, color: rgba(244, 215, 128, 255) }
+        kind: .Ellipse { width: 16384, height: 16384, color: blue }
+    })
+    shapes.layers.push(sp.canvas.Layer {
+        id: 111, opacity: 0.71, blend_mode: .SoftLight, clip_to_below: true
+        transform: sp.canvas.Transform { x: 1500.0, y: 1200.0, rotation: -11.0 }
+        mask: sp.canvas.LayerMask { enabled: true, invert: true, x: 0.2, y: 0.2, width: 0.6, height: 0.6 }
+        stroke: sp.canvas.ShapeStroke { enabled: true, width: 10.0, color: rgba(87, 220, 231, 224) }
+        kind: .Rectangle { width: 12000, height: 10000, color: rgba(220, 82, 154, 190), corner_radius: 180.0 }
+    })
+    let part = area(72000, 72000, 640, 360)
+    r.add("8x_zoom_16k_gradient_shadow_viewport_composite", time_region(shapes, 8.0, part, 5)?, budget(p, 500.0, 1250.0))
+    shapes.layers[0].adjustments = sp.imaging.Adjustments { exposure: 0.25, vignette: -16.0, noise_reduction: 12.0, sharpening: 9.0, straighten: 3.0 }
+    shapes.layers[1].adjustments = sp.imaging.Adjustments { contrast: 10.0, rotation: 90, straighten: -2.5 }
+    let vector = sp.canvas.Pictures.new()
+    defer vector.release()
+    r.add("8x_zoom_16k_adjusted_vector_viewport_composite", time_open_region(shapes, 8.0, part, 5, vector)?, 750.0)
+    r.setup = (move r.setup).with("adjusted_vector_max_shadow_alpha_tile_pixels", vector.largest().shadow)
+
+    let spotted = sp.canvas.Document.new("Cached spot viewport", 4096, 4096)
+    let photo = sp.revisions.join(folder, "spotted.tiff")
+    gray_tiff(photo, 2048, 1536)?
+    spotted.layers.push(sp.canvas.Layer {
+        id: 112, opacity: 0.84, blend_mode: .Overlay, transform: sp.canvas.Transform { x: 500.0, y: 400.0, rotation: 7.0 }
+        mask: sp.canvas.LayerMask { enabled: true, invert: true, x: 0.08, y: 0.1, width: 0.84, height: 0.8 }
+        adjustments: sp.imaging.Adjustments { exposure: 0.18, sharpening: 4.0, spots: [sp.imaging.SpotRemoval { x: 0.5, y: 0.5, radius: 0.012, opacity: 0.85 }] }
+        kind: .Raster { path: move photo }
+    })
+    let one = sp.canvas.Pictures.new()
+    defer one.release()
+    let reading = opened(spotted, one)?
+    r.setup = (move r.setup).with("cached_raster_cold_prepare_ms", reading).with("cached_raster_samples", "warm decoded pictures")
+    r.add("8x_zoom_cached_spot_raster_viewport_composite", time_open_region(spotted, 8.0, area(11800, 9000, 640, 360), 5, one)?, 500.0)
+
+    let mixed = mixed_photos(folder)?
+    let three = sp.canvas.Pictures.new()
+    defer three.release()
+    let opening = opened(mixed, three)?
+    r.add("8x_zoom_16k_mixed_raster_viewport_composite", time_open_region(mixed, 8.0, area(89600, 69600, 960, 540), 5, three)?, 500.0)
+    let most = three.largest().source
+    r.add("16x_zoom_16k_mixed_raster_viewport_composite", time_open_region(mixed, 16.0, area(179200, 139200, 960, 540), 5, three)?, 500.0)
+    r.setup = (move r.setup).with("mixed_raster_cold_prepare_ms", opening)
+        .with("mixed_raster_max_source_staging_pixels", std.num.max(most, three.largest().source))
+        .with("mixed_raster_full_plane_copy_bytes", 0u64)
+}
+
+/// Reads a canvas's image files, and returns how many milliseconds that took.
+priv fn opened(d: sp.canvas.Document, pictures: sp.canvas.Pictures) -> f64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let start = std.sys.Clock.now()
+    for layer in d.layers {
+        if layer.kind is .Raster { path } { pictures.open(path)? }
+    }
+    since(start)
+}
+
+/// Writes the Rust version's test photo: gray, no two pixels beside each other alike, in strips of
+/// eight rows. It is written a strip at a time, as one this large is not to be held whole.
+priv fn gray_tiff(path: str, width: u32, height: u32) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let strips = (height + 7) / 8
+    let start: u32 = 8
+    let table = start + width * height
+    let out: Vec<u8> = []
+    out.reserve(table.to_u64() + strips.to_u64() * 8 + 200)
+    out.push_bytes(b"II*\0")
+    push_number(mut out, table + strips * 8, 4)
+    for y in 0..height { for x in 0..width { out.push(((x * 17 + y * 29) % 256).to_u8()) } }
+    for i in 0..strips { push_number(mut out, start + i * 8 * width, 4) }
+    for i in 0..strips { push_number(mut out, std.num.min(8, height - i * 8) * width, 4) }
+    let entries: [(u32, u32, u32, u32); 9] = [
+        (256, 4, 1, width), (257, 4, 1, height), (258, 3, 1, 8), (259, 3, 1, 1), (262, 3, 1, 1)
+        (273, 4, strips, table), (277, 3, 1, 1), (278, 4, 1, 8), (279, 4, strips, table + strips * 4)
+    ]
+    push_number(mut out, 9, 2)
+    for (tag, kind, count, value) in entries {
+        push_number(mut out, tag, 2)
+        push_number(mut out, kind, 2)
+        push_number(mut out, count, 4)
+        push_number(mut out, value, 4)
+    }
+    push_number(mut out, 0, 4)
+    save_file(path, move out)?
+}
+
+/// Adds a number's bytes, the low one first.
+priv fn push_number(mut out: Vec<u8>, value: u32, bytes: u32) { for i in 0..bytes { out.push((value >> (i * 8) & 255).to_u8()) } }
+
+/// A PNG strip, a JPEG, and a TIFF with a mask over one another on a 16K canvas.
+priv fn mixed_photos(folder: str) -> sp.canvas.Document needs { std.sys.Fs } fails { sp.base.Fault } {
+    let strip = striped(16384, 256, [17, 5, 11], [3, 19, 7])
+    let photo = striped(2048, 1024, [13, 29, 3], [23, 7, 31])
+    let paths = [sp.revisions.join(folder, "mixed.png"), sp.revisions.join(folder, "mixed.jpg"), sp.revisions.join(folder, "mixed.tiff")]
+    save_file(paths[0], sp.image.encode(strip, .Png, 100)?)?
+    save_file(paths[1], sp.image.encode(photo, .Jpeg, 75)?)?
+    save_file(paths[2], sp.image.encode(photo, .Tiff, 100)?)?
+    let alpha: Vec<u8> = Vec.with_capacity(2048 * 1024)
+    for i in 0..(2048u64 * 1024) { alpha.push(if i % 11 == 0 { 128 } else { 255 }) }
+    let d = sp.canvas.Document.new("16K mixed raster viewport", 16384, 16384)
+    d.background = rgba(19, 29, 43, 255)
+    d.layers.push(sp.canvas.Layer { id: 1, transform: sp.canvas.Transform { y: 8600.0 }, kind: .Raster { path: paths[0].clone() } })
+    d.layers.push(sp.canvas.Layer {
+        id: 2, opacity: 0.81, blend_mode: .Overlay, transform: sp.canvas.Transform { x: 10700.0, y: 8350.0, rotation: 5.0 }
+        mask: sp.canvas.LayerMask { enabled: true, x: 0.07, y: 0.08, width: 0.86, height: 0.84 }
+        adjustments: sp.imaging.Adjustments { exposure: 0.12, sharpening: 2.0 }
+        kind: .Raster { path: paths[1].clone() }
+    })
+    d.layers.push(sp.canvas.Layer {
+        id: 3, opacity: 0.69, blend_mode: .SoftLight, clip_to_below: true, transform: sp.canvas.Transform { x: 10950.0, y: 8500.0, rotation: -7.0 }
+        mask: sp.canvas.LayerMask { enabled: true, x: 0.11, y: 0.09, width: 0.78, height: 0.82, invert: true }
+        pixel_mask: .Some(sp.canvas.PixelMask.new(2048, 1024, move alpha))
+        adjustments: sp.imaging.Adjustments { contrast: 7.0, spots: [sp.imaging.SpotRemoval { x: 0.5, y: 0.5, radius: 0.006, opacity: 0.75 }] }
+        kind: .Raster { path: paths[2].clone() }
+    })
+    d
+}
+
+/// A photo whose red, green, and blue climb by these steps across and down, wrapping at 256.
+priv fn striped(width: u32, height: u32, across: [u32; 3], down: [u32; 3]) -> sp.imaging.Pixels {
+    let out = sp.imaging.Pixels.filled(width, height, [0, 0, 0, 255])
+    for y in 0..height {
+        for x in 0..width {
+            let i = out.at(x, y)
+            for c in 0..3u64 { out.data[i + c] = ((x * across[c] + y * down[c]) % 256).to_u8() }
+        }
+    }
+    out
+}
+
+/// A gray photo whose brightness climbs by these steps across and down, wrapping at 256.
+priv fn gray_photo(width: u32, height: u32, across: u32, down: u32) -> sp.image.Photo {
+    let data: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64())
+    for y in 0..height { for x in 0..width { data.push(((x * across + y * down) % 256).to_u8()) } }
+    sp.image.Photo { width, height, channels: 1, depth: .Eight, data: move data }
+}
+
+/// Swaps red and blue, which is what the app gives the screen.
+priv fn for_screen(move p: sp.imaging.Pixels) -> sp.imaging.Pixels {
+    for i in 0..p.data.len() / 4 {
+        let red = p.data[i * 4]
+        p.data[i * 4] = p.data[i * 4 + 2]
+        p.data[i * 4 + 2] = red
+    }
+    move p
+}

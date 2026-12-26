@@ -1,0 +1,280 @@
+namespace sp.flex
+
+/// The gaps between `count` things in a row.
+@inline
+priv fn gaps(gap: f32, count: u64) -> f32 { if count <= 1 { 0.0 } else { gap * (count - 1).to_f32() } }
+
+/// Whether `v` is neither zero, infinite, NaN, nor too small to be exact.
+@inline
+priv fn is_normal(v: f32) -> bool {
+    let exponent = (v.to_bits() >> 23) & 0xff
+    exponent != 0 && exponent != 0xff
+}
+
+/// Splits the items from `from` on into lines.
+priv fn collect_rows(f: Frame, items: [Item], from: u64, mut rows: Vec<Row>) {
+    let to = items.len()
+    let room = f.space.main
+    if is_known(f.high.main) { room = at_least(or_else(definite(room), f.high.main), f.low.main) }
+    if !f.wraps || room == MAX_CONTENT {
+        rows.push(Row { from, to })
+        return
+    }
+    if room == MIN_CONTENT {
+        for i in from..to { rows.push(Row { from: i, to: i + 1 }) }
+        return
+    }
+    let gap = f.gap.main
+    let start = from
+    let length: f32 = 0.0
+    for i in from..to {
+        let size = items[i].natural_outer.main
+        length += size + if i == start { 0.0 } else { gap }
+        if length > room && i != start {
+            rows.push(Row { from: start, to: i })
+            start = i
+            length = size
+        }
+    }
+    if start < to { rows.push(Row { from: start, to }) }
+}
+
+/// What the items of a line take: frozen ones their size, others their basis.
+@inline
+priv fn used(items: [Item]) -> f32 {
+    let sum: f32 = 0.0
+    for item in items { sum += if item.frozen { item.target_outer.main } else { item.basis + main_margin(item) } }
+    sum
+}
+
+/// Grows or shrinks the items of a line to fill it: https://www.w3.org/TR/css-flexbox-1/#resolve-flexible-lengths
+priv fn flexible_lengths(f: Frame, mut items: [Item]) {
+    let gap = gaps(f.gap.main, items.len())
+    let inner = or_zero(f.inner.main)
+    let natural: f32 = 0.0
+    for item in items { natural += item.natural_outer.main }
+    let wanted = gap + natural
+    let growing = wanted < inner
+    let shrinking = wanted > inner
+    let settled = !growing && !shrinking
+    let left: u64 = 0
+    for item in mut items {
+        let size = item.natural.main
+        item.target.main = size
+        if settled || (item.grow == 0.0 && item.shrink == 0.0) || (growing && item.basis > size) || (shrinking && item.basis < size) {
+            item.frozen = true
+            item.target_outer.main = size + main_margin(item)
+        } else { left += 1 }
+    }
+    if settled { return }
+
+    let first_free = inner - (gap + used(items))
+    while left > 0 {
+        let free = inner - (gap + used(items))
+        let grow: f32 = 0.0
+        let shrink: f32 = 0.0
+        for item in items {
+            if item.frozen { continue }
+            grow += item.grow
+            shrink += item.shrink
+        }
+        if growing && grow < 1.0 {
+            free = at_most(first_free * grow - gap, free)
+        } else if shrinking && shrink < 1.0 {
+            free = at_least(first_free * shrink - gap, free)
+        }
+
+        if is_normal(free) {
+            if growing && grow > 0.0 {
+                for item in mut items {
+                    if !item.frozen { item.target.main = item.basis + free * (item.grow / grow) }
+                }
+            } else if shrinking && shrink > 0.0 {
+                let scaled: f32 = 0.0
+                for item in items { if !item.frozen { scaled += item.inner_basis * item.shrink } }
+                if scaled > 0.0 {
+                    for item in mut items {
+                        if !item.frozen { item.target.main = item.basis + free * (item.inner_basis * item.shrink / scaled) }
+                    }
+                }
+            }
+        }
+
+        // Sizes past a minimum or maximum are put right, and freeze; the others go around again.
+        let violation: f32 = 0.0
+        for item in mut items {
+            if item.frozen { continue }
+            let target = item.target.main
+            let size = at_least(at_least(at_most(target, item.high.main), item.floor), 0.0)
+            item.violation = size - target
+            item.target.main = size
+            item.target_outer.main = size + main_margin(item)
+            violation += item.violation
+        }
+        left = 0
+        for item in mut items {
+            if item.frozen { continue }
+            item.frozen = if violation > 0.0 { item.violation > 0.0 } else if violation < 0.0 { item.violation < 0.0 } else { true }
+            if !item.frozen { left += 1 }
+        }
+    }
+}
+
+/// Finds how much each line takes across the main axis.
+priv fn row_sizes(f: Frame, items: [Item], mut rows: [Row]) {
+    let inset = f.inset_sums.cross
+    let low = f.low.cross
+    let high = f.high.cross
+    if !f.wraps && is_known(f.known.cross) {
+        rows[0].cross = at_least(within(f.known.cross, low, high) - inset, 0.0)
+        return
+    }
+    for line in mut rows {
+        let deepest: f32 = 0.0
+        for item in items[line.from..line.to] { deepest = at_least(deepest, item.baseline) }
+        let cross: f32 = 0.0
+        for item in items[line.from..line.to] {
+            let outer = item.natural_outer.cross
+            if item.align is .Baseline && !item.auto_cross_start && !item.auto_cross_end { outer = deepest - item.baseline + outer }
+            cross = at_least(cross, outer)
+        }
+        line.cross = cross
+    }
+    if !f.wraps { rows[0].cross = within(rows[0].cross, low - inset, high - inset) }
+}
+
+/// Shares spare room among the lines, for `align-content: stretch`.
+priv fn stretch_rows(f: Frame, mut rows: [Row]) {
+    if !(f.lines is .Stretch) { return }
+    let low = f.low.cross
+    let room = within(or_else(f.known.cross, low), low, f.high.cross)
+    let least = or_zero(at_least(room - f.inset_sums.cross, 0.0))
+    let total: f32 = 0.0
+    for line in rows { total += line.cross }
+    total += gaps(f.gap.cross, rows.len())
+    if total < least {
+        let more = (least - total) / rows.len().to_f32()
+        for line in mut rows { line.cross += more }
+    }
+}
+
+/// Settles the container's size across the main axis, and answers what its lines take.
+priv fn container_cross(mut f: Frame, rows: [Row]) -> f32 {
+    let total: f32 = 0.0
+    for line in rows { total += line.cross }
+    let inset = f.inset_sums.cross
+    let wanted = or_else(f.known.cross, total + gaps(f.gap.cross, rows.len()) + inset)
+    let outer = at_least(within(wanted, f.low.cross, f.high.cross), inset - f.gutter.cross)
+    f.size.cross = outer
+    f.inner_size.cross = at_least(outer - inset, 0.0)
+    total
+}
+
+/// Settles each item's size across the main axis, stretching those that ask for it.
+priv fn used_cross_sizes(line: Row, mut items: [Item]) {
+    for item in mut items {
+        let margin = cross_margin(item)
+        let cross = item.natural.cross
+        if item.align is .Stretch && !item.auto_cross_start && !item.auto_cross_end && item.cross_open {
+            // The maximum here leaves the aspect ratio out, as browsers do.
+            cross = within(line.cross - margin, item.low.cross, item.plain_high)
+        }
+        item.target.cross = cross
+        item.target_outer.cross = cross + margin
+    }
+}
+
+/// Shares what is left of a line among auto margins, or by `justify-content`.
+priv fn spread_along(f: Frame, mut items: [Item]) {
+    let gap = f.gap.main
+    let count = items.len()
+    if count == 0 { return }
+    let sum: f32 = 0.0
+    let autos: u32 = 0
+    for item in items {
+        sum += item.target_outer.main
+        if item.auto_main_start { autos += 1 }
+        if item.auto_main_end { autos += 1 }
+    }
+    let free = f.inner_size.main - (gaps(gap, count) + sum)
+    if free > 0.0 && autos > 0 {
+        let share = free / autos.to_f32()
+        for item in mut items {
+            if item.auto_main_start { item.margin.main_start = share }
+            if item.auto_main_end { item.margin.main_end = share }
+        }
+        return
+    }
+    let mode = fallback(free, count, f.justify)
+    let later = offset(free, count, gap, mode, f.reverse, false)
+    for item in mut items { item.offset.main = later }
+    items[if f.reverse { count - 1 } else { 0 }].offset.main = offset(free, count, gap, mode, f.reverse, true)
+}
+
+/// Places the items of a line across it.
+priv fn spread_across(f: Frame, line: Row, mut items: [Item]) {
+    let deepest: f32 = 0.0
+    for item in items { deepest = at_least(deepest, item.baseline) }
+    for item in mut items {
+        let free = line.cross - item.target_outer.cross
+        if item.auto_cross_start || item.auto_cross_end {
+            let share = if item.auto_cross_start && item.auto_cross_end { free / 2.0 } else { free }
+            if item.auto_cross_start { item.margin.cross_start = share }
+            if item.auto_cross_end { item.margin.cross_end = share }
+            continue
+        }
+        item.offset.cross = match item.align {
+            .Start => 0.0,
+            .End => free,
+            .FlexStart | .Stretch => if f.wraps_up { free } else { 0.0 },
+            .FlexEnd => if f.wraps_up { 0.0 } else { free },
+            .Center => free / 2.0,
+            .Baseline => if f.row { deepest - item.baseline } else if f.wraps_up { free } else { 0.0 },
+        }
+    }
+}
+
+/// Places the lines by `align-content`.
+priv fn place_rows(f: Frame, total: f32, mut rows: [Row]) {
+    let count = rows.len()
+    if count == 0 { return }
+    let gap = f.gap.cross
+    let free = f.inner_size.cross - total - gaps(gap, count)
+    let mode = fallback(free, count, f.lines)
+    let later = offset(free, count, gap, mode, f.wraps_up, false)
+    for line in mut rows { line.offset = later }
+    rows[if f.wraps_up { count - 1 } else { 0 }].offset = offset(free, count, gap, mode, f.wraps_up, true)
+}
+
+/// What an alignment falls back to when there is nothing to share, or nothing to share it among.
+priv fn fallback(free: f32, count: u64, mode: Justify) -> Justify {
+    if count > 1 && !(free <= 0.0) { return mode }
+    let other: Justify = match mode {
+        .Stretch | .SpaceBetween => .FlexStart,
+        .SpaceAround | .SpaceEvenly => .Center,
+        .Start | .End | .FlexStart | .FlexEnd | .Center => { return mode }
+    }
+    if free <= 0.0 { .Start } else { other }
+}
+
+/// The space before a thing being aligned: the first one, or each of the others.
+priv fn offset(free: f32, count: u64, gap: f32, mode: Justify, reverse: bool, first: bool) -> f32 {
+    if first {
+        return match mode {
+            .Start | .Stretch | .SpaceBetween => 0.0,
+            .End => free,
+            .FlexStart => if reverse { free } else { 0.0 },
+            .FlexEnd => if reverse { 0.0 } else { free },
+            .Center => free / 2.0,
+            .SpaceAround => if free >= 0.0 { free / count.to_f32() / 2.0 } else { free / 2.0 },
+            .SpaceEvenly => if free >= 0.0 { free / (count + 1).to_f32() } else { free / 2.0 },
+        }
+    }
+    let free = at_least(free, 0.0)
+    gap + match mode {
+        .SpaceBetween => if count > 1 { free / (count - 1).to_f32() } else { 0.0 },
+        .SpaceAround => free / count.to_f32(),
+        .SpaceEvenly => free / (count + 1).to_f32(),
+        _ => 0.0,
+    }
+}

@@ -1,0 +1,283 @@
+namespace sp.app
+
+/// How far a press moves before it is a drag.
+priv const DRAG_FROM: f32 = 2.0
+/// How long the pointer rests before a tooltip shows.
+priv const TIP_AFTER: i64 = 500 * MS
+
+/// Which listeners run: first those that hear of everything, from the back to the front, then the
+/// rest from the front to the back, until one says stop. This is the order GPUI uses.
+priv struct Heard { frame: Frame, over: Vec<u32>, wheel: Vec<u32> }
+
+priv fn Ui.lend(mut ui: Ui) -> Heard {
+    let over: Vec<u32> = []
+    let wheel: Vec<u32> = []
+    for i in 0..ui.under.len() {
+        let spot = ui.frame.hits[ui.under[i].to_u64()].spot
+        if i < ui.over { over.push(spot) }
+        wheel.push(spot)
+    }
+    Heard { frame: std.mem.take(mut ui.frame), over, wheel }
+}
+
+/// Moves the pointer without telling anyone, and finds what is under it.
+priv fn Ui.point(mut ui: Ui, ev: Ev) {
+    ui.mouse = (ev.x, ev.y)
+    ui.inside = true
+    ui.mods = ev.mods
+    let was = ui.under.clone()
+    ui.look_under()
+    if was.view_of() != ui.under.view_of() { ui.stale = true }
+}
+
+/// Runs the listeners of `heard` that `when` picks, in the order added or the other way round.
+priv fn tell(mut a: App, s: Spot, back: bool, mut ev: Ev, when: (When) -> bool) needs { Outside } {
+    let count = s.node.on.len()
+    ev.at = s.at
+    for i in 0..count {
+        let on = s.node.on[if back { count - 1 - i } else { i }]
+        if !when(on.when) { continue }
+        update(mut a, on.msg.clone(), mut ev)
+        if ev.stop { return }
+    }
+}
+
+/// The spot of each hitbox the mouse can reach, in drawing order.
+priv fn listening(f: Frame) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(f.hits.len())
+    for h in f.hits { if !f.spots[h.spot.to_u64()].node.skin.hidden { out.push(h.spot) } }
+    out
+}
+
+pub fn mouse_down(mut a: App, b: sp.window.Button, move ev: Ev) needs { Outside } {
+    a.ui.point(ev)
+    a.ui.hide_tip()
+    let h = a.ui.lend()
+    let order = listening(h.frame)
+    for i in order {
+        let s = h.frame.spots[i.to_u64()]
+        if s.node.on.is_empty() || contains(s.at, ev.x, ev.y) { continue }
+        tell(mut a, s, false, mut ev, { w => w == .DownOut })
+        if ev.stop { break }
+    }
+    if !ev.stop {
+        for back in 0..order.len() {
+            let i = order[order.len() - 1 - back]
+            let s = h.frame.spots[i.to_u64()]
+            if !h.over.contains(i) { continue }
+            if s.path != 0 && !ev.prevent && s.node.active.is_some() {
+                a.ui.active.push(s.path)
+                a.ui.stale = true
+            }
+            if s.path != 0 && b == .Left && (s.node.drag.is_some() || s.hears_click()) {
+                a.ui.pressed.push(Press { path: s.path, x: ev.x, y: ev.y, clicks: ev.clicks, mods: ev.mods })
+                a.ui.stale = true
+            }
+            tell(mut a, s, true, mut ev, { w => w == .AnyDown || w == .Down(b) })
+            if ev.stop { break }
+            if s.node.focus != .Nothing && !ev.prevent {
+                set_focus(mut a, s.node.focus)
+                ev.prevent = true
+            }
+        }
+    }
+    a.ui.take_back(move h)
+}
+
+priv fn Spot.hears_click(s: Spot) -> bool { s.node.on.any({ o => o.when == .Click }) }
+
+/// Puts the frame back unless a new one was made meanwhile.
+priv fn Ui.take_back(mut ui: Ui, move h: Heard) { if ui.frame.spots.is_empty() { ui.frame = h.frame } }
+
+pub fn mouse_up(mut a: App, b: sp.window.Button, move ev: Ev) needs { Outside } {
+    a.ui.point(ev)
+    let h = a.ui.lend()
+    let order = listening(h.frame)
+    let clicked: Vec<Press> = []
+    if a.ui.active.len() > 0 || a.ui.pressed.len() > 0 { a.ui.stale = true }
+    a.ui.active.clear()
+    for i in order {
+        let s = h.frame.spots[i.to_u64()]
+        let over = h.over.contains(i)
+        if !over { tell(mut a, s, false, mut ev, { w => w == .UpOut(b) }) }
+        if ev.stop { break }
+        if over && s.path != 0 { for p in a.ui.pressed { if p.path == s.path { clicked.push(p) } } }
+    }
+    a.ui.pressed.clear()
+    if !ev.stop {
+        for back in 0..order.len() {
+            let i = order[order.len() - 1 - back]
+            let s = h.frame.spots[i.to_u64()]
+            let over = h.over.contains(i)
+            if clicked.any({ p => p.path == s.path && s.path != 0 }) {
+                tell(mut a, s, false, mut ev, { w => w == .Click })
+                if ev.stop { break }
+            }
+            if over && a.ui.carried is .Some(c) {
+                let kind = c.what.kind()
+                if s.node.on.any({ o => o.when == .Drop(kind) }) {
+                    let what = c.what.clone()
+                    a.ui.carried = .None
+                    a.ui.stale = true
+                    a.ui.dropped = .Some(what)
+                    tell(mut a, s, false, mut ev, { w => w == .Drop(kind) })
+                    a.ui.dropped = .None
+                    ev.stop = true
+                    break
+                }
+            }
+            tell(mut a, s, true, mut ev, { w => w == .AnyUp || over && w == .Up(b) })
+            if ev.stop { break }
+        }
+    }
+    if a.ui.carried.is_some() {
+        a.ui.carried = .None
+        a.ui.stale = true
+    }
+    a.ui.take_back(move h)
+}
+
+pub fn mouse_move(mut a: App, move ev: Ev) needs { Outside } {
+    a.ui.point(ev)
+    let h = a.ui.lend()
+    let order = listening(h.frame)
+    if a.ui.carried is .Some(c) {
+        let kind = c.what.kind()
+        a.ui.stale = true
+        for i in order {
+            tell(mut a, h.frame.spots[i.to_u64()], false, mut ev, { w => w == .DragMove(kind) })
+            if ev.stop { break }
+        }
+    }
+    a.ui.leave_tip(h)
+    if !ev.stop {
+        for back in 0..order.len() {
+            let i = order[order.len() - 1 - back]
+            let s = h.frame.spots[i.to_u64()]
+            let over = h.over.contains(i)
+            if over && s.node.tooltip.len() > 0 && a.ui.tip is .Nothing && a.ui.pressed.is_empty() {
+                a.ui.tip = .Waiting { path: s.tip_name(i), over: s.at, since: a.ui.now, text: s.node.tooltip.clone() }
+            }
+            if s.path != 0 && s.node.on.any({ o => o.when == .Hover }) {
+                let is = over && a.ui.pressed.is_empty() && a.ui.carried.is_none()
+                let was = a.ui.hovered.contains(s.path)
+                if is != was {
+                    if is { a.ui.hovered.push(s.path) } else { a.ui.hovered.retain({ p => p != s.path }) }
+                    ev.over = is
+                    tell(mut a, s, false, mut ev, { w => w == .Hover })
+                    if ev.stop { break }
+                }
+            }
+            if s.node.drag is .Some(what) && a.ui.carried.is_none() && a.ui.pulled(s.path, ev) {
+                a.ui.active.retain({ p => p != s.path })
+                a.ui.pressed.retain({ p => p.path != s.path })
+                a.ui.carried = .Some(Carried { what: what.clone(), dx: ev.x - s.at.x, dy: ev.y - s.at.y, cursor: s.node.skin.cursor })
+                a.ui.stale = true
+                break
+            }
+            tell(mut a, s, true, mut ev, { w => w == .AnyMove || over && w == .Move })
+            if ev.stop { break }
+        }
+    }
+    a.ui.take_back(move h)
+}
+
+priv fn Ui.pulled(ui: Ui, path: u64, ev: Ev) -> bool {
+    for p in ui.pressed {
+        if p.path == path && std.f32.sqrt((ev.x - p.x) * (ev.x - p.x) + (ev.y - p.y) * (ev.y - p.y)) > DRAG_FROM { return true }
+    }
+    false
+}
+
+pub fn mouse_wheel(mut a: App, move ev: Ev) needs { Outside } {
+    a.ui.point(ev)
+    a.ui.hide_tip()
+    let h = a.ui.lend()
+    let order = listening(h.frame)
+    let turned = (ev.dx, ev.dy)
+    for back in 0..order.len() {
+        let i = order[order.len() - 1 - back]
+        if !h.wheel.contains(i) { continue }
+        let s = h.frame.spots[i.to_u64()]
+        let line = if ev.lines.is_some() { s.words.line_height().round() } else { 1.0 }
+        ev.dx = turned.0 * line
+        ev.dy = turned.1 * line
+        if s.node.scroll != 0 { a.ui.scroll_by(s, ev.dx, ev.dy) }
+        tell(mut a, s, true, mut ev, { w => w == .Wheel })
+        if ev.stop { break }
+    }
+    a.ui.take_back(move h)
+}
+
+priv fn Ui.scroll_by(mut ui: Ui, s: Spot, x: f32, y: f32) {
+    let across = s.node.style.overflow_x is .Scroll
+    let down = s.node.style.overflow_y is .Scroll
+    let dx = if !across { 0.0 } else if x != 0.0 { x } else if !down { y } else { 0.0 }
+    let dy = if !down { 0.0 } else if y != 0.0 { y } else if !across { x } else { 0.0 }
+    if dx != 0.0 && dy != 0.0 { if std.f32.abs(dx) > std.f32.abs(dy) { dy = 0.0 } else { dx = 0.0 } }
+    if dx == 0.0 && dy == 0.0 { return }
+    let now = ui.scrolls.remove(s.node.scroll) ?? Scroll {}
+    now.x += dx
+    now.y += dy
+    ui.scrolls.insert(s.node.scroll, now)
+    ui.stale = true
+}
+
+/// Hides a tooltip that is showing. One that is waiting still comes, as in GPUI.
+priv fn Ui.hide_tip(mut ui: Ui) {
+    if ui.tip is .Showing { .. } {
+        ui.stale = true
+        ui.tip = .Nothing
+    }
+}
+
+pub fn Spot.tip_name(s: Spot, i: u32) -> u64 { if s.path != 0 { s.path } else { mixed(named("tip"), i.to_u64()) } }
+
+/// Drops a tooltip once the pointer has left what it is for, so that the next can come.
+priv fn Ui.leave_tip(mut ui: Ui, h: Heard) {
+    match ui.tip {
+        .Nothing => { return }
+        .Showing { path, over, .. } => {
+            let left = !contains(over, ui.mouse.0, ui.mouse.1)
+            if left || ui.pressed.any({ p => p.path == path }) { ui.stale = true }
+            // Gone at once, so that one for what the pointer came to can wait from this move on.
+            if left { ui.tip = .Nothing }
+        }
+        .Waiting { path, .. } => {
+            if !ui.pressed.any({ p => p.path == path }) && h.over.any({ i => h.frame.spots[i.to_u64()].tip_name(i) == path }) { return }
+            ui.tip = .Nothing
+        }
+    }
+}
+
+/// Shows the tooltip once the pointer has rested, and runs timers that are due. Gives back the
+/// milliseconds until there is more to do.
+pub fn run_timers(mut a: App) -> u32 needs { Outside } {
+    if a.ui.tip is .Waiting { path, over, since, text } {
+        if a.ui.now - since >= TIP_AFTER {
+            a.ui.tip = .Showing { path, over, text: text.clone(), x: a.ui.mouse.0, y: a.ui.mouse.1 }
+            a.ui.stale = true
+        }
+    }
+    while a.ui.due() is .Some(msg) {
+        let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
+        update(mut a, move msg, mut ev)
+    }
+    let next: i64 = 1000 * MS
+    for t in a.ui.timers { next = std.num.min(next, t.due - a.ui.now) }
+    if a.ui.tip is .Waiting { since, .. } { next = std.num.min(next, since + TIP_AFTER - a.ui.now) }
+    (std.num.max(next, 0) / MS).to_u32() + 1
+}
+
+/// Takes the earliest timer that is due.
+priv fn Ui.due(mut ui: Ui) -> Option<Msg> {
+    let best: Option<u64> = .None
+    for i in 0..ui.timers.len() {
+        if ui.timers[i].due > ui.now { continue }
+        if best is .Some(b) && ui.timers[b].due <= ui.timers[i].due { continue }
+        best = .Some(i)
+    }
+    let .Some(i) = best else { return .None }
+    let t = ui.timers.remove(i) catch { _ => return .None }
+    .Some(t.msg)
+}

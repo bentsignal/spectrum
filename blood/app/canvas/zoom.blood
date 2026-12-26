@@ -1,0 +1,200 @@
+/// Where the canvas is on screen, and zooming and panning it. The wheel or a two-finger drag zooms
+/// about the pointer; sideways, with Ctrl, with Space held, or with the middle button it pans. The
+/// header's control and the keys zoom in steps, to fit, and to 100%. Layers keep their pictures while
+/// the zoom changes, stretched, and are drawn sharp once it settles.
+namespace sp.app
+
+priv const CANVAS_ZOOM_LEAST: f32 = 0.02
+priv const CANVAS_ZOOM_MOST: f32 = 32.0
+/// The zooms the keys step through, as in Photoshop.
+priv const CANVAS_ZOOMS: [f32; 19] = [0.0625, 0.0833, 0.125, 0.1667, 0.25, 0.3333, 0.5, 0.6667, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 12.0, 16.0, 32.0]
+/// How long after the last change of the zoom the canvas is drawn at the new size.
+priv const ZOOM_SETTLES: i64 = 60 * MS
+/// Room around a fitted canvas, which keeps the selected layer's outline and handles in view when it
+/// reaches the canvas's edge.
+priv const FIT_ROOM: f32 = 16.0
+/// The canvas stays at least this far on screen when it is panned.
+priv const KEEP: f32 = 80.0
+/// Quiet time after a pan before what came into view is drawn.
+priv const AFTER_PAN: u32 = 60
+
+/// The part of the window the canvas shows in.
+pub fn App.canvas_view(a: App) -> sp.window.Rect {
+    let (w, h) = a.main_area()
+    rect(u(4.0) + if a.sidebar_right { 0.0 } else { SIDEBAR_WIDTH }, HEADER_HEIGHT + u(4.0), std.f32.max(w - u(8.0), 0.0), std.f32.max(h - u(4.0) - 24.0, 0.0))
+}
+
+/// The scale that fits the whole canvas in its view, in points for each canvas unit.
+pub fn App.fit_scale(a: App) -> f32 {
+    let view = a.canvas_view()
+    let (w, h) = a.canvas.size()
+    std.f32.max(std.f32.min((view.w - 2.0 * FIT_ROOM) / w, (view.h - 2.0 * FIT_ROOM) / h), 0.001)
+}
+
+pub fn CanvasState.size(c: CanvasState) -> (f32, f32) { (std.num.max(c.doc.width, 1).to_f32(), std.num.max(c.doc.height, 1).to_f32()) }
+
+/// Where the canvas is in the window, and its scale; on the way there while a zoom moves.
+pub fn App.canvas_rect(a: App) -> (sp.window.Rect, f32) {
+    let (to, scale) = a.canvas_rect_target()
+    if a.canvas.gliding is .Some(z) { z.at(to, scale, a.ui.now) } else { (to, scale) }
+}
+
+/// Where it is once a zoom on its way arrives.
+pub fn App.canvas_rect_target(a: App) -> (sp.window.Rect, f32) {
+    let view = a.canvas_view()
+    let scale = a.canvas.zoom ?? a.fit_scale()
+    let (w, h) = (a.canvas.size().0 * scale, a.canvas.size().1 * scale)
+    (rect(view.x + (view.w - w) / 2.0 + a.canvas.pan.0, view.y + (view.h - h) / 2.0 + a.canvas.pan.1, w, h), scale)
+}
+
+/// A place in the window as one on the canvas.
+pub fn App.to_canvas(a: App, x: f32, y: f32) -> (f32, f32) {
+    let (r, scale) = a.canvas_rect()
+    ((x - r.x) / scale, (y - r.y) / scale)
+}
+
+/// The part of the canvas on screen, in canvas units, once a zoom on its way arrives.
+pub fn App.canvas_seen(a: App) -> Option<sp.canvas.Box> {
+    let view = a.canvas_view()
+    if view.w <= 1.0 || view.h <= 1.0 { return .None }
+    let (r, scale) = a.canvas_rect_target()
+    .Some(box_of((view.x - r.x) / scale, (view.y - r.y) / scale, (view.x + view.w - r.x) / scale, (view.y + view.h - r.y) / scale))
+}
+
+/// The canvas's zoom where it is going, and whether it shows whole.
+pub fn App.canvas_zoom(a: App) -> (f32, bool) {
+    let (_, scale) = a.canvas_rect_target()
+    (scale, a.canvas.zoom.is_none() || std.f32.abs(scale - a.fit_scale()) < 0.001 && std.f32.abs(a.canvas.pan.0) < 0.5 && std.f32.abs(a.canvas.pan.1) < 0.5)
+}
+
+/// Draws at the scale the canvas has on screen: when the window, the canvas, or the zoom changed.
+pub fn fit_canvas_density(mut a: App) needs { Outside } {
+    if !a.canvas.loaded || a.canvas.drag.is_some() || a.canvas_view().w <= 1.0 { return }
+    // Not while the zoom is still changing: what is drawn stretches meanwhile.
+    if a.canvas.zoomed_at is .Some(at) && a.ui.now - at < ZOOM_SETTLES { return }
+    // A zoom on its way is drawn for where it is going.
+    let (_, scale) = a.canvas_rect_target()
+    let long = std.f32.max(a.canvas.size().0, a.canvas.size().1)
+    // Zoomed in far, pictures stop growing past four pixels for each of the canvas's, or what fits if
+    // that is more, and show magnified.
+    let most = std.f32.max(a.fit_scale() * a.ui.scale, 4.0)
+    let wanted = sp.imaging.clamp(std.f32.min(scale * a.ui.scale, most), 0.05, 8192.0 / long)
+    if std.f32.abs(wanted - a.canvas.density) <= a.canvas.density * 0.002 { return }
+    a.canvas.density = wanted
+    a.canvas.version += 1
+    drop_split(mut a)
+    draw_canvas(mut a)
+}
+
+/// The pan that keeps part of a canvas of this size on screen.
+priv fn App.kept_pan(a: App, pan: (f32, f32), w: f32, h: f32) -> (f32, f32) {
+    let view = a.canvas_view()
+    let (rx, ry) = (std.f32.max((view.w + w) / 2.0 - KEEP, 0.0), std.f32.max((view.h + h) / 2.0 - KEEP, 0.0))
+    (sp.imaging.clamp(pan.0, -rx, rx), sp.imaging.clamp(pan.1, -ry, ry))
+}
+
+/// Sets the zoom, or fits, keeping the point of the canvas under `about` where it is.
+priv fn place_zoom(mut a: App, zoom: Option<f32>, about: (f32, f32)) {
+    let .Some(wanted) = zoom else {
+        a.canvas.zoom = .None
+        a.canvas.pan = ORIGIN
+        return
+    }
+    let view = a.canvas_view()
+    let (r, scale) = a.canvas_rect_target()
+    let z = sp.imaging.clamp(wanted, CANVAS_ZOOM_LEAST, CANVAS_ZOOM_MOST)
+    let (w, h) = (a.canvas.size().0 * z, a.canvas.size().1 * z)
+    let x = about.0 - (about.0 - r.x) / scale * z
+    let y = about.1 - (about.1 - r.y) / scale * z
+    a.canvas.pan = a.kept_pan((x - view.x - (view.w - w) / 2.0, y - view.y - (view.h - h) / 2.0), w, h)
+    a.canvas.zoom = .Some(z)
+}
+
+/// Zooms smoothly to `scale`, or to fit, about the middle of the view.
+pub fn canvas_zoom_to(mut a: App, scale: Option<f32>) needs { Outside } {
+    if !a.canvas.is_open() { return }
+    let (from, was) = a.canvas_rect()
+    let view = a.canvas_view()
+    place_zoom(mut a, scale, (view.x + view.w / 2.0, view.y + view.h / 2.0))
+    a.canvas.gliding = .Some(ZoomAnim { from, scale: was, since: a.ui.now })
+    a.canvas.zoomed_at = .None
+    // What it will show is drawn at once.
+    fit_canvas_density(mut a)
+    show_what_came(mut a)
+    a.ui.stale = true
+}
+
+/// Steps to the next zoom in or out.
+pub fn canvas_zoom_step(mut a: App, steps: i32) needs { Outside } {
+    let (_, now) = a.canvas_rect_target()
+    let next: Option<f32> = .None
+    for z in CANVAS_ZOOMS {
+        if steps > 0 && z > now * 1.01 && next.is_none() { next = .Some(z) }
+        if steps < 0 && z < now * 0.99 { next = .Some(z) }
+    }
+    if next.is_some() { canvas_zoom_to(mut a, next) }
+}
+
+/// Moves a zoom on its way, and ends it once it is there.
+priv fn step_zoom(mut a: App) needs { Outside } {
+    let .Some(z) = a.canvas.gliding else { return }
+    if !z.done(a.ui.now) { a.ui.moving = true; return }
+    a.canvas.gliding = .None
+    show_what_came(mut a)
+}
+
+/// Draws what came into view.
+priv fn show_what_came(mut a: App) needs { Outside } {
+    refresh_layers(mut a)
+    refresh_part(mut a)
+}
+
+/// The wheel and two-finger drags over the canvas.
+priv fn canvas_wheel(mut a: App, mut ev: Ev) needs { Outside } {
+    ev.stop = true
+    let now = a.ui.now
+    let .Some(s) = a.canvas_ui.gestures.read(ev, now) else { return }
+    if s.gesture == .Pan { pan_by(mut a, s.dx, s.dy); return }
+    a.canvas.gliding = .None
+    let (_, scale) = a.canvas_rect_target()
+    place_zoom(mut a, .Some(scale * s.factor), (ev.x, ev.y))
+    a.canvas.zoomed_at = .Some(now)
+    let _ = a.ui.after((ZOOM_SETTLES / MS).to_u32() + 20, .Canvas(.ZoomSettled))
+}
+
+/// The zoom may have stopped changing.
+priv fn zoom_settled(mut a: App) needs { Outside } {
+    fit_canvas_density(mut a)
+    refresh_details(mut a)
+    refresh_part(mut a)
+}
+
+priv fn pan_by(mut a: App, dx: f32, dy: f32) {
+    let (r, scale) = a.canvas_rect_target()
+    a.canvas.gliding = .None
+    // Panning a fitted canvas holds its scale.
+    a.canvas.zoom = .Some(scale)
+    a.canvas.pan = a.kept_pan((a.canvas.pan.0 + dx, a.canvas.pan.1 + dy), r.w, r.h)
+    let _ = a.ui.after(AFTER_PAN, .Canvas(.Panned))
+}
+
+/// Starts panning with the pointer.
+priv fn start_pan(mut a: App, ev: Ev) { a.canvas.panning = .Some(((ev.x, ev.y), a.canvas.pan)) }
+
+/// Follows the pointer while it pans. Says whether it does.
+priv fn drag_pan(mut a: App, ev: Ev) -> bool {
+    let .Some((from, pan)) = a.canvas.panning else { return false }
+    a.canvas.pan = pan
+    let (_, scale) = a.canvas_rect()
+    a.canvas.zoom = .Some(scale)
+    pan_by(mut a, ev.x - from.0, ev.y - from.1)
+    true
+}
+
+/// Space held over the canvas turns drags into pans.
+pub fn hold_space(mut a: App, held: bool) needs { Outside } {
+    if a.canvas.is_open() && a.canvas.space_held != held {
+        a.canvas.space_held = held
+        a.ui.stale = true
+    }
+}

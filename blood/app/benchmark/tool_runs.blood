@@ -1,0 +1,159 @@
+/// Every canvas tool and the layer controls, used as a person uses them. Each must do what it is for,
+/// still be there when the canvas is read back from disk, and undo and redo; each is timed until it is
+/// drawn and saved. A feature that does nothing, is lost on reopening, or will not undo fails the run
+/// like a slow one.
+namespace sp.app
+
+/// A tool check: the keys that pick the tool, the points it is given, dragged along or clicked, the
+/// keys after it, and what must have come of it.
+priv struct ToolCheck {
+    name: str
+    keys: Vec<str>
+    points: Vec<(f32, f32)>
+    drags: bool = true
+    after: Vec<str> = []
+    want: Wanted
+}
+
+/// What a check looks for in the canvas after it, given the one before.
+@derive(Copy, std.Eq)
+priv enum Wanted { Selection, Change, Text, Box, Ellipse, Path, Layer, Crop }
+
+priv fn tool_checks() -> Vec<ToolCheck> { [
+    ToolCheck { name: "marquee", keys: ["m"], points: [(200.0, 150.0), (520.0, 400.0)], want: .Selection }
+    ToolCheck { name: "ellipse_select", keys: ["m", "shift-m"], points: [(250.0, 180.0), (560.0, 420.0)], want: .Selection }
+    ToolCheck { name: "lasso", keys: ["l"], points: [(300.0, 200.0), (500.0, 200.0), (500.0, 380.0), (300.0, 380.0), (300.0, 200.0)], want: .Selection }
+    ToolCheck { name: "magic_wand", keys: ["w"], points: [(400.0, 300.0)], drags: false, want: .Selection }
+    ToolCheck { name: "move", keys: ["v"], points: [(1250.0, 320.0), (1330.0, 400.0)], want: .Change }
+    ToolCheck { name: "brush", keys: ["b"], points: [(200.0, 600.0), (500.0, 650.0), (800.0, 620.0)], want: .Change }
+    // Across the shape, where the Move check left it.
+    ToolCheck { name: "eraser", keys: ["e"], points: [(1200.0, 300.0), (1400.0, 380.0)], want: .Change }
+    ToolCheck { name: "text", keys: ["t"], points: [(300.0, 800.0)], drags: false, after: ["escape"], want: .Text }
+    ToolCheck { name: "box", keys: ["u"], points: [(600.0, 700.0), (800.0, 850.0)], want: .Box }
+    ToolCheck { name: "circle", keys: ["u", "shift-u"], points: [(850.0, 700.0), (1000.0, 850.0)], want: .Ellipse }
+    ToolCheck { name: "gradient", keys: ["g"], points: [(100.0, 100.0), (700.0, 500.0)], want: .Layer }
+    ToolCheck { name: "pen", keys: ["p"], points: [(1100.0, 650.0), (1300.0, 650.0), (1300.0, 850.0), (1100.0, 850.0), (1100.0, 650.0)], drags: false, want: .Path }
+    ToolCheck { name: "crop", keys: ["c"], points: [(40.0, 30.0), (1560.0, 960.0)], want: .Crop }
+] }
+
+/// How many layers are of the kind a check adds.
+priv fn count_of(d: sp.canvas.Document, w: Wanted) -> u64 {
+    let n = 0u64
+    for l in d.layers {
+        let yes = match w {
+            .Text => l.kind is .Text { .. }
+            .Box => l.kind is .Rectangle { .. }
+            .Ellipse => l.kind is .Ellipse { .. }
+            .Path => l.kind is .Path { .. }
+            _ => true
+        }
+        if yes { n += 1 }
+    }
+    n
+}
+
+/// What is wrong with the canvas after a check, if anything.
+priv fn unmet(w: Wanted, before: sp.canvas.Document, after: sp.canvas.Document) -> Option<str> {
+    match w {
+        .Selection => if after.selection.is_some() { .None } else { .Some("made no selection") }
+        .Change => if before.layers != after.layers { .None } else { .Some("changed no layer") }
+        .Crop => if after.width < before.width && after.height < before.height { .None } else { .Some("did not crop the canvas") }
+        _ => if count_of(after, w) > count_of(before, w) { .None } else { .Some("added no layer of its kind") }
+    }
+}
+
+/// Whether two documents show the same: what is on screen and what is on disk.
+priv fn shows_same(a: sp.canvas.Document, b: sp.canvas.Document) -> bool { a.width == b.width && a.height == b.height && a.layers == b.layers }
+
+priv fn read_back(root: str, canvas: sp.revisions.Id) -> sp.canvas.Document needs { Outside } fails { sp.base.Fault } { sp.assets.Service.open(root)?.saved_canvas(canvas)? }
+
+/// Checks a change made at `began`: it does what it should, is saved, and undoes and redoes. Says what
+/// is wrong, if anything, and keeps how long it took to be drawn and saved.
+priv fn check_change(mut a: App, mut e: sp.program.Engine, w: Works, canvas: sp.revisions.Id, name: str, want: Wanted, before: sp.canvas.Document, began: i64) -> Option<str> needs { Outside } {
+    // Drawn, including a wand's selection worked out on another thread.
+    if until(mut a, mut e, w, 20000, { a => a.canvas_drawn() && !a.canvas.wand_busy }).is_none() { return .Some("was not drawn within 20 s") }
+    let shown = ms_since(began)
+    a.record_value("feature_shown", shown)
+    // Which one it was, for whoever looks into a slow one.
+    a.record_value("shown_$name", shown)
+    if until(mut a, mut e, w, 20000, { a => a.canvas_idle() }).is_none() { return .Some("was not saved within 20 s") }
+    a.record_value("feature_saved", ms_since(began))
+    let after = a.canvas.doc.clone()
+    if unmet(want, before, after) is .Some(p) { return .Some(p) }
+    // Selections are not undo steps and are not kept with the canvas.
+    if want == .Selection { return .None }
+    match try read_back(a.root, canvas) {
+        .Ok(disk) => if !shows_same(after, disk) { return .Some("what was saved differs from what is shown") }
+        .Err(f) => return .Some("the saved canvas could not be read: ${f.message}")
+    }
+    strike(mut a, "secondary-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.canvas_idle() })
+    if !shows_same(a.canvas.doc, before) { return .Some("undo did not restore the canvas") }
+    strike(mut a, "secondary-shift-z")
+    let _ = until(mut a, mut e, w, 20000, { a => a.canvas_idle() })
+    if !shows_same(a.canvas.doc, after) { return .Some("redo did not bring the change back") }
+    .None
+}
+
+/// Every canvas tool on the feature canvas, then the layer controls.
+priv fn canvas_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    let canvas = f.feature_canvas
+    enter_project(mut a, f.project)
+    open_item(mut a, .Canvas(canvas))
+    let _ = until(mut a, mut e, w, 30000, { a => a.canvas_idle() })
+    let _ = a.drain()
+    let problems: Vec<str> = []
+    // The Eyedropper takes the color under a click: here, the shape's.
+    a.canvas_ui.fore = paint_of(0, 0, 0, 255)
+    strike(mut a, "i")
+    pause(mut a, mut e, w, 250)
+    let _ = until(mut a, mut e, w, 10000, { a => !a.canvas.flat_busy })
+    click_at(mut a, mut e, w, a.on_screen(1250.0, 450.0))
+    pause(mut a, mut e, w, 50)
+    if a.canvas_ui.fore != paint_of(90, 160, 220, 255) { problems.push("eyedropper: did not take the shape's color") }
+    for check in tool_checks() {
+        // From a clean start: no selection, the Move tool.
+        canvas_commands(mut a, [.SetSelection { selection: .None }])
+        strike(mut a, "escape")
+        strike(mut a, "v")
+        let _ = until(mut a, mut e, w, 10000, { a => a.canvas_idle() })
+        for k in check.keys { strike(mut a, k) }
+        // As long as a hand takes to reach the canvas after picking a tool.
+        pause(mut a, mut e, w, 250)
+        let before = a.canvas.doc.clone()
+        let points: Vec<(f32, f32)> = []
+        for p in check.points { points.push(a.on_screen(p.0, p.1)) }
+        if check.drags {
+            drag_along(mut a, mut e, w, 400) { t =>
+                let far = t * (points.len() - 1).to_f32()
+                let i = std.num.min(std.f32.floor(far).to_u64(), points.len() - 2)
+                along(points[i], points[i + 1], far - i.to_f32())
+            }
+        } else {
+            for p in points {
+                click_at(mut a, mut e, w, p)
+                pause(mut a, mut e, w, 30)
+            }
+        }
+        for k in check.after { strike(mut a, k) }
+        // Timed from the release or last click.
+        let began = clock_now()
+        if check_change(mut a, mut e, w, canvas, check.name, check.want, before, began) is .Some(p) { problems.push("${check.name}: $p") }
+    }
+    let layer = f.feature_layer
+    let copy = a.canvas.doc.next_id
+    let controls: Vec<(str, sp.canvas.Command)> = [
+        ("duplicate", .DuplicateLayer { id: layer }), ("reorder", .MoveLayer { id: copy, index: 0 }), ("clipping", .SetClipping { id: layer, enabled: true })
+        ("opacity", .SetOpacity { id: layer, opacity: 0.5 }), ("visibility", .SetVisibility { id: layer, visible: false })
+        ("blend_mode", .SetBlendMode { id: layer, blend_mode: .Screen })
+        ("layer_style", .SetLayerStyle { id: layer, style: sp.canvas.LayerStyle { drop_shadow: .Some(sp.canvas.DropShadow {}) } })
+        ("rename", .RenameLayer { id: layer, name: "Renamed" }), ("lock", .SetLocked { id: layer, locked: true }), ("delete", .RemoveLayer { id: copy })
+    ]
+    for (name, command) in move controls {
+        let before = a.canvas.doc.clone()
+        let began = clock_now()
+        canvas_commands(mut a, [command])
+        if check_change(mut a, mut e, w, canvas, name, .Change, before, began) is .Some(p) { problems.push("$name: $p") }
+    }
+    outcome(mut a, "canvas_tools", [], all_problems(problems))
+}

@@ -1,0 +1,192 @@
+namespace sp.raw
+
+// Readers of bits. They never fail in the middle of a loop: a reader asked for more than the data
+// holds gives zeros and sets `over`, which decoders check once per row.
+
+/// The order bits come in: from the top of big-endian words, from the top of little-endian ones,
+/// from a JPEG stream (a zero byte after each 0xFF, and zeros without end after the last), or from
+/// bytes whose own bits are mirrored.
+@derive(std.Copy, std.Eq)
+pub enum Order { Big, Little, Jpeg, Mirrored }
+
+/// Bits read from the top down. The next bit is the top one of `bits`.
+@derive(std.Copy)
+pub struct Bits {
+    bits: u64 = 0
+    count: u32 = 0
+    /// Where in the data the next byte is.
+    at: u64 = 0
+    order: Order = .Big
+    ended: bool = false
+    over: bool = false
+}
+
+/// The next `n` bits, 1 to 32, left in place. Past the end they are zeros; only taking those is too much.
+@inline(always)
+pub fn Bits.peek(mut p: Bits, src: [u8], n: u32) -> u32 {
+    if p.count < n { refill(mut p, src) }
+    (p.bits >> (64 - n)).to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Bits.skip(mut p: Bits, n: u32) {
+    if n > p.count { p.over = true; p.bits = 0; p.count = 0; return }
+    p.bits = p.bits << n
+    p.count -= n
+}
+
+/// Takes `n` bits, 0 to 32.
+@inline(always)
+pub fn Bits.take(mut p: Bits, src: [u8], n: u32) -> u32 {
+    if n == 0 { return 0 }
+    let v = p.peek(src, n)
+    p.skip(n)
+    v
+}
+
+/// Takes `n` bits, 1 to 32, whose top one is the sign.
+@inline(always)
+pub fn Bits.take_signed(mut p: Bits, src: [u8], n: u32) -> i32 {
+    if n == 0 { return 0 }
+    (p.take(src, n) << (32 - n)).to_i32() >> (32 - n).to_i32()
+}
+
+/// Counts and takes the zeros before the next one, which stays.
+priv fn Bits.zeros(mut p: Bits, src: [u8]) -> u32 {
+    let n: u32 = 0
+    loop {
+        let v = p.peek(src, 31)
+        if v != 0 {
+            let z = v.leading_zeros() - 1
+            p.skip(z)
+            return n + z
+        }
+        if p.over { return n }
+        p.skip(31)
+        n += 31
+    }
+}
+
+/// Counts the zeros before the next one, and takes them and it.
+@inline(always)
+@overflow(wrap)
+pub fn Bits.zeros_and_one(mut p: Bits, src: [u8]) -> u32 {
+    if p.count < 32 { refill(mut p, src) }
+    if p.bits != 0 {
+        let z = p.bits.leading_zeros().to_u32()
+        p.skip(z)
+        p.skip(1)
+        return z
+    }
+    let n: u32 = 0
+    while p.bits == 0 {
+        n += p.count
+        p.count = 0
+        refill(mut p, src)
+        if p.count == 0 { p.over = true; return n }
+    }
+    let z = p.bits.leading_zeros().to_u32()
+    p.skip(z)
+    p.skip(1)
+    n + z
+}
+
+/// How many bytes were used up, counting one that is partly read as used.
+@inline
+pub fn Bits.used(p: Bits) -> u64 { p.at - (p.count >> 3).to_u64() }
+
+/// Adds up to 32 bits; called with fewer than 32 left.
+@inline
+@overflow(wrap)
+priv fn refill(mut p: Bits, src: [u8]) {
+    if p.at + 4 <= src.len() {
+        let w = if p.order == .Little { std.bytes.load_u32_le(src, p.at) } else { std.bytes.load_u32_be(src, p.at) }
+        // In a JPEG stream only words without an 0xFF can be taken whole.
+        if p.order == .Mirrored { w = mirrored(w) }
+        if p.order != .Jpeg || ((~w - 0x0101_0101) & w & 0x8080_8080) == 0 {
+            if p.count <= 32 && !p.ended {
+                p.bits = p.bits | (w.to_u64() << (32 - p.count))
+                p.count += 32
+                p.at += 4
+                return
+            }
+        }
+    }
+    refill_slowly(mut p, src)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn refill_slowly(mut p: Bits, src: [u8]) {
+    if p.order == .Jpeg {
+        for _ in 0..4 {
+            if p.count > 56 { return }
+            let v: u32 = 0
+            if !p.ended {
+                if p.at >= src.len() { p.ended = true }
+                else {
+                    v = src[p.at].to_u32()
+                    p.at += 1
+                    if v == 0xff {
+                        if byte(src, p.at) == 0 { p.at += 1 } else { p.ended = true; v = 0 }
+                    }
+                }
+            }
+            p.bits = p.bits | (v.to_u64() << (56 - p.count))
+            p.count += 8
+        }
+        return
+    }
+    // The last bytes, when they do not fill a word.
+    let left = if p.at < src.len() { src.len() - p.at } else { 0 }
+    if left == 0 || left > 3 || p.count > 32 { return }
+    let v: u64 = 0
+    for i in 0..left {
+        let b = src[p.at + (if p.order == .Little { left - 1 - i } else { i })].to_u64()
+        v = (v << 8) | b
+    }
+    let n = left.to_u32() * 8
+    p.bits = p.bits | (v << (64 - n - p.count))
+    p.count += n
+    p.at += left
+}
+
+/// Mirrors the bits of each byte.
+priv fn mirrored(w: u32) -> u32 {
+    let v = ((w >> 1) & 0x5555_5555) | ((w & 0x5555_5555) << 1)
+    v = ((v >> 2) & 0x3333_3333) | ((v & 0x3333_3333) << 2)
+    ((v >> 4) & 0x0f0f_0f0f) | ((v & 0x0f0f_0f0f) << 4)
+}
+
+/// Bits read from the bottom up, as in little-endian words.
+@derive(std.Copy)
+pub struct LowBits { bits: u64 = 0, count: u32 = 0, at: u64 = 0, over: bool = false }
+
+/// Takes `n` bits, 0 to 32.
+@inline(always)
+@overflow(wrap)
+pub fn LowBits.take(mut p: LowBits, src: [u8], n: u32) -> u32 {
+    if p.count < n { refill_low(mut p, src) }
+    if p.count < n { p.over = true; p.count = n }
+    let v = (p.bits & ((1u64 << n) - 1)).to_u32()
+    p.bits = p.bits >> n
+    p.count -= n
+    v
+}
+
+@inline
+@overflow(wrap)
+priv fn refill_low(mut p: LowBits, src: [u8]) {
+    if p.at + 4 <= src.len() {
+        p.bits = p.bits | (std.bytes.load_u32_le(src, p.at).to_u64() << p.count)
+        p.count += 32
+        p.at += 4
+        return
+    }
+    while p.at < src.len() && p.count <= 48 {
+        p.bits = p.bits | (src[p.at].to_u64() << p.count)
+        p.count += 8
+        p.at += 1
+    }
+}

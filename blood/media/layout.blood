@@ -1,0 +1,111 @@
+/// Where FFmpeg 9 keeps the struct fields Spectrum uses that have no accessor function. FFmpeg
+/// only adds fields at the end of a struct between major versions, and `ready` checks the major
+/// version. A test checks every line against FFmpeg's own headers.
+namespace sp.media
+
+priv const FORMAT_OUTPUT: u64 = 16
+priv const FORMAT_IO: u64 = 32
+priv const FORMAT_INPUT: u64 = 8
+priv const FORMAT_STREAM_COUNT: u64 = 44
+priv const FORMAT_STREAMS: u64 = 48
+priv const FORMAT_DURATION: u64 = 104
+priv const INPUT_NAME: u64 = 0
+priv const OUTPUT_FLAGS: u64 = 44
+
+priv const STREAM_PARAMETERS: u64 = 16
+priv const STREAM_TIME_BASE: u64 = 32
+priv const STREAM_START: u64 = 40
+priv const STREAM_DURATION: u64 = 48
+priv const STREAM_FRAMES: u64 = 56
+priv const STREAM_DISPOSITION: u64 = 64
+priv const STREAM_METADATA: u64 = 80
+priv const STREAM_AVERAGE_RATE: u64 = 88
+priv const STREAM_RATE: u64 = 204
+
+priv const INDEX_TIME: u64 = 8
+
+priv const PARAMETERS_KIND: u64 = 0
+priv const PARAMETERS_CODEC: u64 = 4
+priv const PARAMETERS_SIDE_DATA: u64 = 32
+priv const PARAMETERS_SIDE_DATA_COUNT: u64 = 40
+priv const PARAMETERS_FORMAT: u64 = 44
+priv const PARAMETERS_BIT_RATE: u64 = 48
+priv const PARAMETERS_WIDTH: u64 = 72
+priv const PARAMETERS_HEIGHT: u64 = 76
+priv const PARAMETERS_FRAME_RATE: u64 = 88
+priv const PARAMETERS_RANGE: u64 = 100
+priv const PARAMETERS_PRIMARIES: u64 = 104
+priv const PARAMETERS_TRANSFER: u64 = 108
+priv const PARAMETERS_SPACE: u64 = 112
+priv const PARAMETERS_CHANNELS: u64 = 128
+priv const PARAMETERS_SAMPLE_RATE: u64 = 152
+
+priv const SIDE_DATA_BYTES: u64 = 0
+priv const SIDE_DATA_SIZE: u64 = 8
+
+priv const PACKET_PTS: u64 = 8
+priv const PACKET_STREAM: u64 = 36
+priv const PACKET_DURATION: u64 = 64
+
+priv const FRAME_DATA: u64 = 0
+priv const FRAME_STRIDES: u64 = 64
+priv const FRAME_PLANES: u64 = 96
+priv const FRAME_WIDTH: u64 = 104
+priv const FRAME_HEIGHT: u64 = 108
+priv const FRAME_SAMPLES: u64 = 112
+priv const FRAME_FORMAT: u64 = 116
+priv const FRAME_PTS: u64 = 136
+priv const FRAME_SAMPLE_RATE: u64 = 180
+priv const FRAME_RANGE: u64 = 280
+priv const FRAME_SPACE: u64 = 292
+priv const FRAME_BEST_TIME: u64 = 304
+priv const FRAME_CHANNELS: u64 = 384
+
+/// Set when the frame lives on the graphics card.
+priv const FRAME_HARDWARE: u64 = 328
+/// The hardware a decoder may use.
+priv const CONTEXT_DEVICE: u64 = 560
+
+priv const PIXEL_FLAGS: u64 = 16
+/// How many times color is halved from top to bottom: once in 4:2:0.
+priv const PIXEL_COLOR_ROWS: u64 = 10
+/// `comp[0].depth`: the bits in the first color component.
+priv const PIXEL_DEPTH: u64 = 40
+priv const DICT_VALUE: u64 = 8
+
+// FFmpeg's constants, from the same headers.
+priv const KIND_VIDEO: i32 = 0
+priv const KIND_AUDIO: i32 = 1
+priv const CODEC_MPEG1: i32 = 1
+priv const CODEC_MPEG2: i32 = 2
+priv const CODEC_AAC: i32 = 86018
+priv const FORMAT_YUV420P: i32 = 0
+priv const FORMAT_NV12: i32 = 23
+priv const FORMAT_RGBA: i32 = 26
+priv const FORMAT_BGRA: i32 = 28
+priv const FORMAT_YUV422P10: i32 = 64
+/// Direct3D 11 on Windows, and VideoToolbox on a Mac.
+priv const DEVICE_D3D11: i32 = 7
+priv const DEVICE_VIDEOTOOLBOX: i32 = 6
+priv const LOG_QUIET: i32 = -8
+priv const LOG_ERRORS: i32 = 16
+priv const SAMPLES_FLOAT: i32 = 3
+priv const SAMPLES_FLOAT_PLANAR: i32 = 8
+priv const NO_TIME: i64 = std.i64.MIN
+priv const ERROR_END: i32 = -541478725
+/// EAGAIN, which each system numbers its own way.
+priv const ERROR_AGAIN: i32 = if std.os.target() is .MacOs { -35 } else { -11 }
+priv const ERROR_DATA: i32 = -1094995529
+priv const DISPLAY_MATRIX: i32 = 5
+priv const ATTACHED_PICTURE: i32 = 1024
+priv const GLOBAL_HEADER_FORMAT: i32 = 64
+priv const PIXEL_IS_RGB: i64 = 32
+priv const SPACE_RGB: i32 = 0
+priv const SPACE_BT709: i32 = 1
+priv const SPACE_UNKNOWN: i32 = 2
+priv const RANGE_VIDEO: i32 = 1
+priv const RANGE_FULL: i32 = 2
+/// Leaves out frames no other frame is decoded from.
+priv const DISCARD_UNUSED: i64 = 8
+/// Turns a quality number into the units encoders take (`FF_QP2LAMBDA`).
+priv const QUALITY_UNIT: i64 = 118

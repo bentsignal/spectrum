@@ -1,0 +1,105 @@
+/// Time on Spectrum's timelines. A [[Time]] counts flicks, 1/705,600,000 of a second, which divide
+/// evenly into every common frame rate (23.976 to 120, NTSC rates included) and audio sample rate
+/// (8 to 192 kHz), so frames and samples land on exact times and sums never drift.
+namespace sp.time
+
+pub const FLICKS_PER_SECOND: i64 = 705600000
+
+/// A point or span of time, in flicks.
+@derive(Copy, std.Eq, std.Ord, std.Hash, std.Json)
+@std.Json(transparent: true)
+pub struct Time { pub flicks: i64 }
+
+impl std.Default for Time { fn default() -> Time { Time.zero() } }
+
+pub fn Time.zero() -> Time { Time { flicks: 0 } }
+pub fn Time.of(flicks: i64) -> Time { Time { flicks } }
+
+pub fn Time.from_seconds(seconds: f64) -> Time {
+    Time { flicks: std.f64.round(seconds * FLICKS_PER_SECOND.to_f64()).to_i64() }
+}
+
+/// `numerator / denominator` seconds, rounded to the nearest flick.
+pub fn Time.from_ratio(numerator: i64, denominator: i64) -> Time {
+    if denominator == 0 { return Time.zero() }
+    let n = if denominator < 0 { 0 - numerator } else { numerator }
+    Time { flicks: mul_div_round(n, FLICKS_PER_SECOND.to_u64(), magnitude(denominator)) }
+}
+
+/// The time of sample `index` at `rate` samples a second.
+pub fn Time.from_samples(index: i64, rate: u32) -> Time { Time.from_ratio(index, rate.to_i64()) }
+
+pub fn Time.seconds(t: Time) -> f64 { t.flicks.to_f64() / FLICKS_PER_SECOND.to_f64() }
+
+/// The sample at or before this time at `rate` samples a second.
+pub fn Time.samples(t: Time, rate: u32) -> i64 {
+    mul_div_floor(t.flicks, rate.to_u64(), FLICKS_PER_SECOND.to_u64())
+}
+
+pub fn Time.plus(a: Time, b: Time) -> Time { Time { flicks: a.flicks.saturating_add(b.flicks) } }
+pub fn Time.minus(a: Time, b: Time) -> Time { Time { flicks: a.flicks.saturating_sub(b.flicks) } }
+pub fn Time.negated(t: Time) -> Time { Time { flicks: 0 - t.flicks } }
+
+priv fn number(part: str) -> f64 fails { sp.base.Fault } {
+    let value = std.num.parse_f64(part) catch { std.Malformed { .. } => fail sp.base.Fault.new("$part is not a number") }
+    if !std.f64.is_finite(value) || value < 0.0 { fail sp.base.Fault.new("$part is not a time") }
+    value
+}
+
+priv fn needed(rate: Option<FrameRate>) -> FrameRate fails { sp.base.Fault } {
+    let .Some(r) = rate else { fail sp.base.Fault.new("frames need a frame rate") }
+    r
+}
+
+/// Reads a typed time: seconds (`1.5`, `1.5s`), frames (`36f`), minutes and seconds (`1:02.5`), or
+/// timecode (`00:01:02:12`). Frames and timecode need the frame rate.
+pub fn Time.parse(typed: str, rate: Option<FrameRate>) -> Time fails { sp.base.Fault } {
+    let text = typed.trim()
+    if text.ends_with("f") {
+        let count = text[..text.len() - 1].trim()
+        let frames = std.num.parse_i64(count) catch { _ => fail sp.base.Fault.new("frames must be a whole number") }
+        return needed(rate)?.time_of(frames)
+    }
+    if text.ends_with("s") { text = text[..text.len() - 1].trim() }
+    let parts = text.split(":")
+    if parts.len() == 1 {
+        let seconds = std.num.parse_f64(text) catch { _ => fail sp.base.Fault.new("not a time") }
+        return Time.from_seconds(seconds)
+    }
+    if parts.len() > 4 { fail sp.base.Fault.new("$text is not a time") }
+    let time = if parts.len() == 2 {
+        Time.from_seconds(number(parts[0])? * 60.0 + number(parts[1])?)
+    } else {
+        let seconds = number(parts[0])? * 3600.0 + number(parts[1])? * 60.0 + number(parts[2])?
+        if parts.len() == 3 {
+            Time.from_seconds(seconds)
+        } else {
+            let r = needed(rate)?
+            let frames = number(parts[3])?.to_i64()
+            if frames >= r.nominal().to_i64() {
+                fail sp.base.Fault.new("timecode frame $frames is past the last frame of a second")
+            }
+            r.time_of(seconds.to_i64() * r.nominal().to_i64() + frames)
+        }
+    }
+    if text.starts_with("-") { fail sp.base.Fault.new("times cannot be negative") }
+    time
+}
+
+priv fn push_two(mut out: str, value: i64) { std.text.push_u64_pad_start(mut out, value.to_u64(), 2, std.text.Char('0')) }
+
+/// `HH:MM:SS:FF` at `rate`, counting `rate.nominal()` frames a second.
+pub fn Time.timecode(t: Time, rate: FrameRate) -> str {
+    let frame = rate.frame_at(Time { flicks: t.flicks.abs() })
+    let nominal = rate.nominal().to_i64()
+    let seconds = frame / nominal
+    let out = if t.flicks < 0 { "-" } else { "" }
+    push_two(mut out, seconds / 3600)
+    out.push(":")
+    push_two(mut out, seconds / 60 % 60)
+    out.push(":")
+    push_two(mut out, seconds % 60)
+    out.push(":")
+    push_two(mut out, frame % nominal)
+    out
+}

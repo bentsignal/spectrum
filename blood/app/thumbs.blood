@@ -1,0 +1,105 @@
+/// Small pictures of assets, drawn one at a time while a grid shows them.
+namespace sp.app
+
+/// Long edge of library thumbnails, enough for the largest card on a sharp screen.
+priv const THUMBNAIL: u32 = 720
+
+/// Whether a grid of thumbnails is on screen.
+pub fn App.thumbnails_shown(a: App) -> bool { a.open == .Overview || a.picker.open || a.palette.open }
+
+/// Whether queued thumbnails are drawn: for a grid, or for the clips on a video's timeline while it
+/// is not playing.
+priv fn App.thumbnails_wanted(a: App) -> bool { a.thumbnails_shown() || a.open is .Video(_) && !a.is_playing() }
+
+/// Asks for thumbnails and covers not asked for yet.
+pub fn request_thumbnails(mut a: App) {
+    let missing: Vec<sp.revisions.Id> = []
+    if a.store is .Some(s) {
+        for e in s.entries { if !s.thumbs.contains(e.asset.id) { missing.push(e.asset.id) } }
+        for p in s.projects { if s.covers.get_cloned(p.id) is .Some(id) && !s.thumbs.contains(id) { missing.push(id) } }
+        for asset in a.picker.assets { if !s.thumbs.contains(asset.id) { missing.push(asset.id) } }
+    }
+    want_thumbnails(mut a, missing)
+}
+
+pub fn want_thumbnails(mut a: App, ids: Vec<sp.revisions.Id>) {
+    a.with_store() { mut s =>
+        for id in ids {
+            if s.thumbs.contains(id) { continue }
+            s.thumbs.insert(id, .Loading)
+            s.waiting.push(id)
+        }
+    }
+    next_thumbnail(mut a)
+}
+
+/// Draws queued thumbnails one at a time while a grid shows them, so a grid of large photos never
+/// takes the cores, disk, or memory that editing needs; leaving the grid pauses the queue.
+pub fn next_thumbnail(mut a: App) {
+    if !a.thumbnails_wanted() { return }
+    let next: Option<sp.revisions.Id> = .None
+    a.with_store() { mut s =>
+        if !s.drawing && !s.waiting.is_empty() {
+            next = (try s.waiting.remove(0)).ok()
+            s.drawing = true
+        }
+    }
+    if next is .Some(id) { a.send(.Thumbs, .Thumb(id)) }
+}
+
+pub fn thumb_done(mut a: App, id: sp.revisions.Id, move picture: Option<sp.imaging.Pixels>) needs { sp.window.Native } {
+    let thumb = Thumb.Failed
+    if picture is .Some(p) {
+        thumb = .Ready { image: a.ui.win.image(p.data.view_of(), p.width, p.height), w: p.width.to_f32(), h: p.height.to_f32(), since: a.ui.now }
+        a.faded = a.ui.now + FADE
+    }
+    a.drop_thumb(id)
+    a.with_store() { mut s =>
+        s.thumbs.insert(id, thumb)
+        s.drawing = false
+    }
+    next_thumbnail(mut a)
+}
+
+/// Draws an asset's thumbnail again the next time a grid shows it.
+pub fn forget_thumbnail(mut a: App, id: sp.revisions.Id) needs { sp.window.Native } {
+    a.drop_thumb(id)
+}
+
+priv fn App.drop_thumb(mut a: App, id: sp.revisions.Id) needs { sp.window.Native } {
+    let old: Option<Thumb> = .None
+    a.with_store() { mut s => old = s.thumbs.remove(id) }
+    if old is .Some(t) && t is .Ready { image, .. } { a.ui.win.free_image(image) }
+}
+
+/// An asset's thumbnail cropped to the 4:3 shape of cards, kept beside it in the library.
+pub fn card_picture(root: str, id: sp.revisions.Id) -> sp.imaging.Pixels needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let path = sp.assets.Service.open(root)?.thumbnail(id, THUMBNAIL)?
+    let card = "${path[0..path.len() - 4]}-card.png"
+    if sp.revisions.exists(card) { return sp.image.decode(read_file(card)?.view_of())? }
+    let full = sp.image.decode(read_file(path)?.view_of())?
+    let (w, h) = (full.width, full.height)
+    let (cw, ch) = if w * 3 > h * 4 { (h * 4 / 3, h) } else { (w, w * 3 / 4) }
+    let shape = sp.imaging.PixelRegion { x: (w - cw) / 2, y: (h - ch) / 2, width: std.num.max(cw, 1), height: std.num.max(ch, 1) }
+    let cut = full.cropped(shape)
+    let bytes = sp.image.encode(cut, .Png, 100)?
+    // Written whole under another name first, so nobody reads half of it.
+    let draft = sp.revisions.join(sp.revisions.folder_of(card), "${sp.revisions.Id.new()?}.png")
+    try { std.sys.Fs.write(draft, bytes)?; std.sys.Fs.rename(draft, card)? } catch { e => fail sp.base.io(e, "could not save a thumbnail") }
+    cut
+}
+
+pub fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { sp.base.Fault } {
+    std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $path") }
+}
+
+/// The graphics card started over and holds no pictures any more: they are drawn again as they show.
+pub fn forget_pictures(mut a: App) needs { sp.window.Native } {
+    forget_canvas_art(mut a)
+    a.with_store() { mut s =>
+        s.thumbs.clear()
+        s.waiting.clear()
+    }
+    forget_history_pictures(mut a)
+    show_played_again(mut a)
+}

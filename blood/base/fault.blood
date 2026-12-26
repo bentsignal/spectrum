@@ -1,0 +1,20 @@
+namespace sp.base
+
+/// Why something could not be done, in words for a person. Every package fails with this one type,
+/// and callers add what they were doing with `because`.
+@derive(std.Eq)
+pub struct Fault { pub message: str }
+
+impl std.Show for Fault {
+    fn show(f: Fault, mut out: str) { out.push(f.message) }
+}
+
+pub fn Fault.new(move message: str) -> Fault { Fault { message } }
+
+/// `fault` with what was being attempted in front: `could not open a.png: not found`.
+pub fn Fault.because(fault: Fault, attempt: str) -> Fault {
+    Fault { message: "$attempt: ${fault.message}" }
+}
+
+pub fn io(e: std.sys.IoError, attempt: str) -> Fault { Fault { message: "$attempt: $e" } }
+pub fn json(e: std.json.Bad, attempt: str) -> Fault { Fault { message: "$attempt: ${e.format()}" } }

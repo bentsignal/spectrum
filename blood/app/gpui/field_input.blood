@@ -1,0 +1,472 @@
+/// How fields hear keys, the mouse, and input methods, and who has the keyboard.
+namespace sp.app
+
+/// What a field's own listeners and timers send. `update` hands them to `field_msg`.
+pub enum FieldMsg {
+    Down(FieldKey)
+    RightDown(FieldKey)
+    Up(FieldKey)
+    Drag(FieldKey)
+    Turn(FieldKey)
+    Clear(FieldKey)
+    /// What the right-click menu offers.
+    Cut(FieldKey)
+    Copy(FieldKey)
+    Paste(FieldKey)
+    SelectAll(FieldKey)
+    Blink { key: FieldKey, epoch: u64 }
+    Rested { key: FieldKey, epoch: u64 }
+    Tell { key: FieldKey, what: FieldEvent }
+}
+
+/// What a field tells the app.
+@derive(Copy, Eq)
+pub enum FieldEvent { Change, Enter { secondary: bool }, Focus, Blur }
+
+/// A key press: GPUI's name for the key, and the text it types, if any.
+pub struct KeyIn { pub key: str, pub mods: sp.window.Mods = sp.window.Mods {}, pub repeat: bool = false, pub text: str = "" }
+
+/// Whether the caret shows, and the timer that changes it.
+@derive(Copy)
+pub struct Blink {
+    pub visible: bool = false
+    pub paused: bool = false
+    /// A timer from before the last change is told apart by this.
+    pub epoch: u64 = 0
+    pub timer: u64 = 0
+}
+
+/// Which field the app thinks has the keyboard.
+pub struct Caret {
+    /// The field last told that it has it.
+    pub told: Option<FieldKey> = .None
+    /// The window is the one in use. Otherwise no caret or selection shows.
+    pub active: bool = true
+    /// The field whose right-click menu is open. Its caret stays, and it is not told it lost the keyboard.
+    pub menu: Option<FieldKey> = .None
+    /// How many fields were made.
+    pub made: u64 = 0
+    /// A press on a field is about to give it the keyboard.
+    priv pressed: bool = false
+}
+
+priv const BLINK_EVERY: u32 = 500
+priv const REST: u32 = 300
+
+/// Runs what a field's listeners and timers ask for.
+pub fn field_msg(mut a: App, m: FieldMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Down(key) => press(mut a, key, ev, false)
+        .RightDown(key) => {
+            press(mut a, key, ev, true)
+            open_field_menu(mut a, key, ev.x, ev.y)
+        }
+        .Up(key) => a.ui.edit_field(key) { mut i =>
+            if !i.has_selection() { i.reversed = false }
+            i.selecting = false
+            i.word = .None
+        }
+        .Drag(key) => drag(mut a.ui, key, ev)
+        .Turn(key) => if turn(mut a.ui, key, ev.dx) { ev.stop = true }
+        .Clear(key) => {
+            let now = a.ui.now
+            a.ui.edit_field(key) { mut i => i.clean(now) }
+            set_focus(mut a, .Field(key))
+        }
+        .Cut(key) => cut(mut a, key)
+        .Copy(key) => copy(mut a, key)
+        .Paste(key) => paste(mut a, key)
+        .SelectAll(key) => a.ui.select_all(key)
+        .Blink { key, epoch } => a.ui.blink(key, epoch)
+        .Rested { key, epoch } => {
+            a.ui.with_blink(key) { mut b => b.paused = false }
+            a.ui.blink(key, epoch)
+        }
+        .Tell { key, what } => on_field(mut a, key, what)
+    }
+}
+
+/// Changes a field, then does what the change asks for.
+pub fn Ui.edit_field(mut ui: Ui, key: FieldKey, change: (mut Input) -> ()) {
+    let .Some(n) = ui.fields.index_of_opt(key) else { return }
+    ui.fields.with_value_mut(n, change)
+    ui.stale = true
+    let i = ui.fields.values_view()[n]
+    let (show, stirred, changes, drawn) = (i.show, i.stirred, i.changes, i.drawn)
+    let next: Option<f32> = .None
+    if show is .Some(at) && drawn.line is .Some(line) {
+        // As in Rust, against the text last drawn: a place past its end moves nothing.
+        let x: Option<f32> = if at <= drawn.len { .Some(ui.text.x_at(line, at.to_u32())) } else { .None }
+        next = .Some(brought_into_view(drawn.scroll, x, drawn.at.w))
+    }
+    ui.fields.with_value_mut(n) { mut i =>
+        if next.is_some() { i.drawn.next = next }
+        i.show = .None
+        i.stirred = false
+        i.changes = 0
+    }
+    if stirred { ui.rest(key) }
+    for _ in 0..changes { ui.tell(key, .Change) }
+}
+
+/// Tells the app once what is going on now is done, as GPUI does. So an answer to one key press
+/// never runs in the middle of another.
+priv fn Ui.tell(mut ui: Ui, key: FieldKey, what: FieldEvent) { let _ = ui.after(0, .Field(.Tell { key, what })) }
+
+// ---- The mouse ----
+
+priv fn press(mut a: App, key: FieldKey, ev: Ev, right: bool) {
+    let at = a.ui.index_at(key, ev.x)
+    a.ui.edit_field(key) { mut i =>
+        if i.marked is .Some(m) && m.0 == m.1 { i.marked = .None }
+        i.selecting = true
+        if right {
+            // A press on the selection keeps it for the menu.
+            if at < i.from || at >= i.to { i.move_to(at) }
+        } else if ev.clicks == 2 {
+            i.select_word(at)
+        } else if ev.mods.shift {
+            i.select_to(at)
+        } else {
+            i.move_to(at)
+        }
+    }
+    if !ev.prevent { a.ui.caret.pressed = true }
+}
+
+/// The byte of the text nearest to `x` in the window.
+priv fn Ui.index_at(ui: Ui, key: FieldKey, x: f32) -> u64 {
+    let .Some(i) = ui.fields.get_view(key) else { return 0 }
+    let .Some(line) = i.drawn.line else { return 0 }
+    if i.value.is_empty() { return 0 }
+    let at = ui.text.byte_at(line, x - i.drawn.at.x - i.drawn.scroll).to_u64()
+    i.value.floor_char_boundary(std.num.min(at, i.value.len()))
+}
+
+/// Selects as far as the pointer, wherever in the window it is.
+priv fn drag(mut ui: Ui, key: FieldKey, ev: Ev) {
+    if ev.held != .Some(.Left) || !ui.is_focused(key) { return }
+    let .Some(i) = ui.fields.get_view(key) else { return }
+    if !i.selecting || i.value.is_empty() || i.drawn.line.is_none() { return }
+    let at = ui.index_at(key, ev.x)
+    ui.edit_field(key) { mut i => i.select_to(at) }
+}
+
+/// Scrolls the text sideways. Whether it moved.
+priv fn turn(mut ui: Ui, key: FieldKey, dx: f32) -> bool {
+    let .Some(i) = ui.fields.get_view(key) else { return false }
+    let was = i.drawn.scroll
+    let to = within(was + dx, i.drawn.wide, i.drawn.at.w)
+    if to == was { return false }
+    ui.edit_field(key) { mut i => i.drawn.scroll = to }
+    true
+}
+
+// ---- The keyboard ----
+
+/// What a key does in a field.
+@derive(Copy, Eq)
+priv enum Act {
+    Backspace, Delete, WordBack, WordOn, Enter, SecondEnter, Escape
+    Left, Right, Home, End, ToWordBack, ToWordOn
+    SelectLeft, SelectRight, SelectHome, SelectEnd, SelectWordBack, SelectWordOn, SelectAll
+    Copy, Cut, Paste, Undo, Redo
+    /// Only a Mac has keys for these: deleting to an end of the line, and the list of emoji.
+    LineBack, LineOn, Characters
+    /// Bound, but it does nothing here.
+    Swallow
+}
+
+/// The bindings gpui-component has on a Mac beside the plain keys.
+priv fn mac_act_of(key: str, m: sp.window.Mods) -> Option<Act> {
+    if m.ctrl {
+        if m.meta { return if key == "space" && !m.shift && !m.alt { .Some(.Characters) } else { .None } }
+        if m.alt { return .None }
+        return match key {
+            "a" => .Some(if m.shift { .SelectHome } else { .Home })
+            "e" => .Some(if m.shift { .SelectEnd } else { .End })
+            _ => .None
+        }
+    }
+    if m.alt {
+        if m.meta { return .None }
+        return match key {
+            "left" => .Some(if m.shift { .SelectWordBack } else { .ToWordBack })
+            "right" => .Some(if m.shift { .SelectWordOn } else { .ToWordOn })
+            "backspace" if !m.shift => .Some(.WordBack)
+            "delete" if !m.shift => .Some(.WordOn)
+            _ => .None
+        }
+    }
+    if m.shift {
+        return match key {
+            "left" | "up" => .Some(.SelectHome)
+            "right" | "down" => .Some(.SelectEnd)
+            "z" => .Some(.Redo)
+            _ => .None
+        }
+    }
+    match key {
+        "backspace" => .Some(.LineBack)
+        "delete" => .Some(.LineOn)
+        "enter" => .Some(.SecondEnter)
+        "left" | "up" => .Some(.Home)
+        "right" | "down" => .Some(.End)
+        "a" => .Some(.SelectAll)
+        "c" => .Some(.Copy)
+        "x" => .Some(.Cut)
+        "v" => .Some(.Paste)
+        "z" => .Some(.Undo)
+        "." | "f" => .Some(.Swallow)
+        _ => .None
+    }
+}
+
+/// The bindings gpui-component has for a field of one line.
+priv fn act_of(k: KeyIn) -> Option<Act> {
+    let m = k.mods
+    if std.os.target() is .MacOs && (m.ctrl || m.alt || m.meta) { return mac_act_of(k.key, m) }
+    if m.alt || m.meta { return .None }
+    let key: view str = k.key
+    if m.ctrl && m.shift {
+        return match key { "left" => .Some(.SelectWordBack), "right" => .Some(.SelectWordOn), _ => .None }
+    }
+    if m.shift {
+        return match key { "left" => .Some(.SelectLeft), "right" => .Some(.SelectRight), "home" => .Some(.SelectHome), "end" => .Some(.SelectEnd), _ => .None }
+    }
+    if m.ctrl {
+        return match key {
+            "backspace" => .Some(.WordBack)
+            "delete" => .Some(.WordOn)
+            "enter" => .Some(.SecondEnter)
+            "left" => .Some(.ToWordBack)
+            "right" => .Some(.ToWordOn)
+            "a" => .Some(.SelectAll)
+            "c" => .Some(.Copy)
+            "x" => .Some(.Cut)
+            "v" => .Some(.Paste)
+            "z" => .Some(.Undo)
+            "y" => .Some(.Redo)
+            "." | "f" => .Some(.Swallow)
+            _ => .None
+        }
+    }
+    match key {
+        "backspace" => .Some(.Backspace)
+        "delete" => .Some(.Delete)
+        "enter" => .Some(.Enter)
+        "escape" => .Some(.Escape)
+        "left" => .Some(.Left)
+        "right" => .Some(.Right)
+        "home" => .Some(.Home)
+        "end" => .Some(.End)
+        _ => .None
+    }
+}
+
+/// Whether a disabled field still does it.
+priv fn Act.only_looks(k: Act) -> bool {
+    match k {
+        .Backspace | .Delete | .WordBack | .WordOn | .Enter | .SecondEnter | .Escape | .Cut | .Paste | .Undo | .Redo | .LineBack | .LineOn => false
+        _ => true
+    }
+}
+
+/// A key press for the field that has the keyboard. False leaves it to the app, which is also what
+/// enter and escape do after the field has heard them.
+pub fn field_key(mut a: App, key: FieldKey, k: KeyIn) -> bool needs { Outside } {
+    let .Some(i) = a.ui.fields.get_view(key) else { return false }
+    if i.drawn.turn != a.ui.turn { return false }
+    let disabled = i.disabled
+    let composing = i.marked.is_some()
+    if !composing && act_of(k) is .Some(act) {
+        if disabled && !act.only_looks() { return false }
+        return do_act(mut a, key, act)
+    }
+    if !composing { a.ui.rest(key) }
+    if k.text.is_empty() { return composing }
+    field_commit(mut a, key, k.text)
+    true
+}
+
+priv fn do_act(mut a: App, key: FieldKey, act: Act) -> bool needs { Outside } {
+    let now = a.ui.now
+    match act {
+        .Enter | .SecondEnter => {
+            a.ui.tell(key, .Enter { secondary: act == .SecondEnter })
+            return false
+        }
+        .Escape => {
+            a.ui.edit_field(key) { mut i => i.marked = .None }
+            return false
+        }
+        .Copy => copy(mut a, key)
+        .Cut => cut(mut a, key)
+        .Paste => paste(mut a, key)
+        .Characters => a.ui.win.show_characters()
+        .Swallow => {}
+        _ => a.ui.edit_field(key) { mut i => i.obey(act, now) }
+    }
+    true
+}
+
+priv fn Input.obey(mut i: Input, act: Act, now: i64) {
+    match act {
+        .Backspace => i.backspace(now)
+        .Delete => i.delete(now)
+        .WordBack => i.delete_word_before(now)
+        .WordOn => i.delete_word_after(now)
+        .LineBack => i.delete_line_before(now)
+        .LineOn => i.delete_line_after(now)
+        .Left => i.left()
+        .Right => i.right()
+        .Home => i.move_to(0)
+        .End => i.move_to(i.value.len())
+        .ToWordBack => i.move_to(word_before(i.value, i.from))
+        .ToWordOn => i.move_to(word_after(i.value, i.caret()))
+        .SelectLeft => i.select_to(i.before(i.caret()))
+        .SelectRight => i.select_to(i.after(i.caret()))
+        .SelectHome => i.select_to(0)
+        .SelectEnd => i.select_to(i.value.len())
+        .SelectWordBack => i.select_to(word_before(i.value, i.from))
+        .SelectWordOn => i.select_to(word_after(i.value, i.caret()))
+        .SelectAll => i.select_everything()
+        .Undo => i.undo(now)
+        .Redo => i.redo(now)
+        _ => {}
+    }
+}
+
+priv fn copy(mut a: App, key: FieldKey) needs { Outside } {
+    let .Some(i) = a.ui.fields.get_view(key) else { return }
+    if !i.has_selection() { return }
+    let s = i.selected()
+    a.ui.win.set_clipboard(s)
+}
+
+priv fn cut(mut a: App, key: FieldKey) needs { Outside } {
+    let .Some(i) = a.ui.fields.get_view(key) else { return }
+    if !i.has_selection() { return }
+    copy(mut a, key)
+    let now = a.ui.now
+    a.ui.edit_field(key) { mut i => i.put(.None, "", now) }
+}
+
+priv fn paste(mut a: App, key: FieldKey) needs { Outside } {
+    let .Some(s) = a.ui.win.clipboard() else { return }
+    let line = std.text.replace(s, "\n", "")
+    let now = a.ui.now
+    a.ui.edit_field(key) { mut i =>
+        i.put(.None, line, now)
+        i.show = .Some(i.caret())
+    }
+}
+
+/// Text to put where the caret is: what a key types, or what an input method settled on. It takes
+/// the place of what the method was still composing.
+pub fn field_commit(mut a: App, key: FieldKey, s: str) {
+    let now = a.ui.now
+    a.ui.edit_field(key) { mut i => i.put(.None, s, now) }
+}
+
+/// Text an input method is still composing, with its caret as a byte in it. Empty when it gave up.
+pub fn field_compose(mut a: App, key: FieldKey, s: str, caret: Option<u32>) {
+    let now = a.ui.now
+    let at: Option<u64> = if caret is .Some(c) { .Some(c.to_u64()) } else { .None }
+    a.ui.edit_field(key) { mut i => i.compose(s, at, now) }
+}
+
+// ---- Who has the keyboard ----
+
+/// Moves the keyboard. The fields involved hear of it once the next frame is laid out.
+pub fn set_focus(mut a: App, f: Focus) needs { Outside } {
+    let pressed = a.ui.caret.pressed
+    a.ui.caret.pressed = false
+    if f is .Field(key) && !pressed { a.ui.start_blink(key) }
+    if a.ui.focus == f { return }
+    a.ui.focus = f
+    a.ui.stale = true
+}
+
+/// The window came to the front, or something else did.
+pub fn window_active(mut a: App, on: bool) {
+    if a.ui.caret.active == on { return }
+    a.ui.caret.active = on
+    a.ui.stale = true
+    if on && a.ui.focus is .Field(key) { a.ui.start_blink(key) }
+}
+
+/// Settles where each field's text is, and tells the fields that got or lost the keyboard. Call it
+/// once a frame is laid out, before `paint_frame`. What it tells waits as a timer that is due.
+pub fn settle_fields(mut a: App) needs { Outside } {
+    let typing: Option<FieldKey> = .None
+    for n in 0..a.ui.frame.spots.len() {
+        let s = a.ui.frame.spots[n]
+        let .Field(key) = s.node.what else { continue }
+        if s.node.skin.hidden { continue }
+        let (at, words) = (s.at, s.words.clone())
+        a.ui.place_field(key, at, words)
+        if a.ui.is_focused(key) { typing = .Some(key) }
+    }
+    if !a.ui.caret.active { typing = .None }
+    let told = a.ui.caret.told
+    if told == typing { return }
+    a.ui.caret.told = typing
+    if told is .Some(old) && a.ui.caret.menu != told {
+        // Its timer is left to run out: it leaves the caret showing for the next time.
+        a.ui.with_blink(old) { mut b => b.epoch = 0 }
+        a.ui.tell(old, .Blur)
+    }
+    if typing is .Some(new) {
+        a.ui.start_blink(new)
+        a.ui.tell(new, .Focus)
+    }
+    a.ui.stale = true
+}
+
+// ---- The caret's blinking ----
+
+priv fn Ui.with_blink(mut ui: Ui, key: FieldKey, change: (mut Blink) -> ()) {
+    let .Some(n) = ui.fields.index_of_opt(key) else { return }
+    let b = ui.fields.values_view()[n].blink
+    change(mut b)
+    ui.fields.with_value_mut(n) { mut i => i.blink = b }
+}
+
+priv fn Ui.start_blink(mut ui: Ui, key: FieldKey) {
+    let .Some(i) = ui.fields.get_view(key) else { return }
+    ui.blink(key, i.blink.epoch)
+}
+
+/// Shows or hides the caret, and does so again in a while.
+priv fn Ui.blink(mut ui: Ui, key: FieldKey, epoch: u64) {
+    let .Some(i) = ui.fields.get_view(key) else { return }
+    let b = i.blink
+    if b.paused || epoch != b.epoch {
+        ui.with_blink(key) { mut b => b.visible = true }
+        return
+    }
+    ui.cancel(b.timer)
+    let timer = ui.after(BLINK_EVERY, .Field(.Blink { key, epoch: epoch + 1 }))
+    ui.with_blink(key) { mut b =>
+        b.visible = !b.visible
+        b.epoch = epoch + 1
+        b.timer = timer
+    }
+    ui.stale = true
+}
+
+/// Keeps the caret showing for a moment, so it does not blink away while it moves.
+priv fn Ui.rest(mut ui: Ui, key: FieldKey) {
+    let .Some(i) = ui.fields.get_view(key) else { return }
+    let b = i.blink
+    ui.cancel(b.timer)
+    let timer = ui.after(REST, .Field(.Rested { key, epoch: b.epoch + 1 }))
+    ui.with_blink(key) { mut b =>
+        b.paused = true
+        b.visible = true
+        b.epoch += 1
+        b.timer = timer
+    }
+    ui.stale = true
+}

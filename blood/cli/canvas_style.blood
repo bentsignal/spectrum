@@ -1,0 +1,131 @@
+/// Layer styles and gradients from the command line.
+namespace sp.cli
+
+priv const MAX_GRADIENT_BYTES: u64 = 16 * 1024
+
+priv fn blend_mode(mode: BlendArgument) -> sp.canvas.BlendMode {
+    match mode {
+        .Normal => .Normal, .Dissolve => .Dissolve, .Darken => .Darken, .Multiply => .Multiply, .ColorBurn => .ColorBurn, .LinearBurn => .LinearBurn
+        .DarkerColor => .DarkerColor, .Lighten => .Lighten, .Screen => .Screen, .ColorDodge => .ColorDodge, .LinearDodge => .LinearDodge
+        .LighterColor => .LighterColor, .Overlay => .Overlay, .SoftLight => .SoftLight, .HardLight => .HardLight, .VividLight => .VividLight
+        .LinearLight => .LinearLight, .PinLight => .PinLight, .HardMix => .HardMix, .Difference => .Difference, .Exclusion => .Exclusion
+        .Subtract => .Subtract, .Divide => .Divide, .Hue => .Hue, .Saturation => .Saturation, .Color => .Color, .Luminosity => .Luminosity
+    }
+}
+
+priv fn gradient_kind(kind: GradientShape) -> sp.imaging.GradientKind { match kind { .Linear => .Linear, .Radial => .Radial, .Angle => .Angle } }
+
+priv fn parse_stops(texts: Vec<str>) -> Vec<sp.imaging.GradientStop> fails { sp.base.Fault } {
+    let out: Vec<sp.imaging.GradientStop> = []
+    for text in texts {
+        let colon = std.text.find(text, ":") catch { _ => fail sp.base.Fault.new("gradient stop must use POSITION:RRGGBBAA") }
+        let position = std.num.parse_f32(text[..colon]) catch { _ => fail sp.base.Fault.new("gradient stop position is not a number: invalid float literal") }
+        out.push(sp.imaging.GradientStop { position, color: parse_rgba(text[colon + 1..])? })
+    }
+    out
+}
+
+/// Whether JSON is an object without a member called `name`.
+priv fn lacks_member(json: str, name: str) -> bool {
+    let value = std.json.Value.parse(json) catch { _ => return false }
+    let .Object { keys, .. } = value else { return false }
+    for i in 0..keys.len() { if keys[i] == name { return false } }
+    true
+}
+
+/// What a shape is filled with after `gradient`; none returns it to its own color.
+priv fn gradient_fill(what: GradientArguments) -> Option<sp.canvas.ShapeFill> fails { sp.base.Fault } {
+    if what.clear { return .None }
+    if what.gradient_json is .Some(json) {
+        if json.len() > MAX_GRADIENT_BYTES { fail sp.base.Fault.new("structured gradient exceeds the 16 KiB input limit") }
+        // The gradient's own reader fills in what is left out; typed ones have to say these three.
+        for name in ["kind", "stops", "interpolation"] {
+            if lacks_member(json, name) { fail sp.base.Fault.new("invalid structured gradient JSON: missing field `$name`") }
+        }
+        let gradient = std.json.decode<sp.imaging.Gradient>(json) catch { e => fail unreadable(e, json, "invalid structured gradient JSON") }
+        gradient.validate()?
+        return .Some(.Gradient(gradient))
+    }
+    let stops = if what.stop.is_empty() { parse_stops(["0:${what.start ?? "5dd8c7ff"}", "1:${what.end ?? "ae7bffff"}"])? } else { parse_stops(what.stop)? }
+    let spread: sp.imaging.GradientSpread = match what.spread ?? GradientEdge.Pad { .Pad => .Pad, .Repeat => .Repeat, .Reflect => .Reflect }
+    .Some(.Gradient(sp.imaging.Gradient {
+        kind: gradient_kind(what.kind ?? .Linear), angle: what.angle ?? 0.0, stops, center: sp.imaging.Point.new(what.center_x ?? 0.5, what.center_y ?? 0.5)
+        radius: what.radius ?? 0.5, spread, offset: what.offset ?? 0.0, extent: what.extent ?? 1.0
+    }))
+}
+
+/// A layer's styles with one of them changed: what is not given stays as it is.
+priv fn changed_style(now: sp.canvas.LayerStyle, what: EffectArguments) -> sp.canvas.LayerStyle fails { sp.base.Fault } {
+    let s = now.clone()
+    let color: Option<sp.imaging.Rgba> = .None
+    if what.color is .Some(text) { color = .Some(parse_rgba(text)?) }
+    if what.clear {
+        match what.kind {
+            .Stroke => { s.stroke = .None }
+            .OuterGlow => { s.outer_glow = .None }
+            .InnerGlow => { s.inner_glow = .None }
+            .InnerShadow => { s.inner_shadow = .None }
+            .ColorOverlay => { s.color_overlay = .None }
+            .GradientOverlay => { s.gradient_overlay = .None }
+            .Satin => { s.satin = .None }
+            .Bevel => { s.bevel = .None }
+        }
+        return s
+    }
+    match what.kind {
+        .Stroke => {
+            let old = s.stroke ?? sp.canvas.LayerStroke {}
+            let position = old.position
+            if what.position is .Some(p) { position = match p { .Outside => .Outside, .Inside => .Inside, .Center => .Center } }
+            s.stroke = .Some(sp.canvas.LayerStroke { size: what.size ?? old.size, position, color: color ?? old.color })
+        }
+        .OuterGlow => { s.outer_glow = .Some(changed_glow(s.outer_glow ?? sp.canvas.Glow {}, what, color)) }
+        .InnerGlow => { s.inner_glow = .Some(changed_glow(s.inner_glow ?? sp.canvas.Glow {}, what, color)) }
+        .InnerShadow => {
+            let old = s.inner_shadow ?? sp.canvas.DropShadow {}
+            s.inner_shadow = .Some(sp.canvas.DropShadow {
+                color: color ?? old.color, offset_x: what.x ?? old.offset_x, offset_y: what.y ?? old.offset_y, blur_radius: what.size ?? old.blur_radius
+            })
+        }
+        .ColorOverlay => { s.color_overlay = .Some(sp.canvas.ColorOverlay { color: color ?? (s.color_overlay ?? sp.canvas.ColorOverlay {}).color }) }
+        .Satin => {
+            let old = s.satin ?? sp.canvas.Satin {}
+            s.satin = .Some(sp.canvas.Satin {
+                color: color ?? old.color, angle: what.angle ?? old.angle, distance: what.distance ?? old.distance, size: what.size ?? old.size
+                invert: if what.invert is .Some(on) { on == .True } else { old.invert }
+                blend_mode: if what.mode is .Some(mode) { blend_mode(mode) } else { old.blend_mode }
+            })
+        }
+        .Bevel => {
+            let b = s.bevel ?? sp.canvas.BevelEmboss {}
+            if what.bevel_style is .Some(kind) { b.style = match kind { .Inner => .Inner, .Outer => .Outer, .Emboss => .Emboss, .Pillow => .Pillow } }
+            b.size = what.size ?? b.size
+            b.depth = what.depth ?? b.depth
+            b.angle = what.angle ?? b.angle
+            b.altitude = what.altitude ?? b.altitude
+            if what.down is .Some(down) { b.up = down != .True }
+            if what.highlight is .Some(text) { b.highlight = parse_rgba(text)? }
+            if what.shadow_color is .Some(text) { b.shadow = parse_rgba(text)? }
+            s.bevel = .Some(b)
+        }
+        .GradientOverlay => {
+            let old = sp.canvas.GradientOverlay { gradient: sp.imaging.Gradient {} }
+            if s.gradient_overlay is .Some(o) { old = o.clone() }
+            let stops = parse_stops(what.stop)?
+            if stops.len() == 1 { fail sp.base.Fault.new("a gradient needs at least two --stop values") }
+            if !stops.is_empty() { old.gradient.stops = stops }
+            old.gradient.angle = what.angle ?? old.gradient.angle
+            if what.gradient_kind is .Some(kind) { old.gradient.kind = gradient_kind(kind) }
+            old.gradient.center = sp.imaging.Point.new(what.center_x ?? old.gradient.center.x, what.center_y ?? old.gradient.center.y)
+            old.gradient.radius = what.radius ?? old.gradient.radius
+            old.gradient.extent = what.scale ?? old.gradient.extent
+            if what.mode is .Some(mode) { old.blend_mode = blend_mode(mode) }
+            s.gradient_overlay = .Some(old)
+        }
+    }
+    s
+}
+
+priv fn changed_glow(old: sp.canvas.Glow, what: EffectArguments, color: Option<sp.imaging.Rgba>) -> sp.canvas.Glow {
+    sp.canvas.Glow { color: color ?? old.color, size: what.size ?? old.size, spread: what.spread ?? old.spread }
+}

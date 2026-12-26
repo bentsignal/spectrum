@@ -1,0 +1,380 @@
+namespace sp.window
+
+priv const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+priv const ROOM: Rect = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }
+
+/// A font each system comes with.
+priv const FAMILY: str = if MAC { "Helvetica Neue" } else { "Segoe UI" }
+
+priv fn plain(size: u16) -> Font { Font { family: FAMILY, weight: size, italic: false } }
+
+priv fn box(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+test "shapes that do not touch share an order, and one over others lies above them all" {
+    let t = BoundsTree {}
+    assert t.insert(box(0.0, 0.0, 10.0, 10.0)) == 1
+    assert t.insert(box(20.0, 0.0, 10.0, 10.0)) == 1
+    assert t.insert(box(10.0, 0.0, 10.0, 10.0)) == 1
+    assert t.insert(box(5.0, 5.0, 10.0, 10.0)) == 2
+    assert t.insert(box(0.0, 0.0, 30.0, 30.0)) == 3
+    assert t.insert(box(40.0, 0.0, 10.0, 10.0)) == 1
+    t.clear()
+    assert t.insert(box(0.0, 0.0, 10.0, 10.0)) == 1
+}
+
+test "an order is always above everything under it" {
+    let t = BoundsTree {}
+    let seen: Vec<(Rect, u32)> = []
+    let n: u32 = 1
+    for _ in 0..300 {
+        let v: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for i in 0..4u64 {
+            n = n.wrapping_mul(1664525).wrapping_add(1013904223)
+            v[i] = ((n >> 16) % 100).to_f32()
+        }
+        let b = box(v[0], v[1], v[2] / 4.0 + 1.0, v[3] / 4.0 + 1.0)
+        let most: u32 = 0
+        for s in seen { if s.0.touches(b) { most = std.num.max(most, s.1) } }
+        let order = t.insert(b)
+        assert order == most + 1
+        seen.push((b, order))
+    }
+}
+
+test "places in a texture never overlap and are used again" {
+    let b = Buckets.new(256, 256)
+    let used: Vec<(Spot, i32, i32)> = []
+    let i: i32 = 0
+    while b.allocate(7 + i % 11, 9 + i % 5) is .Some(s) {
+        let w = 7 + i % 11
+        let h = 9 + i % 5
+        assert s.x >= 0 && s.y >= 0 && s.x + w <= 256 && s.y + h <= 256
+        for u in used { assert s.x + w <= u.0.x || u.0.x + u.1 <= s.x || s.y + h <= u.0.y || u.0.y + u.2 <= s.y }
+        used.push((s, w, h))
+        i += 1
+    }
+    assert used.len() > 150
+    for u in used { b.release(u.0.id) }
+    assert b.shelves.is_empty() && b.room == 256
+    assert b.allocate(256, 256).is_some()
+}
+
+priv fn roll(mut n: u32) -> u32 {
+    n = n.wrapping_mul(1664525).wrapping_add(1013904223)
+    n >> 16
+}
+
+test "places in a texture are the ones etagere finds" {
+    let a = Buckets.new(1024, 1024)
+    let n: u32 = 1
+    let live: Vec<u32> = []
+    let sum: u32 = 0
+    let full: u32 = 0
+    for i in 0..20000u32 {
+        let free = roll(mut n) % 100 < if i % 4000 < 2000 { 30u32 } else { 60u32 }
+        if free && !live.is_empty() {
+            a.release(live.swap_remove(roll(mut n).to_u64() % live.len())?)
+            continue
+        }
+        let big = roll(mut n) % 10 == 0
+        let w = roll(mut n) % if big { 120u32 } else { 14u32 } + 1
+        let h = roll(mut n) % if big { 90u32 } else { 16u32 } + 1
+        if a.allocate(w.to_i32(), h.to_i32()) is .Some(s) {
+            live.push(s.id)
+            sum = sum.wrapping_mul(31).wrapping_add(s.id).wrapping_mul(31).wrapping_add((s.x * 2000 + s.y).to_u32())
+        } else { full += 1 }
+    }
+    assert sum == 1823546908 && live.len() == 1392 && full == 588
+}
+
+test "colors survive the trip to hue and back" {
+    for c in [0x000000u32, 0xffffff, 0x3d6fd9, 0x804020, 0x00ff80, 0x7f7f7f] {
+        let a = Color.hex(c)
+        let b = to_rgb(to_hsla(a))
+        for d in [a.r - b.r, a.g - b.g, a.b - b.b] { assert d < 0.0001 && d > -0.0001 }
+    }
+    let red = Color.hsla(0.0, 1.0, 0.5, 0.25)
+    assert red.r > 0.999 && red.g < 0.001 && red.a == 0.25
+}
+
+priv fn is_about(a: f32, b: f32, off: f32) -> bool { a - b < off && b - a < off }
+
+priv fn add_square(mut b: PathBuilder, x: f32, y: f32, side: f32) {
+    b.move_to(x, y)
+    b.line_to(x + side, y)
+    b.line_to(x + side, y + side)
+    b.line_to(x, y + side)
+    b.close()
+}
+
+test "a filled path covers its inside once, without its holes" {
+    let b = PathBuilder.fill()
+    add_square(mut b, 0.0, 0.0, 10.0)
+    add_square(mut b, 2.0, 2.0, 5.0)
+    assert is_about(b.build().area(), 75.0, 0.001)
+    // Where a line crosses itself, the parts it goes around twice are outside.
+    let star = PathBuilder.fill()
+    star.move_to(0.0, 0.0)
+    star.line_to(10.0, 10.0)
+    star.line_to(10.0, 0.0)
+    star.line_to(0.0, 10.0)
+    star.close()
+    assert is_about(star.build().area(), 50.0, 0.001)
+    let disc = PathBuilder.fill()
+    disc.move_to(0.0, 10.0)
+    disc.arc_to(10.0, 10.0, 0.0, false, true, 20.0, 10.0)
+    disc.arc_to(10.0, 10.0, 0.0, false, true, 0.0, 10.0)
+    disc.close()
+    assert is_about(disc.build().area(), 314.16, 3.0)
+}
+
+test "a stroked line is as wide as asked, with square corners" {
+    let b = PathBuilder.stroke(2.0)
+    b.move_to(0.0, 0.0)
+    b.line_to(10.0, 0.0)
+    assert is_about(b.build().area(), 20.0, 0.001)
+    let c = PathBuilder.stroke(2.0)
+    add_square(mut c, 0.0, 0.0, 10.0)
+    let p = c.build()
+    assert is_about(p.area(), 80.0, 0.01)
+    assert is_about(p.bounds.x, -1.0, 0.001) && is_about(p.bounds.w, 12.0, 0.001)
+}
+
+test "dashes leave their gaps open" {
+    let b = PathBuilder.stroke(1.0)
+    b.dash([3.0, 2.0])
+    b.move_to(0.0, 0.0)
+    b.line_to(20.0, 0.0)
+    assert is_about(b.build().area(), 12.0, 0.01)
+}
+
+priv fn named(code: u32, plain: u32, shifted: u32, shift: bool) -> str {
+    let .Some((name, _)) = key_name(code, plain, shifted, shift) else { return "none" }
+    name
+}
+
+test "keys have GPUI's names" {
+    assert named(0x20, ' ', ' ', false) == "space"
+    assert named(0x41, 'A', 'A', false) == "a"
+    assert named(0x41, 'A', 'A', true) == "a"
+    assert named(0x31, '1', '!', true) == "!"
+    assert named(0xba, ';', ':', false) == ";"
+    assert named(0x70, 0, 0, false) == "f1"
+    assert named(0x7b, 0, 0, false) == "f12"
+    assert named(0x25, 0, 0, true) == "left"
+    assert named(0x07, 0, 0, false) == "none"
+}
+
+test "a window that was never opened is empty" {
+    let w = Window.none()
+    assert w.scale() == 1.0 && w.size() == (0.0, 0.0) && !w.active() && !w.maximized()
+}
+
+test "a line is shaped once, measured, wrapped, and cut" {
+    provide { Native } {
+        let t = Text.open()
+        let line = t.shape("The quick brown fox", plain(400), 14.0)
+        assert line.width > 100.0 && line.width < 150.0 && line.ascent > line.descent
+        assert t.shape("The quick brown fox", plain(400), 14.0).slot == line.slot
+        assert t.shape("The quick brown fox", plain(700), 14.0).width > line.width
+        assert t.x_at(line, 0) == 0.0 && t.x_at(line, 19) == line.width
+        for at in 0..20u32 { assert t.byte_at(line, t.x_at(line, at)) == at }
+        assert t.byte_under(line, t.x_at(line, 4) + 1.0) == .Some(4) && t.byte_under(line, 1000.0).is_none()
+        let rows = t.wrap(line, 70.0, 0)
+        assert rows.len() == 2 && rows[0].start == 0 && rows[0].end == 10 && rows[1].start == 10 && rows[1].end == 19
+        assert is_about(rows[0].width + rows[1].width, line.width, 0.001) && t.x_at(rows[1], 10) == 0.0
+        let part = t.part(line, 10, 19)
+        assert part.width == rows[1].width && part.from == rows[1].from && t.glyphs_of(part).len() == 9
+        assert t.part(line, 0, 19).width == line.width && t.part(line, 19, 19).width == 0.0
+        assert t.wrap(line, 70.0, 1).len() == 1
+        let short = t.truncate("The quick brown fox", plain(400), 14.0, 80.0, "…")
+        assert short.ends_with("…") && short.starts_with("The qu") && t.shape(short, plain(400), 14.0).width <= 81.0
+        assert t.truncate("Fox", plain(400), 14.0, 80.0, "…") == "Fox"
+    }
+}
+
+test "lines nobody asks for are let go" {
+    provide { Native } {
+        let t = Text.open()
+        let kept = t.shape("kept", plain(400), 14.0)
+        let gone = t.shape("gone", plain(400), 14.0)
+        t.next_frame()
+        t.keep(kept)
+        t.next_frame()
+        assert t.glyphs_of(kept).len() == 4 && t.glyphs_of(gone).is_empty()
+        let new = t.shape("newer", plain(400), 14.0)
+        assert new.slot == gone.slot && t.glyphs_of(gone).is_empty() && t.glyphs_of(new).len() == 5
+    }
+}
+
+test "text in other scripts finds a font, and emoji are in color" {
+    provide { Native } {
+        let t = Text.open()
+        let line = t.shape("a日😀é", plain(400), 14.0)
+        let glyphs = t.glyphs_of(line)
+        assert glyphs.len() == 4
+        assert glyphs[1].font != glyphs[0].font && glyphs[1].at == 1 && glyphs[2].at == 4 && glyphs[3].at == 8
+        assert glyphs[2].emoji != 0 && glyphs[3].emoji == 0
+        for g in glyphs { assert g.id != 0 }
+        assert t.families().contains(FAMILY)
+    }
+}
+
+// Messages by Windows' numbers, posted to the test's own window.
+priv const KEY_DOWN: u32 = 0x100
+priv const KEY_UP: u32 = 0x101
+priv const MOUSE_MOVE: u32 = 0x200
+priv const LEFT_DOWN: u32 = 0x201
+priv const LEFT_UP: u32 = 0x202
+priv const RIGHT_DOWN: u32 = 0x204
+priv const RIGHT_UP: u32 = 0x205
+priv const WHEEL: u32 = 0x20a
+priv const SIDE_DOWN: u32 = 0x20b
+priv const SIDE_UP: u32 = 0x20c
+priv const CHAR: u32 = 0x102
+priv const CLOSE: u32 = 0x10
+
+priv fn place(x: i64, y: i64) -> i64 { (y << 16) | x }
+
+/// What the window says of what was posted, without what Windows adds on its own.
+priv fn heard(mut w: Window) -> Vec<Event> needs { Native } {
+    let out: Vec<Event> = []
+    for _ in 0..3 {
+        for e in w.poll(20) {
+            match e {
+                .Resized | .Moved | .Redraw | .Active(_) | .Left | .Mods(_) | .Scale => {}
+                _ => out.push(e.clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn opened() -> Window needs { Native } fails { sp.base.Fault } { Window.open(Options { title: "Check", w: 400.0, h: 300.0, min_w: 100.0, min_h: 80.0, hidden_run: true })? }
+
+test "the window draws, hears, and starts over" {
+    provide { Native } {
+        let w = opened()?
+        let _ = heard(mut w)
+        assert w.size() == (400.0, 300.0) && !w.active()
+        draws(mut w)
+        hears_the_pointer(mut w)
+        hears_keys(mut w)
+        wake()
+        let e = heard(mut w)
+        assert e.len() == 1 && e[0] is .Wake
+        Native.post(CLOSE, 0, 0)
+        let e = heard(mut w)
+        assert e.len() == 1 && e[0] is .Close
+        w.close()
+        let again = opened()?
+        assert again.size() == (400.0, 300.0)
+        again.close()
+    }
+}
+
+priv fn pixel(p: [u8], x: u64, y: u64) -> (u8, u8, u8) {
+    let i = (y * 400 + x) * 4
+    (p[i], p[i + 1], p[i + 2])
+}
+
+priv fn draws(mut w: Window) needs { Native } {
+    let text = Text.open()
+    let s = Scene.new()
+    s.clear(1.0)
+    let none = Color {}
+    s.quad(ROOM, ROOM, Corners {}, .Solid(Color.hex(0x102030)), Sides {}, none, false)
+    s.quad(box(10.0, 10.0, 20.0, 20.0), ROOM, Corners {}, .Solid(Color.hex(0xff0000).alpha(0.5)), Sides {}, none, false)
+    // Four pictures in one texture, and one in its own.
+    let small: Vec<u8> = []
+    for _ in 0..16 { small.push_bytes([0u8, 255, 0, 255]) }
+    let large: Vec<u8> = Vec.filled(600 * 10 * 4, 255u8)
+    let a = w.image(small, 4, 4)
+    let b = w.image(large, 600, 10)
+    s.image(box(50.0, 10.0, 8.0, 8.0), ROOM, Corners {}, a, 1.0, false)
+    s.image(box(70.0, 10.0, 60.0, 10.0), box(70.0, 10.0, 30.0, 10.0), Corners {}, b, 1.0, false)
+    w.mask(7, 32, 32, Vec.filled(32 * 32, 255u8))
+    s.icon(box(150.0, 10.0, 16.0, 16.0), ROOM, 7, Color.hex(0x0000ff))
+    // Its top left quarter is filled; a quarter turn clockwise brings that to the top right.
+    let corner: Vec<u8> = [if i % 32 < 16 && i < 512 { 255u8 } else { 0u8 } for i in 0..1024u32]
+    w.mask(8, 32, 32, corner)
+    s.icon(box(150.0, 40.0, 16.0, 16.0), ROOM, 8, Color.hex(0x0000ff), std.f32.PI / 2.0)
+    let triangle = PathBuilder.fill()
+    triangle.move_to(200.0, 10.0)
+    triangle.line_to(240.0, 10.0)
+    triangle.line_to(200.0, 50.0)
+    s.path(triangle.build(), ROOM, .Solid(WHITE))
+    s.glyphs(text.shape("█", plain(400), 40.0), 300.0, 10.0, 50.0, ROOM, WHITE)
+    w.present(mut text, s)
+    let (p, pw, ph) = w.picture()
+    assert pw == 400 && ph == 300 && p.len() == 480000
+    assert pixel(p, 5, 5) == (0x10, 0x20, 0x30)
+    // Colors are mixed as they are written, not as light.
+    let mixed = pixel(p, 20, 20)
+    assert (mixed.0 == 0x87 || mixed.0 == 0x88) && mixed.1 == 0x10 && mixed.2 == 0x18
+    assert pixel(p, 54, 14) == (0, 255, 0)
+    assert pixel(p, 80, 15) == (255, 255, 255) && pixel(p, 110, 15) == (0x10, 0x20, 0x30)
+    assert pixel(p, 158, 18) == (0, 0, 255) && pixel(p, 170, 18) == (0x10, 0x20, 0x30)
+    assert pixel(p, 162, 44) == (0, 0, 255) && pixel(p, 154, 44) == (0x10, 0x20, 0x30) && pixel(p, 162, 52) == (0x10, 0x20, 0x30)
+    assert pixel(p, 205, 15) == (255, 255, 255) && pixel(p, 238, 48) == (0x10, 0x20, 0x30)
+    assert pixel(p, 310, 40) == (255, 255, 255)
+    w.replace_image(a, Vec.filled(64, 255u8), 4, 4)
+    w.free_image(b)
+    w.free_mask(7)
+    w.present(mut text, s)
+    let (p, _, _) = w.picture()
+    assert pixel(p, 54, 14) == (255, 255, 255) && pixel(p, 80, 15) == (0x10, 0x20, 0x30) && pixel(p, 158, 18) == (0x10, 0x20, 0x30)
+}
+
+priv fn hears_the_pointer(mut w: Window) needs { Native } {
+    for x in 1..6i64 { Native.post(MOUSE_MOVE, 0, place(x * 10, 20)) }
+    let e = heard(mut w)
+    // The real pointer is elsewhere, so Windows may say in between that it left.
+    assert e.len() < 5 && e[e.len() - 1] is .Move { x, y, pressed, .. } && x == 50.0 && y == 20.0 && pressed.is_none()
+    // Two quick presses near each other, one elsewhere, and one with the other button.
+    for x in [50i64, 51, 90] {
+        Native.post(LEFT_DOWN, 1, place(x, 20))
+        Native.post(LEFT_UP, 0, place(x, 20))
+    }
+    Native.post(RIGHT_DOWN, 2, place(90, 20))
+    Native.post(RIGHT_UP, 0, place(90, 20))
+    Native.post(SIDE_DOWN, 1 << 16, place(90, 20))
+    Native.post(SIDE_UP, 1 << 16, place(90, 20))
+    let e = heard(mut w)
+    let said: Vec<str> = []
+    for one in e {
+        match one {
+            .Down { button, clicks, .. } => said.push("down $button $clicks")
+            .Up { button, clicks, .. } => said.push("up $button $clicks")
+            _ => {}
+        }
+    }
+    assert std.text.join(said, ", ") == "down Button.Left 1, up Button.Left 1, down Button.Left 2, up Button.Left 2, down Button.Left 1, up Button.Left 1, down Button.Right 1, up Button.Right 1, down Button.Back 1, up Button.Back 1"
+    // Held, the pointer moves with the button.
+    Native.post(MOUSE_MOVE, 1, place(60, 30))
+    let e = heard(mut w)
+    assert e.len() == 1 && e[0] is .Move { pressed, .. } && pressed == .Some(.Left)
+    Native.post(WHEEL, (0xff88u64) << 16, 0)
+    let e = heard(mut w)
+    assert e.len() == 1 && e[0] is .Wheel { dx, dy, lines, .. } && dx == 0.0 && dy < 0.0 && lines
+}
+
+priv fn hears_keys(mut w: Window) needs { Native } {
+    Native.post(KEY_DOWN, 0x25, 1)
+    Native.post(KEY_DOWN, 0x25, (1 << 30) | 1)
+    Native.post(KEY_UP, 0x25, 1)
+    Native.post(KEY_DOWN, 0x41, 1 | (0x1e << 16))
+    let e = heard(mut w)
+    Native.post(CHAR, 0xe9, 1)
+    for one in heard(mut w) { e.push(one.clone()) }
+    let said: Vec<str> = []
+    for one in e {
+        match one {
+            .Key { key, repeat, text, .. } => said.push("$key $repeat '$text'")
+            .KeyUp { key, .. } => said.push("$key up")
+            .Committed(text) => said.push("'$text'")
+            _ => {}
+        }
+    }
+    assert std.text.join(said, ", ") == "left false '', left true '', left up, a false 'a', 'é'"
+}

@@ -1,0 +1,62 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key b
+move 600 200
+wait 200
+shot brush-hover
+down 600 200
+drag 640 240
+drag 700 260
+drag 760 230
+drag 820 200
+wait 300
+shot brush-painting
+up 820 200
+wait 1200
+shot brush-done
+key ]
+key ]
+key ]
+move 600 400
+down 600 400
+drag 700 420
+drag 900 700
+up 900 700
+wait 1200
+shot brush-second
+key e
+move 700 180
+down 700 180
+drag 700 260
+drag 720 300
+wait 300
+shot eraser-painting
+up 720 300
+wait 1200
+shot eraser-done
+key ctrl-z
+wait 1000
+move 700 600
+wait 300
+shot eraser-undone
+key ctrl-z
+wait 900
+key ctrl-z
+wait 900
+move 700 600
+wait 300
+shot all-undone
+move 780 260
+down 780 260
+drag 780 320
+drag 800 380
+wait 700
+shot erasing-circle
+up 800 380
+wait 1500
+shot erased-circle
+key ctrl-3
+wait 700
+shot erased-style

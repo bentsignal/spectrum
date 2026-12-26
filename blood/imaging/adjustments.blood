@@ -1,0 +1,227 @@
+namespace sp.imaging
+
+priv fn percent(value: f32) -> f32 { clamp(value, -100.0, 100.0) }
+
+/// `value` held between `low` and `high`. NaN stays NaN, as `f32::clamp` leaves it.
+@inline
+pub fn clamp(value: f32, low: f32, high: f32) -> f32 {
+    if value < low { low } else if value > high { high } else { value }
+}
+
+/// The part of the turned image that is kept, as fractions of its size.
+@derive(Copy, std.Eq, std.Json)
+pub struct CropRect {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub width: f32 = 1.0
+    pub height: f32 = 1.0
+}
+
+pub fn CropRect.sanitized(c: CropRect) -> CropRect {
+    let x = clamp(c.x, 0.0, 0.99)
+    let y = clamp(c.y, 0.0, 0.99)
+    CropRect {
+        x
+        y
+        width: clamp(c.width, 0.01, std.f32.max(1.0 - x, 0.01))
+        height: clamp(c.height, 0.01, std.f32.max(1.0 - y, 0.01))
+    }
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub struct HslBand { pub hue: f32 = 0.0, pub saturation: f32 = 0.0, pub luminance: f32 = 0.0 }
+
+priv fn band_sanitized(b: HslBand) -> HslBand {
+    HslBand { hue: percent(b.hue), saturation: percent(b.saturation), luminance: percent(b.luminance) }
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub struct HslAdjustments {
+    pub red: HslBand = HslBand {}
+    pub orange: HslBand = HslBand {}
+    pub yellow: HslBand = HslBand {}
+    pub green: HslBand = HslBand {}
+    pub aqua: HslBand = HslBand {}
+    pub blue: HslBand = HslBand {}
+    pub purple: HslBand = HslBand {}
+    pub magenta: HslBand = HslBand {}
+}
+
+pub fn HslAdjustments.is_identity(h: HslAdjustments) -> bool { h == HslAdjustments {} }
+
+/// The bands in hue order, red first.
+pub fn HslAdjustments.bands(h: HslAdjustments) -> [HslBand; 8] {
+    [h.red, h.orange, h.yellow, h.green, h.aqua, h.blue, h.purple, h.magenta]
+}
+
+pub fn HslAdjustments.from_bands(b: [HslBand; 8]) -> HslAdjustments {
+    HslAdjustments { red: b[0], orange: b[1], yellow: b[2], green: b[3], aqua: b[4], blue: b[5], purple: b[6], magenta: b[7] }
+}
+
+priv fn hsl_sanitized(h: HslAdjustments) -> HslAdjustments {
+    let bands = h.bands()
+    for i in 0..8u64 { bands[i] = band_sanitized(bands[i]) }
+    HslAdjustments.from_bands(bands)
+}
+
+/// One color grading range: hue in degrees, saturation 0 to 100, luminance -100 to 100.
+@derive(Copy, std.Eq, std.Json)
+pub struct ColorGrade { pub hue: f32 = 0.0, pub saturation: f32 = 0.0, pub luminance: f32 = 0.0 }
+
+pub fn ColorGrade.is_identity(g: ColorGrade) -> bool { g.saturation == 0.0 && g.luminance == 0.0 }
+
+priv fn grade_sanitized(g: ColorGrade) -> ColorGrade {
+    ColorGrade {
+        hue: std.f32.rem_euclid(g.hue, 360.0)
+        saturation: clamp(g.saturation, 0.0, 100.0)
+        luminance: percent(g.luminance)
+    }
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub struct ColorGrading {
+    pub shadows: ColorGrade = ColorGrade {}
+    pub midtones: ColorGrade = ColorGrade {}
+    pub highlights: ColorGrade = ColorGrade {}
+    /// Moves the tonal split toward shadows (-100) or highlights (100).
+    pub balance: f32 = 0.0
+}
+
+pub fn ColorGrading.is_identity(g: ColorGrading) -> bool {
+    g.shadows.is_identity() && g.midtones.is_identity() && g.highlights.is_identity() && g.balance == 0.0
+}
+
+priv fn grading_sanitized(g: ColorGrading) -> ColorGrading {
+    ColorGrading {
+        shadows: grade_sanitized(g.shadows)
+        midtones: grade_sanitized(g.midtones)
+        highlights: grade_sanitized(g.highlights)
+        balance: percent(g.balance)
+    }
+}
+
+/// One dust or smudge repair dab, in fractions of the image's size.
+@derive(Copy, std.Eq, std.Json)
+pub struct SpotRemoval {
+    pub x: f32 = 0.5
+    pub y: f32 = 0.5
+    pub radius: f32 = 0.025
+    pub opacity: f32 = 1.0
+}
+
+priv fn spot_is_finite(s: SpotRemoval) -> bool {
+    std.f32.is_finite(s.x) && std.f32.is_finite(s.y) && std.f32.is_finite(s.radius) && std.f32.is_finite(s.opacity)
+}
+
+priv fn spot_sanitized(s: SpotRemoval) -> SpotRemoval {
+    SpotRemoval {
+        x: clamp(s.x, 0.0, 1.0)
+        y: clamp(s.y, 0.0, 1.0)
+        radius: clamp(s.radius, 0.002, 0.25)
+        opacity: clamp(s.opacity, 0.0, 1.0)
+    }
+}
+
+/// Every edit to a photo. The source never changes: these apply whenever it renders.
+@derive(std.Eq, std.Json)
+pub struct Adjustments {
+    pub exposure: f32 = 0.0
+    pub temperature: f32 = 0.0
+    pub tint: f32 = 0.0
+    pub contrast: f32 = 0.0
+    pub highlights: f32 = 0.0
+    pub shadows: f32 = 0.0
+    pub whites: f32 = 0.0
+    pub blacks: f32 = 0.0
+    pub texture: f32 = 0.0
+    pub clarity: f32 = 0.0
+    pub dehaze: f32 = 0.0
+    pub vibrance: f32 = 0.0
+    pub saturation: f32 = 0.0
+    pub vignette: f32 = 0.0
+    pub sharpening: f32 = 0.0
+    pub noise_reduction: f32 = 0.0
+    pub rotation: i32 = 0
+    pub flip_horizontal: bool = false
+    pub flip_vertical: bool = false
+    pub straighten: f32 = 0.0
+    pub crop: Option<CropRect> = .None
+    pub hsl: HslAdjustments = HslAdjustments {}
+    pub curves: ToneCurves = ToneCurves {}
+    pub color_grading: ColorGrading = ColorGrading {}
+    pub spots: Vec<SpotRemoval> = []
+}
+
+impl std.Default for Adjustments { fn default() -> Adjustments { Adjustments {} } }
+
+pub const MAX_SPOTS: u64 = 512
+
+/// Brings every setting into its range.
+pub fn Adjustments.sanitize(mut a: Adjustments) {
+    a.exposure = clamp(a.exposure, -5.0, 5.0)
+    a.temperature = percent(a.temperature)
+    a.tint = percent(a.tint)
+    a.contrast = percent(a.contrast)
+    a.highlights = percent(a.highlights)
+    a.shadows = percent(a.shadows)
+    a.whites = percent(a.whites)
+    a.blacks = percent(a.blacks)
+    a.texture = percent(a.texture)
+    a.clarity = percent(a.clarity)
+    a.dehaze = percent(a.dehaze)
+    a.vibrance = percent(a.vibrance)
+    a.saturation = percent(a.saturation)
+    a.vignette = percent(a.vignette)
+    a.sharpening = clamp(a.sharpening, 0.0, 100.0)
+    a.noise_reduction = clamp(a.noise_reduction, 0.0, 100.0)
+    a.rotation = (a.rotation % 360 + 360) % 360 / 90 * 90
+    a.straighten = clamp(a.straighten, -45.0, 45.0)
+    if a.crop is .Some(crop) { a.crop = .Some(crop.sanitized()) }
+    a.hsl = hsl_sanitized(a.hsl)
+    a.curves.master.sanitize()
+    a.curves.red.sanitize()
+    a.curves.green.sanitize()
+    a.curves.blue.sanitize()
+    a.color_grading = grading_sanitized(a.color_grading)
+    a.spots.retain { s => spot_is_finite(s) }
+    a.spots.truncate(MAX_SPOTS)
+    for s in mut a.spots { s = spot_sanitized(s) }
+}
+
+/// A copy with every value brought into range.
+pub fn Adjustments.sanitized(a: Adjustments) -> Adjustments {
+    let out = a.clone()
+    out.sanitize()
+    out
+}
+
+pub fn Adjustments.is_identity(a: Adjustments) -> bool { a == Adjustments {} }
+
+/// Only the reusable development settings. Geometry and repairs belong to one photo, so applying a
+/// look never turns or crops another.
+pub fn Adjustments.as_preset(a: Adjustments) -> Adjustments {
+    Adjustments {
+        rotation: 0
+        flip_horizontal: false
+        flip_vertical: false
+        straighten: 0.0
+        crop: .None
+        spots: []
+        ..a.clone()
+    }
+}
+
+/// Takes `preset`'s development settings, keeping this photo's geometry and repairs.
+pub fn Adjustments.apply_preset(mut a: Adjustments, preset: Adjustments) {
+    let next = Adjustments {
+        rotation: a.rotation
+        flip_horizontal: a.flip_horizontal
+        flip_vertical: a.flip_vertical
+        straighten: a.straighten
+        crop: a.crop
+        spots: std.mem.take(mut a.spots)
+        ..preset.clone()
+    }
+    next.sanitize()
+    a = move next
+}

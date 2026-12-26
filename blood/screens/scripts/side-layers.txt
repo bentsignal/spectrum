@@ -1,0 +1,82 @@
+size 1280 820
+project 8519adb5-8979-4d33-acae-49bdfce9337b
+open canvas e938d778-24b1-4fad-8cdf-f053ded0296b
+wait 1500
+key ctrl-2
+wait 400
+# Hover, select, hide.
+move 100 289
+wait 100
+shot hover
+move 700 5
+click 100 251
+move 700 5
+wait 200
+shot rule
+click 100 289
+shot text
+click 100 327
+click 261 327
+move 700 5
+wait 300
+shot hidden
+click 261 327
+# The menu of a row, and what it does.
+click 100 327 right
+wait 200
+shot menu
+move 130 385
+wait 100
+shot menu-over
+key escape
+wait 200
+# Drag a row between others, over the middle of one, and let go there.
+move 100 251
+down 100 251
+drag 100 262
+drag 110 300
+wait 100
+shot drag-between
+drag 110 327
+wait 100
+shot drag-inside
+drag 110 345
+wait 100
+shot drag-below
+drag 110 368
+wait 100
+shot drag-last
+drag 110 327
+up 110 327
+wait 400
+move 700 5
+wait 200
+shot inside
+click 100 289 right
+wait 200
+shot inside-menu
+key escape
+wait 200
+key ctrl-z
+wait 1000
+shot undone
+key ctrl-shift-z
+wait 1000
+shot redone
+# Drag it out again.
+move 100 289
+down 100 289
+drag 100 280
+drag 100 235
+wait 100
+shot drag-top
+up 100 235
+wait 400
+move 700 5
+wait 200
+shot out
+click 100 365
+shot image
+click 100 365 right
+wait 200
+shot image-menu

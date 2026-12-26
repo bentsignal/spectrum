@@ -1,0 +1,305 @@
+/// The scenarios, each driven as the app's loop drives the engine: a pass every few milliseconds.
+namespace sp.bench
+
+/// What a scenario measured.
+struct Run {
+    name: str
+    /// Milliseconds the loop was held by each call into the engine: what the window would wait.
+    held: Vec<f64>
+    /// The frames shown, by number.
+    seen: Vec<i64>
+    problems: u64
+    /// The most memory seen: held by this process alone, and in physical memory.
+    most: (u64, u64)
+    began_ns: u64
+    began_cpu: f64
+}
+
+/// Pixels on the long edge of the picture: the monitor in a 1280 point window.
+priv const SIZE: u32 = 1280
+
+priv fn begin(mut e: sp.program.Engine, name: str) -> Run needs { std.sys.Clock, Machine } {
+    e.player.events.clear()
+    e.player.measure = true
+    Run { name: name.clone(), held: [], seen: [], problems: 0, most: (0, 0), began_ns: std.sys.Clock.now(), began_cpu: processor_ms() }
+}
+
+/// One pass of the loop.
+priv fn pass(mut e: sp.program.Engine, mut r: Run) needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let start = std.sys.Clock.now()
+    let _ = e.step()
+    let frame = e.player.take_frame()
+    r.held.push(since(start))
+    mind_window()
+    if frame is .Some(f) { r.seen.push(f.index) }
+    if r.held.len() % 8 == 0 {
+        let (private, working) = memory_used()
+        r.most = (std.num.max(r.most.0, private), std.num.max(r.most.1, working))
+    }
+    if e.player.take_problem() is .Some(p) {
+        r.problems += 1
+        std.sys.Stdio.eprintln("${r.name}: ${p.message}")
+    }
+}
+
+/// Runs the loop for a time.
+priv fn go_on(mut e: sp.program.Engine, mut r: Run, ms: u64) needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let until = std.sys.Clock.now() + ms * 1000000
+    loop {
+        pass(mut e, mut r)
+        let now = std.sys.Clock.now()
+        if now >= until { break }
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(until - now, 2000000)))
+    }
+}
+
+/// Runs the loop until the frame asked for shows (as carefully drawn as it can be, when `sharp`),
+/// returning how long it took, or nothing after ten seconds.
+priv fn settle(mut e: sp.program.Engine, mut r: Run, sharp: bool) -> Option<f64> needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let start = std.sys.Clock.now()
+    while since(start) < 10000.0 {
+        pass(mut e, mut r)
+        if e.player.settled() && (!sharp || e.player.shows_sharp()) { return .Some(since(start)) }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    .None
+}
+
+priv fn since(start: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - start).to_f64() / 1000000.0 }
+
+/// Prints a line at once, so a run can be followed.
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { _ => () } }
+
+/// Prints a measure beside its budget. False when it is over.
+priv fn check(r: Run, measure: str, value: f64, budget: f64) -> bool needs { std.sys.Stdio } {
+    let ok = value <= budget
+    let shown = std.f64.round(value * 10.0) / 10.0
+    say("{\"scenario\":\"${r.name}\",\"measure\":\"$measure\",\"value\":$shown,\"budget\":$budget,\"ok\":$ok}")
+    ok
+}
+
+/// Checks what every scenario must keep to, and notes the memory and processor time it used.
+priv fn finish(r: Run, lag: f64) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let ok = check(r, "main_thread_lag max", percentile(r.held, 1.0), lag)
+    let fine = check(r, "error_shown", r.problems.to_f64(), 0.0)
+    let (private, working) = memory_used()
+    let wall = since(r.began_ns)
+    let cpu = processor_ms() - r.began_cpu
+    say("{\"scenario\":\"${r.name}\",\"frames\":${r.seen.len()},\"private_mb\":$private,\"working_mb\":$working,\"most_private_mb\":${r.most.0},\"most_working_mb\":${r.most.1},\"wall_ms\":${std.f64.round(wall)},\"processor_ms\":${std.f64.round(cpu)}}")
+    ok && fine
+}
+
+/// Leaves the paused picture alone for three seconds, then notes the memory it takes to keep it.
+priv fn rest(mut e: sp.program.Engine, name: str) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let r = begin(mut e, name)
+    go_on(mut e, mut r, 3000)
+    finish(r, 60.0)
+}
+
+/// The value at a share of the way through the sorted values.
+priv fn percentile(values: Vec<f64>, share: f64) -> f64 {
+    if values.is_empty() { return 0.0 }
+    let sorted = values.clone()
+    sorted.sort_by_key { v => (v * 1000.0).to_i64() }
+    sorted[std.num.min(std.f64.ceil(share * sorted.len().to_f64()).to_u64().saturating_sub(1), sorted.len() - 1)]
+}
+
+/// Checks playing kept up: frames behind, and no skipping ahead.
+priv fn check_playing(e: sp.program.Engine, r: Run) -> bool needs { std.sys.Stdio } {
+    let behind: Vec<f64> = []
+    let caught_up = 0.0f64
+    for event in e.player.events {
+        match event {
+            .Behind(frames) => behind.push(frames.to_f64())
+            .CaughtUp => { caught_up += 1.0 }
+            _ => ()
+        }
+    }
+    let ok = check(r, "player_frames_behind p95", percentile(behind, 0.95), 1.0)
+    check(r, "player_catch_up", caught_up, 0.0) && ok
+}
+
+priv fn check_screen(e: sp.program.Engine, r: Run, name: str, share: f64, budget: f64) -> bool needs { std.sys.Stdio } {
+    let times: Vec<f64> = []
+    for event in e.player.events { if event is .FrameToScreen(ms) { times.push(ms) } }
+    check(r, name, percentile(times, share), budget)
+}
+
+/// Runs the scenarios named, or all of them. False when one is over a budget.
+priv fn measure(folder: str, made: Made, only: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, sp.media.Native, sp.fonts.Native, sp.program.Wave, Machine } fails { sp.base.Fault } {
+    let s = sp.assets.Service.open(folder)?
+    let clip = s.clip_to_play(made.footage)?
+    let song = s.clip_to_play(made.song)?
+    let video = s.video(made.video)?
+    let known = sp.assets.KnownImages.new()
+    defer sp.assets.KnownImages.release(move known)
+    provide { sp.assets.LibraryFiles(folder, known), sp.program.Polled } {
+        sp.program.run(sp.program.Options { bgra: true, output: .Silent }) { mut e =>
+            e.player.set_size(SIZE)
+            // The app has been running for a while when something opens.
+            let idle = begin(mut e, "idle")
+            go_on(mut e, mut idle, 1000)
+            let ok = true
+            let wants = Wants { only: only.clone() }
+            ok = footage(mut e, clip, wants) && ok
+            ok = edit(mut e, "${made.video}", video, wants) && ok
+            ok = sound(mut e, song, wants) && ok
+            ok
+        }
+    }
+}
+
+struct Wants { only: Vec<str> }
+
+priv fn Wants.any(w: Wants, name: str) -> bool { w.only.is_empty() || w.only.any({ n => n == name }) }
+
+priv fn footage(mut e: sp.program.Engine, clip: sp.program.Clip, wants: Wants) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let ok = true
+    if !(wants.any("footage_open") || wants.any("footage_scrub") || wants.any("footage_play")) { return true }
+    let r = begin(mut e, "footage_open")
+    e.player.open_clip(clip)
+    let opened = settle(mut e, mut r, false)
+    ok = check(r, "elapsed", opened ?? 10000.0, 150.0) && ok
+    ok = finish(r, 60.0) && ok
+    if wants.any("footage_scrub") {
+        r = begin(mut e, "footage_scrub")
+        let length = e.player.timing().duration.flicks.to_f64()
+        for step in 0..=120i64 {
+            let share = 1.0 - std.f64.abs(step.to_f64() / 60.0 - 1.0) * 0.9
+            e.player.seek(sp.time.Time.of((length * std.f64.abs(0.95 - share * 0.9)).to_i64()))
+            go_on(mut e, mut r, 16)
+        }
+        let caught_up = settle(mut e, mut r, false)
+        let sharp = settle(mut e, mut r, true)
+        ok = check_screen(e, r, "player_frame_to_screen p95", 0.95, 40.0) && ok
+        ok = check_screen(e, r, "player_frame_to_screen max", 1.0, 100.0) && ok
+        ok = check(r, "caught_up", caught_up ?? 10000.0, 100.0) && ok
+        ok = check(r, "sharp", sharp ?? 10000.0, 800.0) && ok
+        ok = finish(r, 60.0) && ok
+        ok = rest(mut e, "footage_paused") && ok
+    }
+    if wants.any("footage_play") { ok = play(mut e, "footage_play", sp.time.Time.zero(), 3000, 50.0) && ok }
+    ok
+}
+
+/// Plays from a time for a while.
+priv fn play(mut e: sp.program.Engine, name: str, from: sp.time.Time, ms: u64, lag: f64) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let before = begin(mut e, name)
+    e.player.seek(from)
+    let _ = settle(mut e, mut before, true)
+    let r = begin(mut e, name)
+    e.player.toggle_play()
+    go_on(mut e, mut r, ms)
+    e.player.toggle_play()
+    let ok = check_playing(e, r)
+    let rate = e.player.timing().rate
+    let wanted = rate.fps() * ms.to_f64() / 1000.0
+    let reached = ((e.player.shown_index() ?? 0) - rate.frame_at(from)).to_f64()
+    if reached < wanted * 0.85 {
+        r.problems += 1
+        std.sys.Stdio.eprintln("$name: playing $ms ms moved only $reached frames")
+    }
+    finish(r, lag) && ok
+}
+
+priv fn edit(mut e: sp.program.Engine, asset: str, video: sp.video.Video, wants: Wants) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let ok = true
+    let rate = video.rate
+    if !["video_open", "video_scrub", "video_play", "video_trim", "video_speed", "video_preview"].any({ n => wants.any(n) }) { return true }
+    let r = begin(mut e, "video_open")
+    e.player.open_video(asset, video)
+    let opened = settle(mut e, mut r, false)
+    ok = check(r, "elapsed", opened ?? 10000.0, 300.0) && ok
+    ok = finish(r, 60.0) && ok
+    if wants.any("video_scrub") {
+        r = begin(mut e, "video_scrub")
+        for step in 0..=120i64 {
+            let share = 1.0 - std.f64.abs(step.to_f64() / 60.0 - 1.0)
+            e.player.seek(sp.time.Time.of((video.duration().flicks.to_f64() * share * 0.95).to_i64()))
+            go_on(mut e, mut r, 16)
+        }
+        let caught_up = settle(mut e, mut r, false)
+        ok = check_screen(e, r, "player_frame_to_screen p95", 0.95, 60.0) && ok
+        ok = check(r, "caught_up", caught_up ?? 10000.0, 150.0) && ok
+        ok = finish(r, 60.0) && ok
+        let _ = settle(mut e, mut r, true)
+        ok = rest(mut e, "video_paused") && ok
+    }
+    if wants.any("video_play") { ok = play(mut e, "video_play", sp.time.Time.zero(), 3000, 50.0) && ok }
+    if wants.any("video_trim") { ok = trim(mut e, video) && ok }
+    if wants.any("video_speed") {
+        ok = play(mut e, "video_speed", at(rate, 6.0), 3000, 60.0) && ok
+        r = begin(mut e, "video_speed")
+        let _ = settle(mut e, mut r, false)
+        // A quarter speed lands between source frames.
+        e.player.seek(at(rate, 7.3))
+        let slow = settle(mut e, mut r, true)
+        ok = check(r, "slow_frame", slow ?? 10000.0, 250.0) && ok
+    }
+    if wants.any("video_preview") { ok = preview(mut e, video) && ok }
+    ok
+}
+
+/// Drags the end of the first clip back over a second, a step every 16 ms.
+priv fn trim(mut e: sp.program.Engine, video: sp.video.Video) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    let ok = true
+    let first: Option<sp.video.Clip> = .None
+    for t in video.tracks { if t.name == "V1" { first = .Some(t.clips[0].clone()) } }
+    let .Some(clip) = first else { return false }
+    e.player.seek(clip.start)
+    let r = begin(mut e, "video_trim")
+    let _ = settle(mut e, mut r, true)
+    r = begin(mut e, "video_trim")
+    for step in 1..=60i64 {
+        let start = std.sys.Clock.now()
+        let changed = video.clone()
+        let by = sp.time.Time.of(0 - clip.duration.flicks / 2 * step / 60)
+        let _ = sp.video.apply(mut changed, .Trim { clip: clip.id, edge: .End, by }) catch { _ => sp.video.stepped(true) }
+        e.player.update_video(changed)
+        // The monitor shows the edge being dragged.
+        e.player.seek(changed.snap(sp.time.Time.of(clip.end().flicks + by.flicks - 1)))
+        r.held.push(since(start))
+        go_on(mut e, mut r, 16)
+    }
+    let _ = settle(mut e, mut r, false)
+    ok = check_screen(e, r, "video_edit_to_screen p95", 0.95, 60.0) && ok
+    ok = check(r, "main_thread_lag p99", percentile(r.held, 0.99), 20.0) && ok
+    ok = finish(r, 50.0) && ok
+    e.player.update_video(video)
+    ok
+}
+
+/// Renders the first second ahead, then plays it from memory.
+priv fn preview(mut e: sp.program.Engine, video: sp.video.Video) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    e.player.seek(sp.time.Time.zero())
+    let r = begin(mut e, "video_preview")
+    let start = std.sys.Clock.now()
+    e.previews.render(video, e.player.size(), sp.program.range_frames(video, .Some(sp.time.Time.zero()), .Some(at(video.rate, 1.0))))
+    while e.previews.progress() is .Some(_) && since(start) < 120000.0 { go_on(mut e, mut r, 4) }
+    let ok = check(r, "preview_render", since(start), 2000.0)
+    if e.previews.problem() is .Some(p) { std.sys.Stdio.eprintln("video_preview: ${p.message}") }
+    play(mut e, "video_preview", sp.time.Time.zero(), 900, 60.0) && ok
+}
+
+priv fn sound(mut e: sp.program.Engine, song: sp.program.Clip, wants: Wants) -> bool needs { std.sys.Clock, std.sys.Stdio, Machine } {
+    if !wants.any("audio_play") { return true }
+    let r = begin(mut e, "audio_play")
+    let start = std.sys.Clock.now()
+    e.player.open_clip(song)
+    e.waveforms.want(sp.program.WaveformAsk { asset: song.asset.clone(), levels: .Count(1200) })
+    let drawn = false
+    while !drawn && since(start) < 10000.0 {
+        go_on(mut e, mut r, 2)
+        drawn = e.waveforms.take() is .Some(_)
+    }
+    let ok = check(r, "elapsed", since(start), 300.0)
+    e.player.toggle_play()
+    go_on(mut e, mut r, 1500)
+    e.player.toggle_play()
+    let reached = e.player.now().seconds()
+    if reached < 1.1 || reached > 1.9 {
+        r.problems += 1
+        std.sys.Stdio.eprintln("audio_play: playing a second and a half reached $reached s")
+    }
+    finish(r, 60.0) && ok
+}

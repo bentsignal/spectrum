@@ -1,0 +1,285 @@
+/// The color picker: a field of saturation and brightness, a strip of hues, the color as text, and
+/// common colors.
+namespace sp.app
+
+/// Common colors under the picker.
+pub const SWATCHES: [sp.imaging.Rgba; 12] = [
+    sp.imaging.Rgba { r: 255, g: 255, b: 255, a: 255 },
+    sp.imaging.Rgba { r: 214, g: 214, b: 214, a: 255 },
+    sp.imaging.Rgba { r: 128, g: 128, b: 128, a: 255 },
+    sp.imaging.Rgba { r: 52, g: 52, b: 52, a: 255 },
+    sp.imaging.Rgba { r: 16, g: 16, b: 16, a: 255 },
+    sp.imaging.Rgba { r: 229, g: 72, b: 77, a: 255 },
+    sp.imaging.Rgba { r: 240, g: 136, b: 62, a: 255 },
+    sp.imaging.Rgba { r: 229, g: 195, b: 75, a: 255 },
+    sp.imaging.Rgba { r: 76, g: 181, b: 113, a: 255 },
+    sp.imaging.Rgba { r: 63, g: 184, b: 176, a: 255 },
+    sp.imaging.Rgba { r: 74, g: 127, b: 224, a: 255 },
+    sp.imaging.Rgba { r: 142, g: 90, b: 214, a: 255 },
+]
+
+priv const PICKER_WIDTH: f32 = 256.0
+priv const PICKER_FIELD: f32 = 148.0
+priv const KNOB: f32 = 14.0
+
+@derive(Copy, std.Eq)
+pub enum PickPart { Field, Strip }
+
+/// The picker of one well, open or not.
+pub struct Picking {
+    /// Degrees. Kept through grays, which have none of their own.
+    pub hue: f32 = 0.0
+    pub saturation: f32 = 0.0
+    pub value: f32 = 0.0
+    pub alpha: u8 = 255
+    /// The list of formats is open.
+    pub choosing: bool = false
+    /// The copy button shows a check for a moment.
+    pub copied: bool = false
+    pub drag: Option<PickPart> = .None
+    /// Hears each color picked.
+    pub on: Msg = .Nothing
+}
+
+pub fn Picking.color(p: Picking) -> sp.imaging.Rgba {
+    let c = p.value * p.saturation
+    let (r, g, b) = pure_hue(p.hue, c)
+    let m = p.value - c
+    sp.imaging.Rgba { r: ((r + m) * 255.0).round().to_u8(), g: ((g + m) * 255.0).round().to_u8(), b: ((b + m) * 255.0).round().to_u8(), a: p.alpha }
+}
+
+pub fn Picking.set(mut p: Picking, c: sp.imaging.Rgba) {
+    let (r, g, b) = (c.r.to_f32() / 255.0, c.g.to_f32() / 255.0, c.b.to_f32() / 255.0)
+    let max = std.f32.max(std.f32.max(r, g), b)
+    let delta = max - std.f32.min(std.f32.min(r, g), b)
+    if delta != 0.0 { p.hue = hue_of(r, g, b) }
+    p.saturation = if max == 0.0 { 0.0 } else { delta / max }
+    p.value = max
+    p.alpha = c.a
+}
+
+/// The hue in degrees of a color that is not gray.
+pub fn hue_of(r: f32, g: f32, b: f32) -> f32 {
+    let max = std.f32.max(std.f32.max(r, g), b)
+    let delta = max - std.f32.min(std.f32.min(r, g), b)
+    if max == r { return 60.0 * std.f32.rem_euclid((g - b) / delta, 6.0) }
+    if max == g { 60.0 * ((b - r) / delta + 2.0) } else { 60.0 * ((r - g) / delta + 4.0) }
+}
+
+/// The hue alone at chroma `c`, before any lightness.
+pub fn pure_hue(hue: f32, c: f32) -> (f32, f32, f32) {
+    let x = c * (1.0 - std.f32.abs(std.f32.rem_euclid(hue / 60.0, 2.0) - 1.0))
+    match (std.f32.rem_euclid(hue, 360.0) / 60.0).to_u32() {
+        0 => (c, x, 0.0)
+        1 => (x, c, 0.0)
+        2 => (0.0, c, x)
+        3 => (0.0, x, c)
+        4 => (x, 0.0, c)
+        _ => (c, 0.0, x)
+    }
+}
+
+/// A color of an image as one to draw with.
+pub fn seen(c: sp.imaging.Rgba) -> sp.window.Color {
+    sp.window.Color { r: c.r.to_f32() / 255.0, g: c.g.to_f32() / 255.0, b: c.b.to_f32() / 255.0, a: c.a.to_f32() / 255.0 }
+}
+
+pub fn Colors.picker(c: Colors, well: u64) -> Picking { c.pickers.get_cloned(well) ?? Picking {} }
+
+pub fn Colors.edit(mut c: Colors, well: u64, change: (mut Picking) -> ()) {
+    if c.pickers.index_of_opt(well) is .Some(n) { c.pickers.with_value_mut(n, change) }
+}
+
+/// Makes the picker of a well that has none yet, showing `color`. The hue of that color is what the
+/// picker is on until another color with a hue comes.
+pub fn start_picker(mut a: App, well: u64, color: sp.imaging.Rgba) {
+    if a.colors.pickers.contains(well) { return }
+    let p = Picking {}
+    p.set(color)
+    a.colors.pickers.insert(well, p)
+    a.ui.add_field(.Color(.Hex(well)), "")
+    write_picked(mut a, well)
+}
+
+/// Shows `color` in the picker of the well named `well`, without picking it.
+pub fn show_color(mut a: App, well: str, color: sp.imaging.Rgba) { show_picked(mut a, named(well), color) }
+
+priv fn show_picked(mut a: App, well: u64, color: sp.imaging.Rgba) {
+    start_picker(mut a, well, color)
+    // The same color stays as it was typed.
+    if a.colors.picker(well).color() == color { return }
+    a.colors.edit(well) { mut p => p.set(color) }
+    write_picked(mut a, well)
+}
+
+/// Whether a picker is waiting for a color from the canvas.
+pub fn App.is_sampling(a: App) -> bool { a.colors.sampling.is_some() }
+
+/// Has this picker, and no other, wait for a color from the canvas. It stays open meanwhile.
+pub fn wait_for_color(mut a: App, well: Option<u64>) {
+    if a.colors.sampling is .Some(before) { a.ui.keep_panel(before, false) }
+    if well is .Some(now) { a.ui.keep_panel(now, true) }
+    a.colors.sampling = well
+}
+
+/// Gives a color from the canvas to the picker that waits for one. Says whether one did.
+pub fn take_sampled(mut a: App, color: sp.imaging.Rgba) -> bool needs { Outside } {
+    let .Some(well) = a.colors.sampling else { return false }
+    wait_for_color(mut a, .None)
+    take_color(mut a, well, color)
+    true
+}
+
+/// Says whether a color was being waited for.
+pub fn stop_sampling(mut a: App) -> bool {
+    let was = a.is_sampling()
+    wait_for_color(mut a, .None)
+    was
+}
+
+pub fn open_color_picker(mut a: App, well: u64, color: sp.imaging.Rgba, move on: Msg) {
+    show_picked(mut a, well, color)
+    a.colors.edit(well) { mut p => p.on = on.clone() }
+}
+
+/// Takes `color` as if chosen in this picker.
+pub fn take_color(mut a: App, well: u64, color: sp.imaging.Rgba) needs { Outside } {
+    a.colors.edit(well) { mut p => p.set(color) }
+    write_picked(mut a, well)
+    say_picked(mut a, well)
+}
+
+/// Writes the color in the text field.
+pub fn write_picked(mut a: App, well: u64) {
+    let words = color_words(a.colors.picker(well).color(), a.colors.format)
+    a.ui.set_value(.Color(.Hex(well)), words)
+}
+
+priv fn say_picked(mut a: App, well: u64) needs { Outside } {
+    let p = a.colors.picker(well)
+    let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods, color: p.color() }
+    update(mut a, p.on.clone(), mut ev)
+}
+
+/// The mark of the part of a well's picker that the pointer drags in.
+priv fn part_mark(well: u64, part: PickPart) -> u64 { mixed(well, if part == .Field { 3 } else { 4 }) }
+
+pub fn pick_at(mut a: App, well: u64, part: PickPart, ev: Ev) needs { Outside } {
+    let at = a.ui.marks.get_cloned(part_mark(well, part)) ?? NOWHERE
+    let x = std.f32.max(std.f32.min((ev.x - at.x) / std.f32.max(at.w, 1.0), 1.0), 0.0)
+    let y = std.f32.max(std.f32.min((ev.y - at.y) / std.f32.max(at.h, 1.0), 1.0), 0.0)
+    a.colors.edit(well) { mut p =>
+        match part {
+            .Field => {
+                p.saturation = x
+                p.value = 1.0 - y
+            }
+            // Stops short of a full turn, which would be red again.
+            .Strip => p.hue = x * 359.9
+        }
+    }
+    write_picked(mut a, well)
+    say_picked(mut a, well)
+}
+
+pub fn color_field(mut a: App, f: ColorField, what: FieldEvent) needs { Outside } {
+    let .Hex(well) = f
+    let typed = a.ui.value(.Color(f))
+    // Hears of what the picker wrote itself too, which is no new color.
+    if what == .Change && typed == color_words(a.colors.picker(well).color(), a.colors.format) { return }
+    if !(what is .Change | .Enter { .. }) { return }
+    let .Some(color) = read_color(typed, a.colors.format) else { return }
+    a.colors.edit(well) { mut p => p.set(color) }
+    say_picked(mut a, well)
+}
+
+/// A swatch that opens the picker. `on` hears each color picked, in `ev.color`.
+pub fn color_well(a: App, name: str, color: sp.imaging.Rgba, move on: Msg) -> El {
+    let open = a.ui.menu_open(name)
+    let well = named(name)
+    let swatch = div().size(24.0).rounded_md().border_1().border_color(rgb(0x3a3a3a)).bg(seen(color))
+    let content: Option<El> = if open { .Some(color_picker(a, well)) } else { .None }
+    let e = popover(a.ui, name, button(name).ghost().selected(open).child(swatch).el().p(0.0), move content, a.colors.sampling == .Some(well), .Color(.Shut))
+    // Runs before the popover's own listener, so the picker is right in its first frame.
+    if open { e } else { e.on(.Down(.Left), .Color(.Open { well, color, on: Box.new(on) })) }
+}
+
+/// What happens in the picker of `well`.
+priv fn inside(well: u64, move what: PickingMsg) -> Msg { .Color(.In { well, what }) }
+
+priv fn color_picker(a: App, well: u64) -> El {
+    let p = a.colors.picker(well)
+    let swatches: Vec<El> = []
+    for i in 0..SWATCHES.len() {
+        swatches.push(div().id_of("picker-swatch", i).size(16.0).rounded_sm().border_1().border_color(rgb(0x3a3a3a)).bg(seen(SWATCHES[i])).on_click(inside(well, .Swatch(i))))
+    }
+    let e = div().relative().w(PICKER_WIDTH).flex().flex_col().gap(u(3.0))
+        .child(tone_field(p, well)).child(hue_strip(p, well)).child(color_tools(a, p, well))
+        // On its own line, so every format fits.
+        .child(field(a.ui, .Color(.Hex(well)), FieldLook { size: .Small }))
+        .child(div().flex().justify_between().children(swatches))
+    if p.choosing { e = e.child(format_list(a.colors.format, well)) }
+    // A drag follows the pointer anywhere in the window.
+    if p.drag.is_some() { e = e.on(.AnyMove, inside(well, .Drag)).on(.AnyUp, inside(well, .Free)) }
+    e
+}
+
+priv fn Picking.pure(p: Picking) -> sp.window.Color { sp.window.Color.hsla(p.hue / 360.0, 1.0, 0.5, 1.0) }
+
+priv fn tone_field(p: Picking, well: u64) -> El {
+    let whites = sp.window.Fill.Gradient { angle: 90.0, from: white(1.0), from_at: 0.0, to: white(0.0), to_at: 1.0 }
+    let blacks = sp.window.Fill.Gradient { angle: 180.0, from: black(0.0), from_at: 0.0, to: black(1.0), to_at: 1.0 }
+    let e = div().id("color-field").relative().w(PICKER_WIDTH).h(PICKER_FIELD).rounded_md().overflow_hidden().bg(p.pure())
+        .child(div().absolute().size_full().fill(whites))
+        .child(div().absolute().size_full().fill(blacks))
+        .child(knob().left(p.saturation * PICKER_WIDTH - KNOB / 2.0).top((1.0 - p.value) * PICKER_FIELD - KNOB / 2.0).shadow_sm())
+        .on(.Down(.Left), inside(well, .Press(.Field)))
+    e.n[0].mark = part_mark(well, .Field)
+    e
+}
+
+priv fn hue_strip(p: Picking, well: u64) -> El {
+    let e = div().id("hue-strip").relative().w(PICKER_WIDTH).h(12.0)
+        .child(div().absolute().size_full().rounded_full().overflow_hidden().child(canvas(.Color(.Hues)).size_full()))
+        .child(knob().left(p.hue / 360.0 * PICKER_WIDTH - KNOB / 2.0).top(-1.0).bg(p.pure()))
+        .on(.Down(.Left), inside(well, .Press(.Strip)))
+    e.n[0].mark = part_mark(well, .Strip)
+    e
+}
+
+priv fn knob() -> El { div().absolute().size(KNOB).rounded_full().border_2().border_color(white(1.0)) }
+
+/// One column a pixel, so the hues run smoothly without seams.
+pub fn paint_hues(at: sp.window.Rect, mut pen: Pen) {
+    let width = std.f32.max(at.w, 1.0)
+    for column in 0..std.f32.ceil(width).to_u32() {
+        let x = column.to_f32()
+        pen.fill(rect(at.x + x, at.y, 1.0, at.h), sp.window.Color.hsla(x / width, 1.0, 0.5, 1.0))
+    }
+}
+
+priv fn color_tools(a: App, p: Picking, well: u64) -> El {
+    div().flex().items_center().gap(u(2.0))
+        .child(div().size(24.0).flex_none().rounded_md().border_1().border_color(rgb(BORDER)).bg(seen(p.color())))
+        .child(button("color-format").ghost().xsmall().label(a.colors.format.name()).dropdown_caret(true).selected(p.choosing).on_click(inside(well, .Formats)).el())
+        .child(div().flex_1())
+        .child(button("sample-color").ghost().xsmall().selected(a.colors.sampling == .Some(well)).icon(.Pipette).tooltip("Take a color from the canvas").on_click(inside(well, .Sample)).el())
+        .child(button("copy-color").ghost().xsmall().icon(if p.copied { .Check } else { .Copy }).tooltip("Copy").on_click(inside(well, .Copy)).el())
+        .child(button("paste-color").ghost().xsmall().child(clipboard_glyph()).tooltip("Paste").on_click(inside(well, .Paste)).el())
+}
+
+/// A list inside the picker: a menu would close it.
+priv fn format_list(shown: ColorFormat, well: u64) -> El {
+    let e = div().absolute().bottom(84.0).left(30.0).w(120.0).p(u(1.0)).flex().flex_col().rounded_md().border_1().border_color(rgb(BORDER)).bg(rgb(0x1c1c1c)).shadow_lg().occlude()
+    for f in COLOR_FORMATS {
+        let row = div().id(f.name()).px(u(2.0)).py(u(1.0)).rounded_sm().text_sm().flex().justify_between().hover(lit(HOVER)).say(f.name())
+        if f == shown { row = row.child(div().text_color(rgb(MUTED)).say("✓")) }
+        e = e.child(row.on(.Down(.Left), inside(well, .Format(f))))
+    }
+    e
+}
+
+priv fn clipboard_glyph() -> El {
+    div().relative().w(11.0).h(13.0).rounded_xs().border_1().border_color(rgb(MUTED))
+        .child(div().absolute().top(-2.0).left(2.0).w(5.0).h(3.0).rounded_xs().bg(rgb(MUTED)))
+}

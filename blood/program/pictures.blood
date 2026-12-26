@@ -1,0 +1,345 @@
+/// The picture threads: shown a time, one makes that frame; playing, it works ahead in the
+/// direction of play and hands frames over as they are ready. Only the newest request counts, so a
+/// fast scrub never queues stale work.
+namespace sp.program
+
+/// Frames made ahead of playback.
+priv const AHEAD: u64 = 8
+/// Most frames decoded at once when playing backward: forward from the keyframe before, then
+/// handed over last first.
+priv const REVERSE_CHUNK: u64 = 90
+/// How long the original stays open after it was last needed: an open 4K decoder holds hundreds of
+/// megabytes.
+priv const REST_AFTER: u64 = 1500000000
+
+/// What a picture thread shows.
+priv enum Scene {
+    Nothing
+    /// Footage from one file, its frames turned by `rotation` instead of its own when given.
+    Footage { path: str, rotation: Option<u16> }
+    Edit { video: sp.video.Video }
+}
+
+/// What to make: a paused frame, or (when `step` is not zero) frames from there on, `step` apart
+/// and backward when it is negative.
+@derive(Copy)
+priv struct Ask {
+    from: sp.time.Time
+    step: i64
+    /// The longest edge frames are made at.
+    size: u32
+    generation: u64
+    /// Made as carefully as a paused frame deserves; otherwise quickly, as a scrub needs.
+    fine: bool
+}
+
+/// A finished frame.
+priv struct Made {
+    picture: sp.imaging.Pixels
+    index: i64
+    generation: u64
+    /// Answers a request for a paused frame, rather than being one of playback.
+    still: bool
+    fine: bool
+    /// Taken from the rendered preview.
+    rendered: bool = false
+    hardware: Option<str>
+}
+
+priv struct PictureDesk {
+    /// Something new to show, not taken up yet.
+    scene: Option<Scene>
+    /// The new scene is another version of the last: files stay open.
+    edited: bool
+    ask: Option<Ask>
+    /// Assets whose files changed, to look for again.
+    changed: Vec<str>
+    /// Finished frames, the first due first.
+    frames: Vec<Made>
+    /// Frames nobody will show, for the picture thread to free.
+    spent: Vec<Made>
+    /// What is wrong with what shows, each thing said once for each scene.
+    problems: Vec<sp.base.Fault>
+    /// The newest request whose frame could not be made.
+    gave_up: Option<u64>
+}
+
+pub fn PictureDesk.new() -> PictureDesk {
+    PictureDesk { scene: .None, edited: false, ask: .None, changed: [], frames: [], spent: [], problems: [], gave_up: .None }
+}
+
+/// Everything a picture thread keeps open.
+priv linear struct Stage {
+    scene: Scene
+    /// The open footage: none, or one.
+    readers: Vec<sp.media.FrameReader>
+    program: Program
+    /// Stills found, and how large.
+    stills: Vec<(str, u32)>
+    /// The assets whose problems were said, and an empty name for the scene's own.
+    told: Vec<str>
+    bgra: bool
+}
+
+priv struct Playing { on: bool, next: i64, ask: Ask, chunk: Vec<Made> }
+
+/// Works at `desk` until nobody will ring `bell` again. `rests` closes files that have not been
+/// needed for a while.
+priv fn draw_pictures(
+    desk: std.sync.Shared<std.sync.Mutex<PictureDesk>>, bell: std.sync.Channel<u8>, previews: std.sync.Shared<std.sync.Mutex<PreviewStore>>,
+    bgra: bool, rests: bool,
+) needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files, Loop } {
+    let stage = Stage { scene: .Nothing, readers: Vec.new_linear(), program: player_program(bgra), stills: [], told: [], bgra }
+    let playing = Playing { on: false, next: 0, ask: Ask { from: sp.time.Time.zero(), step: 0, size: 0, generation: 0, fine: false }, chunk: [] }
+    loop {
+        if !playing.on {
+            let woken = wait_for_bell(bell, if rests && stage.readers.len() > 0 { .Some(REST_AFTER) } else { .None })
+            if woken == .Rested { stage.close_readers() }
+        }
+        if bell.is_closed() { break }
+        let (scene, edited, ask, changed, spent) = std.sync.Shared.with_mutex(desk) { mut d =>
+            let scene = std.mem.take(mut d.scene)
+            let ask = d.ask
+            d.ask = .None
+            (move scene, d.edited, ask, std.mem.replace(mut d.changed, []), std.mem.replace(mut d.spent, []))
+        }
+        spent.clear()
+        if move scene is .Some(new) { stage.take_up(move new, edited) }
+        for asset in changed { stage.look_again(asset) }
+        if ask is .Some(a) {
+            playing.on = a.step != 0
+            playing.ask = a
+            playing.chunk = []
+            if a.step == 0 {
+                if stage.made(desk, previews, a, a.from) is .Some(made) { hand_over(desk, bell, move made) }
+                Loop.wake()
+                continue
+            }
+            // Opened first: a file says its own frame rate.
+            if stage.scene is .Footage { .. } { try { stage.open_footage()? } catch { e => stage.report(desk, "", e) } }
+            playing.next = stage.rate().frame_at(a.from)
+        }
+        if !playing.on { continue }
+        if playing.next < 0 || playing.next > stage.last() || stage.scene is .Nothing {
+            playing.on = false
+            continue
+        }
+        if stage.next_playing(desk, previews, mut playing) is .Some(made) { hand_over(desk, bell, move made) }
+    }
+    let Stage { readers, program, .. } = move stage
+    readers.drain_with { move r => r.close() }
+    program.close()
+}
+
+/// A program that keeps little: a player asks for frames in order.
+priv fn player_program(bgra: bool) -> Program {
+    let p = Program.new()
+    p.keep_at_most(PLAYER_MEMORY)
+    if bgra { p.use_bgra() }
+    p
+}
+
+/// The most memory a player's program keeps recent frames in.
+priv const PLAYER_MEMORY: u64 = 67108864
+
+/// Puts a finished frame on the desk: a paused one at once, one of playback when there is room,
+/// giving way to anything newly asked.
+priv fn hand_over(desk: std.sync.Shared<std.sync.Mutex<PictureDesk>>, bell: std.sync.Channel<u8>, move made: Made) {
+    let held: Option<Made> = .Some(move made)
+    loop {
+        let waits = std.sync.Shared.with_mutex(desk) { mut d =>
+            if d.ask.is_some() || d.scene.is_some() {
+                // A frame of a scrub still shows, so the picture follows the drag.
+                let keep = if held is .Some(m) { m.still } else { false }
+                if keep { place(mut d, mut held) }
+                false
+            } else if d.frames.len() >= AHEAD {
+                true
+            } else {
+                place(mut d, mut held)
+                false
+            }
+        }
+        if !waits || wait_for_bell(bell, .Some(20000000)) == .Closed { return }
+    }
+}
+
+priv fn place(mut d: PictureDesk, mut held: Option<Made>) {
+    let taken = std.mem.take(mut held)
+    let .Some(made) = move taken else { return }
+    // Only the newest paused frame is worth showing.
+    if made.still || (d.frames.len() > 0 && d.frames[0].still) {
+        while d.frames.try_pop() is .Some(old) { d.spent.push(old) }
+    }
+    d.frames.push(move made)
+}
+
+/// Shows something else, or (when `edited`) a newer version of the same.
+priv fn Stage.take_up(mut s: Stage, move scene: Scene, edited: bool) needs { sp.media.Native } {
+    if !edited {
+        s.close_readers()
+        let old = std.mem.replace(mut s.program, player_program(s.bgra))
+        old.close()
+        s.stills = []
+        s.told = []
+    }
+    s.scene = move scene
+}
+
+priv fn Stage.close_readers(mut s: Stage) needs { sp.media.Native } {
+    while s.readers.try_pop() is .Some(r) { r.close() }
+}
+
+/// Finds an asset's file again the next time it shows.
+priv fn Stage.look_again(mut s: Stage, asset: str) needs { sp.media.Native } {
+    s.program.forget_file(asset)
+    s.stills.retain { known => known.0 != asset }
+    s.told.retain { known => known != asset }
+}
+
+priv fn Stage.rate(s: Stage) -> sp.time.FrameRate {
+    if s.scene is .Edit { video } { return video.rate }
+    for r in s.readers { return r.rate() }
+    sp.time.FrameRate.new(30, 1)
+}
+
+/// The last frame's number.
+priv fn Stage.last(s: Stage) -> i64 {
+    if s.scene is .Edit { video } { return frame_count(video) - 1 }
+    for r in s.readers { return std.num.max(r.frames(), 1).to_i64() - 1 }
+    0
+}
+
+/// How many frames a video has: every frame that starts before its end, and at least one.
+pub fn frame_count(video: sp.video.Video) -> i64 {
+    let duration = video.duration()
+    if duration.flicks == 0 { 1 } else { video.rate.frame_at(sp.time.Time.of(duration.flicks - 1)) + 1 }
+}
+
+/// The size a video's frame shows at, no larger than `long` on its long edge.
+pub fn shown_size(video: sp.video.Video, long: u32) -> (u32, u32) {
+    let scale = std.f64.min(long.to_f64() / std.num.max(video.width, video.height).to_f64(), 1.0)
+    (
+        std.num.max(std.f64.round(video.width.to_f64() * scale).to_u32(), 2),
+        std.num.max(std.f64.round(video.height.to_f64() * scale).to_u32(), 2),
+    )
+}
+
+/// Says what is wrong with an asset, once: playing past a clip whose file is missing draws hundreds
+/// of frames without it.
+priv fn Stage.report(mut s: Stage, desk: std.sync.Shared<std.sync.Mutex<PictureDesk>>, asset: str, e: sp.base.Fault) {
+    if s.told.any({ known => known == asset }) { return }
+    s.told.push(asset.clone())
+    std.sync.Shared.with_mutex(desk) { mut d => d.problems.push(e.clone()) }
+}
+
+/// The frame showing at `time`, or nothing when it cannot be made; the desk then says why.
+priv fn Stage.made(mut s: Stage, desk: std.sync.Shared<std.sync.Mutex<PictureDesk>>, previews: std.sync.Shared<std.sync.Mutex<PreviewStore>>, ask: Ask, time: sp.time.Time) -> Option<Made> needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
+    try { s.make(desk, previews, ask, time)? } catch {
+        e => {
+            s.report(desk, "", e)
+            std.sync.Shared.with_mutex(desk) { mut d => d.gave_up = .Some(ask.generation) }
+            Option<Made>.None
+        }
+    }
+}
+
+priv fn Stage.make(mut s: Stage, desk: std.sync.Shared<std.sync.Mutex<PictureDesk>>, previews: std.sync.Shared<std.sync.Mutex<PreviewStore>>, ask: Ask, time: sp.time.Time) -> Option<Made> needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } fails { sp.base.Fault } {
+    let still = ask.step == 0
+    if s.scene is .Footage { .. } {
+        s.open_footage()?
+        let frame = s.readers[0].frame_at(time, .Some(ask.size))?
+        return .Some(Made { picture: move frame.image, index: frame.index, generation: ask.generation, still, fine: ask.fine, hardware: move frame.hardware })
+    }
+    if s.scene is .Nothing { return .None }
+    let scene = std.mem.replace(mut s.scene, Scene.Nothing)
+    defer { s.scene = move scene }
+    let .Edit { video } = scene else { return .None }
+    let index = video.rate.frame_at(time)
+    let (width, height) = shown_size(video, ask.size)
+    let key = preview_key(video, width, height, index)
+    let ready = previewed(previews, key)
+    let rendered = ready.is_some()
+    let picture = if move ready is .Some(p) { p } else {
+        let at = video.rate.time_of(index)
+        find_showing(mut s.program, mut s.stills, video, at, std.num.max(width, height), true)
+        let drawn = s.program.frame(video, at, width, height, if still && ask.fine { .Final } else { .Playback })?
+        for one in s.program.problems() { s.report(desk, one.asset, one.why) }
+        drawn
+    }
+    .Some(Made { picture: move picture, index, generation: ask.generation, still, fine: ask.fine, rendered, hardware: .None })
+}
+
+/// The next frame of playback, moving `playing` on.
+priv fn Stage.next_playing(mut s: Stage, desk: std.sync.Shared<std.sync.Mutex<PictureDesk>>, previews: std.sync.Shared<std.sync.Mutex<PreviewStore>>, mut playing: Playing) -> Option<Made> needs { sp.media.Native, std.sys.Fs, std.tasks.Tasks, Files } {
+    if playing.ask.step > 0 || s.scene is .Edit { .. } {
+        let made = s.made(desk, previews, playing.ask, s.rate().time_of(playing.next))
+        playing.next += playing.ask.step
+        return made
+    }
+    if playing.chunk.is_empty() {
+        let next = playing.next
+        try { playing.chunk = s.frames_back(next, playing.ask)? } catch { e => s.report(desk, "", e) }
+        if playing.chunk.is_empty() {
+            playing.next = -1
+            return .None
+        }
+    }
+    let made = playing.chunk.try_pop()
+    if made is .Some(m) { playing.next = m.index + playing.ask.step }
+    made
+}
+
+/// Footage's frames up to `last`, as many as decode at once. Faster than real time, only every
+/// step-th frame shows.
+priv fn Stage.frames_back(mut s: Stage, last: i64, ask: Ask) -> Vec<Made> needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let out: Vec<Made> = []
+    s.open_footage()?
+    let group = s.readers[0].frames_before(last, REVERSE_CHUNK, .Some(ask.size))?
+    for frame in move group {
+        let sp.media.Frame { image, index, hardware, .. } = move frame
+        if (last - index) % (0 - ask.step) != 0 { continue }
+        out.push(Made { picture: move image, index, generation: ask.generation, still: false, fine: false, hardware: move hardware })
+    }
+    out
+}
+
+/// Opens the footage to show unless it is open.
+priv fn Stage.open_footage(mut s: Stage) needs { sp.media.Native } fails { sp.base.Fault } {
+    if s.readers.len() > 0 { return }
+    let .Footage { path, rotation } = s.scene else { fail sp.base.Fault.new("no footage is open") }
+    let reader = sp.media.FrameReader.open(path)?
+    if rotation is .Some(degrees) { reader.set_rotation(degrees) }
+    if s.bgra { reader.use_bgra() }
+    s.readers.push_linear(move reader)
+}
+
+/// Tells a program where the files behind the clips showing at `time` are, for a frame `long`
+/// pixels on its long edge. One that cannot be found is for the drawing to report.
+priv fn find_showing(mut p: Program, mut stills: Vec<(str, u32)>, video: sp.video.Video, time: sp.time.Time, long: u32, copies: bool) needs { sp.media.Native, Files } {
+    for layer in video.layers(time) {
+        let source = video.clip(layer.place).source.clone()
+        find_file(mut p, mut stills, source, long, copies)
+    }
+}
+
+/// The sizes the library keeps pictures at. Past them, every size is drawn anew.
+priv fn still_class(long: u32) -> u32 {
+    for size in [512u32, 1024, 2048] { if size >= long { return size } }
+    long
+}
+
+priv fn find_file(mut p: Program, mut stills: Vec<(str, u32)>, source: sp.video.Source, long: u32, copies: bool) needs { sp.media.Native, Files } {
+    let asset = source.asset()
+    if source.is_still() {
+        let class = still_class(long)
+        if stills.any({ known => known.0 == asset && known.1 == class }) { return }
+        stills.retain { known => known.0 != asset }
+        stills.push((asset.clone(), class))
+    } else if p.has(asset) || p.lacks(asset) { return }
+    try {
+        let found = Files.find(asset, long)?
+        p.set_file(asset, found.path)
+        if copies && found.copy is .Some(copy) { p.set_copy(asset, copy.0, copy.1) }
+    } catch { e => p.set_missing(asset, e) }
+}

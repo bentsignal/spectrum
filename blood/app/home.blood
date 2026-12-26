@@ -1,0 +1,133 @@
+/// Home's Projects mode: every project, searchable, as covers.
+namespace sp.app
+
+priv const COVER: f32 = 240.0
+
+pub enum HomeMsg {
+    Click(sp.revisions.Id)
+    Menu(sp.revisions.Id)
+    Rename(sp.revisions.Id)
+    AskDelete(Vec<sp.revisions.Id>)
+    Delete(Vec<sp.revisions.Id>)
+    New
+    OpenAnyway
+}
+
+pub fn home_update(mut a: App, move m: HomeMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Click(id) => click_project(mut a, id, ev)
+        .Menu(id) => project_menu(mut a, id)
+        .Rename(id) => {
+            let name = if a.store is .Some(s) { s.project_name(id) ?? "" } else { "" }
+            open_rename(mut a, "Rename project", name, .Project(id))
+        }
+        .AskDelete(ids) => ask_delete_projects(mut a, ids)
+        .Delete(ids) => {
+            a.project_selection.clear()
+            change(mut a) { mut s => try delete_projects(s, ids) }
+            go_home(mut a, .Projects)
+        }
+        .New => open_new_project(mut a)
+        .OpenAnyway => open_newer_library(mut a)
+    }
+}
+
+pub fn projects_sidebar(a: App) -> El {
+    div().flex().flex_col().gap(u(5.0))
+        .child(button("new-project").primary().icon(.Plus).label("New project").on_click(.Home(.New)).el().w_full())
+        .child(field(a.ui, .ProjectSearch, FieldLook { prefix: .Some(search_mark()), cleanable: true }).w(FIELD_WIDTH))
+}
+
+pub fn search_mark() -> El { icon_small(.Search).text_color(rgb(MUTED)) }
+
+/// The projects the search finds, in order.
+priv fn App.matching_projects(a: App) -> Vec<sp.revisions.Id> {
+    let query = a.ui.value(.ProjectSearch).lower()
+    let out: Vec<sp.revisions.Id> = []
+    if a.store is .Some(s) { for p in s.projects { if p.name.lower().contains(query) { out.push(p.id) } } }
+    out
+}
+
+pub fn projects_grid(a: App, room: f32) -> El {
+    let .Some(store) = a.store else { return library_closed(a) }
+    if store.projects.is_empty() {
+        return empty("No projects yet", "Projects group assets from your library for a piece of work.")
+            .child(button("empty-project").icon(.Plus).label("New project").on_click(.Home(.New)).el())
+    }
+    let found = a.matching_projects()
+    if found.is_empty() { return empty("No matches", "Try another search.") }
+    let cards: Vec<El> = Vec.with_capacity(found.len())
+    for p in store.projects { if found.contains(p.id) { cards.push(project_card(a, store, p)) } }
+    div().id("projects").size_full().overflow_y_scroll().px(u(6.0)).pt(u(2.0)).pb(u(8.0))
+        .child(div().w(block_width(room - 48.0, COVER + 8.0)).mx_auto().flex().flex_wrap().gap_x(u(4.0)).gap_y(u(6.0)).children(cards))
+}
+
+priv fn project_card(a: App, s: Store, p: sp.library.Project) -> El {
+    let cover: Option<Thumb> = if s.covers.get_cloned(p.id) is .Some(id) { s.thumbs.get_cloned(id) } else { .None }
+    let picture = frame(a.ui.now, cover, COVER, COVER * 0.75)
+    if cover.is_none() { picture = picture.flex().items_center().justify_center().child(icon_of(.FolderClosed, .Large).text_color(rgb(0x3a3a3a))) }
+    div().id_for("project", "${p.id}").w(COVER + 8.0).flex().flex_col().gap(u(2.0))
+        .on_click(.Home(.Click(p.id))).on_mouse_down(.Right, .Home(.Menu(p.id)))
+        .child(picked_ring(a.project_selection.contains(p.id)).child(picture))
+        .child(div().px(u(1.0)).flex().flex_col()
+            .child(div().text_sm().truncate().say(p.name.clone()))
+            .child(div().text_xs().text_color(rgb(FAINT)).say(counted(p.assets, "asset"))))
+}
+
+/// Click selects, Shift extends from the last click, Ctrl toggles, and a double click opens the
+/// project, matching asset grids.
+priv fn click_project(mut a: App, id: sp.revisions.Id, ev: Ev) needs { Outside } {
+    if ev.clicks == 2 && !ev.mods.shift && !ev.mods.secondary() { enter_project(mut a, id); return }
+    let order = a.matching_projects()
+    if ev.mods.shift && between(order, a.project_anchor, id) is .Some(range) { a.project_selection = range; return }
+    if ev.mods.secondary() { flip(mut a.project_selection, id) } else { a.project_selection = [id] }
+    a.project_anchor = .Some(id)
+}
+
+/// Everything in `order` from `anchor` to `id`, whichever comes first.
+pub fn between(order: Vec<sp.revisions.Id>, anchor: Option<sp.revisions.Id>, id: sp.revisions.Id) -> Option<Vec<sp.revisions.Id>> {
+    let .Some(from) = anchor else { return .None }
+    let .Some(x) = order.find_index({ o => o == from }) else { return .None }
+    let .Some(y) = order.find_index({ o => o == id }) else { return .None }
+    let out: Vec<sp.revisions.Id> = []
+    for i in std.num.min(x, y)..std.num.max(x, y) + 1 { out.push(order[i]) }
+    .Some(out)
+}
+
+/// Adds what is not there and takes away what is.
+pub fn flip(mut ids: Vec<sp.revisions.Id>, id: sp.revisions.Id) { if ids.contains(id) { ids.retain({ x => x != id }) } else { ids.push(id) } }
+
+priv fn project_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    // Acts on the selection when this project is part of it.
+    let picked: Vec<sp.revisions.Id> = if a.project_selection.contains(id) { a.project_selection.clone() } else { [id] }
+    let ids: Vec<sp.revisions.Id> = []
+    if a.store is .Some(s) { for p in s.projects { if picked.contains(p.id) { ids.push(p.id) } } }
+    let m = menu().min_w(240.0)
+    if ids.len() == 1 { m = m.item("Rename…", .Home(.Rename(id))).separator() }
+    let label = if ids.len() == 1 { "Delete project" } else { "Delete ${ids.len()} projects" }
+    m = m.described(label, "Their assets stay in your library.", DANGER, .Home(.AskDelete(ids)))
+    open_menu(mut a, m, .Pointer)
+}
+
+priv fn ask_delete_projects(mut a: App, move ids: Vec<sp.revisions.Id>) needs { Outside } {
+    if ids.is_empty() { return }
+    let name = if a.store is .Some(s) { s.project_name(ids[0]) ?? "" } else { "" }
+    let title = if ids.len() == 1 { "Delete project \"$name\"?" } else { "Delete ${ids.len()} projects?" }
+    open_dialog(mut a, Dialog {
+        kind: .Say("Assets stay in your library. Assets in no other project become unassigned.")
+        title, width: 420.0, ok_text: "Delete", danger: true, on_ok: .Home(.Delete(ids))
+    })
+}
+
+/// Why the library is closed, and for a newer library, the way out: update Spectrum, or open it
+/// anyway knowing the risk.
+priv fn library_closed(a: App) -> El {
+    let .Some(found) = a.newer else { return empty("Spectrum could not open your library", a.closed.clone()) }
+    empty("This library is from a newer Spectrum", "It uses storage format $found, and this version reads format ${sp.library.FORMAT}. Update Spectrum to open it. Opening it anyway may show it wrongly or save changes the newer version cannot read.")
+        .max_w(520.0).mx_auto().text_center()
+        .child(div().flex().gap(u(2.0))
+            .child(button("library-updates").primary().label("Update Spectrum…").on_click(.Settings(.Open)).el())
+            .child(button("library-open-anyway").ghost().label("Open anyway").on_click(.Home(.OpenAnyway)).el()))
+}
+
+priv fn delete_projects(s: Store, ids: Vec<sp.revisions.Id>) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } { for id in ids { s.service.delete_project(id)? } }

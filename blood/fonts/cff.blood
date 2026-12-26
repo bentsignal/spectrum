@@ -1,0 +1,309 @@
+namespace sp.fonts
+
+// OpenType's other outline format, `CFF ` and its variable successor `CFF2`: a file within the
+// file, of dictionaries, indexes of byte strings, and the glyphs' own small programs. A variable
+// font draws its default instance.
+
+/// A list of byte strings. Offsets in the file count from 1.
+@derive(Copy)
+priv struct StringIndex { count: u64 = 0, width: u64 = 1, offsets: u64 = 0, strings: u64 = 0, size: u64 = 0 }
+
+priv struct CompactFont {
+    span: Span
+    second: bool
+    programs: StringIndex
+    shared: StringIndex
+    /// The font's own subroutines. A CID font's differ by glyph instead.
+    own: StringIndex
+    cid: Option<CidFont>
+    /// Where the glyph names' table starts, for accented letters built from two others.
+    names: u64
+    /// CFF2: how much each variation region counts at the default instance, by variation set.
+    regions: Vec<Vec<f32>>
+}
+
+@derive(Copy)
+priv struct CidFont { dicts: StringIndex, select: u64 }
+
+priv fn index_offset(d: [u8], x: StringIndex, i: u64) -> u64 fails { Absent } {
+    let at = x.offsets + i * x.width
+    let v: u64 = 0
+    for k in 0..x.width { v = (v << 8) | byte_at(d, at + k)?.to_u64() }
+    if v == 0 { fail Absent {} }
+    v - 1
+}
+
+priv fn index_item(d: [u8], x: StringIndex, i: u64) -> [u8] fails { Absent } {
+    if i >= x.count { fail Absent {} }
+    let start = index_offset(d, x, i)?
+    let end = index_offset(d, x, i + 1)?
+    if start > end || end > x.size { fail Absent {} }
+    d[x.strings + start..x.strings + end]
+}
+
+/// Reads the index at `at` and moves past it. CFF2 counts with 32 bits.
+priv fn read_index(d: [u8], mut at: u64, wide: bool) -> StringIndex fails { Absent } {
+    let count = if wide { u32_at(d, at)?.to_u64() } else { u16_at(d, at)?.to_u64() }
+    at += if wide { 4 } else { 2 }
+    if count == 0 || count == 0xFFFFFFFF { return StringIndex {} }
+    let width = byte_at(d, at)?.to_u64()
+    if width < 1 || width > 4 { fail Absent {} }
+    let x = StringIndex { count, width, offsets: at + 1 }
+    need(d, x.offsets, (count + 1) * width)?
+    at = x.offsets + (count + 1) * width
+    let size = index_offset(d, x, count) catch { Absent {} => return StringIndex {} }
+    need(d, at, size)?
+    x.strings = at
+    x.size = size
+    at += size
+    x
+}
+
+/// The numbers given for `key` in a dictionary, or none. Two-byte keys are 1200 and up. Reading
+/// stops quietly at a malformed entry. Fractions are only used for keys not needed here, so they
+/// read as zero.
+priv fn dict_values(dict: [u8], key: u32) -> Vec<i32> {
+    let found: Vec<i32> = []
+    let values: Vec<i32> = []
+    let at: u64 = 0
+    while at < dict.len() {
+        let b = dict[at].to_i32()
+        at += 1
+        if b <= 27 || b == 31 || b == 255 {
+            let k = b.to_u32()
+            if b == 12 {
+                if at >= dict.len() { return found }
+                k = 1200 + dict[at].to_u32()
+                at += 1
+            }
+            if k == key { found = values.clone() }
+            values.clear()
+            continue
+        }
+        let v = dict_number(dict, b, mut at) catch { Absent {} => return found }
+        if values.len() < 48 { values.push(v) }
+    }
+    found
+}
+
+priv fn dict_number(d: [u8], b: i32, mut at: u64) -> i32 fails { Absent } {
+    if b == 28 {
+        at += 2
+        i16_at(d, at - 2)?.to_i32()
+    } else if b == 29 {
+        at += 4
+        u32_at(d, at - 4)?.to_i32()
+    } else if b == 30 {
+        loop {
+            let pair = byte_at(d, at)?
+            at += 1
+            if pair >> 4 == 15 || pair & 15 == 15 { return 0 }
+        }
+    } else if b < 247 {
+        b - 139
+    } else {
+        at += 1
+        let low = byte_at(d, at - 1)?.to_i32()
+        if b < 251 { (b - 247) * 256 + low + 108 } else { 0 - (b - 251) * 256 - low - 108 }
+    }
+}
+
+/// The offset given for `key`.
+priv fn dict_offset(dict: [u8], key: u32) -> Option<u64> {
+    let v = dict_values(dict, key)
+    if v.len() == 1 && v[0] >= 0 { .Some(v[0].to_u64()) } else { .None }
+}
+
+priv const NAMES: u32 = 15
+priv const PROGRAMS: u32 = 17
+priv const PRIVATE: u32 = 18
+priv const SUBROUTINES: u32 = 19
+priv const VARIATIONS: u32 = 24
+priv const CID: u32 = 1230
+priv const FONT_DICTS: u32 = 1236
+priv const DICT_CHOICE: u32 = 1237
+
+priv fn has_key(dict: [u8], key: u32) -> bool { dict_values(dict, key).len() > 0 }
+
+/// The private dictionary a font dictionary points at, and its subroutines.
+priv fn private_subroutines(d: [u8], dict: [u8], wide: bool) -> Option<StringIndex> fails { Absent } {
+    let v = dict_values(dict, PRIVATE)
+    if v.len() != 2 || v[0] < 0 || v[1] < 0 { return .None }
+    let start = v[1].to_u64()
+    need(d, start, v[0].to_u64())?
+    let .Some(offset) = dict_offset(d[start..start + v[0].to_u64()], SUBROUTINES) else { return .None }
+    let at = start + offset
+    let _ = rest(d, at)?
+    .Some(read_index(d, mut at, wide)?)
+}
+
+priv fn read_compact(d: [u8], span: Span) -> CompactFont fails { Absent } {
+    if byte_at(d, 0)? != 1 { fail Absent {} }
+    let at = std.num.max(byte_at(d, 2)?.to_u64(), 4)
+    let _ = read_index(d, mut at, false)?
+    let tops = read_index(d, mut at, false)?
+    let top = index_item(d, tops, 0)?
+    let _ = read_index(d, mut at, false)?
+    let shared = read_index(d, mut at, false)?
+    let programs_at = dict_offset(top, PROGRAMS) ?? 0
+    if programs_at == 0 { fail Absent {} }
+    let programs = read_index(d, mut programs_at, false)?
+    if programs.count == 0 || programs.count > 0xFFFF { fail Absent {} }
+    let names = dict_offset(top, NAMES) ?? 0
+    let own = StringIndex {}
+    let cid: Option<CidFont> = .None
+    if has_key(top, CID) {
+        let dicts_at = dict_offset(top, FONT_DICTS)
+        let select = dict_offset(top, DICT_CHOICE)
+        if names <= 2 { fail Absent {} }
+        let .Some(dicts) = dicts_at else { fail Absent {} }
+        let .Some(select) = select else { fail Absent {} }
+        let format = byte_at(d, select)?
+        if format == 0 { need(d, select + 1, programs.count)? } else if format != 3 { fail Absent {} }
+        cid = .Some(CidFont { dicts: read_index(d, mut dicts, false)?, select })
+    } else if private_subroutines(d, top, false)? is .Some(s) {
+        own = s
+    }
+    CompactFont { span, second: false, programs, shared, own, cid, names, regions: [] }
+}
+
+priv fn read_compact2(d: [u8], span: Span, axes: u64) -> CompactFont fails { Absent } {
+    if byte_at(d, 0)? != 2 { fail Absent {} }
+    let at = std.num.max(byte_at(d, 2)?.to_u64(), 5)
+    let size = u16_at(d, 3)?.to_u64()
+    need(d, at, size)?
+    let top = d[at..at + size]
+    at += size
+    let shared = read_index(d, mut at, true)?
+    let programs_at = dict_offset(top, PROGRAMS) ?? 0
+    if programs_at == 0 { fail Absent {} }
+    let programs = read_index(d, mut programs_at, true)?
+    let regions: Vec<Vec<f32>> = []
+    if dict_offset(top, VARIATIONS) is .Some(store) { regions = default_regions(rest(d, store + 2)?, axes)? }
+    let own = StringIndex {}
+    if dict_offset(top, FONT_DICTS) is .Some(dicts_at) {
+        let next = dicts_at
+        let dicts = read_index(d, mut next, true)?
+        for i in 0..dicts.count {
+            let dict = index_item(d, dicts, i) catch { Absent {} => break }
+            if private_subroutines(d, dict, true)? is .Some(s) {
+                own = s
+                break
+            }
+        }
+    }
+    CompactFont { span, second: true, programs, shared, own, cid: .None, names: 0, regions: move regions }
+}
+
+/// For each variation set, how much each of its regions counts when every axis is at its default.
+priv fn default_regions(s: [u8], axes: u64) -> Vec<Vec<f32>> fails { Absent } {
+    if u16_at(s, 0)? != 1 { fail Absent {} }
+    let list = u32_at(s, 2)?.to_u64()
+    let sets = u16_at(s, 6)?.to_u64()
+    need(s, 8, sets * 4)?
+    let width = u16_at(s, list)?.to_u64()
+    let count = u16_at(s, list + 2)?.to_u64()
+    if width * count > 0xFFFF { fail Absent {} }
+    need(s, list + 4, width * count * 6)?
+    let out: Vec<Vec<f32>> = Vec.with_capacity(sets)
+    for i in 0..sets {
+        let set = u32_at(s, 8 + i * 4)?.to_u64()
+        let weights: Vec<f32> = []
+        let n = (u16_at(s, set + 4) ?? 0).to_u64()
+        for k in 0..n {
+            let r = (u16_at(s, set + 6 + k * 2) ?? 0xFFFF).to_u64()
+            let weight: f32 = 1.0
+            for axis in 0..axes {
+                let at = r * width + axis
+                if at >= width * count {
+                    weight = 0.0
+                    break
+                }
+                let start = i16_at(s, list + 4 + at * 6)?
+                let peak = i16_at(s, list + 6 + at * 6)?
+                let end = i16_at(s, list + 8 + at * 6)?
+                let ignored = start > peak || peak > end || (start < 0 && end > 0) || peak == 0
+                if !ignored { weight = 0.0 }
+            }
+            weights.push(weight)
+        }
+        out.push(move weights)
+    }
+    out
+}
+
+/// Glyph `glyph`'s subroutines in a CID font.
+priv fn cid_subroutines(d: [u8], cid: CidFont, glyph: u16) -> StringIndex fails { Absent } {
+    let which: u8 = 0
+    if byte_at(d, cid.select)? == 0 {
+        which = byte_at(d, cid.select + 1 + glyph.to_u64())?
+    } else {
+        let count = u16_at(d, cid.select + 1)?.to_u64()
+        let found = false
+        for i in 0..count {
+            let at = cid.select + 3 + i * 3
+            if glyph >= u16_at(d, at)? && glyph < u16_at(d, at + 3)? {
+                which = byte_at(d, at + 2)?
+                found = true
+                break
+            }
+        }
+        if !found { fail Absent {} }
+    }
+    let dict = index_item(d, cid.dicts, which.to_u64())?
+    let .Some(s) = private_subroutines(d, dict, false)? else { fail Absent {} }
+    s
+}
+
+/// The glyph named by code `code` of Adobe's standard encoding.
+priv fn standard_glyph(d: [u8], font: CompactFont, code: f32) -> u16 fails { Absent } {
+    let n = code.to_i32()
+    if n < 0 || n > 255 { fail Absent {} }
+    let name = STANDARD_NAMES[n.to_u64()].to_u16()
+    if font.names == 0 {
+        if n > 228 { fail Absent {} }
+        return name
+    }
+    if name == 0 { return 0 }
+    if font.names <= 2 { fail Absent {} }
+    let format = byte_at(d, font.names)?
+    let at = font.names + 1
+    let glyph: u64 = 1
+    while glyph < font.programs.count {
+        let first = u16_at(d, at)?
+        let more: u64 = 0
+        if format == 1 {
+            more = byte_at(d, at + 2)?.to_u64()
+            at += 3
+        } else if format == 2 {
+            more = u16_at(d, at + 2)?.to_u64()
+            at += 4
+        } else if format == 0 {
+            at += 2
+        } else {
+            fail Absent {}
+        }
+        if name >= first && (name - first).to_u64() <= more { return (glyph + (name - first).to_u64()).to_u16() }
+        glyph += more + 1
+    }
+    fail Absent {}
+}
+
+priv const STANDARD_NAMES: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+    49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
+    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
+    0, 111, 112, 113, 114, 0, 115, 116, 117, 118, 119, 120, 121, 122, 0, 123,
+    0, 124, 125, 126, 127, 128, 129, 130, 131, 0, 132, 133, 0, 134, 135, 136,
+    137, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 138, 0, 139, 0, 0, 0, 0, 140, 141, 142, 143, 0, 0, 0, 0,
+    0, 144, 0, 0, 0, 145, 0, 0, 146, 147, 148, 149, 0, 0, 0, 0,
+]

@@ -1,0 +1,39 @@
+namespace sp.flex
+
+/// Taffy's `compute_leaf_layout`: a node without children.
+fn Tree.solve_leaf(mut t: Tree, node: u32, at: u64, ask: Ask) -> Answer {
+    let x = t.fixed[at]
+    let known = ask.known
+    let size = known
+    let low = Pair { w: UNKNOWN, h: UNKNOWN }
+    let high = low
+    let aspect = UNKNOWN
+    if ask.styled {
+        aspect = x.aspect
+        size = eithers(known, x.size)
+        low = x.low
+        // Taffy leaves the aspect ratio out of this one.
+        high = x.plain_high
+    }
+    let solid = x.solid || !(t.nodes[node.to_u64()].display is .Block) || size.h > 0.0 || low.h > 0.0
+    let least = sums(x.edges)
+    if !ask.full && solid && is_known(size.w) && is_known(size.h) {
+        return Answer { size: Pair { w: at_least(within(size.w, low.w, high.w), least.w), h: at_least(within(size.h, low.h, high.h), least.h) } }
+    }
+    let inset = Pair { w: x.edges.left + (x.edges.right + x.gutter.w), h: x.edges.top + (x.edges.bottom + x.gutter.h) }
+    let measured = Pair { w: 0.0, h: 0.0 }
+    match t.nodes[node.to_u64()].content {
+        .Nothing => { }
+        .Sized(w, h) => { measured = if ask.full { Pair { w, h } } else { Pair { w: or_else(known.w, w), h: or_else(known.h, h) } } }
+        .Text(text) => {
+            let room = if is_known(size.w) { size.w } else { ask.avail.w - (x.margin.left + x.margin.right) }
+            if is_definite(room) { room = within(room, low.w, high.w) - inset.w }
+            measured = t.measure_text(text, if ask.full { UNKNOWN } else { known.w }, room)
+        }
+    }
+    let w = within(or_else(size.w, measured.w + inset.w), low.w, high.w)
+    let h = within(or_else(size.h, measured.h + inset.h), low.h, high.h)
+    h = at_least(h, or_zero(w / aspect))
+    let out = Pair { w: at_least(w, least.w), h: at_least(h, least.h) }
+    Answer { size: out, through: !solid && out.h == 0.0 && measured.h == 0.0 }
+}

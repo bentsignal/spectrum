@@ -1,0 +1,268 @@
+/// Playing beside the app's loop: these run a loop of their own over the counting clip, with sound
+/// going nowhere.
+namespace sp.program
+
+/// Files in one folder, named after their asset; copies go beside them.
+priv layer FolderFiles(folder: str): Files needs { std.sys.Fs } {
+    fn find(asset: str, _long: u32) -> Found fails { sp.base.Fault } {
+        let copy = "$folder/$asset.copy.mkv"
+        let made = (std.sys.Fs.exists(copy) ?? false)
+        Found { path: "$folder/$asset.mp4", copy: if made { .Some((copy, 0)) } else { .None } }
+    }
+    fn copy_to_make(asset: str) -> Option<CopyPlan> fails { sp.base.Fault } {
+        let copy = "$folder/$asset.copy.mkv"
+        if (std.sys.Fs.exists(copy) ?? false) { return .None }
+        .Some(CopyPlan { source: "$folder/$asset.mp4", destination: copy })
+    }
+    fn check_export(destination: str) fails { sp.base.Fault } {
+        if destination.ends_with(".mkv") { fail sp.base.Fault.new("not there") }
+    }
+}
+
+priv const QUIET: Options = Options { output: .Silent }
+
+priv fn clip_in(folder: str) -> Clip needs { sp.media.Native } fails { sp.base.Fault } {
+    let path = "$folder/$CLIP.mp4"
+    Clip { asset: CLIP, path: path.clone(), copy: .None, info: sp.media.probe(path)? }
+}
+
+/// Runs passes of the loop until the frame last asked for shows, returning the newest frame.
+priv fn settle(mut e: Engine) -> Option<Frame> needs { std.sys.Clock } {
+    let newest: Option<Frame> = .None
+    let until = std.sys.Clock.now() + 20000000000
+    while std.sys.Clock.now() < until {
+        let _ = e.step()
+        if e.player.take_frame() is .Some(f) { newest = .Some(move f) }
+        if e.player.settled() && !e.player.busy() { break }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    newest
+}
+
+/// Runs passes for a time, returning the numbers of the frames shown and their pictures' numbers.
+priv fn watch(mut e: Engine, ns: u64) -> Vec<(i64, f64)> needs { std.sys.Clock } {
+    let seen: Vec<(i64, f64)> = []
+    let until = std.sys.Clock.now() + ns
+    while std.sys.Clock.now() < until {
+        let _ = e.step()
+        if e.player.take_frame() is .Some(f) { seen.push((f.index, number_in(f.picture))) }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    seen
+}
+
+test "a scrub ends on the frame last asked for, and playing goes on from there both ways" {
+    provide { sp.media.Native, Wave, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_engine")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        counting_clip(folder.join("$CLIP.mp4")?)?
+        let clip = clip_in(folder.path())?
+        provide { FolderFiles(folder.path()), Polled } {
+            run(QUIET) { mut e =>
+                e.player.open_clip(clip)
+                assert e.player.timing().frames == 60
+                for frame in 0..40i64 { e.player.seek(at(frame)); let _ = e.step() }
+                let .Some(shown) = settle(mut e) else { assert false; return }
+                assert shown.index == 39 && shown.sharp
+                assert std.f64.abs(number_in(shown.picture) - 39.0) < 0.5
+                e.player.step_frames(-1)
+                let .Some(back) = settle(mut e) else { assert false; return }
+                assert back.index == 38
+                // Forward from 10, in step with the sound's clock.
+                e.player.seek(at(10))
+                let _ = settle(mut e)
+                e.player.toggle_play()
+                let seen = watch(mut e, 700000000)
+                assert seen.len() > 3
+                for i in 0..seen.len() {
+                    assert std.f64.abs(seen[i].1 - seen[i].0.to_f64()) < 0.5
+                    if i > 0 { assert seen[i].0 > seen[i - 1].0 }
+                }
+                assert seen[seen.len() - 1].0 > 14
+                assert e.player.speed() == 1
+                // J turns around, and playing backward stops at the start.
+                e.player.shuttle(-1)
+                e.player.shuttle(-1)
+                assert e.player.speed() == -2
+                let behind = watch(mut e, 1500000000)
+                for i in 1..behind.len() { assert behind[i].0 < behind[i - 1].0 }
+                assert !e.player.playing()
+                assert e.player.now() == at(0)
+                assert e.player.take_problem() is .None
+            }
+        }
+    }
+}
+
+test "looping stays between In and Out, and without it playing stops at the end" {
+    provide { sp.media.Native, Wave, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_engine_loop")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        counting_clip(folder.join("$CLIP.mp4")?)?
+        provide { FolderFiles(folder.path()), Polled } {
+            let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+            let _ = counting_video(mut v, CLIP, 60)?
+            run(QUIET) { mut e =>
+                e.player.open_video("an edit", v)
+                e.player.seek(at(45))
+                e.player.set_out()
+                e.player.seek(at(5))
+                e.player.set_in()
+                assert e.player.out_point == .Some(at(45))
+                e.player.looping = true
+                e.player.set_volume(2.0)
+                assert e.player.volume() == 1.0
+                e.player.play(1)
+                // On a busy machine, a time around may show no frame.
+                let around = 0u64
+                let last = 0i64
+                for _ in 0..60u64 {
+                    for (index, _) in watch(mut e, 500000000) {
+                        assert index >= 5 && index <= 45
+                        if index < last { around += 1 }
+                        last = index
+                    }
+                    if around >= 2 { break }
+                }
+                assert around >= 2
+                assert e.player.playing()
+                e.player.looping = false
+                e.player.seek(at(50))
+                e.player.play(1)
+                for _ in 0..20u64 { if e.player.playing() { let _ = watch(mut e, 500000000) } }
+                assert !e.player.playing()
+                // The playhead rests just past the last frame, which stays on screen and sharpens.
+                assert e.player.now() == at(60)
+                assert e.player.shown_index() == .Some(59)
+                if settle(mut e) is .Some(last_one) { assert last_one.index == 59 }
+                assert e.player.shows_sharp()
+                e.player.seek(at(59))
+                // A new version keeps the playhead, and the picture follows.
+                v.background = sp.video.Color { red: 200 }
+                for i in 0..v.tracks.len() { v.tracks[i].muted = true }
+                e.player.update_video(v)
+                let .Some(blank) = settle(mut e) else { assert false; return }
+                assert blank.index == 59
+                assert blank.picture.pixel(3, 3) == [200, 0, 0, 255]
+            }
+        }
+    }
+}
+
+test "previews, playback copies, exports, and waveforms are made beside the loop" {
+    provide { sp.media.Native, Wave, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_engine_jobs")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        counting_clip(folder.join("$CLIP.mp4")?)?
+        let clip = clip_in(folder.path())?
+        let out = folder.join("out.mov")?
+        provide { FolderFiles(folder.path()), Polled } {
+            let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+            let _ = counting_video(mut v, CLIP, 40)?
+            run(QUIET) { mut e =>
+                e.previews.render(v, 64, range_frames(v, .Some(at(4)), .Some(at(14))))
+                while e.previews.progress() is .Some(_) { std.sys.Clock.sleep(std.time.millis(2)) }
+                assert e.previews.count() == 10
+                assert e.previews.has(v, 64, 4) && e.previews.has(v, 64, 13) && !e.previews.has(v, 64, 14)
+                assert e.previews.problem() is .None
+                e.player.set_size(64)
+                e.player.open_video("an edit", v)
+                e.player.seek(at(9))
+                let .Some(shown) = settle(mut e) else { assert false; return }
+                assert std.f64.abs(number_in(shown.picture) - 9.0) < 1.0
+
+                e.copies.want([CLIP, LOST])
+                e.copies.want([CLIP])
+                let made: Vec<str> = []
+                let problems = 0u64
+                while made.len() == 0 || problems == 0 {
+                    for m in e.copies.take_made() { made.push(m.clone()) }
+                    problems += e.copies.take_problems().len()
+                    std.sys.Clock.sleep(std.time.millis(2))
+                }
+                assert made == [CLIP] && problems == 1
+
+                let settings = sp.media.ExportSettings { codec: .ProRes, width: 64, height: 48, rate: NTSC }
+                e.exports.start(ExportJob { video: v.clone(), destination: out.clone(), settings: settings.clone(), range: .Some((at(5), at(25))) })?
+                assert (try e.exports.start(ExportJob { video: v.clone(), destination: out.clone(), settings: settings.clone() })) is .Err(_)
+                while e.exports.progress() is .Some(_) { std.sys.Clock.sleep(std.time.millis(2)) }
+                assert e.exports.take_result() is .Some(.Done { .. })
+                let .Some(written) = sp.media.probe(out)?.video else { assert false; return }
+                assert written.frames == 20
+                e.exports.start(ExportJob { video: v.clone(), destination: "${folder.path()}/out.mkv", settings: settings.clone() })?
+                while e.exports.progress() is .Some(_) { std.sys.Clock.sleep(std.time.millis(2)) }
+                assert e.exports.take_result() is .Some(.Failed { .. })
+
+                e.waveforms.want(WaveformAsk { asset: CLIP, levels: .Count(20) })
+                let wave: Option<Waveform> = .None
+                while wave is .None {
+                    wave = e.waveforms.take()
+                    std.sys.Clock.sleep(std.time.millis(2))
+                }
+                let .Some(levels) = wave else { return }
+                assert levels.levels.len() == 20 && levels.levels[10] > 0.05
+            }
+        }
+    }
+}
+
+test "a clip whose file is gone is said once, and the others still show" {
+    provide { sp.media.Native, Wave, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_engine_gone")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        provide { FolderFiles(folder.path()), Polled } {
+            let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+            let _ = counting_video(mut v, LOST, 60)?
+            v.background = sp.video.Color { red: 200 }
+            run(QUIET) { mut e =>
+                // Said again when the video is opened again, but not for each frame.
+                for time in 0..2u64 {
+                    e.player.open_video("an edit", v)
+                    let said = 0u64
+                    for frame in 1..6i64 {
+                        e.player.seek(at(frame * 7))
+                        let shown: Option<Frame> = .None
+                        let until = std.sys.Clock.now() + 20000000000
+                        while (!e.player.settled() || e.player.busy()) && std.sys.Clock.now() < until {
+                            let _ = e.step()
+                            if e.player.take_frame() is .Some(f) { shown = .Some(move f) }
+                            if e.player.take_problem() is .Some(_) { said += 1 }
+                            std.sys.Clock.sleep(std.time.millis(2))
+                        }
+                        let .Some(last) = move shown else { assert false; return }
+                        assert last.index == frame * 7 && last.picture.pixel(3, 3) == [200, 0, 0, 255]
+                    }
+                    assert said == 1
+                }
+            }
+        }
+    }
+}
+
+test "a playback copy that arrives keeps the playhead and the chosen sound track" {
+    provide { sp.media.Native, Wave, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_engine_copy")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        counting_clip(folder.join("$CLIP.mp4")?)?
+        let clip = clip_in(folder.path())?
+        provide { FolderFiles(folder.path()), Polled } {
+            run(QUIET) { mut e =>
+                e.player.open_clip(clip)
+                e.player.choose_track(1)
+                e.player.seek(at(7))
+                let copied = clip.clone()
+                copied.copy = .Some(clip.path.clone())
+                e.player.copy_ready(copied)
+                let .Some(shown) = settle(mut e) else { assert false; return }
+                assert e.player.take_problem() is .None
+                assert e.player.uses_copy() && e.player.shows_sharp()
+                assert shown.index == 7 && std.f64.abs(number_in(shown.picture) - 7.0) < 0.5
+                assert e.player.sound_track() == 1
+                assert e.player.now() == at(7)
+                // Another clip starts with its first.
+                e.player.open_clip(clip)
+                assert e.player.sound_track() == 0
+            }
+        }
+    }
+}

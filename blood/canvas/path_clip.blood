@@ -1,0 +1,220 @@
+namespace sp.canvas
+
+/// Cuts outlines to a tile. What lies left or right of it becomes a vertical line along that side,
+/// so the inside is still counted right.
+pub struct TileClip {
+    right: f32
+    bottom: f32
+    list: EdgeList = EdgeList {}
+}
+
+pub fn TileClip.line(mut k: TileClip, a: Pt, b: Pt) {
+    let ends = [a, b]
+    let high: u64 = if a.y < b.y { 0 } else { 1 }
+    let low = 1 - high
+    if ends[low].y <= 0.0 || ends[high].y >= k.bottom { return }
+    let cut = ends
+    if ends[high].y < 0.0 { cut[high] = pt(x_at(a, b, 0.0), 0.0) }
+    if cut[low].y > k.bottom { cut[low] = pt(x_at(a, b, k.bottom), k.bottom) }
+
+    let near: u64 = if a.x < b.x { 0 } else { 1 }
+    let far = 1 - near
+    if cut[far].x <= 0.0 {
+        k.list.line(pt(0.0, cut[0].y), pt(0.0, cut[1].y))
+        return
+    }
+    if cut[near].x >= k.right {
+        k.list.line(pt(k.right, cut[0].y), pt(k.right, cut[1].y))
+        return
+    }
+    let run: Vec<Pt> = []
+    if cut[near].x < 0.0 {
+        run.push(pt(0.0, cut[near].y))
+        run.push(pt(0.0, y_at(cut[0], cut[1], 0.0)))
+    } else {
+        run.push(cut[near])
+    }
+    if cut[far].x > k.right {
+        run.push(pt(k.right, y_at(cut[0], cut[1], k.right)))
+        run.push(pt(k.right, cut[far].y))
+    } else {
+        run.push(cut[far])
+    }
+    let n = run.len()
+    for i in 1..n {
+        if near == 0 {
+            k.list.line(run[i - 1], run[i])
+        } else {
+            k.list.line(run[n - i], run[n - i - 1])
+        }
+    }
+}
+
+priv fn x_at(a: Pt, b: Pt, y: f32) -> f32 {
+    if nearly_zero(b.y - a.y) { return (a.x + b.x) * 0.5 }
+    let x0 = a.x.to_f64()
+    let y0 = a.y.to_f64()
+    let x1 = b.x.to_f64()
+    let x = x0 + (y.to_f64() - y0) * (x1 - x0) / (b.y.to_f64() - y0)
+    std.num.clamp(x, std.f64.min(x0, x1), std.f64.max(x0, x1)).to_f32()
+}
+
+priv fn y_at(a: Pt, b: Pt, x: f32) -> f32 {
+    let y = if nearly_zero(b.x - a.x) {
+        (a.y + b.y) * 0.5
+    } else {
+        let x0 = a.x.to_f64()
+        let y0 = a.y.to_f64()
+        (y0 + (x.to_f64() - x0) * (b.y.to_f64() - y0) / (b.x.to_f64() - x0)).to_f32()
+    }
+    std.num.clamp(y, std.f32.min(a.y, b.y), std.f32.max(a.y, b.y))
+}
+
+/// A vertical line along a side of the tile.
+priv fn side(mut k: TileClip, x: f32, y0: f32, y1: f32, reverse: bool) {
+    if reverse { k.list.line(pt(x, y1), pt(x, y0)) } else { k.list.line(pt(x, y0), pt(x, y1)) }
+}
+
+pub fn TileClip.quad(mut k: TileClip, q: [Pt; 3]) {
+    let top = std.f32.min(q[0].y, std.f32.min(q[1].y, q[2].y))
+    let bottom = std.f32.max(q[0].y, std.f32.max(q[1].y, q[2].y))
+    if top >= k.bottom || bottom <= 0.0 { return }
+    let rows = one_way_quad(q, true)
+    for i in 0..rows.count {
+        let parts = one_way_quad(rows.part(i), false)
+        for j in 0..parts.count { clip_quad(mut k, parts.part(j)) }
+    }
+}
+
+/// Where a one-way quadratic reaches `target` along an axis.
+priv fn quad_reach(q: [Pt; 3], vertical: bool, target: f32) -> Option<f32> {
+    let a = q[0].along(vertical)
+    let b = q[1].along(vertical)
+    let c = q[2].along(vertical)
+    let roots = quadratic_roots(a - b - b + c, 2.0 * (b - a), a - target)
+    if roots.count > 0 { .Some(roots.at[0]) } else { .None }
+}
+
+priv fn clip_quad(mut k: TileClip, q: [Pt; 3]) {
+    let reverse = q[0].y > q[2].y
+    let p = if reverse { [q[2], q[1], q[0]] } else { q }
+    if p[2].y <= 0.0 || p[0].y >= k.bottom { return }
+    if p[0].y < 0.0 {
+        if quad_reach(p, true, 0.0) is .Some(t) {
+            let cut = split_quad(p, t)
+            p = [pt(cut[2].x, 0.0), pt(cut[3].x, std.f32.max(cut[3].y, 0.0)), p[2]]
+        } else {
+            for i in 0..3 { if p[i].y < 0.0 { p[i] = pt(p[i].x, 0.0) } }
+        }
+    }
+    if p[2].y > k.bottom {
+        if quad_reach(p, true, k.bottom) is .Some(t) {
+            let cut = split_quad(p, t)
+            p = [p[0], pt(cut[1].x, std.f32.min(cut[1].y, k.bottom)), pt(cut[2].x, k.bottom)]
+        } else {
+            for i in 0..3 { if p[i].y > k.bottom { p[i] = pt(p[i].x, k.bottom) } }
+        }
+    }
+    if p[0].x > p[2].x {
+        p = [p[2], p[1], p[0]]
+        reverse = !reverse
+    }
+    if p[2].x <= 0.0 {
+        side(mut k, 0.0, p[0].y, p[2].y, reverse)
+        return
+    }
+    if p[0].x >= k.right {
+        side(mut k, k.right, p[0].y, p[2].y, reverse)
+        return
+    }
+    if p[0].x < 0.0 {
+        let .Some(t) = quad_reach(p, false, 0.0) else {
+            side(mut k, 0.0, p[0].y, p[2].y, reverse)
+            return
+        }
+        let cut = split_quad(p, t)
+        side(mut k, 0.0, cut[0].y, cut[2].y, reverse)
+        p = [pt(0.0, cut[2].y), pt(std.f32.max(cut[3].x, 0.0), cut[3].y), p[2]]
+    }
+    if p[2].x > k.right {
+        if quad_reach(p, false, k.right) is .Some(t) {
+            let cut = split_quad(p, t)
+            push_quad(mut k, [cut[0], pt(std.f32.min(cut[1].x, k.right), cut[1].y), pt(k.right, cut[2].y)], reverse)
+            side(mut k, k.right, cut[2].y, cut[4].y, reverse)
+            return
+        }
+        p[1] = pt(std.f32.min(p[1].x, k.right), p[1].y)
+        p[2] = pt(std.f32.min(p[2].x, k.right), p[2].y)
+    }
+    push_quad(mut k, p, reverse)
+}
+
+priv fn push_quad(mut k: TileClip, q: [Pt; 3], reverse: bool) {
+    k.list.quad(if reverse { [q[2], q[1], q[0]] } else { q })
+}
+
+pub fn TileClip.cubic(mut k: TileClip, c: [Pt; 4]) {
+    let low = c[0]
+    let high = c[0]
+    for i in 1..4 {
+        low = pt(std.f32.min(low.x, c[i].x), std.f32.min(low.y, c[i].y))
+        high = pt(std.f32.max(high.x, c[i].x), std.f32.max(high.y, c[i].y))
+    }
+    if !(high.y > 0.0 && low.y < k.bottom) { return }
+    let limit = 4194304.0f32
+    if low.x < -limit || low.y < -limit || high.x > limit || high.y > limit {
+        k.line(c[0], c[3])
+        return
+    }
+    let rows = one_way_cubic(c, true)
+    for i in 0..rows.count {
+        let parts = one_way_cubic(rows.part(i), false)
+        for j in 0..parts.count { clip_cubic(mut k, parts.part(j)) }
+    }
+}
+
+priv fn clip_cubic(mut k: TileClip, c: [Pt; 4]) {
+    let reverse = c[0].y > c[3].y
+    let p = if reverse { [c[3], c[2], c[1], c[0]] } else { c }
+    if p[3].y <= 0.0 || p[0].y >= k.bottom { return }
+    if p[0].y < 0.0 {
+        let cut = split_at_line(p, true, 0.0)
+        // One cut can land short of the top; a second from there reaches it.
+        if cut[3].y < 0.0 && cut[4].y < 0.0 && cut[5].y < 0.0 {
+            cut = split_at_line([cut[3], cut[4], cut[5], cut[6]], true, 0.0)
+        }
+        p = [pt(cut[3].x, 0.0), pt(cut[4].x, std.f32.max(cut[4].y, 0.0)), cut[5], p[3]]
+    }
+    if p[3].y > k.bottom {
+        let cut = split_at_line(p, true, k.bottom)
+        p = [p[0], cut[1], pt(cut[2].x, std.f32.min(cut[2].y, k.bottom)), pt(cut[3].x, k.bottom)]
+    }
+    if p[0].x > p[3].x {
+        p = [p[3], p[2], p[1], p[0]]
+        reverse = !reverse
+    }
+    if p[3].x <= 0.0 {
+        side(mut k, 0.0, p[0].y, p[3].y, reverse)
+        return
+    }
+    if p[0].x >= k.right {
+        side(mut k, k.right, p[0].y, p[3].y, reverse)
+        return
+    }
+    if p[0].x < 0.0 {
+        let cut = split_at_line(p, false, 0.0)
+        side(mut k, 0.0, cut[0].y, cut[3].y, reverse)
+        p = [pt(0.0, cut[3].y), pt(std.f32.max(cut[4].x, 0.0), cut[4].y), cut[5], p[3]]
+    }
+    if p[3].x > k.right {
+        let cut = split_at_line(p, false, k.right)
+        push_cubic(mut k, [cut[0], cut[1], pt(std.f32.min(cut[2].x, k.right), cut[2].y), pt(k.right, cut[3].y)], reverse)
+        side(mut k, k.right, cut[3].y, cut[6].y, reverse)
+        return
+    }
+    push_cubic(mut k, p, reverse)
+}
+
+priv fn push_cubic(mut k: TileClip, c: [Pt; 4], reverse: bool) {
+    k.list.cubic(if reverse { [c[3], c[2], c[1], c[0]] } else { c })
+}

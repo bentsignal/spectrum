@@ -1,0 +1,267 @@
+/// SQLite's Windows locking (`os_win.c`), so this package can share a database with SQLite there.
+///
+/// The bytes and their meaning are the ones every SQLite uses. `LockFileEx` is what differs from
+/// the POSIX locks the rest of the package was written for:
+///
+/// - A handle that holds a shared lock is refused an exclusive one on the same bytes, so an upgrade
+///   has to let go first. PENDING is held meanwhile, which keeps everyone else out of the gap.
+/// - A shared lock taken over the handle's own exclusive one is allowed, and the next unlock drops
+///   the exclusive one, so a downgrade has no gap.
+/// - An unlock must name the very range that was locked, so index bytes are locked one at a time.
+/// - Locks are mandatory. A `WriteFile` over a byte anyone has locked fails, and every connection
+///   keeps byte 128 of the index locked for as long as it is open. Index reads and writes therefore
+///   step around the lock bytes. `nBackfillAttempted` shares byte 128 and is neither read nor
+///   written: only SQLite's snapshot extension, which nothing here uses, looks at it.
+/// - A mapped file cannot be cut short, so an index is rebuilt in place.
+namespace bsqlite;
+
+priv fn on_windows() -> bool { std.os.target() is .Windows }
+
+priv const WIN_PENDING: u64 = GUARD_LOCK_START
+priv const WIN_RESERVED: u64 = GUARD_LOCK_START + 1
+priv const WIN_SHARED: u64 = GUARD_LOCK_START + 2
+priv const WIN_SHARED_LEN: u64 = GUARD_LOCK_LEN - 2
+
+// The index's lock bytes, and nBackfillAttempted which shares the last of them.
+priv const WIN_HOLE_START: u64 = GUARD_WAL_WRITE_LOCK
+priv const WIN_HOLE_END: u64 = GUARD_SHM_ATTEMPTED + 4
+
+priv const WIN_PENDING_TRIES: u64 = 3
+priv const WIN_PENDING_NAP_NS: u64 = 1_000_000
+
+priv fn win_take(raw: i32, start: u64, len: u64, exclusive: bool) -> bool needs { std.sys.Fs } fails { Error } {
+    let mode: std.os.FlockMode = if exclusive { .RangeExclusive { start, len } } else { .RangeShared { start, len } }
+    match fd_io(raw, |fd: std.os.Fd| -> Result<bool, Error> { try guard_lock_once(fd, mode) }) {
+        .Ok(got) => got,
+        .Err(e) => fail e,
+    }
+}
+
+/// Answers whether there was such a lock to drop.
+priv fn win_drop(raw: i32, start: u64, len: u64) -> bool needs { std.sys.Fs } {
+    fd_io(raw, |fd: std.os.Fd| -> Result<(), std.sys.IoError> {
+        try std.sys.Fs.lock(fd, .RangeUnlock { start, len })
+    }).is_ok()
+}
+
+/// Lock index bytes one at a time, all of them or none.
+priv fn win_lock_bytes(fd: std.os.Fd, start: u64, len: u64, exclusive: bool) -> bool needs { std.sys.Fs } fails { Error } {
+    for i in 0..len {
+        let at = start + i
+        let mode: std.os.FlockMode = if exclusive { .RangeExclusive { start: at, len: 1 } } else { .RangeShared { start: at, len: 1 } }
+        let got = try guard_lock_once(fd, mode)
+        if got is .Ok(true) { continue }
+        for j in 0..i { let _ = try std.sys.Fs.lock(fd, .RangeUnlock { start: start + j, len: 1 }) }
+        if got is .Err(e) { fail e }
+        return false
+    }
+    true
+}
+
+priv fn win_unlock_bytes(fd: std.os.Fd, start: u64, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let refused: Option<std.sys.IoError> = .None
+    for i in 0..len {
+        if (try std.sys.Fs.lock(fd, .RangeUnlock { start: start + i, len: 1 })) is .Err(e) { refused = .Some(e) }
+    }
+    if refused is .Some(e) { fail e }
+}
+
+// ---- the main file (winLock, winUnlock) ------------------------------------
+
+/// From no lock to SHARED or EXCLUSIVE. A reader touches PENDING on its way in, so a writer that
+/// waits for readers to leave holds new ones back.
+priv fn win_lock_main(raw: i32, exclusive: bool) -> bool needs { std.sys.Fs } fails { Error } {
+    if exclusive {
+        if !win_claim_main(raw)? { return false }
+        let got = try win_take(raw, WIN_SHARED, WIN_SHARED_LEN, true)
+        if got is .Ok(true) { return true }
+        win_leave_main(raw)
+        if got is .Err(e) { fail e }
+        return false
+    }
+    let entered = false
+    for i in 0..WIN_PENDING_TRIES {
+        if i != 0 { guard_backoff_sleep(WIN_PENDING_NAP_NS) }
+        if win_take(raw, WIN_PENDING, 1, false)? { entered = true; break }
+    }
+    if !entered { return false }
+    let got = try win_take(raw, WIN_SHARED, WIN_SHARED_LEN, false)
+    let _ = win_drop(raw, WIN_PENDING, 1)
+    match got { .Ok(ok) => ok, .Err(e) => fail e }
+}
+
+/// PENDING and RESERVED, which nobody else may pass while they are held.
+priv fn win_claim_main(raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
+    if !win_take(raw, WIN_PENDING, 1, true)? { return false }
+    let got = try win_take(raw, WIN_RESERVED, 1, true)
+    if got is .Ok(true) { return true }
+    let _ = win_drop(raw, WIN_PENDING, 1)
+    if got is .Err(e) { fail e }
+    false
+}
+
+priv fn win_leave_main(raw: i32) needs { std.sys.Fs } {
+    let _ = win_drop(raw, WIN_RESERVED, 1)
+    let _ = win_drop(raw, WIN_PENDING, 1)
+}
+
+/// SHARED to EXCLUSIVE. The shared lock is gone for a moment, but with PENDING held nobody can
+/// take the file in it, so on refusal the shared lock always comes back.
+priv fn win_upgrade_main(raw: i32) -> MainUpgrade needs { std.sys.Fs } fails { Error } {
+    if !win_claim_main(raw)? { return .Busy }
+    if !win_drop(raw, WIN_SHARED, WIN_SHARED_LEN) { win_leave_main(raw); return .Lost }
+    let got = try win_take(raw, WIN_SHARED, WIN_SHARED_LEN, true)
+    if got is .Ok(true) { return .Upgraded }
+    let back = try win_take(raw, WIN_SHARED, WIN_SHARED_LEN, false)
+    win_leave_main(raw)
+    if !(back is .Ok(true)) { return .Lost }
+    if got is .Err(e) { fail e }
+    .Busy
+}
+
+priv fn win_downgrade_main(raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
+    if !win_take(raw, WIN_SHARED, WIN_SHARED_LEN, false)? { return false }
+    let dropped = win_drop(raw, WIN_SHARED, WIN_SHARED_LEN)
+    win_leave_main(raw)
+    dropped
+}
+
+priv fn win_unlock_main(raw: i32) -> bool needs { std.sys.Fs } {
+    let dropped = win_drop(raw, WIN_SHARED, WIN_SHARED_LEN)
+    win_leave_main(raw)
+    dropped
+}
+
+// ---- the index file --------------------------------------------------------
+
+/// An exclusive index lock becomes shared with no moment when it is free.
+priv fn guard_downgrade_slot(raw: i32, start: u64) -> bool needs { std.sys.Fs } fails { Error } {
+    match fd_io(raw, |fd: std.os.Fd| -> Result<bool, Error> { try guard_downgrade_fd(fd, start) }) {
+        .Ok(got) => got,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn guard_downgrade_fd(fd: std.os.Fd, start: u64) -> bool needs { std.sys.Fs } fails { Error } {
+    if !guard_try_lock(fd, .RangeShared { start, len: 1 })? { return false }
+    if on_windows() { return (try std.sys.Fs.lock(fd, .RangeUnlock { start, len: 1 })).is_ok() }
+    true
+}
+
+/// The whole index for a connection that already has main to itself. Its own shared DMS lock has
+/// to go before the exclusive one, and nobody can step in: they would need main first.
+priv fn win_claim_index(raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
+    let span = GUARD_SQLITE_SHM_DMS - GUARD_WAL_WRITE_LOCK
+    if !guard_try_slot(raw, .RangeExclusive { start: GUARD_WAL_WRITE_LOCK, len: span })? { return false }
+    let shared = win_drop(raw, GUARD_SQLITE_SHM_DMS, 1)
+    if win_take(raw, GUARD_SQLITE_SHM_DMS, 1, true)? { return true }
+    guard_unlock_raw(raw, GUARD_WAL_WRITE_LOCK, span)
+    if shared && !win_take(raw, GUARD_SQLITE_SHM_DMS, 1, false)? { fail Error.Io }
+    false
+}
+
+priv fn win_wait_for_index(raw: i32, deadline: u64) -> bool needs { std.sys.Fs } fails { Error } {
+    loop {
+        if win_claim_index(raw)? { return true }
+        if deadline == 0 || std.perf.now_ns() >= deadline { return false }
+        guard_backoff_sleep(GUARD_WAIT_MIN_NS)
+    }
+}
+
+/// Join the index as SQLite does (winLockSharedMemory). Whoever can have the DMS byte alone is
+/// first, and rebuilds what an earlier connection left behind. Anyone else shares it, and rebuilds
+/// it too when it is not readable: its first owner may have died, or not have got to it yet.
+priv fn win_attach_index(mut p: Pager, shm: FileRef, size: u64) needs { std.sys.Fs } fails { Error } {
+    let raw = shm.raw
+    let span = GUARD_SQLITE_SHM_DMS - GUARD_WAL_WRITE_LOCK
+    if guard_try_slot(raw, .RangeExclusive { start: GUARD_SQLITE_SHM_DMS, len: 1 })? {
+        let claimed = try guard_try_slot(raw, .RangeExclusive { start: GUARD_WAL_WRITE_LOCK, len: span })
+        if !(claimed is .Ok(true)) {
+            guard_unlock_raw(raw, GUARD_SQLITE_SHM_DMS, 1)
+            if claimed is .Err(e) { fail e }
+            fail Error.Busy
+        }
+        attach_recover_shm(mut p, shm, size, true)?
+        return
+    }
+    if !guard_try_slot(raw, .RangeShared { start: GUARD_SQLITE_SHM_DMS, len: 1 })? { fail Error.Busy }
+    guard_verify_names(p.files, input_links(p.lease.access))?
+    check_name(p.files.shm_name, shm, .Single)?
+    if !win_index_reads(mut p, raw)? && !win_mend_index(mut p, shm, size)? { fail Error.Busy }
+    let pin = match fd_io(raw, |fd: std.os.Fd| -> Result<LivePin, Error> {
+        try pin_live(fd, .ReadWrite, .Some(p.files.shm_name.clone()))
+    }) {
+        .Ok(value) => value,
+        .Err(e) => fail e,
+    }
+    p.lease.guard = .Live(pin)
+    p.read_lock_held = true
+    p.shm_needs_sole_owner = .None
+}
+
+/// Whether the index has a header a reader could use. A commit can make one look torn, so a few
+/// reads have to agree that it is.
+priv fn win_index_reads(mut p: Pager, raw: i32) -> bool needs { std.sys.Fs } fails { Error } {
+    for _ in 0..4 {
+        let read = fd_io(raw, |fd: std.os.Fd| -> Result<GuardIndex, Error> {
+            let none = no_shm_maps()
+            defer drop_shm_maps(move none)
+            try guard_read_index(fd, none.view_linear(), mut p.io.index)
+        })
+        match read {
+            .Ok(_) => return true,
+            .Err(.Busy) => (),
+            .Err(e) => fail e,
+        }
+    }
+    false
+}
+
+/// SQLite's walIndexRecover beside other live connections: under the write, checkpoint, and
+/// recover locks, rebuild an index nobody can read, which is what a process that died while it
+/// published leaves. Answers whether the index can be read now.
+priv fn win_mend_index(mut p: Pager, shm: FileRef, size: u64) -> bool needs { std.sys.Fs } fails { Error } {
+    let raw = shm.raw
+    let mine = p.tx_write_lock
+    if !mine && !guard_try_slot(raw, .RangeExclusive { start: GUARD_WAL_WRITE_LOCK, len: 1 })? { return false }
+    defer { if !mine { guard_unlock_raw(raw, GUARD_WAL_WRITE_LOCK, 1) } }
+    // No commit is under way now, so one more look settles it.
+    if win_index_reads(mut p, raw)? { return true }
+    if !guard_try_slot(raw, .RangeExclusive { start: GUARD_WAL_CKPT_LOCK, len: 2 })? { return false }
+    defer guard_unlock_raw(raw, GUARD_WAL_CKPT_LOCK, 2)
+    // A log this connection has not opened may hold commits: never rebuild without it.
+    guard_verify_names(p.files, input_links(p.lease.access))?
+    guard_recover(mut p, shm, size, true)?
+    true
+}
+
+/// A connection already in the index finds it unreadable: rebuild it. A log another connection
+/// made since is opened first.
+priv fn win_mend_live(mut p: Pager) -> bool needs { std.sys.Fs } fails { Error } {
+    if !on_windows() || !(p.lease.guard is .Live) || p.phase is .Poisoned { return false }
+    let .Some(shm) = p.files.shm else { return false }
+    if win_index_reads(mut p, shm.raw)? { return true }
+    if p.files.wal is .None { adopt_live_wal_sidecar(mut p)? }
+    win_mend_index(mut p, shm, p.pool.geometry.size)?
+}
+
+/// Under the write lock, wait for an unreadable index to be mended.
+priv fn win_settle_index(mut p: Pager) needs { std.sys.Fs } fails { Error } {
+    if !on_windows() { return }
+    let deadline = guard_deadline(p)
+    while !win_mend_live(mut p)? {
+        if deadline == 0 || std.perf.now_ns() >= deadline { fail Error.Busy }
+        guard_backoff_sleep(GUARD_WAIT_MIN_NS)
+    }
+}
+
+/// aReadMark for a rebuilt index with live readers beside it: a mark someone holds stays.
+priv fn win_reset_marks(raw: i32, frames: u32) needs { std.sys.Fs } fails { Error } {
+    for i in 1..GUARD_SHM_READERS {
+        if !guard_try_slot(raw, .RangeExclusive { start: GUARD_WAL_READ_LOCK + i, len: 1 })? { continue }
+        let mark = if i == 1 && frames != 0 { frames } else { GUARD_MARK_UNUSED }
+        let wrote = fd_io(raw, |fd: std.os.Fd| -> Result<(), Error> { try guard_write_u32(fd, GUARD_SHM_MARKS + i * 4, mark) })
+        guard_unlock_raw(raw, GUARD_WAL_READ_LOCK + i, 1)
+        if wrote is .Err(e) { fail e }
+    }
+}

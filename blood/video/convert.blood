@@ -1,0 +1,181 @@
+/// Velocity and time remap are two ways to look at one timing: which source moment shows at each
+/// moment of the clip. Converting between them keeps every frame where it was, within a quarter of
+/// a frame, so a person can switch views and edit in either without losing work. The new keyframes
+/// fall where the old ones were, with more only where a curve needs them.
+namespace sp.video
+
+/// Which keyframes a clip's speed is kept as.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum SpeedForm { Velocity, Remap }
+
+/// A clip's speed as the other form, and its in point (velocity counts from it). `exact` is false
+/// where velocity cannot follow a remap: a jump, or faster than 1000%.
+pub struct Converted { pub speed: Speed, pub source_in: sp.time.Time, pub exact: bool }
+
+/// Curves a fitted span may take, simplest first.
+priv const CURVES: [Curve; 5] = [.Linear, .Smooth, .Fast, .Slow, .Sharp]
+
+/// How finely a span may be split before giving up on more accuracy.
+priv const SMALLEST: f64 = 0.001
+
+/// The source position at keyframe time `tau` (seconds), before it repeats: absolute for a remap,
+/// counted from the in point otherwise.
+priv fn position(c: Clip, tau: f64) -> f64 {
+    match c.speed {
+        .Normal => c.source_in.seconds() + tau
+        .Velocity { keys, origin } => {
+            c.source_in.seconds() + velocity_area(keys, tau) - velocity_area(keys, origin.seconds())
+        }
+        .Remap { keys, .. } => remap_at(keys, tau)
+    }
+}
+
+/// The keyframe times the conversion covers: from the clip's original start to a second past its
+/// end or last keyframe, so trims that reveal more keep their timing.
+priv fn span_times(c: Clip) -> Vec<f64> {
+    let all: Vec<f64> = if c.speed.is_normal() { [] } else { [k.at.seconds() for k in keys_of(c.speed)] }
+    let end = c.speed.origin().seconds() + c.duration.seconds()
+    for t in all { end = std.f64.max(end, t) }
+    all.push(0.0)
+    all.push(end + 1.0)
+    all.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let times: Vec<f64> = []
+    for t in all {
+        if times.is_empty() || std.f64.abs(t - times[times.len() - 1]) >= 0.000000001 { times.push(t) }
+    }
+    times
+}
+
+/// The clip's speed as `form`, keeping every frame within `tolerance` source seconds.
+pub fn Clip.converted(c: Clip, form: SpeedForm, tolerance: f64) -> Converted {
+    let same = match c.speed {
+        .Normal => false
+        .Velocity { .. } => form == .Velocity
+        .Remap { .. } => form == .Remap
+    }
+    if same { return Converted { speed: c.speed.clone(), source_in: c.source_in, exact: true } }
+    if c.speed.is_normal() && form == .Velocity {
+        let key = VelocityKey { at: ZERO, percent: 100.0, curve: .Smooth }
+        return Converted { speed: .Velocity { keys: [key], origin: ZERO }, source_in: c.source_in, exact: true }
+    }
+    if form == .Remap { to_remap(c, tolerance) } else { to_velocity(c, tolerance) }
+}
+
+priv fn remap_key(at: f64, source: f64, curve: Curve) -> Key {
+    let source_time = sp.time.Time.from_seconds(source)
+    Key { at: sp.time.Time.from_seconds(at), value: source_time.seconds(), source: source_time, curve }
+}
+
+priv fn to_remap(c: Clip, tolerance: f64) -> Converted {
+    let times = span_times(c)
+    let keys: Vec<Key> = []
+    for i in 1..times.len() { fit_remap(c, times[i - 1], times[i], tolerance, mut keys) }
+    let last = times[times.len() - 1]
+    keys.push(remap_key(last, position(c, last), .Linear))
+    let origin = sp.time.Time.from_seconds(c.speed.origin().seconds())
+    let speed = Speed.Remap { keys: [RemapKey { at: k.at, source: k.source, curve: k.curve } for k in straightened(keys)], origin }
+    Converted { speed, source_in: c.source_in, exact: true }
+}
+
+/// Adds keyframes for the span from `a` to `b` (not the one at `b`): the curve that follows the
+/// position best, split in half where none is close enough.
+priv fn fit_remap(c: Clip, a: f64, b: f64, tolerance: f64, mut keys: Vec<Key>) {
+    let from = position(c, a)
+    let to = position(c, b)
+    let best = Curve.Linear
+    let worst = std.f64.INFINITY
+    for curve in CURVES {
+        let error: f64 = 0.0
+        for i in 1..32u32 {
+            let u = i.to_f64() / 32.0
+            let fitted = from + (to - from) * curve.shape(u)
+            error = std.f64.max(error, std.f64.abs(fitted - position(c, a + (b - a) * u)))
+        }
+        if error < worst { worst = error; best = curve }
+    }
+    if worst > tolerance && b - a > SMALLEST {
+        let middle = (a + b) / 2.0
+        fit_remap(c, a, middle, tolerance, mut keys)
+        fit_remap(c, middle, b, tolerance, mut keys)
+        return
+    }
+    keys.push(remap_key(a, from, best))
+}
+
+priv fn to_velocity(c: Clip, tolerance: f64) -> Converted {
+    let times = span_times(c)
+    let origin = c.speed.origin().seconds()
+    let keys: Vec<Key> = []
+    let exact = true
+    for i in 1..times.len() {
+        if !fit_velocity(c, times[i - 1], times[i], tolerance, mut keys) { exact = false }
+    }
+    let speed = Speed.Velocity {
+        keys: [VelocityKey { at: k.at, percent: k.value, curve: k.curve } for k in straightened(keys)]
+        origin: sp.time.Time.from_seconds(origin)
+    }
+    Converted { speed, source_in: sp.time.Time.from_seconds(c.wrap(position(c, origin))), exact }
+}
+
+/// Adds velocity keyframes for the span from `a` to `b`: a straight change of speed whose area
+/// lands exactly on the position at `b`, so no error builds up, split where the position strays
+/// between. Where the speed carries on from the last span, the span starts from it; otherwise the
+/// speed jumps at `a` (two keyframes at one time). Returns whether every part fitted.
+priv fn fit_velocity(c: Clip, a: f64, b: f64, tolerance: f64, mut keys: Vec<Key>) -> bool {
+    let span = b - a
+    let step = std.f64.min(span / 64.0, 0.001)
+    let from = position(c, a)
+    let to = position(c, b)
+    let start = (position(c, a + step) - from) / step
+    let continuing = false
+    let va = start
+    if !keys.is_empty() {
+        let previous = keys[keys.len() - 1].value / 100.0
+        if std.f64.abs(previous - start) < 0.005 { continuing = true; va = previous }
+    }
+    let vb = 2.0 * (to - from) / span - va
+    let limit = MAX_PERCENT / 100.0
+    let error: f64 = 0.0
+    for i in 1..32u32 {
+        let t = span * i.to_f64() / 32.0
+        let fitted = from + va * t + (vb - va) * t * t / (2.0 * span)
+        error = std.f64.max(error, std.f64.abs(fitted - position(c, a + t)))
+    }
+    let fits = error <= tolerance && std.f64.abs(vb) <= limit && std.f64.abs(va) <= limit
+    if !fits && span > SMALLEST {
+        let middle = (a + b) / 2.0
+        let first = fit_velocity(c, a, middle, tolerance, mut keys)
+        let second = fit_velocity(c, middle, b, tolerance, mut keys)
+        return first && second
+    }
+    if !continuing { keys.push(percent_key(a, va)) }
+    keys.push(percent_key(b, vb))
+    fits
+}
+
+priv fn percent_key(at: f64, v: f64) -> Key {
+    let percent = std.f64.min(std.f64.max(v * 100.0, 0.0 - MAX_PERCENT), MAX_PERCENT)
+    Key { at: sp.time.Time.from_seconds(at), value: percent, curve: .Linear }
+}
+
+/// The keyframes without those that lie on a straight line between their neighbors (with straight
+/// spans either side), which change nothing.
+priv fn straightened(keys: Vec<Key>) -> Vec<Key> {
+    let kept: Vec<Key> = []
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if i + 1 < keys.len() && !kept.is_empty() && on_the_line(kept[kept.len() - 1], key, keys[i + 1]) { continue }
+        kept.push(key)
+    }
+    kept
+}
+
+priv fn on_the_line(before: Key, key: Key, next: Key) -> bool {
+    let t0 = before.at.seconds()
+    let t1 = key.at.seconds()
+    let t2 = next.at.seconds()
+    if before.curve != .Linear || key.curve != .Linear || t1 <= t0 || t2 <= t1 { return false }
+    let between = before.value + (next.value - before.value) * (t1 - t0) / (t2 - t0)
+    std.f64.abs(between - key.value) <= 0.000001 * std.f64.max(std.f64.abs(key.value), 1.0)
+}

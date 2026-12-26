@@ -1,0 +1,220 @@
+namespace sp.flex
+
+// Reads trees that taffy 0.9.0 and the text wrapping of GPUI 0.2.2 laid out, and compares. A tree
+// is a line with its node count, available width and height, and scale, then its nodes, children
+// first: how many children, the styles that differ from the defaults, and after the bar what Rust
+// made of it. That is x, y, width, height, content width and height, then for each line of text its
+// bytes, x, y, width, and a "c" if "…" follows.
+
+priv struct Wrong { at: str }
+
+priv fn number(s: str) -> f32 fails { Wrong } { (std.num.parse_f64(s) catch { _ => fail Wrong { at: s.clone() } }).to_f32() }
+
+priv fn whole(s: str) -> u64 fails { Wrong } { std.num.parse_u64(s) catch { _ => fail Wrong { at: s.clone() } } }
+
+priv fn length(s: str) -> Len fails { Wrong } {
+    if s == "a" { return .Auto }
+    if s.ends_with("%") { return .Part(number(s[0..s.len() - 1].clone())?) }
+    .Px(number(s)?)
+}
+
+priv fn room(s: str) -> Avail fails { Wrong } {
+    if s == "min" { return .MinContent }
+    if s == "max" { return .MaxContent }
+    .Definite(number(s)?)
+}
+
+const ALIGNS: [Align; 7] = [.Start, .End, .FlexStart, .FlexEnd, .Center, .Baseline, .Stretch]
+const JUSTIFIES: [Justify; 9] = [.Start, .End, .FlexStart, .FlexEnd, .Center, .Stretch, .SpaceBetween, .SpaceEvenly, .SpaceAround]
+const OVERFLOWS: [Overflow; 4] = [.Visible, .Clip, .Hidden, .Scroll]
+const DIRECTIONS: [Direction; 4] = [.Row, .Column, .RowReverse, .ColumnReverse]
+const WRAPS: [Wrap; 3] = [.NoWrap, .Wrap, .WrapReverse]
+
+priv fn set_side(mut e: Edges, key: str, v: Len) {
+    let side = key.byte(1)
+    if side == 't' { e.top = v } else if side == 'r' { e.right = v } else if side == 'b' { e.bottom = v } else { e.left = v }
+}
+
+/// A node as written.
+priv struct Written {
+    kids: u64,
+    style: Style = Style { },
+    size: Option<(f32, f32)> = .None,
+    text: Option<str> = .None,
+    line_height: f32 = 0.0,
+    wrap: bool = true,
+    clamp: Option<u32> = .None,
+    cut: bool = false,
+    align: TextAlign = .Left,
+}
+
+priv fn read_node(line: str) -> Written fails { Wrong } {
+    let parts = line.split(" ")
+    let n = Written { kids: whole(parts[0])? }
+    for part in parts[1..] {
+        let at = part.find("=") catch { _ => fail Wrong { at: part.clone() } }
+        let key = part[0..at]
+        let v = part[at + 1..part.len()].clone()
+        match key {
+            "d" => n.style.display = if v == "f" { .Flex } else { .None },
+            "p" => n.style.position = .Absolute,
+            "ox" => n.style.overflow_x = OVERFLOWS[whole(v)?],
+            "oy" => n.style.overflow_y = OVERFLOWS[whole(v)?],
+            "sb" => n.style.scrollbar = number(v)?,
+            "w" => n.style.width = length(v)?,
+            "h" => n.style.height = length(v)?,
+            "nw" => n.style.min_width = length(v)?,
+            "nh" => n.style.min_height = length(v)?,
+            "xw" => n.style.max_width = length(v)?,
+            "xh" => n.style.max_height = length(v)?,
+            "ar" => n.style.aspect = .Some(number(v)?),
+            "it" | "ir" | "ib" | "il" => set_side(mut n.style.inset, key, length(v)?),
+            "mt" | "mr" | "mb" | "ml" => set_side(mut n.style.margin, key, length(v)?),
+            "pt" | "pr" | "pb" | "pl" => set_side(mut n.style.padding, key, length(v)?),
+            "bt" | "br" | "bb" | "bl" => set_side(mut n.style.border, key, length(v)?),
+            "ai" => n.style.align_items = .Some(ALIGNS[whole(v)?]),
+            "as" => n.style.align_self = .Some(ALIGNS[whole(v)?]),
+            "ac" => n.style.align_content = .Some(JUSTIFIES[whole(v)?]),
+            "jc" => n.style.justify_content = .Some(JUSTIFIES[whole(v)?]),
+            "gx" => n.style.gap_x = length(v)?,
+            "gy" => n.style.gap_y = length(v)?,
+            "fd" => n.style.direction = DIRECTIONS[whole(v)?],
+            "fw" => n.style.wrap = WRAPS[whole(v)?],
+            "g" => n.style.grow = number(v)?,
+            "s" => n.style.shrink = number(v)?,
+            "fb" => n.style.basis = length(v)?,
+            "nat" => {
+                let both = v.split(",")
+                n.size = .Some((number(both[0])?, number(both[1])?))
+            },
+            "lh" => n.line_height = number(v)?,
+            "nowrap" => n.wrap = false,
+            "clamp" => n.clamp = .Some(whole(v)?.to_u32()),
+            "cut" => n.cut = true,
+            "ta" => n.align = if v == "1" { .Center } else { .Right },
+            "text" => n.text = .Some(v.replace("\\s", " ").replace("\\n", "\n")),
+            _ => fail Wrong { at: part.clone() },
+        }
+    }
+    n
+}
+
+/// Made-up widths, the same ones the Rust side used.
+priv fn shaped(c: u32) -> f32 {
+    match c {
+        ' ' => 3.3125,
+        '…' => 11.7,
+        '\n' => 2.1,
+        'i' | 'l' | '.' | ',' | '\'' => 3.03,
+        'm' | 'w' | 'W' | 'M' => 11.171875,
+        _ => if c > 0x2e00 { 13.0 } else { 5.1f32 + (c % 7).to_f32() * 0.37f32 },
+    }
+}
+
+/// Some characters are narrower next to others than on their own.
+priv fn alone(c: u32) -> f32 { if c == 'T' || c == 'V' || c == 'A' { shaped(c) + 0.4f32 } else { shaped(c) } }
+
+priv fn shape(n: Written, text: str, scale: f32) -> TextLeaf {
+    let leaf = TextLeaf { text: text.clone(), line_height: n.line_height, wrap: n.wrap, clamp: n.clamp, align: n.align, scale }
+    if n.cut { leaf.ellipsis = .Some(shaped('…')) }
+    let line = HardLine { start: 0, end: 0, first: 0, last: 0, width: 0.0 }
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        leaf.advances.push(alone(c.c))
+        if c.c == '\n' {
+            line.end = at.to_u32()
+            leaf.lines.push(line)
+            let next = leaf.glyphs.len().to_u32()
+            line = HardLine { start: at.to_u32() + 1, end: 0, first: next, last: next, width: 0.0 }
+        } else {
+            leaf.glyphs.push(Glyph { at: at.to_u32(), x: line.width })
+            line.width += shaped(c.c)
+            line.last += 1
+        }
+        at += c.len
+    }
+    line.end = text.len().to_u32()
+    leaf.lines.push(line)
+    leaf
+}
+
+/// Puts the nodes in a tree; the last is the root.
+priv fn build(mut t: Tree, nodes: [Written], scale: f32) {
+    let open: Vec<u32> = []
+    for n in nodes {
+        let id: u32 = 0
+        if n.kids > 0 {
+            let first = open.len() - n.kids
+            id = t.with_children(n.style, open[first..open.len()])
+            open.truncate(first)
+        } else if n.text is .Some(text) {
+            id = t.text(n.style, shape(n, text, scale))
+        } else if n.size is .Some(s) {
+            id = t.sized(n.style, s.0, s.1)
+        } else {
+            id = t.leaf(n.style)
+        }
+        open.push(id)
+    }
+}
+
+priv fn result(t: Tree, node: u32) -> str {
+    let b = t.at(node)
+    let (w, h) = t.content_size(node)
+    let out = "${b.x} ${b.y} ${b.w} ${b.h} $w $h"
+    for l in t.lines(node) { out.push(" ${l.start},${l.end},${l.x},${l.y},${l.width}${if l.ellipsis { ",c" } else { "" }}") }
+    out
+}
+
+/// Whether two results hold the same numbers, however they are written.
+priv fn agree(a: str, b: str) -> bool fails { Wrong } {
+    let xs = a.replace(",", " ").split(" ")
+    let ys = b.replace(",", " ").split(" ")
+    if xs.len() != ys.len() { return false }
+    for i in 0..xs.len() {
+        if xs[i] != ys[i] { if xs[i] == "c" || ys[i] == "c" || number(xs[i])? != number(ys[i])? { return false } }
+    }
+    true
+}
+
+/// Lays out every tree of a file, all in one `Tree`, and answers how many nodes came out right.
+priv fn compare(path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Wrong, std.sys.IoError, std.Malformed } {
+    let lines = std.sys.Fs.read_text(path)?.lines()
+    let t = Tree.new()
+    let right: u64 = 0
+    let wrong: u64 = 0
+    let at: u64 = 0
+    while at < lines.len() {
+        let head = lines[at].split(" ")
+        let count = whole(head[1])?
+        let scale = number(head[4])?
+        let nodes: Vec<Written> = []
+        let results: Vec<str> = []
+        for line in lines[at + 1..at + 1 + count] {
+            let halves = line.split(" | ")
+            nodes.push(read_node(halves[0])?)
+            results.push(halves[1].clone())
+        }
+        t.clear()
+        build(mut t, nodes, scale)
+        t.compute((count - 1).to_u32(), room(head[2])?, room(head[3])?)
+        for i in 0..count {
+            let got = result(t, i.to_u32())
+            if agree(got, results[i])? { right += 1 } else {
+                wrong += 1
+                if wrong <= 5 { std.sys.Stdio.eprintln("line ${at + 2 + i}: ${lines[at + 1 + i]}\n  is $got") }
+            }
+        }
+        at += count + 1
+    }
+    if wrong > 0 { std.sys.Stdio.eprintln("$wrong wrong, $right right")
+        fail Wrong { at: "$wrong wrong, $right right" } }
+    right
+}
+
+test "trees come out as taffy and GPUI lay them out" {
+    provide { std.sys.Host } {
+        assert compare("flex/fixtures/trees.txt")? == 1263
+    }
+}

@@ -1,0 +1,323 @@
+namespace sp.canvas
+
+/// The pixels of a Paint layer's `area`, before the layer is scaled and placed.
+priv fn render_paint_region(
+    program: BrushProgram, mask: Option<PixelMask>, area: sp.imaging.PixelRegion, sources: Map<str, SampledSource>,
+    mut drawing: Drawing,
+) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let out = sp.imaging.Pixels.new(area.width, area.height)
+    for stroke in program.strokes {
+        let reached = stroke_area(stroke, area)
+        let stamped = stage_stamp(stroke, reached, sources, mut drawing)?
+        if reached.width == 0 || reached.height == 0 { continue }
+        paint_stroke(mut out, area, stroke, reached, stroke_dabs(stroke, reached), stamped)
+    }
+    if mask is .Some(m) {
+        if m.width != program.width || m.height != program.height {
+            fail fault("Paint pixel mask dimensions do not match its viewport")
+        }
+        multiply_mask(mut out, m, area)
+    }
+    out
+}
+
+/// The pixels of part of Paint layer `id`, for redrawing just where a stroke is being drawn.
+pub fn render_paint_layer_region(
+    d: Document, id: u64, area: sp.imaging.PixelRegion,
+) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let pictures = Pictures.new()
+    defer pictures.release()
+    render_paint_layer_region_with(d, id, area, pictures)?
+}
+
+/// `render_paint_layer_region` with what earlier renders kept.
+pub fn render_paint_layer_region_with(
+    d: Document, id: u64, area: sp.imaging.PixelRegion, pictures: Pictures,
+) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let layer = d.layers[d.layer_index(id)?]
+    let .Paint { program } = layer.kind else { fail fault("layer $id is not a Paint layer") }
+    if area.width == 0 || area.height == 0 { fail fault("Paint render area is empty") }
+    if area.x.to_u64() + area.width.to_u64() > program.width.to_u64()
+        || area.y.to_u64() + area.height.to_u64() > program.height.to_u64() {
+        fail fault("Paint render area exceeds the Paint viewport")
+    }
+    let drawing = Drawing.new(pictures)
+    defer drawing.close()
+    render_paint_region(program, layer.pixel_mask, area, d.sampled_sources, mut drawing)?
+}
+
+// Clear pixels lose their color, so blending them later adds nothing.
+priv fn multiply_mask(mut image: sp.imaging.Pixels, m: PixelMask, area: sp.imaging.PixelRegion) {
+    for y in 0..area.height {
+        for x in 0..area.width {
+            let i = image.at(x, y)
+            image.data[i + 3] = multiply_alpha(image.data[i + 3], m.at(area.x + x, area.y + y))
+            if image.data[i + 3] == 0 { for c in 0..3u64 { image.data[i + c] = 0 } }
+        }
+    }
+}
+
+/// Paints a stroke's `area` onto `out`, which holds `whole`.
+priv fn paint_stroke(
+    mut out: sp.imaging.Pixels, whole: sp.imaging.PixelRegion, stroke: BrushStroke, area: sp.imaging.PixelRegion,
+    dabs: Vec<Dab>, stamped: Option<Stamp>,
+) needs { std.tasks.Tasks } {
+    let row_bytes = whole.width.to_u64() * 4
+    let first = (area.y - whole.y).to_u64() * row_bytes
+    let last = first + area.height.to_u64() * row_bytes
+    let opacity = std.f32.round(stroke.style.opacity * 255.0).to_u32()
+    let color = stroke.style.color.bytes()
+    let mode = stroke.style.mode
+    std.tasks.par_for_chunks_mut(mut out.data[first..last], row_bytes * STROKE_BAND) { index, mut chunk =>
+        let rows = (chunk.len() / row_bytes).to_u32()
+        let band = sp.imaging.PixelRegion {
+            x: area.x, y: area.y + (index * STROKE_BAND).to_u32(), width: area.width, height: rows
+        }
+        let coverage = dab_coverage(dabs, stroke.style, band)
+        for y in 0..rows {
+            let covered = coverage[y.to_u64() * band.width.to_u64()..(y.to_u64() + 1) * band.width.to_u64()]
+            for x in 0..band.width {
+                let alpha = covered[x.to_u64()].to_u32()
+                if alpha == 0 { continue }
+                let px = band.x + x
+                let py = band.y + y
+                if stroke.clip is .Some(clip) { alpha = (alpha * clip.alpha_at(px, py).to_u32() + 127) / 255 }
+                alpha = (alpha * opacity + 127) / 255
+                let paint = color
+                if mode is .CloneStamp {
+                    paint = [0, 0, 0, 0]
+                    if stamped is .Some(s) { paint = s.pixel(px, py) }
+                }
+                if !(mode is .Erase) { alpha = (alpha * paint[3].to_u32() + 127) / 255 }
+                if alpha == 0 { continue }
+                let at = y.to_u64() * row_bytes + (px - whole.x).to_u64() * 4
+                let under: [u8; 4] = [chunk[at], chunk[at + 1], chunk[at + 2], chunk[at + 3]]
+                let result = if mode is .Erase { erased(under, alpha) } else { painted(under, paint, alpha) }
+                for c in 0..4u64 { chunk[at + c] = result[c] }
+            }
+        }
+    }
+}
+
+// Rows of a stroke drawn as one task.
+priv const STROKE_BAND: u64 = 64
+
+@inline
+priv fn painted(under: [u8; 4], color: [u8; 4], alpha: u32) -> [u8; 4] {
+    let kept = (under[3].to_u32() * (255 - alpha) + 127) / 255
+    // Dividing gives just the color then.
+    if kept == 0 { return [color[0], color[1], color[2], alpha.to_u8()] }
+    let total = alpha + kept
+    let out: [u8; 4] = [0, 0, 0, std.num.min(total, 255).to_u8()]
+    for c in 0..3u64 { out[c] = ((color[c].to_u32() * alpha + under[c].to_u32() * kept + total / 2) / total).to_u8() }
+    out
+}
+
+@inline
+priv fn erased(under: [u8; 4], alpha: u32) -> [u8; 4] {
+    let left = (under[3].to_u32() * (255 - alpha) + 127) / 255
+    if left == 0 { return [0, 0, 0, 0] }
+    [under[0], under[1], under[2], left.to_u8()]
+}
+
+@derive(Copy)
+priv struct Dab { x: f32, y: f32, pressure: f32 }
+
+/// The dabs of a stroke that can touch `area`, evenly spaced along it and always one at its end.
+priv fn stroke_dabs(stroke: BrushStroke, area: sp.imaging.PixelRegion) -> Vec<Dab> {
+    let out: Vec<Dab> = []
+    let first = stroke.samples[0]
+    let last_dab = Dab { x: first.x, y: first.y, pressure: first.pressure }
+    keep_dab(mut out, last_dab, stroke.style.size, area)
+    let interval = stroke.interval()
+    let to_next = interval
+    for i in 1..stroke.samples.len() {
+        let a = stroke.samples[i - 1]
+        let b = stroke.samples[i]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let length = std.f32.hypot(dx, dy)
+        if length <= std.f32.EPSILON { continue }
+        let traveled = to_next
+        while traveled <= length {
+            let t = traveled / length
+            last_dab = Dab { x: a.x + dx * t, y: a.y + dy * t, pressure: a.pressure + (b.pressure - a.pressure) * t }
+            keep_dab(mut out, last_dab, stroke.style.size, area)
+            traveled += interval
+        }
+        to_next = traveled - length
+    }
+    let end = stroke.samples[stroke.samples.len() - 1]
+    if std.f32.hypot(end.x - last_dab.x, end.y - last_dab.y) > 0.0001 {
+        keep_dab(mut out, Dab { x: end.x, y: end.y, pressure: end.pressure }, stroke.style.size, area)
+    }
+    out
+}
+
+priv fn keep_dab(mut dabs: Vec<Dab>, dab: Dab, size: f32, area: sp.imaging.PixelRegion) {
+    let b = dab_box(dab, size, area)
+    if b.width > 0 && b.height > 0 { dabs.push(dab) }
+}
+
+/// The pixels of `area` a dab reaches, which may be none.
+priv fn dab_box(dab: Dab, size: f32, area: sp.imaging.PixelRegion) -> sp.imaging.PixelRegion {
+    let radius = size * dab.pressure * 0.5
+    let none = sp.imaging.PixelRegion { x: area.x, y: area.y, width: 0, height: 0 }
+    if radius <= 0.0 { return none }
+    let reach = radius + 0.5
+    let left = std.f32.max(std.f32.floor(dab.x - reach), area.x.to_f32()).to_u32()
+    let top = std.f32.max(std.f32.floor(dab.y - reach), area.y.to_f32()).to_u32()
+    let right = std.f32.min(std.f32.ceil(dab.x + reach), (area.x + area.width).to_f32()).to_u32()
+    let bottom = std.f32.min(std.f32.ceil(dab.y + reach), (area.y + area.height).to_f32()).to_u32()
+    if right <= left || bottom <= top { return none }
+    sp.imaging.PixelRegion { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/// The part of `region` a stroke can reach, by the box around its samples.
+priv fn stroke_area(stroke: BrushStroke, area: sp.imaging.PixelRegion) -> sp.imaging.PixelRegion {
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for s in stroke.samples {
+        min = sp.imaging.Point.new(std.f32.min(min.x, s.x), std.f32.min(min.y, s.y))
+        max = sp.imaging.Point.new(std.f32.max(max.x, s.x), std.f32.max(max.y, s.y))
+    }
+    let reach = stroke.style.size * 0.5 + 1.5
+    let left = std.f32.max(std.f32.floor(min.x - reach), area.x.to_f32()).to_u32()
+    let top = std.f32.max(std.f32.floor(min.y - reach), area.y.to_f32()).to_u32()
+    let right = std.f32.min(std.f32.ceil(max.x + reach), (area.x + area.width).to_f32()).to_u32()
+    let bottom = std.f32.min(std.f32.ceil(max.y + reach), (area.y + area.height).to_f32()).to_u32()
+    if right <= left || bottom <= top { return sp.imaging.PixelRegion { x: area.x, y: area.y, width: 0, height: 0 } }
+    sp.imaging.PixelRegion { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/// How much the dabs cover each pixel of `area`: where they overlap the strongest one counts.
+priv fn dab_coverage(dabs: Vec<Dab>, style: BrushStyle, area: sp.imaging.PixelRegion) -> Vec<u8> {
+    let width = area.width.to_u64()
+    // The strongest cover of each pixel, not rounded yet, with room for eight at a time in each row.
+    let row_room = width + 8
+    let most: Vec<f32> = Vec.filled(row_room * area.height.to_u64(), 0.0f32)
+    let steps = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    let half = std.simd.f32x8.splat(0.5)
+    let whole = std.simd.f32x8.splat(255.0)
+    for dab in dabs {
+        let b = dab_box(dab, style.size, area)
+        let radius = style.size * dab.pressure * 0.5
+        let hard = radius * style.hardness
+        let edge = radius + 0.5
+        // Within `hard` of its middle a dab is solid, which the fade gives by itself.
+        let fade = std.simd.f32x8.splat(std.f32.max(edge - hard, 0.0001))
+        let rim = std.simd.f32x8.splat(edge)
+        let middle = std.simd.f32x8.splat(dab.x)
+        let pressure = std.simd.f32x8.splat(dab.pressure)
+        for y in b.y..b.y + b.height {
+            let dy = y.to_f32() + 0.5 - dab.y
+            let down = std.simd.f32x8.splat(dy * dy)
+            let first = (y - area.y).to_u64() * row_room + (b.x - area.x).to_u64()
+            let x: u64 = 0
+            while x < b.width.to_u64() {
+                let across = std.simd.f32x8.splat((b.x.to_u64() + x).to_f32()) + steps + half - middle
+                let distance = std.simd.f32x8.sqrt(across * across + down)
+                let value = std.simd.f32x8.clamp((rim - distance) / fade, 0.0, 1.0) * pressure * whole
+                let held = std.simd.f32x8.load_slice(most, first + x)
+                std.simd.f32x8.store_slice(std.simd.f32x8.max(value, held), mut most, first + x)
+                x += 8
+            }
+        }
+    }
+    let out: Vec<u8> = Vec.filled(width * area.height.to_u64(), 0u8)
+    for row in 0..area.height.to_u64() {
+        let from = most[row * row_room..row * row_room + width]
+        for x in 0..width { out[row * width + x] = nearest_whole(from[x]).to_u8() }
+    }
+    out
+}
+
+/// How much a stroke covers each pixel of `region`, with its opacity.
+priv fn stroke_coverage(stroke: BrushStroke, area: sp.imaging.PixelRegion) -> Vec<u8> needs { std.tasks.Tasks } {
+    let dabs = stroke_dabs(stroke, area)
+    let opacity = std.f32.round(stroke.style.opacity * 255.0).to_u32()
+    let width = area.width.to_u64()
+    let out: Vec<u8> = Vec.filled(width * area.height.to_u64(), 0u8)
+    if out.is_empty() { return out }
+    std.tasks.par_for_chunks_mut(mut out, width * STROKE_BAND) { index, mut rows =>
+        let band = sp.imaging.PixelRegion {
+            x: area.x, y: area.y + (index * STROKE_BAND).to_u32(), width: area.width, height: (rows.len() / width).to_u32()
+        }
+        let covered = dab_coverage(dabs, stroke.style, band)
+        for i in 0..rows.len() { rows[i] = ((covered[i].to_u32() * opacity + 127) / 255).to_u8() }
+    }
+    out
+}
+
+/// The part of a Clone Stamp source a stroke copies from.
+pub struct Stamp { mapping: SampledSourceMapping, part: sp.imaging.PixelRegion, image: sp.imaging.Pixels }
+
+/// The source color stamped at a pixel of the painted layer; clear outside the source.
+@inline
+pub fn Stamp.pixel(s: Stamp, x: u32, y: u32) -> [u8; 4] {
+    let from = s.mapping.map(sp.imaging.Point.new(x.to_f32() + 0.5, y.to_f32() + 0.5))
+    let sx = std.f32.floor(from.x).to_i64() - s.part.x.to_i64()
+    let sy = std.f32.floor(from.y).to_i64() - s.part.y.to_i64()
+    if sx < 0 || sy < 0 || sx >= s.part.width.to_i64() || sy >= s.part.height.to_i64() { return [0, 0, 0, 0] }
+    s.image.pixel(sx.to_u32(), sy.to_u32())
+}
+
+priv fn stage_stamp(
+    stroke: BrushStroke, area: sp.imaging.PixelRegion, sources: Map<str, SampledSource>, mut drawing: Drawing,
+) -> Option<Stamp> needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    if !(stroke.style.mode is .CloneStamp) { return .None }
+    let .Some(.CloneStamp { source_id, mapping }) = stroke.source else {
+        fail fault("Clone Stamp stroke has no resolved sampled source")
+    }
+    let .Some(source) = sources.get_view(source_id) else {
+        fail fault("Clone Stamp stroke references a missing sampled source")
+    }
+    mapping.validate()?
+    if area.width == 0 || area.height == 0 { return .None }
+    let left = area.x.to_f32() + 0.5
+    let top = area.y.to_f32() + 0.5
+    let right = (area.x + area.width).to_f32() - 0.5
+    let bottom = (area.y + area.height).to_f32() - 0.5
+    let min = sp.imaging.Point.new(std.f32.INFINITY, std.f32.INFINITY)
+    let max = sp.imaging.Point.new(-std.f32.INFINITY, -std.f32.INFINITY)
+    for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        let p = mapping.map(sp.imaging.Point.new(x, y))
+        min = sp.imaging.Point.new(std.f32.min(min.x, p.x), std.f32.min(min.y, p.y))
+        max = sp.imaging.Point.new(std.f32.max(max.x, p.x), std.f32.max(max.y, p.y))
+    }
+    let x0 = std.num.clamp(std.f32.floor(min.x).to_i64(), 0, source.width.to_i64()).to_u32()
+    let y0 = std.num.clamp(std.f32.floor(min.y).to_i64(), 0, source.height.to_i64()).to_u32()
+    let x1 = std.num.clamp(std.f32.floor(max.x).to_i64() + 1, 0, source.width.to_i64()).to_u32()
+    let y1 = std.num.clamp(std.f32.floor(max.y).to_i64() + 1, 0, source.height.to_i64()).to_u32()
+    if x1 <= x0 || y1 <= y0 {
+        let part = sp.imaging.PixelRegion { x: 0, y: 0, width: 0, height: 0 }
+        return .Some(Stamp { mapping, part, image: sp.imaging.Pixels.new(0, 0) })
+    }
+    let part = sp.imaging.PixelRegion { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+    drawing.largest.stamp = std.num.max(drawing.largest.stamp, part.width.to_u64() * part.height.to_u64())
+    .Some(Stamp { mapping, part, image: source.pixels(part, mut drawing)? })
+}
+
+/// Part of the picked image as it looked when it was picked.
+pub fn SampledSource.pixels(
+    s: SampledSource, part: sp.imaging.PixelRegion, mut drawing: Drawing,
+) -> sp.imaging.Pixels needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    s.validate()?
+    let at = drawing.open_sampled(s)?
+    let out = if s.adjustments.is_identity() {
+        drawing.pixels(at, part)
+    } else {
+        let from = sp.imaging.region_needed(s.width, s.height, s.adjustments, part)
+        sp.imaging.render_held(drawing.pixels(at, from), from, (s.width, s.height), s.adjustments, part)
+    }
+    if s.pixel_mask is .Some(mask) {
+        for y in 0..part.height {
+            for x in 0..part.width {
+                let i = out.at(x, y) + 3
+                out.data[i] = multiply_alpha(out.data[i], mask.at(part.x + x, part.y + y))
+            }
+        }
+    }
+    if s.vector_mask is .Some(mask) { apply_vector_mask(mut out, mask, (s.width, s.height), part)? }
+    out
+}

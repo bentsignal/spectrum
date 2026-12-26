@@ -1,0 +1,62 @@
+namespace sp.app
+
+priv fn apart(a: u8, b: u8) -> u8 { if a > b { a - b } else { b - a } }
+
+test "a color written in any format reads back" {
+    let colors = [sp.imaging.Rgba.new(229, 72, 77, 255), sp.imaging.Rgba.new(74, 127, 224, 128), sp.imaging.Rgba.new(16, 16, 16, 255)]
+    for c in colors {
+        for f in COLOR_FORMATS {
+            let .Some(back) = read_color(color_words(c, f), f) else { assert false; continue }
+            // HSL is written in whole percents, which round by up to a few steps.
+            let slack: u8 = if f == .Hsl { 3 } else { 1 }
+            assert apart(c.r, back.r) <= slack && apart(c.g, back.g) <= slack && apart(c.b, back.b) <= slack && apart(c.a, back.a) <= slack
+        }
+    }
+}
+
+test "a color is written as the Rust app writes it" {
+    let c = sp.imaging.Rgba.new(74, 127, 224, 128)
+    assert color_words(c, .Hex) == "4A7FE080"
+    assert color_words(c, .Rgb) == "rgb(74 127 224 / 50%)"
+    assert color_words(c, .Hsl) == "hsl(219 71% 58% / 50%)"
+    assert color_words(sp.imaging.Rgba.new(255, 255, 255, 255), .Oklch).starts_with("oklch(100.0% 0.000 ")
+}
+
+test "typed colors may be in another format than the one shown, or not colors at all" {
+    let red = sp.imaging.Rgba.new(255, 0, 0, 255)
+    assert read_color("#FF0000", .Rgb) == .Some(red)
+    assert read_color("255, 0, 0", .Rgb) == .Some(red)
+    assert read_color("rgb(100% 0% 0%)", .Hex) == .Some(red)
+    assert read_color("hsl(0deg 100% 50%)", .Hex) == .Some(red)
+    assert read_color("ff00", .Hex) == .None
+    assert read_color("255 0", .Rgb) == .None
+}
+
+test "every swatch comes back from the picker as it went in, and a gray keeps the hue" {
+    let p = Picking {}
+    for c in SWATCHES {
+        p.set(c)
+        assert p.color() == c
+    }
+    p.set(sp.imaging.Rgba.new(0, 0, 255, 90))
+    p.set(sp.imaging.Rgba.new(128, 128, 128, 90))
+    assert p.hue == 240.0 && p.saturation == 0.0 && p.alpha == 90
+}
+
+test "a new stop goes halfway to the next one, in the color already there" {
+    let g = gradient_between(sp.imaging.Rgba.new(0, 0, 0, 255), sp.imaging.Rgba.new(255, 255, 255, 255))
+    let (more, at) = with_stop(g.clone(), 0)
+    assert more.stops.len() == 3 && at == 1 && more.stops[1].position == 0.5
+    assert apart(more.stops[1].color.r, 128) <= 1
+    // There is no room after the last stop, so it goes halfway to the start.
+    let (last, before) = with_stop(g.clone(), 1)
+    assert before == 1 && last.stops[1].position == 0.5
+}
+
+test "stops are kept in order" {
+    let g = gradient_between(sp.imaging.Rgba.new(1, 0, 0, 255), sp.imaging.Rgba.new(2, 0, 0, 255))
+    g.stops[0].position = 0.9
+    g.stops[1].position = 0.2
+    let sorted = sorted_stops(move g)
+    assert sorted.stops[0].color.r == 2 && sorted.stops[1].color.r == 1
+}

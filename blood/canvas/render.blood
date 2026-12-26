@@ -1,0 +1,111 @@
+namespace sp.canvas
+
+/// The whole canvas, shrunk to fit `max_size` when that is not 0.
+pub fn render_document(
+    d: Document, max_size: u32,
+) -> sp.imaging.Pixels needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let longest = std.num.max(d.width, d.height).to_f32()
+    let scale = if max_size == 0 { 1.0f32 } else { std.f32.min(max_size.to_f32() / longest, 1.0) }
+    render_document_scaled(d, scale)?
+}
+
+/// The whole canvas at a scale, which can enlarge it: text and shapes stay sharp.
+pub fn render_document_scaled(
+    d: Document, scale: f32,
+) -> sp.imaging.Pixels needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let pictures = Pictures.new()
+    defer pictures.release()
+    render_document_scaled_with(d, scale, pictures)?
+}
+
+/// `render_document_scaled` with what earlier renders kept.
+pub fn render_document_scaled_with(
+    d: Document, scale: f32, pictures: Pictures,
+) -> sp.imaging.Pixels needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let size = scaled_document_size(d, scale)?
+    if size.0 > MAX_CANVAS_DIMENSION || size.1 > MAX_CANVAS_DIMENSION {
+        fail fault("scaled document exceeds Spectrum's maximum canvas dimension")
+    }
+    render_document_region_with(d, scale, sp.imaging.PixelRegion { x: 0, y: 0, width: size.0, height: size.1 }, pictures)?
+}
+
+/// Part of the canvas at a scale: the same pixels the whole one has there.
+pub fn render_document_region(
+    d: Document, scale: f32, area: sp.imaging.PixelRegion,
+) -> sp.imaging.Pixels needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let pictures = Pictures.new()
+    defer pictures.release()
+    render_document_region_with(d, scale, area, pictures)?
+}
+
+/// `render_document_region` with what earlier renders kept: the way to draw a canvas on screen.
+pub fn render_document_region_with(
+    d: Document, scale: f32, area: sp.imaging.PixelRegion, pictures: Pictures,
+) -> sp.imaging.Pixels needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let size = scaled_document_size(d, scale)?
+    if area.width == 0 || area.height == 0 { fail fault("document render area must have positive dimensions") }
+    if area.x.to_u64() + area.width.to_u64() > size.0.to_u64()
+        || area.y.to_u64() + area.height.to_u64() > size.1.to_u64() {
+        fail fault("document render area exceeds the scaled canvas")
+    }
+    if area.width > MAX_CANVAS_DIMENSION || area.height > MAX_CANVAS_DIMENSION {
+        fail fault("document render area exceeds Spectrum's maximum canvas dimension")
+    }
+    let canvas = sp.imaging.Pixels.filled(area.width, area.height, d.background.bytes())
+    let drawing = Drawing.new(pictures)
+    defer drawing.close()
+    let shown: Vec<u64> = []
+    for i in 0..d.layers.len() {
+        if d.layers[i].visible && d.layers[i].opacity > 0.0 { shown.push(i) }
+    }
+    // How much the layer below covers each pixel; empty when nothing has asked, or nothing is below.
+    let below: Vec<u8> = []
+    for n in 0..shown.len() {
+        let layer = d.layers[shown[n]]
+        let clips_next = n + 1 < shown.len() && d.layers[shown[n + 1]].clip_to_below
+        below = draw_layer(mut canvas, d, layer, scale, area, below, clips_next, mut drawing)?
+        drawing.put_back()
+    }
+    canvas
+}
+
+/// The size of the canvas at a scale.
+pub fn scaled_document_size(d: Document, scale: f32) -> (u32, u32) fails { sp.base.Fault } {
+    if !std.f32.is_finite(scale) || scale <= 0.0 { fail fault("document render scale must be a positive finite number") }
+    let width = std.f64.max(std.f64.round(d.width.to_f64() * scale.to_f64()), 1.0)
+    let height = std.f64.max(std.f64.round(d.height.to_f64() * scale.to_f64()), 1.0)
+    if width > 4294967295.0 || height > 4294967295.0 { fail fault("scaled document dimensions overflow") }
+    (width.to_u32(), height.to_u32())
+}
+
+/// Draws one layer with its style, and returns how much it covers each pixel if the next one needs
+/// to know.
+priv fn draw_layer(
+    mut canvas: sp.imaging.Pixels, d: Document, layer: Layer, scale: f32, area: sp.imaging.PixelRegion,
+    below: [u8], keep_coverage: bool, mut drawing: Drawing,
+) -> Vec<u8> needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let coverage: Vec<u8> = if keep_coverage { Vec.filled(area.width.to_u64() * area.height.to_u64(), 0u8) } else { [] }
+    if layer.clip_to_below && below.len == 0 { return coverage }
+    let style = layer.style.scaled(scale)
+    let .Some(placed) = place_layer(d, layer, style, scale, area, mut drawing)? else { return coverage }
+    if style.drop_shadow is .Some(shadow) { draw_shadow(mut canvas, placed, layer, shadow, area, below, mut drawing) }
+    if !style.has_effects() {
+        draw_pixels(mut canvas, mut coverage, placed, layer, area, below)
+        return coverage
+    }
+    let .Some(tile) = effects_tile(placed, layer.mask, effects_reach(style), area) else { return coverage }
+    let passes = effect_passes(style, tile)
+    draw_passes(mut canvas, passes.behind, tile, placed, layer, area, below)
+    draw_pixels(mut canvas, mut coverage, placed, layer, area, below)
+    draw_passes(mut canvas, passes.above, tile, placed, layer, area, below)
+    coverage
+}
+
+/// The color of a canvas pixel as it is drawn.
+pub fn sample_document_color(
+    d: Document, x: u32, y: u32,
+) -> sp.imaging.Rgba needs { std.sys.Fs, sp.fonts.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    if x >= d.width || y >= d.height { fail fault("sample point must be inside the canvas") }
+    let pixel = render_document_region(d, 1.0, sp.imaging.PixelRegion { x, y, width: 1, height: 1 })?
+    sp.imaging.Rgba.of(pixel.pixel(0, 0))
+}

@@ -1,0 +1,70 @@
+size 1280 820
+wait 1000
+key ctrl-2
+wait 2000
+# hover, menu, select
+move 670 140
+wait 300
+shot hover
+down 670 140 right
+up 670 140 right
+wait 400
+move 700 180
+wait 300
+shot asset-menu
+key escape
+wait 300
+click 1040 26
+wait 400
+shot sort-menu
+key escape
+wait 300
+move 454 140
+down 454 140 ctrl
+up 454 140 ctrl
+wait 300
+down 674 140 ctrl
+up 674 140 ctrl
+wait 300
+hold
+wait 200
+move 900 600
+wait 300
+shot selected
+key ctrl-a
+wait 300
+shot all-selected
+key escape
+wait 300
+# marquee
+move 320 500
+down 320 500
+drag 330 480
+wait 100
+drag 700 350
+wait 300
+shot marquee
+up 700 350
+wait 300
+shot marquee-done
+key escape
+wait 300
+click 140 375
+wait 600
+shot images
+click 140 258
+wait 600
+shot unassigned
+click 140 294
+wait 600
+shot trash
+click 140 222
+wait 600
+click 140 174
+wait 300
+text dus
+wait 600
+shot search
+text zzz
+wait 600
+shot search-none

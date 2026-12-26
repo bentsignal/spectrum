@@ -1,0 +1,142 @@
+namespace sp.raw
+
+/// What is known of one camera, in one of its modes. The table in `cameras_*.blood` holds a line per
+/// camera and mode: make, mode, clean make, and models (`model=clean model` when they differ,
+/// separated by `|`), then `name value` pairs, all separated by tabs. A script made it from the
+/// camera files in rawler 0.7.2.
+pub struct Camera {
+    pub make: str
+    pub model: str
+    pub mode: str
+    pub clean_make: str
+    pub clean_model: str
+    white: Option<u32> = .None
+    black: Option<u32> = .None
+    /// First black row and how many follow it.
+    black_rows: Option<(u64, u64)> = .None
+    black_columns: Option<(u64, u64)> = .None
+    /// Borders to leave off: left, top, right, bottom.
+    active: Option<[u64; 4]> = .None
+    crop: Option<[u64; 4]> = .None
+    cfa: str = ""
+    planes: str = ""
+    raw_width: u64 = 0
+    raw_height: u64 = 0
+    highres_width: u64 = 0xffff_ffff_ffff
+    bits: Option<u32> = .None
+    file_size: u64 = 0
+    hints: Vec<str> = []
+    params: Vec<(str, str)> = []
+    illuminant: u32 = 21
+    /// XYZ to camera, three numbers per camera color.
+    matrix: Vec<f32> = []
+}
+
+pub fn Camera.hint(c: Camera, name: str) -> bool {
+    for h in c.hints { if h == name { return true } }
+    false
+}
+
+pub fn Camera.param(c: Camera, name: str) -> Option<str> {
+    for p in c.params { if p.0 == name { return .Some(p.1.clone()) } }
+    .None
+}
+
+pub fn Camera.param_int(c: Camera, name: str) -> Option<i64> {
+    let .Some(v) = c.param(name) else { return .None }
+    .Some(std.num.parse_i64(v) ?? 0)
+}
+
+/// The camera with this make, model, and mode, as the file names them.
+priv fn find_camera(make: str, model: str, mode: str) -> Camera fails { sp.base.Fault } {
+    if search(CAMERAS_1, make, model, mode, 0) is .Some(c) { return c.clone() }
+    if search(CAMERAS_2, make, model, mode, 0) is .Some(c) { return c.clone() }
+    fail unsupported_by("Unknown camera", make, model, mode)
+}
+
+/// The camera a file with no header at all comes from, by the file's size.
+priv fn find_by_size(size: u64) -> Option<Camera> {
+    if search(CAMERAS_2, "", "", "", size) is .Some(c) { return .Some(c.clone()) }
+    if search(CAMERAS_1, "", "", "", size) is .Some(c) { return .Some(c.clone()) }
+    .None
+}
+
+/// By name, or when `size` is not 0, the last camera whose files are that long.
+priv fn search(table: str, make: str, model: str, mode: str, size: u64) -> Option<Camera> {
+    let t: [u8] = table
+    let head = "$make\t$mode\t"
+    let want: [u8] = head
+    let sized = "\tsize $size\t"
+    let found: Option<Camera> = .None
+    let at: u64 = 0
+    while at < t.len() {
+        let end = at
+        while end < t.len() && t[end] != '\n' { end += 1 }
+        if size > 0 {
+            if contains(t[at..end], sized) { found = parse_camera(t[at..end], "") }
+        } else if has_at(t, at, want) {
+            let c = parse_camera(t[at..end], model)
+            if c is .Some(_) { return c }
+        }
+        at = end + 1
+    }
+    found
+}
+
+priv fn contains(line: [u8], text: str) -> bool {
+    let want: [u8] = text
+    if line.len() < want.len() { return false }
+    for i in 0..line.len() - want.len() + 1 { if has_at(line, i, want) { return true } }
+    false
+}
+
+/// The camera a line describes, if `model` is one of its names. An empty `model` takes the first.
+priv fn parse_camera(line: [u8], model: str) -> Option<Camera> {
+    let text = std.bytes.to_str(line) ?? ""
+    let fields = text.split("\t")
+    if fields.len() < 4 { return .None }
+    let name = ""
+    let clean = ""
+    for pair in fields[3].split("|") {
+        let sides = pair.split("=")
+        if name.is_empty() && (model.is_empty() || sides[0] == model) {
+            name = sides[0].clone()
+            clean = sides[sides.len() - 1].clone()
+        }
+    }
+    if name.is_empty() { return .None }
+    let c = Camera {
+        make: fields[0].clone(), mode: fields[1].clone(), clean_make: fields[2].clone()
+        model: move name, clean_model: move clean
+    }
+    for i in 4..fields.len() {
+        let words = fields[i].split(" ")
+        match words[0] {
+            "white" => { c.white = .Some(whole(words[1]).to_u32()) }
+            "black" => { c.black = .Some(whole(words[1]).to_u32()) }
+            "rows" => { c.black_rows = .Some((whole(words[1]), whole(words[2]))) }
+            "columns" => { c.black_columns = .Some((whole(words[1]), whole(words[2]))) }
+            "active" => { c.active = .Some(four(words)) }
+            "crop" => { c.crop = .Some(four(words)) }
+            "cfa" => { c.cfa = words[1].clone() }
+            "planes" => { c.planes = words[1].clone() }
+            "width" => { c.raw_width = whole(words[1]) }
+            "height" => { c.raw_height = whole(words[1]) }
+            "highres" => { c.highres_width = whole(words[1]) }
+            "bits" => { c.bits = .Some(whole(words[1]).to_u32()) }
+            "size" => { c.file_size = whole(words[1]) }
+            "hint" => { c.hints.push(words[1].clone()) }
+            "param" => { c.params.push((words[1].clone(), words[2].clone())) }
+            "matrix" => {
+                c.illuminant = whole(words[1]).to_u32()
+                for j in 2..words.len() { c.matrix.push((std.num.parse_f64(words[j]) ?? 0.0).to_f32()) }
+            }
+            _ => {}
+        }
+    }
+    .Some(move c)
+}
+
+priv fn whole(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+priv fn four(words: Vec<str>) -> [u64; 4] { [whole(words[1]), whole(words[2]), whole(words[3]), whole(words[4])] }

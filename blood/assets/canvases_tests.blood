@@ -1,0 +1,160 @@
+namespace sp.assets
+
+priv fn rename_to(name: str) -> sp.canvas.Command { .RenameDocument { name: name.clone() } }
+
+/// What the middle of a canvas looks like.
+priv fn middle(s: Service, id: sp.revisions.Id) -> [u8; 4] needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let p = sp.canvas.render_document(s.open_canvas(id)?.canvas, 0)?
+    let at = p.at(p.width / 2, p.height / 2)
+    [p.data[at], p.data[at + 1], p.data[at + 2], p.data[at + 3]]
+}
+
+test "canvases show their images as they are edited, and copies are independent" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = Service.open(library_in(tmp.path()))?
+        let project = s.create_project("Posters")?
+        let image = s.import_files([photo(tmp.path(), "photo.png", 8, 8)?])?.assets[0].id
+        let a = s.create_canvas("A", 8, 8, .Some(project.id))?
+        let b = s.create_canvas("B", 8, 8)?
+        assert s.project_assets(project.id)?.len() == 1
+        assert s.place(a.id, image)? == 1
+        let _ = s.place(b.id, image)?
+        assert s.usage(image)?.dependents.len() == 2
+        assert middle(s, a.id)?[0] == 64
+        let copy = s.duplicate(a.id)?
+        assert copy.name == "A copy"
+        assert s.saved_canvas(copy.id)?.name == "A copy"
+        assert s.usage(image)?.dependents.len() == 2
+        let small = s.thumbnail(a.id, 8)?
+        // Editing the image shows on both canvases, and not on the copy, whose image is its own.
+        let _ = s.edit_image(image, [exposure(1.0)])?
+        assert middle(s, a.id)?[0] > 80
+        assert middle(s, b.id)?[0] > 80
+        assert middle(s, copy.id)?[0] == 64
+        assert s.thumbnail(a.id, 8)? != small
+        // An image edited since is shown by a stand-in until its full picture is drawn.
+        let _ = s.edit_image(image, [exposure(1.5)])?
+        let view = s.canvas_view(a.id)?
+        let shown = view.canvas.clone()
+        assert s.resolve_for_display(mut shown, 1.0)?.is_empty()
+        assert shown != view.canvas
+        shown = view.canvas.clone()
+        assert s.resolve_for_display(mut shown, 2.0)? == [image]
+        let _ = s.preview(image)?
+        shown = view.canvas.clone()
+        assert s.resolve_for_display(mut shown, 2.0)?.is_empty()
+        assert shown == s.open_canvas(a.id)?.canvas
+        let (outputs, at) = s.edit_canvas_from(a.id, .Some(view.revision), [rename_to("Shown")])?
+        assert outputs.len() == 1 && s.canvas_view(a.id)?.revision == at && at != view.revision
+        // Removed from one canvas, it is no longer in use there.
+        let _ = s.edit_canvas(b.id, [.RemoveLayer { id: 1 }])?
+        assert s.usage(image)?.dependents.len() == 1
+        let _ = s.undo_canvas(b.id)?
+        assert s.usage(image)?.dependents.len() == 2
+        // Deleted, a placeholder stands in for it.
+        let _ = s.delete(image)?
+        assert middle(s, a.id)?[0] == 72
+        s.purge(image)?
+        assert middle(s, a.id)?[0] == 72
+        let _ = s.edit_canvas(a.id, [rename_to("Still works")])?
+    }
+}
+
+test "commands given together to a canvas are one revision, or none" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = Service.open(library_in(tmp.path()))?
+        let id = s.create_canvas("Canvas", 20, 10)?.id
+        let red = sp.imaging.Rgba.new(200, 0, 0, 255)
+        let box = sp.canvas.Command.AddRectangle { name: .None, width: 20, height: 10, color: red, corner_radius: 0.0, x: 0.0, y: 0.0 }
+        let done = s.edit_canvas(id, [box, rename_to("Red"), .SelectLayer { id: .None }])?
+        assert done.outputs.len() == 3
+        assert done.view.can_undo
+        assert done.view.canvas.name == "Red"
+        assert s.history(id)?.revisions.len() == 2
+        assert middle(s, id)? == [200, 0, 0, 255]
+        let failed = try s.edit_canvas(id, [rename_to("Blue"), .RemoveLayer { id: 99 }])
+        assert failed is .Err(_)
+        assert s.open_canvas(id)?.canvas.name == "Red"
+        // What a magic wand picked is kept with the canvas, as its pixels may change later.
+        let wand = s.edit_canvas(id, [.MagicWandSelection { x: 1, y: 1, tolerance: 0, contiguous: true, antialias: false, resolved_selection: .None }])?
+        assert wand.view.canvas.selection.is_some()
+        let after = s.edit_canvas(id, [rename_to("Picked")])?
+        assert s.open_canvas(id)?.canvas == after.view.canvas
+        assert after.view.canvas.selection == wand.view.canvas.selection
+        let back = s.undo_canvas(id)?
+        assert back.canvas == wand.view.canvas
+        assert back.can_redo
+        assert s.redo_canvas(id)?.canvas.name == "Picked"
+        let first = s.history(id)?.root
+        s.move_to(id, first)?
+        assert s.open_canvas(id)?.canvas.layers.is_empty()
+        // Text needs the text library even to be read back.
+        let _ = s.edit_canvas(id, [.AddText { text: "Hi", name: .None, font_size: 8.0, color: red, x: 0.0, y: 0.0, shaping: .None }])?
+        assert s.open_canvas(id)?.canvas.layers.len() == 1
+        let out = sp.revisions.join(tmp.path(), "out.png")
+        s.export(id, out)?
+        assert sp.image.dimensions(std.sys.Fs.read(out)?)? == (20, 10)
+        assert s.export_size(id)? == (20, 10)
+        assert sp.image.dimensions(std.sys.Fs.read(s.revision_preview(id, first, 10)?)?)? == (10, 5)
+        let asset = s.delete(id)?.trashed.asset.id
+        assert asset == id
+        assert s.restore(id)?.id == id
+    }
+}
+
+test "an agent's canvas edits reach a person who works with it" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = library_in(tmp.path())
+        let person = Service.open(root)?
+        let agent = Service.agent(root)?
+        let id = person.create_canvas("Shared", 8, 8)?.id
+        let image = person.import_files([photo(tmp.path(), "photo.png", 8, 8)?])?.assets[0].id
+        let _ = agent.place(id, image)?
+        assert person.saved_canvas(id)?.layers.is_empty()
+        // The agent uses the image, though the person has not seen it yet.
+        assert person.usage(image)?.dependents.len() == 1
+        assert person.open_canvas(id)?.canvas.layers.len() == 1
+    }
+}
+
+/// Checks that what is known of the images in `view` gives the same as reading everything again.
+priv fn check_known(s: Service, root: str, view: sp.canvas.Document, known: KnownImages) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { sp.base.Fault } {
+    let shown = view.clone()
+    let anew = view.clone()
+    let pending = show_known_images(root, mut shown, 2.0, known)?
+    assert pending == s.resolve_for_display(mut anew, 2.0)?
+    assert shown == anew
+}
+
+test "what is known of a canvas's images follows every change to them" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = library_in(tmp.path())
+        let s = Service.open(root)?
+        let image = s.import_files([photo(tmp.path(), "photo.png", 8, 8)?])?.assets[0].id
+        let id = s.create_canvas("A", 8, 8)?.id
+        let _ = s.place(id, image)?
+        let view = s.canvas_view(id)?.canvas
+        let known = KnownImages.new()
+        defer known.release()
+        check_known(s, root, view, known)?
+        check_known(s, root, view, known)?
+        let _ = s.edit_image(image, [exposure(1.0)])?
+        check_known(s, root, view, known)?
+        let _ = s.preview(image)?
+        check_known(s, root, view, known)?
+        let _ = s.delete(image)?
+        check_known(s, root, view, known)?
+        let _ = s.restore(image)?
+        check_known(s, root, view, known)?
+        s.move_to(image, s.history(image)?.root)?
+        check_known(s, root, view, known)?
+    }
+}

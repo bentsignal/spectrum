@@ -1,0 +1,258 @@
+namespace sp.flex
+
+/// Where a glyph starts: its byte in the whole text, and its x from the start of its hard line.
+@derive(Copy)
+pub struct Glyph { at: u32, x: f32 }
+
+/// A line of the text up to a line break, shaped without wrapping: its bytes without the break, its
+/// glyphs in `TextLeaf.glyphs`, and its width. An empty text has one of these too.
+@derive(Copy)
+pub struct HardLine { start: u32, end: u32, first: u32, last: u32, width: f32 }
+
+@derive(Copy, Eq)
+pub enum TextAlign { Left, Center, Right }
+
+/// Text as shaped, and how it may wrap. Lengths are in unscaled pixels, as GPUI measures text.
+pub struct TextLeaf {
+    text: str = "",
+    glyphs: Vec<Glyph> = [],
+    lines: Vec<HardLine> = [],
+    /// The width of each character shaped on its own, line breaks included. GPUI cuts text by
+    /// these. Left empty, they are taken from the glyphs.
+    advances: Vec<f32> = [],
+    line_height: f32 = 0.0,
+    /// Whether it wraps, as with `white-space: normal`.
+    wrap: bool = true,
+    /// The most lines to wrap onto.
+    clamp: Option<u32> = .None,
+    /// The width of "…", if text that doesn't fit is cut short with one.
+    ellipsis: Option<f32> = .None,
+    align: TextAlign = .Left,
+    /// Device pixels to a pixel.
+    scale: f32 = 1.0,
+}
+
+/// A line of text as drawn. Lengths are in unscaled pixels, from the corner of the node's box.
+@derive(Copy)
+pub struct Line {
+    /// Its bytes in the text.
+    start: u32,
+    end: u32,
+    /// Its glyphs.
+    first: u32,
+    last: u32,
+    /// The x its first glyph was shaped at, to take from the others.
+    from: f32,
+    x: f32,
+    y: f32,
+    /// Its width, with the "…" if it has one.
+    width: f32,
+    /// Whether "…" follows, at `width` less the width of the "…".
+    ellipsis: bool,
+}
+
+/// A text node, and what it was last measured as. GPUI keeps that too, and reuses it.
+struct Text {
+    leaf: TextLeaf,
+    measured: bool = false,
+    wrapped_at: f32 = 0.0,
+    size: Pair = Pair { w: 0.0, h: 0.0 },
+    first: u32 = 0,
+    count: u32 = 0,
+}
+
+/// The lines of a text node. Empty if it isn't shown.
+pub fn Tree.lines(t: Tree, node: u32) -> [Line] {
+    let .Text(index) = t.nodes[node.to_u64()].content else { return t.lines[0..0] }
+    let first = t.texts[index.to_u64()].first.to_u64()
+    t.lines[first..first + t.texts[index.to_u64()].count.to_u64()]
+}
+
+/// Takes a text node's text back, to use again in another frame. Its lines stay.
+pub fn Tree.take_text(mut t: Tree, node: u32) -> TextLeaf {
+    let .Text(index) = t.nodes[node.to_u64()].content else { return TextLeaf { } }
+    std.mem.replace(mut t.texts[index.to_u64()].leaf, TextLeaf { })
+}
+
+/// Where a line starts across a box, computed as GPUI does so that it comes out the same to the bit.
+pub fn TextAlign.start(align: TextAlign, left: f32, box_width: f32, line_width: f32) -> f32 {
+    match align {
+        .Left => left,
+        .Center => (left * 2.0 + box_width - line_width) / 2.0,
+        .Right => left + box_width - line_width,
+    }
+}
+
+/// The measuring half of GPUI's `TextLayout::layout`, in device pixels.
+fn Tree.measure_text(mut t: Tree, index: u32, known: f32, room: f32) -> Pair {
+    let i = index.to_u64()
+    let scale = t.texts[i].leaf.scale
+    let width = or_else(known, definite(room)) / scale
+    let wrap = if t.texts[i].leaf.wrap { width } else { UNKNOWN }
+    if t.texts[i].measured && (!is_known(wrap) || wrap == t.texts[i].wrapped_at) {
+        let size = t.texts[i].size
+        return Pair { w: size.w * scale, h: size.h * scale }
+    }
+    let cut: Option<u32> = .None
+    if t.texts[i].leaf.ellipsis is .Some(ellipsis) && is_known(width) {
+        if !is_known(known) { if t.texts[i].leaf.clamp is .Some(most) { width = width * most.to_f32() } }
+        cut = cut_at(t.texts[i].leaf, width, ellipsis)
+    }
+    let first = t.lines.len()
+    let size = break_lines(t.texts[i].leaf, wrap, cut, mut t.lines)
+    t.texts[i].measured = true
+    t.texts[i].wrapped_at = wrap
+    t.texts[i].size = size
+    t.texts[i].first = first.to_u32()
+    t.texts[i].count = (t.lines.len() - first).to_u32()
+    Pair { w: size.w * scale, h: size.h * scale }
+}
+
+/// Moves the lines of a centered or right-aligned text to where its final width puts them.
+fn Tree.align_text(mut t: Tree, index: u32, box_width: f32) {
+    let align = t.texts[index.to_u64()].leaf.align
+    if align is .Left { return }
+    let width = box_width / t.texts[index.to_u64()].leaf.scale
+    let first = t.texts[index.to_u64()].first.to_u64()
+    for i in first..first + t.texts[index.to_u64()].count.to_u64() { t.lines[i].x = align.start(0.0, width, t.lines[i].width) }
+}
+
+/// GPUI's `LineWrapper::truncate_line`: the byte to cut the text at to fit "…" in `width`, if it is too long.
+priv fn cut_at(leaf: TextLeaf, width: f32, ellipsis: f32) -> Option<u32> {
+    let total: f32 = 0.0
+    let cut: u32 = 0
+    if leaf.advances.is_empty() {
+        for line in leaf.lines {
+            for g in line.first..line.last {
+                let next = if g + 1 < line.last { leaf.glyphs[(g + 1).to_u64()].x } else { line.width }
+                if total + ellipsis < width { cut = leaf.glyphs[g.to_u64()].at }
+                total += next - leaf.glyphs[g.to_u64()].x
+                if std.f32.floor(total) > width { return .Some(cut) }
+            }
+        }
+        return .None
+    }
+    let bytes: [u8] = leaf.text
+    let char: u64 = 0
+    for at in 0..bytes.len() {
+        if bytes[at] & 0xc0 == 0x80 { continue }
+        if total + ellipsis < width { cut = at.to_u32() }
+        total += leaf.advances[char]
+        char += 1
+        if std.f32.floor(total) > width { return .Some(cut) }
+    }
+    .None
+}
+
+/// GPUI's `shape_text`: pushes the lines of the text wrapped to `most`, if that is known, and cut at
+/// `cut`, and answers the size they take.
+priv fn break_lines(leaf: TextLeaf, most: f32, cut: Option<u32>, mut out: Vec<Line>) -> Pair {
+    let size = Pair { w: 0.0, h: 0.0 }
+    let wraps: u64 = 0
+    for hard in leaf.lines {
+        let line = hard
+        let cut_x = UNKNOWN
+        if cut is .Some(at) {
+            if at <= hard.end {
+                let last = hard.first
+                while last < hard.last && leaf.glyphs[last.to_u64()].at < at { last += 1 }
+                cut_x = if last < hard.last { leaf.glyphs[last.to_u64()].x } else { hard.width }
+                line = HardLine { start: hard.start, end: at, first: hard.first, last, width: cut_x + (leaf.ellipsis ?? 0.0) }
+            }
+        }
+        let first = out.len()
+        out.push(Line { start: line.start, end: line.end, first: line.first, last: line.last, from: 0.0, x: 0.0, y: size.h, width: line.width, ellipsis: is_known(cut_x) })
+        let taken = line.width
+        if is_known(most) {
+            // GPUI counts down from the clamp, and none left would mean no limit.
+            let limit: Option<u64> = .None
+            if leaf.clamp is .Some(c) { if c.to_u64() > wraps { limit = .Some(c.to_u64() - wraps - 1) } }
+            wrap_line(leaf, line, cut_x, most, limit, mut out)
+            taken = at_most(taken, most)
+        }
+        let more = out.len() - 1 - first
+        wraps += more
+        size.h += leaf.line_height * (more + 1).to_f32()
+        size.w = std.f32.ceil(at_least(size.w, taken))
+        if is_known(cut_x) { break }
+    }
+    size
+}
+
+/// GPUI's `LineLayout::compute_wrap_boundaries`: splits the last line pushed wherever it passes `most`.
+/// The "…" of a cut line, at `cut_x`, takes part like any other character.
+priv fn wrap_line(leaf: TextLeaf, line: HardLine, cut_x: f32, most: f32, limit: Option<u64>, mut out: Vec<Line>) {
+    let glyphs: [Glyph] = leaf.glyphs[line.first.to_u64()..line.last.to_u64()]
+    let shaped = glyphs.len()
+    let count = if is_known(cut_x) { shaped + 1 } else { shaped }
+    if count == 0 { return }
+    let end_x = or_else(cut_x, line.width)
+    let bytes: [u8] = leaf.text
+    let seen_word = false
+    let candidate: Option<u64> = .None
+    let candidate_x: f32 = 0.0
+    let boundary: u64 = 0
+    let boundary_x: f32 = 0.0
+    let after_space = false
+    let made: u64 = 0
+    let x = if shaped > 0 { glyphs[0].x } else { end_x }
+    for i in 0..count {
+        let next_x = if i + 1 < shaped { glyphs[i + 1].x } else if i + 1 < count { end_x } else { line.width }
+        let space = false
+        if i < shaped {
+            let byte = bytes[glyphs[i].at.to_u64()]
+            space = byte == ' '
+            if !space {
+                let word = if byte < 0x80 { is_word_byte(byte) } else { is_word_char(std.text.decode_char(leaf.text, glyphs[i].at.to_u64()).c) }
+                if seen_word && (!word || after_space) {
+                    candidate = .Some(i)
+                    candidate_x = x
+                }
+                seen_word = true
+            }
+        } else {
+            if seen_word {
+                candidate = .Some(i)
+                candidate_x = x
+            }
+            seen_word = true
+        }
+        if next_x - boundary_x > most && i > boundary {
+            if limit is .Some(l) { if made >= l { return } }
+            if candidate is .Some(c) {
+                boundary = c
+                boundary_x = candidate_x
+                candidate = .None
+            } else {
+                boundary = i
+                boundary_x = x
+            }
+            split_line(line, glyphs, boundary, boundary_x, leaf.line_height, mut out)
+            made += 1
+        }
+        after_space = space
+        x = next_x
+    }
+}
+
+/// Ends the last line at `glyph` and starts another there.
+priv fn split_line(line: HardLine, glyphs: [Glyph], glyph: u64, x: f32, height: f32, mut out: Vec<Line>) {
+    let at = if glyph < glyphs.len() { glyphs[glyph].at } else { line.end }
+    let last = out.len() - 1
+    let rest = out[last]
+    out[last].end = at
+    out[last].last = line.first + glyph.to_u32()
+    out[last].width = x - rest.from
+    out[last].ellipsis = false
+    out.push(Line { start: at, end: line.end, first: line.first + glyph.to_u32(), last: line.last, from: x, x: 0.0, y: rest.y + height, width: line.width - x, ellipsis: rest.ellipsis })
+}
+
+@inline
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == '-' || b == '_' || b == '.' || b == '\'' || b == '$' || b == '%' || b == '@' || b == '#'
+        || b == '^' || b == '~' || b == ',' || b == '=' || b == ':'
+}
+
+/// Whether GPUI keeps this character with those around it: Latin and Cyrillic letters, and "⋯".
+priv fn is_word_char(c: u32) -> bool { (c >= 0xc0 && c <= 0x24f) || (c >= 0x400 && c <= 0x4ff) || c == 0x22ef }

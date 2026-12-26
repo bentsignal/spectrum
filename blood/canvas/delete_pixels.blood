@@ -1,0 +1,222 @@
+namespace sp.canvas
+
+/// Hides the pixels of raster layer `id` under the selection, in its pixel mask.
+priv fn delete_selected_pixels(mut d: Document, id: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let .Some(selection) = d.selection else { fail fault("create a pixel selection before deleting pixels") }
+    let index = d.layer_index(id)?
+    let layer = d.layers[index].clone()
+    if layer.locked { fail fault("layer $id is locked") }
+    let .Raster { path } = layer.kind else { fail fault("layer $id is not a raster image layer") }
+    let source = raster_dimensions(path)?
+    let size = sp.imaging.adjusted_size(source.0, source.1, layer.adjustments)
+    let pixels = source.0.to_u64() * source.1.to_u64()
+    if std.num.max(pixels, size.0.to_u64() * size.1.to_u64()) > MAX_COLOR_SELECTION_PIXELS {
+        fail fault("raster pixel deletion is bounded to $MAX_COLOR_SELECTION_PIXELS source and adjusted pixels")
+    }
+    let map = AdjustedMap.new(source, layer.adjustments)
+    let marks = map.spread(selected_pixels(layer_pixels(layer)?, Placement.new(size, layer.transform), selection), size)
+    if !marks.any({ m => m != 0 }) { fail fault("selection does not cover any visible pixels on raster layer $id") }
+    let alpha: Vec<u8> = Vec.filled(pixels, 255u8)
+    std.tasks.par_for_chunks_mut(mut alpha, source.0.to_u64()) { row, mut line =>
+        if layer.pixel_mask is .Some(mask) {
+            let _ = std.slice.copy_from(mut line, mask.alpha.bytes[row * source.0.to_u64()..(row + 1) * source.0.to_u64()])
+        }
+        for x in 0..source.0 {
+            let deleted = marks[map.turned_index(x, row.to_u32())]
+            if deleted != 0 { line[x.to_u64()] = multiply_alpha(line[x.to_u64()], 255 - deleted) }
+        }
+    }
+    if layer.pixel_mask is .Some(mask) && std.slice.eq(alpha, mask.alpha.bytes) { fail fault("selected raster pixels are already deleted") }
+    d.validate_mask_budget(d.selection, if layer.pixel_mask.is_none() { pixels } else { 0 })?
+    d.layers[index].pixel_mask = .Some(PixelMask.new(source.0, source.1, move alpha))
+    d.validate_mask_budget(d.selection, 0)?
+}
+
+/// How much of each pixel of `shown`, an image placed on the canvas, the selection covers; nothing
+/// where the image is clear.
+priv fn selected_pixels(shown: sp.imaging.Pixels, place: Placement, selection: Selection) -> Vec<u8> needs { std.tasks.Tasks } {
+    let w = shown.width.to_u64()
+    let out: Vec<u8> = Vec.filled(w * shown.height.to_u64(), 0u8)
+    let area = selection.bounds()
+    match selection {
+        .Rectangle { .. } => std.tasks.par_for_chunks_mut(mut out, w) { row, mut line =>
+            for x in 0..w { if place.touches(x.to_u32(), row.to_u32(), area) { line[x] = 255 } }
+        }
+        .ColorMask { alpha, .. } => if place.turned { mark_turned(place, area, alpha.bytes, w, mut out) } else {
+            // Upright, a canvas column always reads the same image columns, and a row the same rows.
+            let columns: Vec<Option<Span>> = []
+            for cx in area.x..area.x + area.width {
+                let ox = cx.to_i64() - place.left
+                columns.push(if ox < 0 || ox >= place.scaled.0.to_i64() { .None } else { .Some(window(place.size.0, place.scaled.0, ox.to_u32()).span) })
+            }
+            let rows: Vec<Span> = Vec.filled(shown.height.to_u64(), Span { start: 4294967295, end: 0 })
+            for r in 0..area.height {
+                let oy = (area.y + r).to_i64() - place.top
+                if oy < 0 || oy >= place.scaled.1.to_i64() { continue }
+                let span = window(place.size.1, place.scaled.1, oy.to_u32()).span
+                for y in span.start..span.end {
+                    let i = y.to_u64()
+                    rows[i] = Span { start: std.num.min(rows[i].start, r), end: r + 1 }
+                }
+            }
+            std.tasks.par_for_chunks_mut(mut out, w) { row, mut line =>
+                if rows[row].end == 0 { return }
+                for r in rows[row].start.to_u64()..rows[row].end.to_u64() {
+                    let covers = alpha.bytes[r * columns.len()..(r + 1) * columns.len()]
+                    for i in 0..covers.len {
+                        if covers[i] == 0 { continue }
+                        let .Some(span) = columns[i] else { continue }
+                        for x in span.start.to_u64()..span.end.to_u64() { line[x] = std.num.max(line[x], covers[i]) }
+                    }
+                }
+            }
+        }
+    }
+    std.tasks.par_for_chunks_mut(mut out, w) { row, mut line =>
+        let from = shown.data[row * w * 4..(row + 1) * w * 4]
+        for x in 0..w { if from[x * 4 + 3] == 0 { line[x] = 0 } }
+    }
+    out
+}
+
+/// `selected_pixels` through a mask for an image that is turned, one canvas pixel at a time.
+priv fn mark_turned(place: Placement, area: sp.imaging.PixelRegion, alpha: [u8], w: u64, mut out: Vec<u8>) {
+    let at: u64 = 0
+    for cy in area.y..area.y + area.height {
+        for cx in area.x..area.x + area.width {
+            let coverage = alpha[at]
+            at += 1
+            if coverage == 0 { continue }
+            let .Some((xs, ys)) = place.sampled_at(cx, cy) else { continue }
+            for y in ys.start..ys.end {
+                for x in xs.start..xs.end {
+                    let i = y.to_u64() * w + x.to_u64()
+                    out[i] = std.num.max(out[i], coverage)
+                }
+            }
+        }
+    }
+}
+
+/// Which source pixels each pixel of a turned, straightened, and cropped image is read from.
+pub struct AdjustedMap {
+    source: (u32, u32)
+    turned: (u32, u32)
+    crop: sp.imaging.PixelRegion
+    rotation: i32
+    flip_x: bool
+    flip_y: bool
+    straightened: bool
+    sin: f32
+    cos: f32
+    zoom: f32
+}
+
+pub fn AdjustedMap.new(source: (u32, u32), adjustments: sp.imaging.Adjustments) -> AdjustedMap {
+    let a = adjustments.sanitized()
+    let turned = if a.rotation == 90 || a.rotation == 270 { (source.1, source.0) } else { source }
+    let crop = sp.imaging.PixelRegion { x: 0, y: 0, width: turned.0, height: turned.1 }
+    if a.crop is .Some(c) { crop = c.pixels(turned.0, turned.1) }
+    let (sin, cos) = std.f32.sin_cos(radians(a.straighten))
+    let aspect = turned.0.to_f32() / std.num.max(turned.1, 1).to_f32()
+    let across = std.f32.abs(cos) + aspect * std.f32.abs(sin)
+    let down = std.f32.abs(cos) + std.f32.abs(sin) / aspect
+    AdjustedMap {
+        source
+        turned
+        crop
+        rotation: a.rotation
+        flip_x: a.flip_horizontal
+        flip_y: a.flip_vertical
+        straightened: std.f32.abs(a.straighten) > 0.01
+        sin
+        cos
+        zoom: std.f32.max(std.f32.max(across, down), 1.0)
+    }
+}
+
+/// `marks`, one for each pixel of the adjusted image of `size`, given to every pixel each of them is
+/// read from, in the image once turned and before it is straightened. The largest counts.
+pub fn AdjustedMap.spread(m: AdjustedMap, marks: [u8], size: (u32, u32)) -> Vec<u8> needs { std.tasks.Tasks } {
+    let w = m.turned.0.to_u64()
+    let out: Vec<u8> = Vec.filled(w * m.turned.1.to_u64(), 0u8)
+    let across = size.0.to_u64()
+    if !m.straightened {
+        std.tasks.par_for_chunks_mut(mut out, w) { row, mut line =>
+            let y = row.to_i64() - m.crop.y.to_i64()
+            if y < 0 || y >= size.1.to_i64() { return }
+            let from = y.to_u64() * across
+            let left = m.crop.x.to_u64()
+            let _ = std.slice.copy_from(mut line[left..left + across], marks[from..from + across])
+        }
+        return out
+    }
+    std.tasks.par_for_chunks_mut(mut out, w * SPREAD_ROWS) { index, mut chunk =>
+        let top = (index * SPREAD_ROWS).to_u32()
+        let bottom = top + (chunk.len() / w).to_u32()
+        for y in 0..size.1 {
+            let (from, until) = m.reaching(y + m.crop.y, top, bottom, size.0)
+            for x in from..until {
+                let value = marks[y.to_u64() * across + x.to_u64()]
+                if value == 0 { continue }
+                let (x0, y0) = m.level(x + m.crop.x, y + m.crop.y)
+                for ty in std.num.max(y0, top)..std.num.min(y0 + 2, bottom) {
+                    for tx in x0..std.num.min(x0 + 2, m.turned.0) {
+                        let i = (ty - top).to_u64() * w + tx.to_u64()
+                        chunk[i] = std.num.max(chunk[i], value)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+// Rows marked as one task.
+priv const SPREAD_ROWS: u64 = 64
+
+/// The columns of row `py` of the straightened image that can be read from rows `top..bottom` of the
+/// turned one, and a few more.
+pub fn AdjustedMap.reaching(m: AdjustedMap, py: u32, top: u32, bottom: u32, width: u32) -> (u32, u32) {
+    // The row read from is `start + step * column`, held to the image.
+    let step = -m.sin.to_f64() / m.zoom.to_f64()
+    let middle = (m.turned.1.to_f64() - 1.0) * 0.5
+    let start = middle + m.cos.to_f64() * (py.to_f64() - middle) / m.zoom.to_f64() + step * (m.crop.x.to_f64() - (m.turned.0.to_f64() - 1.0) * 0.5)
+    let low = if top <= 1 { -1.0e30 } else { top.to_f64() - 2.0 }
+    let high = if bottom >= m.turned.1 { 1.0e30 } else { bottom.to_f64() + 1.0 }
+    if std.f64.abs(step) * width.to_f64() < 0.5 { return if start < low - 1.0 || start > high + 1.0 { (0, 0) } else { (0, width) } }
+    let a = (low - start) / step
+    let b = (high - start) / step
+    let last = width.to_f64()
+    let from = std.f64.clamp(std.f64.min(a, b) - 2.0, 0.0, last)
+    let until = std.f64.clamp(std.f64.max(a, b) + 3.0, 0.0, last)
+    (from.to_u32(), until.to_u32())
+}
+
+/// The first of the two columns and two rows of the turned image that a pixel of the straightened
+/// one is read from.
+@inline
+pub fn AdjustedMap.level(m: AdjustedMap, px: u32, py: u32) -> (u32, u32) {
+    let right = m.turned.0.to_f32() - 1.0
+    let bottom = m.turned.1.to_f32() - 1.0
+    let dx = (px.to_f32() - right * 0.5) / m.zoom
+    let dy = (py.to_f32() - bottom * 0.5) / m.zoom
+    (
+        sp.imaging.clamp(m.cos * dx + m.sin * dy + right * 0.5, 0.0, right).to_u32(),
+        sp.imaging.clamp(-m.sin * dx + m.cos * dy + bottom * 0.5, 0.0, bottom).to_u32(),
+    )
+}
+
+/// Where a source pixel is in the image once turned.
+@inline
+pub fn AdjustedMap.turned_index(m: AdjustedMap, sx: u32, sy: u32) -> u64 {
+    let (x, y) = match m.rotation {
+        90 => (m.source.1 - 1 - sy, sx)
+        180 => (m.source.0 - 1 - sx, m.source.1 - 1 - sy)
+        270 => (sy, m.source.0 - 1 - sx)
+        _ => (sx, sy)
+    }
+    let turned_x = if m.flip_x { m.turned.0 - x - 1 } else { x }
+    let turned_y = if m.flip_y { m.turned.1 - y - 1 } else { y }
+    turned_y.to_u64() * m.turned.0.to_u64() + turned_x.to_u64()
+}

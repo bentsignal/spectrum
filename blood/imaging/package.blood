@@ -1,0 +1,5 @@
+/// App-neutral pixels: adjustments, the develop pipeline, gradients, and optical flow.
+Package {
+    name: "sp.imaging"
+    deps: [Dep { name: "sp.base" }, Dep { name: "image", source: .Blood }]
+}

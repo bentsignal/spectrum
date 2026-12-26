@@ -1,0 +1,80 @@
+namespace sp.video
+
+priv const SECOND_ASSET: str = "0199f0d0-0000-7000-8000-000000000002"
+
+/// A clip of `asset` on V1 at `at` for `length` frames (of a long source), with linked sound.
+priv fn long_clip(mut v: Video, asset: str, at: i64, length: i64) -> Pair fails { sp.base.Fault } {
+    let out = apply(mut v, .AddClip {
+        source: .Footage(asset.clone())
+        track: .Some(track_id(v, "V1"))
+        at: frames(at)
+        source_in: frames(30)
+        duration: frames(length)
+        source_duration: .Some(frames(3000))
+        name: "Clip"
+        sound_track: .Some(track_id(v, "A1"))
+    })?
+    Pair { picture: out.clip_ids[0], sound: out.clip_ids[1] }
+}
+
+/// The first asset draws red and the second blue, and they sound as steady 0.5 and 0.25.
+priv fn color_at(v: Video, at: i64) -> [u8; 4] {
+    frame(v, frames(at), 8, 8, false) { c, _ =>
+        .Some(sp.imaging.Pixels.filled(8, 8, if c.source.asset() == ASSET { [200, 0, 0, 255] } else { [0, 0, 200, 255] }))
+    }.pixel(4, 4)
+}
+
+priv fn level_at(v: Video, at: i64) -> f32 {
+    let out = Vec.filled<f32>(2, 0.0)
+    sound(v, frames(at), mut out.slice_mut(0, 2)) { c, _, gain, mut window =>
+        for i in 0..window.len() { window[i] += (if c.source.asset() == ASSET { 0.5 } else { 0.25 }) * gain }
+    }
+    out[0]
+}
+
+test "a fade in rises from the background" {
+    let v = Video.new("Edit", 8, 8, RATE)
+    let a = long_clip(mut v, ASSET, 0, 60)?.picture
+    let _ = apply(mut v, .SetFades { clip: a, fade_in: .Some(frames(30)) })?
+    assert color_at(v, 0)[0] == 0
+    let middle = color_at(v, 15)[0]
+    assert middle > 70 && middle < 130
+    assert color_at(v, 40)[0] == 200
+    assert std.f32.abs(level_at(v, 0)) < 0.01
+}
+
+test "crossing a neighbor makes a crossfade" {
+    let v = Video.new("Edit", 8, 8, RATE)
+    let a = long_clip(mut v, ASSET, 0, 60)?.picture
+    let b = long_clip(mut v, SECOND_ASSET, 90, 60)?
+    // B dragged 40 frames earlier, across A's last 10.
+    let _ = apply(mut v, .Move { clips: [b.picture], by: frames(-40), crossfade: true })?
+    let moved = v.clip(found(v, b.picture)?).clone()
+    assert (moved.start, moved.fade_in, moved.crossfade) == (frames(50), frames(10), true)
+    assert v.clip(found(v, a)?).end() == frames(50)
+    assert v.clip(found(v, b.sound)?).crossfade
+    // Half way through, both show and both sound.
+    let mixed = color_at(v, 55)
+    assert mixed[0] > 60 && mixed[2] > 60
+    assert level_at(v, 55) > 0.3 && level_at(v, 55) < 0.45
+}
+
+test "an edge dragged across a neighbor crossfades instead of stopping" {
+    let v = Video.new("Edit", 8, 8, RATE)
+    let a = long_clip(mut v, ASSET, 0, 60)?.picture
+    let b = long_clip(mut v, SECOND_ASSET, 60, 60)?.picture
+    let plain = v.clone()
+    assert v.trim(b, .Start, frames(-20), false, true)? == frames(-20)
+    let crossed = v.clip(found(v, b)?).clone()
+    assert (crossed.start, crossed.fade_in, crossed.crossfade) == (frames(40), frames(20), true)
+    assert v.clip(found(v, a)?).end() == frames(40)
+    // Without crossfading the edge stops at the neighbor.
+    assert plain.trim(b, .Start, frames(-20), false, false)? == ZERO
+    // A split keeps the fade in on the left and the fade out on the right.
+    let _ = apply(mut v, .SetFades { clip: b, fade_out: .Some(frames(10)) })?
+    let right_id = v.split(frames(80), [b])?[0]
+    let left = v.clip(found(v, b)?).clone()
+    let right = v.clip(found(v, right_id)?).clone()
+    assert (left.fade_in, left.fade_out) == (frames(20), ZERO)
+    assert (right.fade_in, right.fade_out, right.crossfade) == (ZERO, frames(10), false)
+}

@@ -1,0 +1,39 @@
+/// Copying a database other connections have open. Not part of the upstream package.
+namespace bsqlite
+
+/// Writes the database as this connection's open transaction sees it to `path`, which must not
+/// exist: page for page what the main file would hold if the whole log were folded into it. The
+/// transaction pins what is read, so no other connection's commit or checkpoint can tear the copy.
+/// The caller deletes the file if this fails, and makes sure it reaches the disk.
+pub fn Database.write_copy(mut db: Database, path: str) needs { std.sys.Fs } fails { Error } {
+    if !in_transaction(db.session.pager) { fail Error.Transaction }
+    db_check_active_entry(mut db)?
+    let g = db.session.pager.pool.geometry
+    let pages = page_count(db.session.pager)
+    if pages == 0 { fail Error.Truncated }
+    let to = std.sys.Fs.open(path, .CreateNew) catch { e => fail io_to_err(e) }
+    defer std.sys.Fs.close_quiet(move to)
+    let page = std.bytes.Bytes.new()
+    let batch = std.bytes.Bytes.new()
+    for number in 1..=pages {
+        if number == lock_page(g) {
+            // SQLite never stores anything in the page its lock bytes are in.
+            batch.resize(batch.len() + g.size, 0)
+        } else {
+            let _ = page_into(mut db.session.pager, number.to_u32(), mut page)?
+            if page.len() != g.size { fail Error.Truncated }
+            batch.push_bytes(page.view_of())
+        }
+        if batch.len() >= 1_048_576 || number == pages {
+            std.sys.Fs.write_all(to, batch.view_of()) catch { e => fail io_to_err(e) }
+            batch.clear()
+        }
+    }
+}
+
+/// Whether the file this connection opened is still the one its path names. Another program may have
+/// deleted it, or put another in its place, which Windows allows for a file opened from Blood.
+pub fn Database.in_place(db: Database) -> bool needs { std.sys.Fs } {
+    let .Some(main) = db.session.pager.files.main else { return false }
+    (try check_name(db.session.pager.files.path, main, .AllowAliases)) is .Ok
+}

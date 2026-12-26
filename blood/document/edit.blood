@@ -1,0 +1,157 @@
+namespace sp.document
+
+/// Runs commands on a document for `editor`, starting from `base` when given and otherwise from
+/// where they are. Undo and redo step through history. Other commands each make a revision, or with
+/// `as_one`, those between steps make one revision together, and either all apply or none do.
+/// Commands before one that fails keep their revisions. No commands just moves to `base`.
+pub fn execute<M: Model<D, C, O>, D: std.Json + std.Eq + std.Clone + std.Storable, C: std.Json + std.Clone + std.Storable, O>(model: M, path: str, editor: Editor, base: Option<sp.revisions.Id>, commands: Vec<C>, as_one: bool) -> Edited<D, O> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    execute_with(model, path, editor, base, commands, as_one, { _d, mut _c => .Ok(()) }, { mut d, c, fresh => try apply_plainly(model, mut d, c, fresh) })?
+}
+
+/// Like `execute`, for an engine that needs services to apply commands; `apply` is as in
+/// `read_session_with`. `prepare` is called on each batch before it is stored and applied: it gets
+/// the document before the batch, and may put into the commands what they read from it, such as what
+/// a magic wand selects, so that replaying them later does the same.
+pub fn execute_with<M: Model<D, C, O>, D: std.Json + std.Eq + std.Clone + std.Storable, C: std.Json + std.Clone + std.Storable, O>(model: M, path: str, editor: Editor, base: Option<sp.revisions.Id>, commands: Vec<C>, as_one: bool, prepare: |D, mut Vec<C>| -> Result<(), sp.base.Fault> from {}, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) -> Edited<D, O> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if commands.is_empty() && base.is_none() { fail sp.base.Fault.new("there is nothing to do") }
+    sp.revisions.edit(path) { mut s => try run(model, mut s, path, editor, base, commands, as_one, prepare, apply) }?
+}
+
+priv fn run<M: Model<D, C, O>, D: std.Json + std.Eq + std.Clone + std.Storable, C: std.Json + std.Clone + std.Storable, O>(model: M, mut s: sp.revisions.Store, path: str, editor: Editor, base: Option<sp.revisions.Id>, commands: Vec<C>, as_one: bool, prepare: |D, mut Vec<C>| -> Result<(), sp.base.Fault> from {}, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) -> Edited<D, O> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let info = checked_info(model, mut s, path)?
+    let session = enter(model, mut s, path, info, editor)?
+    let .Some(found) = s.session(session, info.default_track_id)? else { fail sp.base.Fault.new("session $session does not exist") }
+    let from = base ?? found.cursor
+    let files = sp.revisions.files_folder(path, info.project_id)
+    // A step at the start needs only the document it steps to.
+    let first: Option<Step> = if from == found.cursor && !commands.is_empty() { Model.step<M>(commands[0]) } else { .None }
+    let outputs: Vec<O> = []
+    let w = if first is .Some(step) {
+        let (target, at) = step_from(model, mut s, session, from, files, step, apply)?
+        outputs.push(Model.stepped<M>(step))
+        Work { info, files, session, cursor: target, at }
+    } else {
+        let at = load(model, mut s, files, from, apply)?
+        if from != found.cursor { s.move_session(session, found.cursor, from)? }
+        Work { info, files, session, cursor: from, at }
+    }
+    let batch: Vec<C> = []
+    for i in (if first is .Some { 1u64 } else { 0u64 })..commands.len() {
+        let command = commands[i]
+        if Model.step<M>(command) is .Some(step) {
+            flush(model, mut s, mut w, mut batch, mut outputs, prepare, apply)?
+            let (target, at) = step_from(model, mut s, w.session, w.cursor, w.files, step, apply)?
+            w.cursor = target
+            w.at = move at
+            outputs.push(Model.stepped<M>(step))
+        } else if Model.transient<M>(command) {
+            flush(model, mut s, mut w, mut batch, mut outputs, prepare, apply)?
+            let one: Vec<C> = [command.clone()]
+            for output in move apply(mut w.at.document, one, false)? { outputs.push(move output) }
+        } else {
+            batch.push(command.clone())
+            if !as_one { flush(model, mut s, mut w, mut batch, mut outputs, prepare, apply)? }
+        }
+    }
+    flush(model, mut s, mut w, mut batch, mut outputs, prepare, apply)?
+    Edited { view: view(mut s, w.at.document, w.cursor)?, outputs }
+}
+
+/// The session an edit is made in, set up if it is new.
+priv fn enter<M: Model<D, C, O>, D, C, O>(model: M, mut s: sp.revisions.Store, path: str, info: sp.revisions.ProjectInfo, editor: Editor) -> sp.revisions.Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let track = info.default_track_id
+    match editor {
+        .Joined { actor, session } => {
+            let newest = s.most_recent_cursor(track)?
+            s.resume_session(session, actor, track, newest)?.id
+        }
+        .Existing { session } => session
+        .Together { agent, person, person_session } => {
+            // Catch the person up with this agent's earlier work, or notice that they have gone
+            // their own way, then continue (or start) working together from where they are.
+            if s.session(person_session, track)?.is_some() {
+                let _ = s.follow(person_session)?
+                if s.active_together(person_session)? is .Some(c) { return c.agent_session }
+            }
+            start(model, mut s, path, person, person_session, agent, .Together)?.agent_session
+        }
+    }
+}
+
+/// Applies the gathered commands as one revision, or none if they change nothing.
+priv fn flush<M: Model<D, C, O>, D: std.Json + std.Eq + std.Clone + std.Storable, C: std.Json + std.Clone + std.Storable, O>(model: M, mut s: sp.revisions.Store, mut w: Work<D>, mut batch: Vec<C>, mut outputs: Vec<O>, prepare: |D, mut Vec<C>| -> Result<(), sp.base.Fault> from {}, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if batch.is_empty() { return }
+    let commands = std.mem.take(mut batch)
+    prepare(w.at.document, mut commands)?
+    // Two forms of each command: one naming unpacked files, to apply, and one naming files kept in
+    // the document, to store.
+    let stored = commands.clone()
+    let kept: Vec<sp.revisions.File> = []
+    let whole = false
+    for i in 0..commands.len() {
+        if Model.unreplayable<M>(commands[i]) is .Some(rest) {
+            whole = true
+            stored[i] = rest.clone()
+        }
+        let used = Model.command_files<M>(commands[i])
+        if used.is_empty() { continue }
+        let unpacked: Vec<str> = []
+        let names: Vec<str> = []
+        for file in used {
+            let (reference, content) = embed(file)?
+            unpacked.push(unpack(w.files, reference, content.bytes)?)
+            names.push("$PREFIX${file_name(reference)}")
+            if !kept.any({ k => k.sha256 == content.sha256 }) { kept.push(content) }
+        }
+        Model.set_command_files<M>(mut commands[i], unpacked)
+        Model.set_command_files<M>(mut stored[i], names)
+    }
+    let next = w.at.document.clone()
+    let done = apply(mut next, commands, false)?
+    if next != w.at.document {
+        let label = if done.len() == 1 { Model.describe<M>(done[0]) } else { "Applied ${done.len()} edits" }
+        let json: Vec<u8> = []
+        json.push_bytes(std.json.encode(stored))
+        let replayed = w.at.commands + commands.len()
+        let bytes = w.at.bytes + json.len()
+        let full = whole || replayed >= SNAPSHOT_COMMANDS || bytes >= SNAPSHOT_BYTES
+        let payload: Option<sp.revisions.Payload> = .None
+        if full {
+            let (made, files) = snapshot(model, next)?
+            payload = .Some(made)
+            for file in move files { if !kept.any({ k => k.sha256 == file.sha256 }) { kept.push(file) } }
+        }
+        let revision = s.append(sp.revisions.NewRevision {
+            track: w.info.default_track_id, session: w.session, expected_parent: w.cursor, application_version: APPLICATION_VERSION
+            label: .Some(label), command_count: commands.len().to_u32()
+            operations: sp.revisions.Payload { encoding: sp.revisions.Encoding { family: "${Model.application<M>()}.operations", version: VERSION }, bytes: json }
+            snapshot: payload, files: kept
+        })?
+        w.cursor = revision.id
+        w.at = Loaded { document: next, commands: if full { 0 } else { replayed }, bytes: if full { 0 } else { bytes } }
+    }
+    for output in move done { outputs.push(move output) }
+}
+
+/// Moves a session at `from` back one revision, or forward to the one it last left, or the only one.
+/// Returns where it is then, and the document there.
+priv fn step_from<M: Model<D, C, O>, D: std.Json + std.Clone + std.Storable, C: std.Json + std.Clone, O>(model: M, mut s: sp.revisions.Store, session: sp.revisions.Id, from: sp.revisions.Id, files: str, step: Step, apply: |mut D, Vec<C>, bool| -> Result<Vec<O>, sp.base.Fault> from {}) -> (sp.revisions.Id, Loaded<D>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let target = match step {
+        .Undo => {
+            let .Some(parent) = s.revision(from)?.parent_id else { fail sp.base.Fault.new("nothing to undo") }
+            parent
+        }
+        .Redo => {
+            if s.preferred_child(session, from)? is .Some(child) { child } else {
+                let children = s.children(from)?
+                if children.is_empty() { fail sp.base.Fault.new("nothing to redo") }
+                if children.len() > 1 { fail sp.base.Fault.new("choose which future to follow") }
+                children[0]
+            }
+        }
+    }
+    let at = load(model, mut s, files, target, apply)?
+    if step == .Undo { s.remember_child(session, target, from)? }
+    s.move_session(session, from, target)?
+    (target, at)
+}

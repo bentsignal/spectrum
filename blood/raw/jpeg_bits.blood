@@ -1,0 +1,347 @@
+namespace sp.raw
+
+// The bits of a JPEG picture's data. Damaged files must give the same pixels as in Spectrum's Rust
+// version, so the way a reader runs past a marker or the end of the file is kept as it is there.
+
+/// The place in a block each coefficient belongs to, in the order they are stored.
+pub const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+]
+
+priv const LOOK: u32 = 9
+
+priv const RST: u8 = 0xd0
+priv const EOI: u8 = 0xd9
+priv const SOS: u8 = 0xda
+
+/// A table of codes. `look` answers for codes up to nine bits: the length above the lowest nine
+/// bits, the symbol in them. `quick` answers for a code and its value at once where both fit.
+pub struct JpegTable {
+    made: bool = false
+    top: [i32; 18] = [0; 18]
+    offset: [i32; 18] = [0; 18]
+    look: [i32; 512] = [5120; 512]
+    quick: [i32; 512] = [0; 512]
+    values: [u8; 256] = [0; 256]
+}
+
+@overflow(wrap)
+pub fn JpegTable.new(counts: [u8; 17], values: [u8; 256], dc: bool) -> JpegTable fails { sp.base.Fault } {
+    let t = JpegTable { made: true, values }
+    let sizes: [u32; 257] = [0; 257]
+    let codes: [u32; 257] = [0; 257]
+    let n: u64 = 0
+    for l in 1..=16u32 { for _ in 0..counts[l.to_u64()] { sizes[n] = l; n += 1 } }
+    let code: u32 = 0
+    let size = sizes[0]
+    let p: u64 = 0
+    while sizes[p] != 0 {
+        while sizes[p] == size { codes[p] = code; code += 1; p += 1 }
+        t.top[size.to_u64()] = (code << (16 - size)).to_i32()
+        if code >= 1u32 << size { fail jpeg_damaged() }
+        code = code << 1
+        size += 1
+    }
+    p = 0
+    for l in 0..=16u64 {
+        if counts[l] == 0 { t.top[l] = -1 }
+        else {
+            t.offset[l] = p.to_i32() - codes[p].to_i32()
+            p += counts[l].to_u64()
+        }
+    }
+    t.top[17] = 0xf_ffff
+    for i in 0..n {
+        if dc && values[i] > 15 { fail jpeg_damaged() }
+        let l = sizes[i]
+        if l > LOOK { continue }
+        let first = (codes[i] << (LOOK - l)).to_u64()
+        for j in first..first + (1u64 << (LOOK - l).to_u64()) {
+            t.look[j] = ((l << LOOK) | values[i].to_u32()).to_i32()
+            // Entry 255 is taken for "no code", as in the Rust version.
+            if dc || i >= 255 { continue }
+            let run = (values[i] >> 4).to_i32()
+            let bits = (values[i] & 15).to_u32()
+            if bits == 0 || l + bits > LOOK { continue }
+            let v = (((j.to_u32() << l) & 511) >> (LOOK - bits)).to_i32()
+            if v < (1u32 << (bits - 1)).to_i32() { v += 1 - (1u32 << bits).to_i32() }
+            if v >= -128 && v <= 127 { t.quick[j] = v * 256 + run * 16 + (l + bits).to_i32() }
+        }
+    }
+    move t
+}
+
+pub fn jpeg_damaged() -> sp.base.Fault { sp.base.Fault.new("the JPEG data is damaged") }
+
+/// The bits read so far. The next bit is the top one of `ready`; `left` says how many are real.
+/// Bits taken with `take` come round to the bottom of `ready`.
+@derive(std.Copy)
+pub struct JpegBits {
+    buffer: u64 = 0
+    ready: u64 = 0
+    left: u32 = 0
+    /// Where in the file the next byte is.
+    at: u64 = 0
+    /// The second byte of the marker that stopped the reading, or 0.
+    marker: u8 = 0
+    /// How often a byte was wanted after the end.
+    over: u64 = 0
+    ended: bool = false
+    /// For progressive files: the value of the lowest bit in this pass, the first and last
+    /// coefficients of the pass, and how many blocks without any are left.
+    low: i32 = 1
+    first: u64 = 0
+    last: u64 = 0
+    run: i32 = 0
+}
+
+pub fn JpegBits.reset(mut b: JpegBits) {
+    b.left = 0
+    b.marker = 0
+    b.buffer = 0
+    b.ready = 0
+    b.run = 0
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn JpegBits.fill(mut b: JpegBits, src: [u8]) fails { sp.base.Fault } {
+    if b.left >= 32 { return }
+    if b.marker == 0 && !b.ended && b.over == 0 && b.at + 4 <= src.len() {
+        let w = std.bytes.load_u32_be(src, b.at)
+        if ((~w - 0x0101_0101) & w & 0x8080_8080) == 0 {
+            b.left += 32
+            b.buffer = (b.buffer << 32) | w.to_u64()
+            b.ready = b.buffer << (64 - b.left)
+            b.at += 4
+            return
+        }
+    }
+    b = fill_past_marks(b, src)?
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn fill_past_marks(from: JpegBits, src: [u8]) -> JpegBits fails { sp.base.Fault } {
+    let b = from
+    if b.marker != 0 || b.ended {
+        b.buffer = b.buffer << 32
+        b.left += 32
+        b.ready = b.buffer << (64 - b.left)
+        return b
+    }
+    if b.over > 0 {
+        if b.left == 0 { fail jpeg_damaged() }
+        return b
+    }
+    for _ in 0..4 {
+        let v = b.next_byte(src)
+        if b.at >= src.len() { b.over += 1 }
+        b.buffer = (b.buffer << 8) | v.to_u64()
+        b.left += 8
+        if v != 0xff { continue }
+        let m = b.next_byte(src)
+        while m == 0xff { m = b.next_byte(src) }
+        if m == 0 { continue }
+        b.buffer = b.buffer >> 8
+        b.left -= 8
+        if b.left != 0 { b.ready = b.buffer << (64 - b.left) }
+        b.marker = m
+        if !known_marker(m) { fail jpeg_damaged() }
+        if m == EOI {
+            b.buffer = b.buffer << 8
+            b.left += 8
+            b.ready = b.buffer << (64 - b.left)
+        }
+        return b
+    }
+    b.ready = b.buffer << (64 - b.left)
+    b
+}
+
+pub fn known_marker(m: u8) -> bool {
+    m == 0xfe || (m >= 0xc0 && m <= 0xc2) || m == 0xc4 || m == 0xcc || (m >= 0xd0 && m <= 0xe2) && m != 0xde && m != 0xdf || m == 0xed || m == 0xee
+}
+
+/// The next byte, or 0 after the end.
+pub fn JpegBits.next_byte(mut b: JpegBits, src: [u8]) -> u8 {
+    if b.at >= src.len() { return 0 }
+    b.at += 1
+    src[b.at - 1]
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn JpegBits.drop(mut b: JpegBits, n: u32) {
+    b.left = if n > b.left { 0 } else { b.left - n }
+    b.ready = b.ready << n
+}
+
+/// Takes `n` bits, 0 to 16. Taking more than there are makes the count wrap at 256.
+@inline(always)
+@overflow(wrap)
+pub fn JpegBits.take(mut b: JpegBits, n: u32) -> i32 {
+    if n == 0 { return 0 }
+    b.ready = (b.ready << n) | (b.ready >> (64 - n))
+    b.left = (b.left - n) & 255
+    (b.ready & ((1u64 << n) - 1)).to_i32()
+}
+
+@inline(always)
+pub fn JpegBits.one(mut b: JpegBits) -> bool {
+    let set = b.ready >> 63 == 1
+    b.drop(1)
+    set
+}
+
+/// The next symbol, whose entry in the table's `look` is known.
+@inline(always)
+@overflow(wrap)
+pub fn JpegBits.symbol(mut b: JpegBits, t: JpegTable, entry: i32) -> i32 fails { sp.base.Fault } {
+    let length = (entry >> 9).to_u32()
+    let v = entry & 511
+    if length > LOOK {
+        let ahead = (b.ready >> 48).to_i32()
+        while length < 17 && ahead >= t.top[length.to_u64()] { length += 1 }
+        if length == 17 { fail jpeg_damaged() }
+        v = t.values[(((ahead >> (16 - length).to_i32()) + t.offset[length.to_u64()]) & 255).to_u64()].to_i32()
+    }
+    if length > b.left { fail jpeg_damaged() }
+    b.drop(length)
+    v
+}
+
+/// The number `bits` bits stand for when the first says whether it is positive.
+@inline(always)
+@overflow(wrap)
+priv fn signed_value(x: i32, bits: i32) -> i32 {
+    if x < (1u32 << (bits - 1).to_u32()).to_i32() { x + 1 - (1u32 << bits.to_u32()).to_i32() } else { x }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn JpegBits.dc(mut b: JpegBits, src: [u8], t: JpegTable, mut pred: i32) fails { sp.base.Fault } {
+    b.fill(src)?
+    let s = b.symbol(t, t.look[b.ready >> 55])?
+    if s != 0 { pred += signed_value(b.take(s.to_u32()), s) }
+}
+
+/// Reads one block of a plain JPEG and gives how many coefficients may be set.
+@overflow(wrap)
+pub fn JpegBits.block(mut whole: JpegBits, src: [u8], dc: JpegTable, ac: JpegTable, quant: [i32; 64], mut out: [i32; 64], mut pred: i32) -> u64 fails { sp.base.Fault } {
+    let b = whole
+    if b.left < 1 && b.marker != 0 { fail jpeg_damaged() }
+    b.dc(src, dc, mut pred)?
+    out[0] = pred * quant[0]
+    let at: u64 = 1
+    while at < 64 {
+        b.fill(src)?
+        let ahead = b.ready >> 55
+        let quick = ac.quick[ahead]
+        if quick != 0 {
+            at += ((quick >> 4) & 15).to_u64()
+            let to = ZIGZAG[if at > 63 { 63 } else { at }].to_u64() & 63
+            out[to] = (quick >> 8) * quant[to]
+            b.drop((quick & 15).to_u32())
+            at += 1
+            continue
+        }
+        let s = b.symbol(ac, ac.look[ahead])?
+        let run = (s >> 4).to_u64()
+        let bits = s & 15
+        if bits != 0 {
+            at += run
+            let to = ZIGZAG[at & 63].to_u64() & 63
+            out[to] = signed_value(b.take(bits.to_u32()), bits) * quant[to]
+            at += 1
+        } else if run != 15 { whole = b; return at }
+        else { at += 16 }
+    }
+    whole = b
+    64
+}
+
+/// The first pass over a block's coefficients in a progressive JPEG.
+@overflow(wrap)
+pub fn JpegBits.first_pass(mut b: JpegBits, src: [u8], ac: JpegTable, mut out: [i16]) fails { sp.base.Fault } {
+    let k = b.first
+    loop {
+        b.fill(src)?
+        let ahead = b.ready >> 55
+        let quick = ac.quick[ahead]
+        if quick != 0 {
+            k += ((quick >> 4) & 15).to_u64()
+            out[ZIGZAG[if k > 63 { 63 } else { k }].to_u64()] = ((quick >> 8) * b.low).to_i16()
+            b.drop((quick & 15).to_u32())
+            k += 1
+        } else {
+            let s = b.symbol(ac, ac.look[ahead])?
+            let run = (s >> 4).to_u64()
+            let bits = s & 15
+            if bits != 0 {
+                k += run
+                out[ZIGZAG[k & 63].to_u64()] = (signed_value(b.take(bits.to_u32()), bits) * b.low).to_i16()
+                k += 1
+            } else {
+                if run != 15 {
+                    b.run = (1u32 << run.to_u32()).to_i32() + b.take(run.to_u32()) - 1
+                    return
+                }
+                k += 16
+            }
+        }
+        if k > b.last { return }
+    }
+}
+
+/// A later pass, which adds one bit to coefficients already known and places new ones.
+@overflow(wrap)
+pub fn JpegBits.next_pass(mut b: JpegBits, src: [u8], ac: JpegTable, mut out: [i16]) fails { sp.base.Fault } {
+    let k = b.first
+    while b.run == 0 {
+        b.fill(src)?
+        let s = b.symbol(ac, ac.look[b.ready >> 55])?
+        let run = s >> 4
+        let fresh: i32 = 0
+        if s & 15 == 0 {
+            if run != 15 {
+                b.run = (1u32 << run.to_u32()).to_i32() + b.take(run.to_u32())
+                break
+            }
+        } else { fresh = if b.one() { b.low } else { -b.low } }
+        while k <= b.last {
+            let to = ZIGZAG[k & 63].to_u64()
+            let v = out[to].to_i32()
+            if v != 0 {
+                if b.left < 1 {
+                    b.fill(src)?
+                    if b.left < 1 && b.marker != 0 { fail jpeg_damaged() }
+                }
+                if b.one() && v & b.low == 0 { out[to] = (if v > 0 { v + b.low } else { v - b.low }).to_i16() }
+            } else {
+                run -= 1
+                if run < 0 { break }
+            }
+            if k == b.last { break }
+            k += 1
+        }
+        if fresh != 0 { out[ZIGZAG[k & 63].to_u64()] = fresh.to_i16() }
+        k += 1
+        if k > b.last { break }
+    }
+    if b.run <= 0 { return }
+    let any = false
+    for i in 1..64u64 { if out[i] != 0 { any = true } }
+    if any {
+        b.fill(src)?
+        while k <= b.last {
+            let to = ZIGZAG[k & 63].to_u64()
+            let v = out[to].to_i32()
+            if v != 0 && b.one() && v & b.low == 0 { out[to] = (if v >= 0 { v + b.low } else { v - b.low }).to_i16() }
+            if b.left < 1 { b.fill(src)? }
+            k += 1
+        }
+    }
+    b.run -= 1
+}

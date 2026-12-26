@@ -1,0 +1,152 @@
+/// Controls the sidebars of every editor share.
+namespace sp.app
+
+/// A titled group of sidebar controls, with an optional action on the right.
+pub fn group(title: str, move act: Option<El>) -> El {
+    div().flex().flex_col().gap(u(3.0))
+        .child(div().h(22.0).flex().items_center().justify_between().text_xs().font_medium().text_color(rgb(MUTED)).child(text(title.clone())).maybe(move act))
+}
+
+/// The slider whose value is being typed.
+pub struct Typing { pub id: u64, pub min: f32, pub max: f32, pub step: f32, pub log: bool, pub on: Msg }
+
+pub enum ControlMsg {
+    /// A slider's readout was pressed: turn it into a field.
+    Type { range: SlideRange, value: f32, on: Box<Msg> }
+    /// Ends typing; with `true` the typed value counts.
+    Typed(bool)
+}
+
+pub fn control_update(mut a: App, move m: ControlMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Type { range, value, on } => {
+            finish_typing(mut a, true)
+            a.typing = .Some(Typing { id: range.id, min: range.min, max: range.max, step: range.step, log: range.log, on: on.get() })
+            // Empty with the value as a hint, so typing replaces it.
+            a.ui.set_placeholder(.Slider, short_number(value))
+            a.ui.set_value(.Slider, "")
+            set_focus(mut a, .Field(.Slider))
+        }
+        .Typed(apply) => finish_typing(mut a, apply)
+    }
+}
+
+/// The value with two places at most, and no zeros at its end.
+pub fn short_number(v: f32) -> str {
+    let s = fixed(v, 2)
+    while s.ends_with("0") { s = s[..s.len() - 1].clone() }
+    if s.ends_with(".") { s = s[..s.len() - 1].clone() }
+    s
+}
+
+/// The number with this many places, rounded as Rust's `{:.n}` does.
+pub fn fixed(v: f32, places: u32) -> str {
+    let unit = 1i64
+    for _ in 0..places { unit *= 10 }
+    let scaled = std.f64.abs(v.to_f64()) * unit.to_f64()
+    let whole = std.f64.floor(scaled)
+    let n = whole.to_i64()
+    if scaled - whole > 0.5 || scaled - whole == 0.5 && n % 2 == 1 { n += 1 }
+    let out = if v < 0.0 { "-" } else { "" }
+    out.push_i64(n / unit)
+    if places == 0 { return out }
+    let rest = "${n % unit}"
+    out.push(".")
+    for _ in rest.len()..places.to_u64() { out.push("0") }
+    out.push(rest)
+    out
+}
+
+/// The first number in `s`, whatever units follow it.
+pub fn typed_number(s: str) -> Option<f32> {
+    let plain = s.replace("−", "-")
+    let b: [u8] = plain
+    let from = 0u64
+    while from < b.len() && !is_part(b[from], true) { from += 1 }
+    let to = from
+    while to < b.len() && is_part(b[to], to == from) { to += 1 }
+    if to == from { return .None }
+    let v = std.num.parse_f64(plain[from..to]) catch { _ => return .None }
+    if v.is_finite() { .Some(v.to_f32()) } else { .None }
+}
+
+priv fn is_part(c: u8, first: bool) -> bool { c >= '0' && c <= '9' || c == '.' || first && c == '-' }
+
+/// Ends typing into a slider; with `apply` the typed value moves it, as dragging would.
+pub fn finish_typing(mut a: App, apply: bool) needs { Outside } {
+    let held = std.mem.take(mut a.typing)
+    if move held is .Some(t) {
+        a.ui.stale = true
+        if !apply { return }
+        let .Some(n) = typed_number(a.ui.value(.Slider)) else { return }
+        let value = std.f32.max(std.f32.min(n, t.max), t.min)
+        let _ = a.ui.slides.remove(t.id)
+        let ev = Ev { value }
+        update(mut a, t.on, mut ev)
+    }
+}
+
+/// A label, a readout that can be clicked to type an exact value, and the slider. Enter or clicking
+/// away applies the value; Escape cancels.
+pub fn slider_row(a: App, label: str, value: str, move s: Slide) -> El {
+    div().flex().flex_col().gap(u(1.0))
+        .child(div().flex().items_center().justify_between().text_sm().child(text(label.clone())).child(readout(a, value, s)))
+        .child(div().child(slider(a.ui, move s)))
+}
+
+priv fn readout(a: App, value: str, s: Slide) -> El {
+    let id = slide_id(s.id, s.which)
+    if a.typing is .Some(t) && t.id == id { return div().w(76.0).child(field(a.ui, .Slider, FieldLook { size: .XSmall })) }
+    let range = SlideRange { id, min: s.min, max: s.max, step: s.step, log: s.log }
+    div().id_of("slider-value", id).px(u(1.0)).rounded_sm().cursor(.Text).text_color(rgb(MUTED))
+        .hover(Change { color: .Some(rgb(TEXT)), fill: .Some(.Solid(rgb(HOVER))) }).say(value.clone())
+        .on_click(.Control(.Type { range, value: s.value, on: Box.new(s.on.clone()) }))
+}
+
+/// One of `segmented`'s: what it says and does.
+pub struct Segment { pub icon: Option<Icon> = .None, pub label: str, pub msg: Msg }
+
+/// Equal-width segments with one selected.
+pub fn segmented(name: str, items: Vec<Segment>, selected: u64) -> El {
+    let e = div().flex().p(3.0).gap(2.0).rounded_lg().bg(rgb(SURFACE))
+    for i in 0..items.len() {
+        let on = i == selected
+        let one = div().id_of(name, i).flex_1().h(30.0).flex().items_center().justify_center().gap(u(2.0)).rounded_md().text_sm()
+            .text_color(rgb(if on { TEXT } else { MUTED }))
+        one = if on { one.bg(rgb(SELECTED)) } else { one.hover(Change { color: .Some(rgb(TEXT)) }) }
+        if items[i].icon is .Some(k) { one = one.child(icon_small(k)) }
+        e = e.child(one.child(text(items[i].label.clone())).on_click(items[i].msg.clone()))
+    }
+    e
+}
+
+/// A full-width dropdown field. `open` answers a press with `open_menu(…, .Under(named(name)))`,
+/// with a menu at least `CHOICES_WIDTH` wide.
+pub fn choice_field(ui: Ui, name: str, label: str, move open: Msg) -> El {
+    let is_open = ui.menu_open(name)
+    let e = div().id("$name-field").w_full().h(34.0).px(u(3.0)).flex().items_center().justify_between().rounded_lg().border_1()
+        .border_color(rgb(if is_open { 0x444444 } else { 0x2e2e2e })).bg(rgb(SURFACE)).text_sm().hover(lit(HOVER))
+        .child(div().truncate().say(label.clone()))
+        .child(icon_xsmall(.ChevronsUpDown).text_color(rgb(MUTED)))
+    dropdown(ui, name, .TopLeft, e, open)
+}
+
+pub const CHOICES_WIDTH: f32 = 255.0
+
+/// A toggle that fills its share of a row; on shows a raised surface.
+pub fn chip(name: str, label: str, on: bool) -> El {
+    let e = div().id(name).flex_1().h(30.0).flex().items_center().justify_center().rounded_md().border_1().text_sm()
+    e = if on { e.bg(rgb(SELECTED)).border_color(rgb(0x3a3a3a)).text_color(rgb(TEXT)) } else { e.border_color(rgb(0x262626)).text_color(rgb(FAINT)).hover(Change { color: .Some(rgb(MUTED)) }) }
+    e.say(label.clone())
+}
+
+/// An on/off switch with its label. On is a light track with a dark knob at the right, off a dark
+/// track with a light knob at the left, so the state reads at a glance.
+pub fn toggle(name: str, label: str, on: bool) -> El {
+    let (track, knob) = if on { (0xe6e6e6u32, 0x141414u32) } else { (0x333333u32, 0xf4f4f4u32) }
+    let rail = div().w(32.0).h(18.0).flex_none().rounded_full().bg(rgb(track)).flex().items_center().px(2.0)
+    if on { rail = rail.justify_end() }
+    div().id(name).flex().items_center().gap(u(2.0)).cursor_pointer()
+        .child(rail.child(div().size(14.0).rounded_full().bg(rgb(knob))))
+        .child(div().text_sm().say(label.clone()))
+}

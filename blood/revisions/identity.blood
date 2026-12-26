@@ -1,0 +1,58 @@
+namespace sp.revisions
+
+/// The lasting session kept in `dir`, made the first time it is asked for. Every Spectrum on this
+/// computer that opens the library shares it.
+pub fn local_session(dir: str) -> Id needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    std.sys.Fs.make_dir_all(dir) catch { e => fail sp.base.io(e, "could not make $dir") }
+    let path = join(dir, "local-session-id")
+    locked(join(dir, "local-session.lock")) { _ =>
+        if std.sys.Fs.exists(path) catch { e => fail sp.base.io(e, "could not read $path") } {
+            let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $path") }
+            let .Some(id) = Id.from_bytes(bytes) else { fail corrupt("local session identity has the wrong length") }
+            id
+        } else {
+            let id = Id.new()?
+            std.sys.Fs.write_durable(path, id.bytes(), .Stable) catch { e => fail sp.base.io(e, "could not write $path") }
+            id
+        }
+    }?
+}
+
+priv const LOCK_PATIENCE_NS: u64 = 30_000_000_000
+
+/// A lock file this program holds.
+priv struct Lock { path: str, id: Option<std.sys.FileId> }
+
+/// Whether the lock still keeps others out. Deleting the file, as the Rust version does when it
+/// throws a working copy away, lets the next program make and hold another one.
+priv fn held(l: Lock) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(l.path) { .Ok(found) => l.id is .Some && found.file_id() == l.id, .Err(_) => false }
+}
+
+/// Runs `body` holding the lock file at `path`, as every program that uses the file beside it does.
+/// Waits its turn: a few programs may each save something first. It gives up after half a minute,
+/// when one of them must be stuck.
+priv fn locked<T>(path: str, body: |Lock| -> T from {} fails E) -> T needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault, E } {
+    let start = std.sys.Clock.now()
+    loop {
+        std.sys.Fs.make_dir_all(folder_of(path)) catch { e => fail sp.base.io(e, "could not make ${folder_of(path)}") }
+        let refused = {
+            let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch { e => fail sp.base.io(e, "could not open $path") }
+            defer std.sys.Fs.close_quiet(move fd)
+            match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+                .Ok(_) => {
+                    defer { let _ = try std.sys.Fs.lock(fd, .Unlock) }
+                    let id: Option<std.sys.FileId> = match try std.sys.Fs.stat_fd(fd) { .Ok(found) => found.file_id(), .Err(_) => .None }
+                    let lock = Lock { path: path.clone(), id }
+                    if held(lock) { return body(lock)? }
+                    "it was replaced"
+                }
+                .Err(e) => "$e"
+            }
+        }
+        if std.sys.Clock.now() - start > LOCK_PATIENCE_NS {
+            fail sp.base.Fault.new("another program is saving this document and has not finished; try again in a moment ($refused)")
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}

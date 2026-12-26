@@ -1,0 +1,117 @@
+namespace sp.app
+
+/// A line that slides in at the top right and leaves by itself, as gpui-component's Notification.
+pub struct Notice {
+    pub kind: NoticeKind = .Plain
+    pub message: str
+    /// A button in it: what it says and does.
+    pub action: Option<(str, Msg)> = .None
+    /// Pressing the notice itself does this and closes it.
+    pub on: Option<Msg> = .None
+    pub id: u64 = 0
+    pub opened: i64 = 0
+    /// When it began to leave.
+    pub leaving: Option<i64> = .None
+}
+
+@derive(Copy, Eq)
+pub enum NoticeKind { Plain, Info, Success, Error }
+
+priv const NOTICE_TIME: i64 = 250 * MS
+
+pub fn notice(kind: NoticeKind, move message: str) -> Notice { Notice { kind, message } }
+
+pub fn Notice.action(move n: Notice, move label: str, move msg: Msg) -> Notice { n.action = .Some((label, msg)); n }
+
+pub fn Notice.on_click(move n: Notice, move msg: Msg) -> Notice { n.on = .Some(msg); n }
+
+/// Shows a notice for five seconds.
+pub fn Ui.notify(mut ui: Ui, move n: Notice) {
+    let id = ui.after(5000, .Nothing)
+    ui.cancel(id)
+    n.id = id
+    n.opened = ui.now
+    ui.notices.push(n)
+    let _ = ui.after(5000, .Ui(.NoticeLeave(id)))
+    ui.stale = true
+}
+
+/// Starts it on its way out. It is gone before the slide is done, as in the Rust app.
+pub fn Ui.dismiss_notice(mut ui: Ui, id: u64) {
+    let began = false
+    let now = ui.now
+    for n in mut ui.notices {
+        if n.id == id && n.leaving.is_none() {
+            n.leaving = .Some(now)
+            began = true
+        }
+    }
+    if !began { return }
+    let _ = ui.after(150, .Ui(.NoticeGone(id)))
+    ui.stale = true
+}
+
+pub fn use_notice(mut a: App, id: u64, button: bool) needs { Outside } {
+    let does: Option<Msg> = .None
+    for n in a.ui.notices {
+        if n.id != id { continue }
+        if button { if n.action is .Some(act) { does = .Some(act.1.clone()) } } else { does = n.on.clone() }
+    }
+    if !button { a.ui.dismiss_notice(id) }
+    let .Some(msg) = does else { return }
+    let ev = Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods }
+    update(mut a, move msg, mut ev)
+}
+
+pub fn Notice.moves(n: Notice, now: i64) -> bool { now - (n.leaving ?? n.opened) < NOTICE_TIME }
+
+/// The last ten, the oldest on top.
+pub fn notice_layer(a: App) -> Option<El> {
+    if a.ui.notices.is_empty() { return .None }
+    let list = v_flex().id("notification-list").h(a.ui.height - 8.0).gap(u(3.0))
+    let count = a.ui.notices.len()
+    for i in (if count > 10 { count - 10 } else { 0 })..count { list = list.child(notice_card(a.ui, a.ui.notices[i])) }
+    .Some(div().absolute().top(0.0).right(0.0).child(div().absolute().top(u(4.0)).right(u(4.0)).child(list)))
+}
+
+priv fn notice_card(ui: Ui, n: Notice) -> El {
+    let e = h_flex().id_of("notification", n.id).mark_of("notification", n.id).occlude().relative().w(u(112.0)).border_1().border_color(rgb(KIT_BORDER))
+        .bg(rgb(KIT_POPOVER)).rounded(KIT_RADIUS_LARGE).py(u(3.5)).px(u(4.0)).gap(u(3.0))
+    let sign = n.kind.sign()
+    if sign is .Some((i, color)) {
+        e = e.child(div().absolute().py(u(3.5)).left(u(4.0)).child(icon(i).text_color(rgb(color))))
+    }
+    e = e.child(v_flex().flex_1().overflow_hidden().when(sign.is_some(), { move t => t.pl(u(6.0)) }).child(div().text_sm().say(n.message.clone())))
+    if n.action is .Some((label, _)) {
+        e = e.child(button("action").ghost().small().label(label.clone()).on_click(.Ui(.NoticeAction(n.id))).el().mr(u(3.5)))
+    }
+    if n.on.is_some() { e = e.on_click(.Ui(.NoticeUsed(n.id))) }
+    // Its close button shows while the pointer is anywhere on it.
+    let close = h_flex().absolute().top(u(3.5)).right(u(3.5))
+        .child(button("close").icon(.Close).ghost().xsmall().on_click(.Ui(.NoticeLeave(n.id))).el())
+    e = e.child(if ui.points_at(mixed(named("notification"), n.id)) { close } else { close.invisible() })
+    if n.leaving is .Some(from) {
+        let gone = bezier(0.0, 1.0, part_done(ui.now, from, NOTICE_TIME))
+        return e.left(45.0 * gone).opacity(1.0 - gone)
+    }
+    let come = bezier(0.0, 1.0, part_done(ui.now, n.opened, NOTICE_TIME))
+    e.top(45.0 * come - 45.0).opacity(come).when(come >= 0.85, { move t => t.shadow_md() })
+}
+
+priv fn NoticeKind.sign(k: NoticeKind) -> Option<(Icon, u32)> {
+    match k {
+        .Plain => .None
+        .Info => .Some((.Info, 0x0c4a6e))
+        .Success => .Some((.CircleCheck, 0x14532d))
+        .Error => .Some((.CircleX, KIT_DANGER))
+    }
+}
+
+/// Whether the pointer is over the element marked `mark`, with nothing in front keeping it.
+pub fn Ui.points_at(ui: Ui, mark: u64) -> bool {
+    for i in 0..ui.over {
+        let h = ui.under[i].to_u64()
+        if h < ui.frame.hits.len() && ui.frame.spots[ui.frame.hits[h].spot.to_u64()].node.mark == mark { return true }
+    }
+    false
+}

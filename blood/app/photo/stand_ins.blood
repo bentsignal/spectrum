@@ -1,0 +1,24 @@
+/// A canvas shows an image edited since its last full picture from a quick stand-in
+/// (`Service.resolve_for_display`). Its full picture is made here in the background, and the canvas
+/// draws again from it when it is done.
+namespace sp.app
+
+/// Makes the full pictures of `images` for a canvas, unless already under way.
+pub fn make_full_previews(mut a: App, canvas: sp.revisions.Id, images: Vec<sp.revisions.Id>) {
+    for image in images {
+        if a.image.making.contains((canvas, image)) { continue }
+        a.image.making.push((canvas, image))
+        // Asked for only once the image shows larger than its stand-in, so the person waits for it.
+        a.send(.Now, .Image(.FullPreview { canvas, image }))
+    }
+}
+
+priv fn make_full_preview(root: str, image: sp.revisions.Id) -> str needs { Away } {
+    problem(try { let _ = sp.assets.Service.open(root)?.preview(image)? })
+}
+
+priv fn full_preview_made(mut a: App, canvas: sp.revisions.Id, image: sp.revisions.Id, wrong: str) needs { Outside } {
+    for i in 0..a.image.making.len() { if a.image.making[i] == (canvas, image) { let _ = try a.image.making.remove(i); break } }
+    if a.open != .Canvas(canvas) { return }
+    if wrong != "" { a.say_error(wrong) } else { show_full_preview(mut a, image) }
+}

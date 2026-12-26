@@ -1,0 +1,77 @@
+namespace sp.image
+
+/// Camera details read when a photo is imported.
+@derive(std.Eq, std.Json)
+pub struct ImageMetadata {
+    pub camera_make: Option<str> = .None
+    pub camera_model: Option<str> = .None
+    pub lens: Option<str> = .None
+    pub iso: Option<u32> = .None
+    pub focal_length_mm: Option<f32> = .None
+    pub aperture: Option<f32> = .None
+    pub shutter_seconds: Option<f32> = .None
+    pub captured_at: Option<str> = .None
+}
+
+/// An image: one source photo, which never changes, and the edits made to it.
+@derive(std.Eq, std.Json)
+pub struct Image {
+    /// The source photo; inside a library, the image document's own copy.
+    pub path: str
+    pub width: u32
+    pub height: u32
+    /// The source's file type, such as "jpg" or "arw".
+    pub format: str
+    pub metadata: ImageMetadata = ImageMetadata {}
+    pub adjustments: sp.imaging.Adjustments = sp.imaging.Adjustments {}
+}
+
+/// Reads a photo's size and, from camera RAW, how it was taken.
+pub fn Image.import(path: str) -> Image needs { std.sys.Fs, std.tasks.Tasks } fails { sp.base.Fault } {
+    let format = file_extension(path)
+    if !is_supported_image(path) { fail sp.base.Fault.new("unsupported image type: $path") }
+    let full = full_path(path) catch { e => fail sp.base.io(e, "could not find image $path") }
+    let bytes = std.sys.Fs.read(full) catch { e => fail sp.base.io(e, "could not open $full") }
+    if is_raw_image(path) {
+        let (width, height, metadata) = raw_source(full, bytes)?
+        return Image { path: full, width, height, format, metadata }
+    }
+    let (width, height) = dimensions(bytes) catch { e => fail e.because("could not read $full") }
+    Image { path: full, width, height, format }
+}
+
+/// A path in full, spelled as the Rust version spells it.
+priv fn full_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.sys.Fs.resolve(path)?
+    let b: [u8] = full
+    if b.len() > 2 && b[1] == ':' { "\\\\?\\${full.replace("/", "\\")}" } else { full }
+}
+
+/// Whether Spectrum images can hold this type of file, going by its name.
+pub fn is_supported_image(path: str) -> bool {
+    match file_extension(path) {
+        "jpg" | "jpeg" | "png" | "tif" | "tiff" | "webp" | "arw" => true
+        _ => false
+    }
+}
+
+pub fn is_raw_image(path: str) -> bool { file_extension(path) == "arw" }
+
+/// The type a file's name ends in, in lowercase without the dot, or "".
+pub fn file_extension(path: str) -> str {
+    let name = path[(std.num.max(last_index(path, '/'), last_index(path, '\\')))..]
+    let dot = last_index(name, '.')
+    if dot <= 1 { return "" }
+    name[dot..].lower()
+}
+
+/// One past the last `c` in `text`, or 0.
+priv fn last_index(text: str, c: u8) -> u64 {
+    let bytes: [u8] = text
+    let at = bytes.len()
+    while at > 0 {
+        if bytes[at - 1] == c { return at }
+        at -= 1
+    }
+    0
+}

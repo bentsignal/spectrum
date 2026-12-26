@@ -1,0 +1,81 @@
+/// What `images benchmark` and `canvas benchmark` share: timing, budgets, and a folder to work in.
+/// Metric names, workloads, and budgets are the Rust version's, so the two can be compared.
+namespace sp.cli
+
+/// Whose machine the budgets are for: someone's workstation, or GitHub's shared Linux runner.
+@derive(Copy, std.Eq, cli.Value)
+pub enum Profile { Interactive, HostedCi }
+
+priv fn profile_name(p: Profile) -> str {
+    match p { .Interactive => "interactive-workstation", .HostedCi => "github-hosted-linux" }
+}
+
+/// A budget in milliseconds for each profile.
+priv fn budget(p: Profile, interactive: f64, hosted: f64) -> f64 {
+    match p { .Interactive => interactive, .HostedCi => hosted }
+}
+
+/// A workload stops repeating after this long, so one that is far too slow is still measured.
+priv const LONGEST_NS: u64 = 5_000_000_000
+
+/// How long each repetition of a workload took, in milliseconds.
+pub struct Samples { ms: Vec<f64>, wanted: u64, began: u64 }
+
+priv fn samples(wanted: u64) -> Samples needs { std.sys.Clock } { Samples { ms: [], wanted, began: std.sys.Clock.now() } }
+
+/// Whether to repeat the workload again.
+pub fn Samples.more(s: Samples) -> bool needs { std.sys.Clock } {
+    let done = s.ms.len()
+    done == 0 || (done < s.wanted && std.sys.Clock.now() - s.began < LONGEST_NS)
+}
+
+/// Notes a repetition that began at `start` and has just ended.
+pub fn Samples.add(mut s: Samples, start: u64) needs { std.sys.Clock } { s.ms.push(since(start)) }
+
+priv fn since(start: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - start).to_f64() / 1000000.0 }
+
+priv fn sorted(values: Vec<f64>) -> Vec<f64> {
+    let out = values.clone()
+    out.sort_by_key { v => (v * 1000000.0).to_i64() }
+    out
+}
+
+@derive(std.Json)
+pub struct Metric { name: str, median_ms: f64, p95_ms: f64, budget_ms: f64, pass: bool }
+
+/// A canvas benchmark's results so far, and which workloads were stopped before their last sample.
+pub struct Report { metrics: Vec<Metric>, shortened: Vec<str>, setup: Answer }
+
+/// `bounded` is false when the workload took more memory than it may.
+pub fn Report.add(mut r: Report, name: str, s: Samples, budget_ms: f64, bounded: bool = true) {
+    let ms = sorted(s.ms)
+    let last = std.f64.ceil(ms.len().to_f64() * 0.95).to_u64().saturating_sub(1)
+    let p95 = ms[std.num.min(last, ms.len() - 1)]
+    r.metrics.push(Metric { name: name.clone(), median_ms: ms[ms.len() / 2], p95_ms: p95, budget_ms, pass: bounded && p95 <= budget_ms })
+    if ms.len() < s.wanted { r.shortened.push(name.clone()) }
+}
+
+/// Keeps the compiler from leaving out the work whose result this is.
+priv fn used(p: sp.imaging.Pixels) { let _ = std.u8.black_box(p.data[p.data.len() / 2]) }
+
+/// Makes an empty folder for a benchmark's files.
+priv fn work_folder(name: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } fails { sp.base.Fault } {
+    let id = sp.revisions.Id.new()?
+    let path = sp.revisions.join(std.sys.temp_dir(), "$name-$id")
+    std.sys.Fs.make_dir_all(path) catch { e => fail sp.base.io(e, "could not make a folder for the benchmark") }
+    path
+}
+
+priv fn save_file(path: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { sp.base.Fault } {
+    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "could not write $path") }
+}
+
+/// Milliseconds with `digits` decimals, for messages.
+priv fn shown_ms(value: f64, digits: u32) -> str {
+    let scale: u64 = 1
+    for _ in 0..digits { scale *= 10 }
+    let whole = std.f64.round(value * scale.to_f64()).to_u64()
+    let rest = "${whole % scale}"
+    while rest.len() < digits.to_u64() { rest = "0$rest" }
+    "${whole / scale}.$rest"
+}

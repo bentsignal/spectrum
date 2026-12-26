@@ -1,9 +1,10 @@
 # Releases are cut by hand from the Actions tab (or `gh workflow run
 # release.yml -f action=nightly`), never on merge:
 #
-# - nightly builds main with full optimization for macOS (signed and
-#   notarized) and Windows, as the prerelease "Spectrum 0.1.<run> Nightly",
-#   tag v0.1.<run>-nightly.
+# - nightly builds main for macOS (signed and notarized) and Windows, checks
+#   that the newest stable release updates to it and keeps its library, and
+#   publishes it as the prerelease "Spectrum 0.1.<run> Nightly", tag
+#   v0.1.<run>-nightly.
 # - promote makes a tested nightly stable without rebuilding it: release
 #   "Spectrum 0.1.<run>", tag v0.1.<run>, marked latest, with the nightly's
 #   downloads and packages renamed for the stable track (the same bytes).
@@ -42,11 +43,18 @@ jobs:
     with:
       track: nightly
       version: ${{ needs.version.outputs.version }}
-      profile: release
     secrets: inherit
 
-  publish-nightly:
+  # The newest stable release, installed and updated to this one, keeps its
+  # library and opens it.
+  update:
     needs: [version, packages]
+    uses: ./.github/workflows/update-check.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  publish-nightly:
+    needs: [version, packages, update]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -1,0 +1,320 @@
+namespace sp.raw
+
+// What a JPEG XL file says about its picture before the first frame.
+
+/// How samples are written: as whole numbers, or as floats when `power` is not 0.
+@derive(std.Copy, std.Eq)
+pub struct JxlDepth { bits: u32 = 8, power: u32 = 0 }
+
+pub const JXL_ALPHA: u32 = 0
+pub const JXL_SPOT: u32 = 2
+pub const JXL_BLACK: u32 = 4
+
+/// A channel besides the color ones.
+@derive(std.Copy)
+pub struct JxlExtra {
+    kind: u32 = 0
+    depth: JxlDepth = JxlDepth {}
+    /// How many times it was halved in size.
+    shift: u32 = 0
+    /// Whether colors are already multiplied by this alpha.
+    multiplied: bool = false
+    /// A spot color, and how solid it is.
+    spot: [f32; 4] = [0.0; 4]
+}
+
+pub const JXL_RGB: u32 = 0
+pub const JXL_GRAY: u32 = 1
+pub const JXL_XYB: u32 = 2
+
+pub const CURVE_709: u32 = 1
+pub const CURVE_LINEAR: u32 = 8
+pub const CURVE_SRGB: u32 = 13
+pub const CURVE_PQ: u32 = 16
+pub const CURVE_DCI: u32 = 17
+pub const CURVE_HLG: u32 = 18
+/// A power, which is `gamma` ten-millionths.
+pub const CURVE_POWER: u32 = 100
+
+/// The colors a picture is in. White points and primaries have the format's number, 2 for ones
+/// that are written out.
+@derive(std.Copy)
+pub struct JxlColor {
+    space: u32 = JXL_RGB
+    profile: bool = false
+    white: u32 = 1
+    white_at: [f32; 2] = [0.3127, 0.329]
+    primaries: u32 = 1
+    primaries_at: [[f32; 2]; 3] = SRGB_PRIMARIES
+    curve: u32 = CURVE_SRGB
+    gamma: u32 = 0
+}
+
+pub const SRGB_PRIMARIES: [[f32; 2]; 3] = [[0.639998686, 0.330010138], [0.300003784, 0.600003357], [0.150002046, 0.059997204]]
+
+pub struct JxlHeader {
+    wide: u32
+    high: u32
+    /// How the picture must be turned, as in Exif.
+    turned: u32 = 1
+    preview: bool = false
+    moving: bool = false
+    timed: bool = false
+    depth: JxlDepth = JxlDepth {}
+    extras: Vec<JxlExtra> = []
+    xyb: bool = true
+    color: JxlColor = JxlColor {}
+    /// The brightest the picture gets.
+    peak: f32 = 255.0
+    darkest: f32 = 0.0
+    /// From the mixed cone values to linear sRGB.
+    unmix: [f32; 9] = [
+        11.031566901960783, -9.866943921568629, -0.16462299647058826, -3.254147380392157, 4.418770392156863, -0.16462299647058826, -3.6588512862745097,
+        2.7129230470588235, 1.9459282392156863
+    ]
+    bias: [f32; 3] = [-0.0037930732552754493, -0.0037930732552754493, -0.0037930732552754493]
+    /// What a frequency written as 1 or -1 stands for, per color, and the pull to 0 of larger ones.
+    lone: [f32; 3] = [0.945349931716919, 0.9299454689025879, 0.9500648975372314]
+    pull: f32 = 0.145
+    /// Weights for making a picture 2, 4 and 8 times larger, when they are not the usual ones.
+    grow: [Vec<f32>; 3] = [[], [], []]
+}
+
+const SIZE_FORMS: [(u32, u32); 4] = [(1, 9), (1, 13), (1, 18), (1, 30)]
+const PREVIEW_FORMS: [(u32, u32); 4] = [(1, 6), (65, 8), (321, 10), (1345, 12)]
+const EIGHTH_FORMS: [(u32, u32); 4] = [(16, 0), (32, 0), (1, 5), (33, 9)]
+
+priv fn read_size(src: [u8], mut b: JxlBits) -> (u32, u32) {
+    let eighths = b.flag(src)
+    let high = if eighths { 8 * (1 + b.take(src, 5)) } else { b.pick(src, SIZE_FORMS) }
+    let ratio = b.take(src, 3)
+    if ratio != 0 { return (by_ratio(ratio, high), high) }
+    let wide = if eighths { 8 * (1 + b.take(src, 5)) } else { b.pick(src, SIZE_FORMS) }
+    (wide, high)
+}
+
+priv fn by_ratio(ratio: u32, high: u32) -> u32 {
+    let h = high.to_u64()
+    (match ratio { 1 => h, 2 => h * 12 / 10, 3 => h * 4 / 3, 4 => h * 3 / 2, 5 => h * 16 / 9, 6 => h * 5 / 4, _ => h * 2 }).to_u32()
+}
+
+priv fn read_preview_size(src: [u8], mut b: JxlBits) {
+    let eighths = b.flag(src)
+    let _ = b.pick(src, if eighths { EIGHTH_FORMS } else { PREVIEW_FORMS })
+    if b.take(src, 3) == 0 || eighths { let _ = b.pick(src, if eighths { EIGHTH_FORMS } else { PREVIEW_FORMS }) }
+}
+
+priv fn JxlDepth.read(src: [u8], mut b: JxlBits) -> JxlDepth fails { sp.base.Fault } {
+    if b.flag(src) {
+        let bits = b.pick(src, [(32, 0), (16, 0), (24, 0), (1, 6)])
+        let power = b.take(src, 4) + 1
+        if power < 2 || power > 8 || bits < power + 3 || bits > power + 24 { fail jxl_damaged() }
+        return JxlDepth { bits, power }
+    }
+    let bits = b.pick(src, [(8, 0), (10, 0), (12, 0), (1, 6)])
+    if bits > 31 { fail jxl_damaged() }
+    JxlDepth { bits }
+}
+
+/// A sample as a share of the most there is.
+pub fn JxlDepth.share(d: JxlDepth, v: i32) -> f32 {
+    if d.power == 0 { return v.to_f32() / ((1u32 << d.bits) - 1).to_f32() }
+    let u = v.to_u32()
+    let small = d.bits - d.power - 1
+    let mantissa = u & ((1u32 << small) - 1)
+    let power = ((u >> small) & ((1u32 << d.power) - 1)).to_i32() - ((1i32 << (d.power - 1).to_i32()) - 1)
+    let negative = (u >> (d.bits - 1)) & 1
+    std.f32.from_bits((negative << 31) | (((power + 127).to_u32() & 0x1ff) << 23) | (mantissa << (23 - small)))
+}
+
+/// Skips a name.
+pub fn skip_name(src: [u8], mut b: JxlBits) fails { sp.base.Fault } {
+    let n = b.pick(src, [(0, 0), (0, 4), (16, 5), (48, 10)])
+    for _ in 0..n { b.skip(src, 8) }
+    b.check()?
+}
+
+/// Skips what later versions of the format may add.
+pub fn skip_additions(src: [u8], mut b: JxlBits) fails { sp.base.Fault } {
+    let which = b.long(src)
+    let total: u64 = 0
+    for i in 0..64u64 {
+        if (which >> i) & 1 == 0 { continue }
+        let n = b.long(src)
+        if n > src.len() * 8 { fail jxl_damaged() }
+        total += n
+    }
+    b.skip(src, total)
+    b.check()?
+}
+
+priv fn JxlExtra.read(src: [u8], mut b: JxlBits) -> JxlExtra fails { sp.base.Fault } {
+    if b.flag(src) { return JxlExtra {} }
+    let kind = b.choice(src)
+    if kind > 6 && kind != 15 && kind != 16 { fail jxl_damaged() }
+    let e = JxlExtra { kind, depth: JxlDepth.read(src, mut b)?, shift: b.pick(src, [(0, 0), (3, 0), (4, 0), (1, 3)]) }
+    skip_name(src, mut b)?
+    if kind == JXL_ALPHA { e.multiplied = b.flag(src) }
+    if kind == JXL_SPOT { for i in 0..4u64 { e.spot[i] = b.half(src)? } }
+    if kind == 5 { let _ = b.pick(src, [(1, 0), (0, 2), (3, 4), (19, 8)]) }
+    e
+}
+
+priv fn read_point(src: [u8], mut b: JxlBits) -> [f32; 2] {
+    let forms = [(0u32, 19u32), (524288, 19), (1048576, 20), (2097152, 21)]
+    let x = jxl_signed(b.pick(src, forms))
+    let y = jxl_signed(b.pick(src, forms))
+    [x.to_f32() / 1000000.0, y.to_f32() / 1000000.0]
+}
+
+priv fn JxlColor.read(src: [u8], mut b: JxlBits) -> JxlColor fails { sp.base.Fault } {
+    let c = JxlColor {}
+    if b.flag(src) { return c }
+    c.profile = b.flag(src)
+    c.space = b.choice(src)
+    if c.space > 3 { fail jxl_damaged() }
+    if c.profile { return c }
+    if c.space != JXL_XYB {
+        c.white = b.choice(src)
+        c.white_at = match c.white { 1 => [0.3127, 0.329], 2 => read_point(src, mut b), 10 => [1.0 / 3.0, 1.0 / 3.0], 11 => [0.314, 0.351], _ => fail jxl_damaged() }
+        if c.space != JXL_GRAY {
+            c.primaries = b.choice(src)
+            c.primaries_at = match c.primaries {
+                1 => SRGB_PRIMARIES
+                2 => [read_point(src, mut b), read_point(src, mut b), read_point(src, mut b)]
+                9 => [[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]]
+                11 => [[0.680, 0.320], [0.265, 0.690], [0.150, 0.060]]
+                _ => fail jxl_damaged()
+            }
+        }
+    }
+    if b.flag(src) {
+        c.curve = CURVE_POWER
+        c.gamma = b.take(src, 24)
+        if c.gamma == 0 || c.gamma > 10000000 { fail jxl_damaged() }
+    } else {
+        c.curve = b.choice(src)
+        if c.curve != 1 && c.curve != 2 && c.curve != 8 && c.curve != 13 && !(c.curve >= 16 && c.curve <= 18) { fail jxl_damaged() }
+    }
+    if b.choice(src) > 3 { fail jxl_damaged() }
+    c
+}
+
+/// Reads up to the first frame.
+pub fn JxlHeader.read(src: [u8], mut b: JxlBits) -> JxlHeader fails { sp.base.Fault } {
+    if b.take(src, 16) != 0xaff { fail jxl_damaged() }
+    let (wide, high) = read_size(src, mut b)
+    let h = JxlHeader { wide, high }
+    let usual = b.flag(src)
+    if !usual {
+        let more = b.flag(src)
+        if more {
+            h.turned = 1 + b.take(src, 3)
+            if b.flag(src) { let _ = read_size(src, mut b) }
+            h.preview = b.flag(src)
+            if h.preview { read_preview_size(src, mut b) }
+            h.moving = b.flag(src)
+            if h.moving {
+                let _ = b.pick(src, [(100, 0), (1000, 0), (1, 10), (1, 30)])
+                let _ = b.pick(src, [(1, 0), (1001, 0), (1, 8), (1, 10)])
+                let _ = b.pick(src, [(0, 0), (0, 3), (0, 16), (0, 32)])
+                h.timed = b.flag(src)
+            }
+        }
+        h.depth = JxlDepth.read(src, mut b)?
+        let _ = b.flag(src)
+        let count = b.pick(src, [(0, 0), (1, 0), (2, 4), (1, 12)])
+        if count > 256 { fail jxl_damaged() }
+        for _ in 0..count { h.extras.push(JxlExtra.read(src, mut b)?) }
+        h.xyb = b.flag(src)
+        h.color = JxlColor.read(src, mut b)?
+        if more && !b.flag(src) {
+            h.peak = b.half(src)?
+            let least = b.half(src)?
+            let relative = b.flag(src)
+            let below = b.half(src)?
+            if h.peak <= 0.0 || least < 0.0 || least > h.peak || below < 0.0 || (relative && below > 1.0) { fail jxl_damaged() }
+            h.darkest = least
+        }
+        skip_additions(src, mut b)?
+    }
+    if !b.flag(src) {
+        if h.xyb && !b.flag(src) {
+            for i in 0..9u64 { h.unmix[i] = b.half(src)? }
+            for i in 0..3u64 { h.bias[i] = b.half(src)? }
+            for i in 0..3u64 { h.lone[i] = b.half(src)? }
+            h.pull = b.half(src)?
+        }
+        let own = b.take(src, 3)
+        for i in 0..3u64 {
+            if (own >> i.to_u32()) & 1 == 0 { continue }
+            for _ in 0..[15u64, 55, 210][i] { h.grow[i].push(b.half(src)?) }
+        }
+    }
+    b.check()?
+    if h.wide == 0 || h.high == 0 { fail jxl_damaged() }
+    if h.color.profile { skip_profile(src, mut b)? }
+    b.to_byte(src)?
+    h
+}
+
+/// Skips a color profile. Samples keep the colors of the profile, or become sRGB when they are
+/// written as XYB.
+priv fn skip_profile(src: [u8], mut b: JxlBits) fails { sp.base.Fault } {
+    let size = b.long(src)
+    if size > 1 << 28 { fail jxl_damaged() }
+    let codes = JxlCodes.read(src, mut b, 41)?
+    let s = codes.begin(src, mut b)
+    let (last, before): (u32, u32) = (0, 0)
+    for i in 0..size {
+        let context = if i <= 128 { 0 } else { 1 + profile_kind(last) + 8 * profile_kind_before(before) }
+        let v = codes.next(src, mut b, mut s, context)
+        if v > 255 || b.over { fail jxl_damaged() }
+        before = last
+        last = v
+    }
+    codes.finish(s)?
+}
+
+priv fn is_letter(v: u32) -> bool { (v >= 97 && v <= 122) || (v >= 65 && v <= 90) }
+priv fn is_digit(v: u32) -> bool { (v >= 48 && v <= 57) || v == 46 || v == 44 }
+
+priv fn profile_kind(v: u32) -> u64 {
+    if is_letter(v) { 0 } else if is_digit(v) { 1 } else if v < 2 { 2 + v.to_u64() } else if v < 16 { 4 } else if v == 255 { 6 } else if v > 240 { 5 } else { 7 }
+}
+
+priv fn profile_kind_before(v: u32) -> u64 { if is_letter(v) { 0 } else if is_digit(v) { 1 } else if v < 16 { 2 } else if v > 240 { 3 } else { 4 } }
+
+/// The picture's own data, without the boxes it may be wrapped in.
+pub fn jxl_unwrapped(src: [u8]) -> Vec<u8> fails { sp.base.Fault } {
+    if src.len() < 12 || std.bytes.load_u32_be(src, 0) != 12 || std.bytes.load_u32_be(src, 4) != 0x4a584c20 {
+        return src.to_vec()
+    }
+    let out: Vec<u8> = []
+    let at: u64 = 12
+    while at + 8 <= src.len() {
+        let (size, kind) = (std.bytes.load_u32_be(src, at).to_u64(), std.bytes.load_u32_be(src, at + 4))
+        let start = at + 8
+        let end = src.len()
+        if size == 1 {
+            if at + 16 > src.len() { fail jxl_damaged() }
+            let long = std.bytes.load_u64_be(src, at + 8)
+            if long < 16 || long > src.len() - at { fail jxl_damaged() }
+            start = at + 16
+            end = at + long
+        } else if size != 0 {
+            if size < 8 { fail jxl_damaged() }
+            end = std.num.min(at + size, src.len())
+        }
+        if kind == 0x6a786c63 { add_bytes(mut out, src[start..end]) }
+        // A part of the picture, after its number.
+        if kind == 0x6a786c70 {
+            if start + 4 > end { fail jxl_damaged() }
+            add_bytes(mut out, src[start + 4..end])
+        }
+        at = end
+    }
+    out
+}
+
+priv fn add_bytes(mut to: Vec<u8>, from: [u8]) { for v in from { to.push(v) } }

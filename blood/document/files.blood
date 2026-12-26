@@ -1,0 +1,149 @@
+/// Files a document uses (photos, fonts) are kept inside it by content. A stored document or
+/// command names one `spectrum-asset:<sha256>.<ext>`; in memory it names a copy unpacked in the
+/// document's cache, which is made again whenever it is missing or changed.
+namespace sp.document
+
+const PREFIX: str = "spectrum-asset:"
+/// The largest file a document keeps.
+const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024
+
+/// The name of a file kept in a document.
+priv struct Reference { sha256: Vec<u8>, extension: str }
+
+/// Bytes as lowercase hex.
+pub fn hex(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+
+priv fn nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// Reads `<sha256>.<ext>`.
+priv fn parse_file_name(name: str) -> Option<Reference> {
+    let b: [u8] = name
+    if b.len() < 66 || b[64] != '.' { return .None }
+    let sha256: Vec<u8> = Vec.with_capacity<u8>(32)
+    for i in 0..32u64 {
+        let .Some(hi) = nibble(b[i * 2]) else { return .None }
+        let .Some(lo) = nibble(b[i * 2 + 1]) else { return .None }
+        sha256.push(hi * 16 + lo)
+    }
+    let extension = clean_extension(name[65..])
+    if extension.is_empty() { return .None }
+    .Some(Reference { sha256, extension })
+}
+
+priv fn parse_reference(path: str) -> Option<Reference> {
+    if !path.starts_with(PREFIX) { return .None }
+    parse_file_name(path[PREFIX.len()..])
+}
+
+/// Whether a path names a file inside a document rather than one on disk.
+pub fn is_embedded_reference(path: str) -> bool { parse_reference(path).is_some() }
+
+priv fn file_name(r: Reference) -> str { "${hex(r.sha256)}.${r.extension}" }
+
+/// Up to twelve letters and digits, in lowercase.
+priv fn clean_extension(extension: str) -> str {
+    let out: Vec<u8> = []
+    let b: [u8] = extension
+    for c in b {
+        let letter = c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+        let capital = c >= 'A' && c <= 'Z'
+        if out.len() < 12 && (letter || capital) { out.push(if capital { c + 32 } else { c }) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn extension_of(path: str) -> str {
+    let name = sp.revisions.name_of(path)
+    let at = std.text.rfind(name, ".") ?? 0
+    let found = if at == 0 { "" } else { clean_extension(name[at + 1..]) }
+    if found.is_empty() { "bin" } else { found }
+}
+
+priv fn media_type(extension: str) -> str {
+    match extension {
+        "jpg" | "jpeg" => "image/jpeg"
+        "png" => "image/png"
+        "tif" | "tiff" => "image/tiff"
+        "webp" => "image/webp"
+        "ttf" => "font/ttf"
+        "otf" => "font/otf"
+        _ => "application/octet-stream"
+    }
+}
+
+/// Reads a file to keep in a document.
+priv fn embed(file: FileUse) -> (Reference, sp.revisions.File) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let path = file.path
+    if is_embedded_reference(path) { fail sp.base.Fault.new("$path is already an embedded file") }
+    let st = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "cannot read $path") }
+    if !(st.kind is .File | .Symlink) { fail sp.base.Fault.new("$path is not a file") }
+    if st.len > MAX_FILE_BYTES { fail sp.base.Fault.new("$path is larger than the ${MAX_FILE_BYTES >> 20} MiB a document embeds") }
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "cannot read $path") }
+    let extension = extension_of(path)
+    let kept = sp.revisions.File.new(media_type(extension), move bytes)
+    if file.sha256 is .Some(expected) && expected != hex(kept.sha256) { fail sp.base.Fault.new("$path no longer matches its recorded content") }
+    (Reference { sha256: kept.sha256.clone(), extension }, kept)
+}
+
+/// Unpacks a file into `dir` unless a good copy is there, and returns its path.
+priv fn unpack(dir: str, r: Reference, bytes: [u8]) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    std.sys.Fs.make_dir_all(dir) catch { e => fail sp.base.io(e, "could not make $dir") }
+    if is_intact(dir, r) { return sp.revisions.join(dir, file_name(r)) }
+    let path = sp.revisions.join(dir, file_name(r))
+    let written = try std.sys.Fs.write_durable(path, bytes, .Stable)
+    // Another program unpacking the same file, or showing it, can stop the rename; its copy serves.
+    if is_intact(dir, r) { return path }
+    if written is .Err(e) { fail sp.base.io(e.clone(), "could not write $path") }
+    fail sp.base.Fault.new("the unpacked file $path does not match its recorded content")
+}
+
+/// Whether the unpacked copy of a file still is that file. Its bytes are read and hashed once; what
+/// the copy looked like then is noted beside it, so that a large photo is not hashed at every edit
+/// but one that changed since is.
+priv fn is_intact(dir: str, r: Reference) -> bool needs { std.sys.Fs } {
+    let path = sp.revisions.join(dir, file_name(r))
+    // This looks at the copy itself: a link to somewhere else is not one.
+    let .Ok(found) = (try std.sys.Fs.stat(path)) else { return false }
+    if !(found.kind is .File) { return false }
+    let looks = "${found.len} ${found.modified.ns} ${found.changed.ns} ${found.dev} ${found.inode} ${found.inode_hi}"
+    let note = sp.revisions.join(dir, ".${file_name(r)}.checked")
+    let noted: Option<str> = try std.sys.Fs.read_text(note)
+    if noted is .Some(text) && text == looks { return true }
+    let .Ok(bytes) = (try std.sys.Fs.read(path)) else { return false }
+    if std.crypto.sha256(bytes) != r.sha256 { return false }
+    let _ = try std.sys.Fs.write_atomic(note, looks)
+    true
+}
+
+/// Points stored references at unpacked copies.
+priv fn unpack_all(mut s: sp.revisions.Store, dir: str, files: Vec<FileUse>) -> Vec<str> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<str> = []
+    for f in files {
+        let .Some(r) = parse_reference(f.path) else {
+            out.push(f.path.clone())
+            continue
+        }
+        let path = sp.revisions.join(dir, file_name(r))
+        if !is_intact(dir, r) {
+            let .Some(kept) = s.file(r.sha256)? else { fail sp.base.Fault.new("embedded file ${hex(r.sha256)} is missing") }
+            let _ = unpack(dir, r, kept.bytes)?
+        }
+        out.push(path)
+    }
+    out
+}

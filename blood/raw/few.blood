@@ -1,0 +1,288 @@
+namespace sp.raw
+
+// Formats few cameras write: ARRI's, Leaf's older MOS, Minolta's MRW, Kodak's DCR and DCS, and files
+// that are nothing but the sensor's samples.
+
+/// A photo of a mosaic sensor of which the file says no more than this.
+priv fn plain_mosaic(camera: Camera, wb: [f32; 4], move s: Samples, dummy: bool) -> RawImage fails { sp.base.Fault } { mosaic(camera, wb, .None, .None, move s, dummy)? }
+
+priv fn ari_camera(d: [u8]) -> Camera fails { sp.base.Fault } { find_camera("ARRI", text_of(part(d, 668, 30)?), "")? }
+
+pub fn ari_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let camera = ari_camera(d)?
+    let _ = part(d, 0, 112)?
+    let src = some_rest(d, le32(d, 8).to_u64())?
+    let (width, height) = (le32(d, 0x14).to_u64(), le32(d, 0x18).to_u64())
+    let samples = if camera.hint("little-endian") { unpack12(src, false, width, height, dummy)? } else { unpack_run(src, .Be12InWords32, width, height, dummy)? }
+    let wb: [f32; 4] = [float_at(d, 100), float_at(d, 104), float_at(d, 108), NO_WB]
+    plain_mosaic(camera, wb, move samples, dummy)?
+}
+
+pub fn ari_notes(d: [u8]) -> Notes fails { sp.base.Fault } {
+    let camera = ari_camera(d)?
+    let _ = part(d, 0, 0xa98)?
+    let x = Exif {}
+    x.iso_index = .Some(le32(d, 0x74))
+    x.exposure = .Some(Rational { n: le32(d, 0x18c), d: 1000000 })
+    x.focal = .Some(Rational { n: le32(d, 0x37c), d: 1000 })
+    let lens = text_of(part(d, 0x398, 32)?).trim()
+    Notes { camera: move camera, exif: move x, lens: .Some(Lens { make: "", model: lens.clone(), name: move lens }) }
+}
+
+/// What the file's XMP text says of `name`.
+priv fn mos_word(root: Ifd, name: str) -> str fails { sp.base.Fault } {
+    let e = root.root_get(0x02bc) ?? { fail missing(0x02bc) }
+    let first = std.bytes.of_str("<tiff:$name>")
+    let start = place_of(e.data, first) ?? { fail refused("MOS: Couldn't find XMP tag $name") }
+    let end = place_of(e.data, std.bytes.of_str("</tiff:$name>")) ?? { fail refused("MOS: Couldn't find XMP tag $name") }
+    if start + first.len() > end { fail misfit() }
+    text_of(e.data[start + first.len()..end])
+}
+
+priv fn mos_camera(root: Ifd) -> Camera fails { sp.base.Fault } {
+    let make = mos_word(root, "Make")?
+    let model = std.bytes.of_str(mos_word(root, "Model")?)
+    find_camera(make, text_of(model[0..place_of(model, b"(") ?? model.len()]), "")?
+}
+
+pub fn mos_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let camera = mos_camera(root)?
+    let raw = root.first_with(0x0144) ?? { fail no_directory("TileOffsets") }
+    let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
+    let src = rest(d, raw.need(0x0144)?.uint(0))?
+    let samples = match raw.need(0x0103)?.uint(0) {
+        1 => unpack16(src, root.big, width, height, dummy)?
+        7 | 99 => leaf_unpack(src, camera.hint("interlaced"), width, height, dummy)?
+        v => { fail unsupported(camera, "MOS: unsupported compression $v") }
+    }
+    let wb: [f32; 4] = [NO_WB; 4]
+    let e = root.root_get(0x8606) ?? { fail missing(0x8606) }
+    if place_of(e.data, b"NeutObj_neutrals") is .Some(at) && at + 70 < e.data.len() {
+        let end = at + 44
+        while end < e.data.len() && e.data[end] != 0 { end += 1 }
+        if end < e.data.len() {
+            // A line's end at the end of the text starts no further word.
+            let stop = if end > at + 44 && e.data[end - 1] == 10 { end - 1 } else { end }
+            let words: Vec<f32> = []
+            for w in text_of(e.data[at + 44..stop]).split("\n") { words.push(std.num.parse_f32(w) ?? NO_WB) }
+            if words.len() == 4 { wb = [words[0] / words[1], words[0] / words[2], words[0] / words[3], NO_WB] }
+        }
+    }
+    plain_mosaic(camera, wb, move samples, dummy)?
+}
+
+/// Leaf's lossless JPEG in strips. Interlaced backs send every other row, the second half upwards.
+pub fn leaf_unpack(src: [u8], woven: bool, width: u64, height: u64, dummy: bool) -> Samples needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    let all = LJpeg.open(src, true, true)?.leaf(src, width, height)?
+    if !woven { s.data = move all; return move s }
+    std.tasks.par_for_chunks_mut(mut s.data, width) { row, mut line =>
+        let from = if row < (height + 1) / 2 { row * 2 } else { (height - 1 - row) * 2 + 1 }
+        let _ = std.slice.copy_from(mut line, all[from * width..(from + 1) * width])
+    }
+    move s
+}
+
+/// What an MRW file says before its samples.
+priv struct Minolta { camera: Camera, tiff: Ifd, at: u64, width: u64, height: u64, packed: bool, whole: bool, wb: [u32; 4] }
+
+priv fn mrw_open(d: [u8]) -> Minolta fails { sp.base.Fault } {
+    if be32(d, 0) != 0x004d524d { return mrw_jpeg_open(d)? }
+    let at = be32(d, 4).to_u64() + 8
+    let (width, height): (u64, u64) = (0, 0)
+    let packed = false
+    let wb: [u32; 4] = [0; 4]
+    let tiff: u64 = 0
+    let here: u64 = 8
+    while here + 20 < at {
+        if here + 8 > d.len() { fail cut_short() }
+        let len = be32(d, here + 4).to_u64()
+        match be32(d, here) {
+            0x505244 => { height = be16(d, here + 16).to_u64(); width = be16(d, here + 18).to_u64(); packed = byte(d, here + 24) == 12 }
+            0x574247 => { for i in 0..4u64 { wb[i] = be16(d, here + 12 + i * 2) } }
+            0x545457 => { tiff = here + 8 }
+            _ => ()
+        }
+        here += len + 8
+    }
+    let read = Ifd.read(rest(d, tiff)?, 8, 0, 0, true, [])?
+    Minolta { camera: named_camera(read, "")?, tiff: move read, at, width, height, packed, whole: false, wb }
+}
+
+/// Some pocket cameras write a JPEG file whose picture is the sensor's samples.
+priv fn mrw_jpeg_open(d: [u8]) -> Minolta fails { sp.base.Fault } {
+    let (at, len) = exif_segment(d)?
+    let root = read_exif(d, at)?
+    let camera = named_camera(root, "")?
+    let from = at.to_i64() + len.to_i64() + (camera.param_int("offset_corr") ?? 0)
+    if from < 0 { fail misfit() }
+    let from = from.to_u64()
+    let wb: [u32; 4] = [1; 4]
+    let e = root.find(MAKER_NOTE)
+    if e is .Some(e) && has_at(e.data, 0, b"MLY") {
+        // Somewhere before the samples are the four levels, two of them 256.
+        let near: [u32; 4] = [0; 4]
+        let here: u64 = 0
+        while here < from && here + 2 <= d.len() {
+            near = [near[2], near[3], near[1], be16(d, here)]
+            here += 2
+            if near[1] == 256 && near[3] == 256 && near[0] > 256 && near[0] < 640 && near[2] > 256 && near[2] < 640 { wb = [near[0], near[1], near[3], near[2]] }
+        }
+    }
+    Minolta { at: from, width: camera.raw_width, height: camera.raw_height, packed: false, whole: true, wb, tiff: move root, camera: move camera }
+}
+
+/// Where the first segment of its kind is in a JPEG file, and its length. What follows, samples
+/// included, must read as segments too: rawler refuses the file otherwise.
+priv fn exif_segment(d: [u8]) -> (u64, u64) fails { sp.base.Fault } {
+    let found: Option<(u64, u64)> = .None
+    let at: u64 = 0
+    while at + 2 <= d.len() {
+        let mark = be16(d, at)
+        at += 2
+        if mark == 0xffd8 { continue }
+        if at == 2 { fail misfit() }
+        if mark == 0xffd9 { break }
+        if mark == 0xffda {
+            // The picture's data goes on to the next mark that is not part of it.
+            let last: u8 = 0
+            loop {
+                let v = byte(part(d, at, 1)?, 0).to_u8()
+                at += 1
+                if last != 0xff { last = v; continue }
+                if v == 0xff || v & 0xf8 == 0xd0 || v == 0 { last = 0; continue }
+                break
+            }
+            at -= 2
+            continue
+        }
+        let len = be16(part(d, at, 2)?, 0).to_u64()
+        if mark == 0xffe0 && !has_at(d, at + 2, b"JFIF\x00") { fail misfit() }
+        if mark == 0xffe1 && found is .None { found = .Some((at - 2, len)) }
+        at += len
+    }
+    found ?? { fail cut_short() }
+}
+
+pub fn read_exif(d: [u8], at: u64) -> Ifd fails { sp.base.Fault } {
+    if !has_at(d, at + 4, b"Exif\x00\x00") { fail misfit() }
+    read_chain(d, 0, (at + 10).to_u32(), 0, 0, false, [SUB_IFDS, EXIF_IFD, GPS_IFD, ICC_PROFILE])?
+}
+
+pub fn mrw_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let m = mrw_open(d)?
+    let src = rest(d, m.at)?
+    let samples = if m.whole { unpack16(src, false, m.width, m.height, dummy)? }
+        else if m.packed { unpack12(src, true, m.width, m.height, dummy)? }
+        else { unpack(src, .Be12Low, m.width, m.height, m.width * 2, dummy)? }
+    let order: [u64; 4] = if m.camera.hint("swapped_wb") { [2, 0, 0, 1] } else { [0, 1, 2, 3] }
+    let wb: [f32; 4] = [0.0; 4]
+    for i in 0..4u64 { wb[i] = m.wb[order[i]].to_f32() }
+    plain_mosaic(m.camera, canon_balance(wb), move samples, dummy)?
+}
+
+pub fn mrw_notes(d: [u8]) -> Notes fails { sp.base.Fault } {
+    let m = mrw_open(d)?
+    let x = Exif.read(m.tiff)
+    Notes { camera: m.camera.clone(), exif: move x }
+}
+
+priv fn dcr_open(d: [u8], root: Ifd) -> (Camera, Ifd) fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let e = root.root_get(0x8290) ?? { fail missing(0x8290) }
+    let notes = Ifd.read(d, e.u32(0), 0, 0, root.big, [])?
+    (move camera, move notes)
+}
+
+pub fn dcr_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let (camera, notes) = dcr_open(d, root)?
+    let raw = root.first_with(CFA_PATTERN) ?? { fail no_directory("CFAPattern") }
+    let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
+    let src = some_rest(d, raw.need(STRIPS)?.uint(0))?
+    let line = notes.need(0x090d)?
+    let curve: Vec<u16> = []
+    for i in 0..line.count { curve.push(line.u32(i).to_u16()) }
+    let samples = kodak_unpack(src, Dither.new(curve, 0)?, width, height, dummy)?
+    let levels = notes.need(0x03fd)?
+    let wb: [f32; 4] = [NO_WB; 4]
+    if levels.count >= 46 { for i in 0..3u64 { wb[i] = 2048.0 / be16(levels.data, 40 + i * 2).to_f32() } }
+    plain_mosaic(camera, wb, move samples, dummy)?
+}
+
+/// Runs of 256 samples: first how many bits each step has, then the steps, low bits first.
+@overflow(wrap)
+priv fn kodak_unpack(src: [u8], curve: Dither, width: u64, height: u64, dummy: bool) -> Samples fails { sp.base.Fault } {
+    let s = Samples.new(width, height, dummy)?
+    if dummy { return move s }
+    let at: u64 = 0
+    let random: u32 = 0
+    let lens: [u32; 256] = [0; 256]
+    for row in 0..height {
+        for start in 0..(width + 255) / 256 {
+            let size = std.num.min(256, width - start * 256)
+            // No step is longer than 15 bits, and the bits come four bytes at a time.
+            if at + size * 3 + 8 > src.len() + 16 { fail cut_short() }
+            for i in 0..(size + 1) / 2 {
+                let v = byte(src, at)
+                at += 1
+                lens[i * 2] = v & 15
+                lens[i * 2 + 1] = v >> 4
+            }
+            let bits: u64 = 0
+            let count: u32 = 0
+            if size & 7 == 4 { bits = be16(src, at).to_u64(); at += 2; count = 16 }
+            let sum: [i32; 2] = [0; 2]
+            for i in 0..size {
+                let n = lens[i]
+                if count < n {
+                    let more = (be16(src, at) | (be16(src, at + 2) << 16)).to_u64()
+                    bits += more << count
+                    at += 4
+                    count += 32
+                }
+                let v = (bits & ((1u64 << n) - 1)).to_i32()
+                bits = bits >> n
+                count -= n
+                if n != 0 && v >> (n - 1).to_i32() == 0 { v -= (1u32 << n).to_i32() - 1 }
+                sum[i & 1] += v
+                let v = sum[i & 1]
+                if v < 0 || (v & 0xffff).to_u64() >= curve.steps.len() { fail misfit() }
+                s.data[row * width + start * 256 + i] = curve.at((v & 0xffff).to_u64(), mut random)
+            }
+        }
+    }
+    if at > src.len() + 16 { fail cut_short() }
+    move s
+}
+
+pub fn dcs_image(d: [u8], root: Ifd, dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let camera = named_camera(root, "")?
+    let raw = root.first_where(0x00fe, 0) ?? { fail refused("Failed to find IFD with subfile type 0") }
+    let (width, height) = (raw.need(0x0100)?.uint(0), raw.need(0x0101)?.uint(0))
+    let src = some_rest(d, raw.need(STRIPS)?.uint(0))?
+    let line = root.root_get(0x0123) ?? { fail missing(0x0123) }
+    let curve: Vec<u16> = []
+    for i in 0..256u64 { curve.push(line.u32(i).to_u16()) }
+    let samples = unpack_bytes(src, Dither.new(curve, 0)?, width, height, dummy)?
+    plain_mosaic(camera, [NO_WB; 4], move samples, dummy)?
+}
+
+/// A file known only by its size.
+pub fn naked_image(d: [u8], dummy: bool) -> RawImage needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let camera = naked_camera(d)?
+    let (width, height) = (camera.raw_width, camera.raw_height)
+    if width == 0 || height == 0 { fail misfit() }
+    let samples = if camera.hint("12le_16bitaligned") { unpack(d, .Be12, width, height, ((width * 12 / 8 + 1) >> 1) << 1, dummy)? } else {
+        match camera.file_size * 8 / width / height {
+            10 => unpack(d, .Be10InWords16, width, height, width * 10 / 8, dummy)?
+            12 => unpack(d, .Be12InWords16, width, height, width * 12 / 8, dummy)?
+            v => { fail unsupported(camera, "Naked: Don't know about $v bps images") }
+        }
+    }
+    plain_mosaic(camera, [NO_WB; 4], move samples, dummy)?
+}
+
+pub fn naked_camera(d: [u8]) -> Camera fails { sp.base.Fault } {
+    find_by_size(d.len()) ?? { fail unsupported_by("No decoder found", "", "", "") }
+}

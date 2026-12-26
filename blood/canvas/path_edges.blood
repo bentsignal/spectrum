@@ -1,0 +1,259 @@
+namespace sp.canvas
+
+// Edges walk down the quarter rows of a tile in fixed point: `x` has 16 fraction bits, and points
+// arrive with 6. The rounding here decides which quarter pixels are covered, so it follows
+// tiny-skia, which Spectrum's Rust renderer draws with, bit for bit.
+
+/// Quarter pixels, as a shift.
+priv const FINE: u32 = 2
+/// Fine rows per point unit with 6 fraction bits.
+priv const FIXED: f32 = 256.0
+priv const NO_EDGE: u32 = 4294967295
+
+priv const STILL: (i32, i32) = (0, 0)
+
+/// One edge of a filled outline. A curve is a run of short lines, made as the walk reaches them.
+@derive(Copy)
+pub struct Edge {
+    prev: u32 = NO_EDGE
+    next: u32 = NO_EDGE
+    x: i32 = 0
+    dx: i32 = 0
+    first_y: i32 = 0
+    last_y: i32 = 0
+    winding: i32 = 0
+    /// Lines left in a curve, and its position with its first three differences.
+    left: i32 = 0
+    step_shift: i32 = 0
+    turn_shift: i32 = 0
+    at: (i32, i32) = STILL
+    step: (i32, i32) = STILL
+    turn: (i32, i32) = STILL
+    twist: (i32, i32) = STILL
+    end: (i32, i32) = STILL
+    is_line: bool = true
+}
+
+@inline priv fn fixed(p: Pt) -> (i32, i32) { ((p.x * FIXED).to_i32(), (p.y * FIXED).to_i32()) }
+
+@inline @overflow(wrap)
+priv fn row_of(y: i32) -> i32 { (y + 32) >> 6 }
+
+@inline @overflow(wrap)
+priv fn slope_of(dx: i32, dy: i32) -> i32 {
+    if dx >= -32768 && dx <= 32767 { return (dx << 16) / dy }
+    std.num.clamp((dx.to_i64() << 16) / dy.to_i64(), -2147483648, 2147483647).to_i32()
+}
+
+/// Lays the edge along a line given with 6 fraction bits; false if it crosses no row.
+@overflow(wrap)
+priv fn set_line(mut e: Edge, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    let top = row_of(y0)
+    let bottom = row_of(y1)
+    if top == bottom { return false }
+    let slope = slope_of(x1 - x0, y1 - y0)
+    let dy = (top << 6) + 32 - y0
+    e.x = (x0 + ((slope.to_i64() * dy.to_i64()) >> 16).to_i32()) << 10
+    e.dx = slope
+    e.first_y = top
+    e.last_y = bottom - 1
+    true
+}
+
+priv fn line_edge(a: Pt, b: Pt) -> Option<Edge> {
+    let p = fixed(a)
+    let q = fixed(b)
+    let e = Edge { winding: if p.1 > q.1 { -1 } else { 1 } }
+    let crosses = if p.1 > q.1 { set_line(mut e, q.0, q.1, p.0, p.1) } else { set_line(mut e, p.0, p.1, q.0, q.1) }
+    if crosses { .Some(e) } else { .None }
+}
+
+/// How often to halve a curve that strays this far from a straight line.
+@overflow(wrap)
+priv fn halvings(dx: i32, dy: i32) -> i32 {
+    let x = if dx < 0 { -dx } else { dx }
+    let y = if dy < 0 { -dy } else { dy }
+    let far = if x > y { x + (y >> 1) } else { y + (x >> 1) }
+    let n = ((far + 16) >> 5).to_u32()
+    ((32 - n.leading_zeros()) >> 1).to_i32()
+}
+
+@overflow(wrap)
+priv fn quad_edge(q: [Pt; 3]) -> Option<Edge> {
+    let a = fixed(q[0])
+    let b = fixed(q[1])
+    let c = fixed(q[2])
+    let winding: i32 = 1
+    if a.1 > c.1 {
+        let swap = a
+        a = c
+        c = swap
+        winding = -1
+    }
+    if row_of(a.1) == row_of(c.1) { return .None }
+    let shift = std.num.clamp(halvings(((b.0 << 1) - a.0 - c.0) >> 2, ((b.1 << 1) - a.1 - c.1) >> 2), 1, 6)
+    // Halves of the real values, so they fit.
+    let bend_x = (a.0 - b.0 - b.0 + c.0) << 9
+    let bend_y = (a.1 - b.1 - b.1 + c.1) << 9
+    let e = Edge {
+        winding
+        left: 1 << shift
+        step_shift: shift - 1
+        turn_shift: 0
+        at: (a.0 << 10, a.1 << 10)
+        step: (((b.0 - a.0) << 10) + (bend_x >> shift), ((b.1 - a.1) << 10) + (bend_y >> shift))
+        turn: (bend_x >> (shift - 1), bend_y >> (shift - 1))
+        end: (c.0 << 10, c.1 << 10)
+        is_line: false
+    }
+    if e.advance() { .Some(e) } else { .None }
+}
+
+/// About how far a cubic strays from the line between its ends.
+@overflow(wrap)
+priv fn cubic_stray(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let first = ((a * 8 - b * 15 + 6 * c + d) * 19) >> 9
+    let second = ((a + 6 * b - c * 15 + d * 8) * 19) >> 9
+    std.num.max(if first < 0 { -first } else { first }, if second < 0 { -second } else { second })
+}
+
+@overflow(wrap)
+priv fn cubic_edge(c: [Pt; 4]) -> Option<Edge> {
+    let p0 = fixed(c[0])
+    let p1 = fixed(c[1])
+    let p2 = fixed(c[2])
+    let p3 = fixed(c[3])
+    let winding: i32 = 1
+    if p0.1 > p3.1 {
+        let first = p0
+        let second = p1
+        p0 = p3
+        p1 = p2
+        p2 = second
+        p3 = first
+        winding = -1
+    }
+    if row_of(p0.1) == row_of(p3.1) { return .None }
+    let shift = std.num.min(halvings(cubic_stray(p0.0, p1.0, p2.0, p3.0), cubic_stray(p0.1, p1.1, p2.1, p3.1)) + 1, 6)
+    let up: i32 = 6
+    let down = shift - 4
+    if down < 0 {
+        down = 0
+        up = 10 - shift
+    }
+    let x = cubic_steps(p0.0, p1.0, p2.0, p3.0, shift, up)
+    let y = cubic_steps(p0.1, p1.1, p2.1, p3.1, shift, up)
+    let e = Edge {
+        winding
+        left: 1 << shift
+        step_shift: down
+        turn_shift: shift
+        at: (p0.0 << 10, p0.1 << 10)
+        step: (x.0, y.0)
+        turn: (x.1, y.1)
+        twist: (x.2, y.2)
+        end: (p3.0 << 10, p3.1 << 10)
+        is_line: false
+    }
+    if e.advance() { .Some(e) } else { .None }
+}
+
+/// The first, second, and third differences of a cubic along one axis.
+@overflow(wrap)
+priv fn cubic_steps(p0: i32, p1: i32, p2: i32, p3: i32, shift: i32, up: i32) -> (i32, i32, i32) {
+    let b = (3 * (p1 - p0)) << up
+    let c = (3 * (p0 - p1 - p1 + p2)) << up
+    let d = (p3 + 3 * (p1 - p2) - p0) << up
+    let twist = (3 * d) >> (shift - 1)
+    (b + (c >> shift) + (d >> (2 * shift)), 2 * c + twist, twist)
+}
+
+/// Moves a curve on to its next line that crosses a row; false at its end.
+@overflow(wrap)
+pub fn Edge.advance(mut e: Edge) -> bool {
+    while e.left > 0 {
+        e.left -= 1
+        let from = e.at
+        let to = e.end
+        if e.left > 0 {
+            to = (from.0 + (e.step.0 >> e.step_shift), from.1 + (e.step.1 >> e.step_shift))
+            e.step = (e.step.0 + (e.turn.0 >> e.turn_shift), e.step.1 + (e.turn.1 >> e.turn_shift))
+            e.turn = (e.turn.0 + e.twist.0, e.turn.1 + e.twist.1)
+        }
+        // Rounding can take a flat stretch a hair back up.
+        if to.1 < from.1 { to = (to.0, from.1) }
+        e.at = to
+        if set_line(mut e, from.0 >> 10, from.1 >> 10, to.0 >> 10, to.1 >> 10) { return true }
+    }
+    false
+}
+
+/// The edges of one tile, before they are walked.
+pub struct EdgeList { edges: Vec<Edge> = [] }
+
+pub fn EdgeList.line(mut l: EdgeList, a: Pt, b: Pt) {
+    let .Some(e) = line_edge(a, b) else { return }
+    let n = l.edges.len()
+    if e.dx == 0 && n > 0 && l.edges[n - 1].is_line {
+        let last = l.edges[n - 1]
+        match join_vertical(e, mut last) {
+            .Apart => {}
+            .Joined => {
+                l.edges[n - 1] = last
+                return
+            }
+            .Cancelled => {
+                l.edges.truncate(n - 1)
+                return
+            }
+        }
+    }
+    l.edges.push(e)
+}
+
+pub fn EdgeList.quad(mut l: EdgeList, q: [Pt; 3]) {
+    if quad_edge(q) is .Some(e) { l.edges.push(e) }
+}
+
+pub fn EdgeList.cubic(mut l: EdgeList, c: [Pt; 4]) {
+    if cubic_edge(c) is .Some(e) { l.edges.push(e) }
+}
+
+priv enum Join { Apart, Joined, Cancelled }
+
+/// Folds a vertical line into the vertical line before it at the same x.
+priv fn join_vertical(e: Edge, mut last: Edge) -> Join {
+    if last.dx != 0 || e.x != last.x { return .Apart }
+    if e.winding == last.winding {
+        if e.last_y + 1 == last.first_y {
+            last.first_y = e.first_y
+        } else if e.first_y == last.last_y + 1 {
+            last.last_y = e.last_y
+        } else {
+            return .Apart
+        }
+        return .Joined
+    }
+    if e.first_y == last.first_y {
+        if e.last_y == last.last_y { return .Cancelled }
+        if e.last_y < last.last_y {
+            last.first_y = e.last_y + 1
+        } else {
+            last.first_y = last.last_y + 1
+            last.last_y = e.last_y
+            last.winding = e.winding
+        }
+        return .Joined
+    }
+    if e.last_y == last.last_y {
+        if e.first_y > last.first_y {
+            last.last_y = e.first_y - 1
+        } else {
+            last.last_y = last.first_y - 1
+            last.first_y = e.first_y
+            last.winding = e.winding
+        }
+        return .Joined
+    }
+    .Apart
+}

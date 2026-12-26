@@ -1,0 +1,38 @@
+size 1280 820
+wait 500
+# keyboard: tab focus, arrows in menus, the mode list
+key tab
+wait 300
+shot tab1
+key tab
+wait 300
+shot tab2
+key tab
+wait 300
+shot tab3
+key ctrl-down
+wait 400
+shot mode-down
+hold ctrl
+wait 800
+shot held
+hold
+wait 300
+shot let-go
+key ctrl-2
+wait 2000
+move 670 140
+down 670 140 right
+wait 60
+up 670 140 right
+wait 300
+key down
+key down
+wait 200
+shot menu-keys
+key escape
+wait 300
+shot menu-escape
+double 454 140
+wait 1500
+shot opened

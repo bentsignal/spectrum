@@ -1,0 +1,175 @@
+/// Exporting images and canvases: a dialog for format, quality, and resolution (a share of full
+/// size, or a custom percent or width, with the height following), then the system's save dialog.
+/// The choices and the last folder carry over to the next export.
+namespace sp.app
+
+/// Names and extensions; canvases offer the first two.
+priv const EXPORT_FORMATS: [(str, str); 4] = [("JPEG", "jpg"), ("PNG", "png"), ("TIFF", "tiff"), ("WebP", "webp")]
+/// The resolutions offered, as shares of full size. After them comes a custom one.
+priv const EXPORT_SHARES: [(str, f32); 4] = [("100%", 1.0), ("75%", 0.75), ("50%", 0.5), ("25%", 0.25)]
+
+priv const UNKNOWN_SIZE: (u32, u32) = (0, 0)
+
+pub struct ExportSettings {
+    priv format: u64 = 0
+    priv quality: f32 = 92.0
+    /// Which of `EXPORT_SHARES`, or their count for a custom size.
+    priv share: u64 = 0
+    /// The custom size is a width in pixels instead of a percent.
+    priv in_pixels: bool = false
+    /// The asset's full size.
+    priv full: (u32, u32) = UNKNOWN_SIZE
+    /// Where the last export went.
+    priv folder: str = ""
+}
+
+pub enum ExportMsg {
+    Ask(sp.revisions.Id)
+    Format(u64)
+    Quality
+    Share(u64)
+    InPixels(bool)
+    /// The dialog's button: asks where to save.
+    Choose(sp.revisions.Id)
+    /// The person picked the file in `ev.paths`.
+    Save { id: sp.revisions.Id, quality: u8, max_size: Option<u32> }
+    Show(str)
+}
+
+pub enum ExportWork { Picture { id: sp.revisions.Id, to: str, quality: u8, max_size: Option<u32> } }
+pub enum ExportDone { Picture { to: str, wrong: str } }
+
+@derive(Copy, std.Eq, std.Hash)
+pub enum ExportField { Custom }
+
+pub struct ExportDialog { pub canvas: bool }
+
+/// The share of full size to export at, at most all of it. `typed` is what the custom field says.
+pub fn ExportSettings.scale(s: ExportSettings, typed: str) -> f32 {
+    if s.share < EXPORT_SHARES.len() { return EXPORT_SHARES[s.share].1 }
+    let value = std.num.parse_f32(typed.trim()) catch { _ => 100.0f32 }
+    let scale = if s.in_pixels { value / std.num.max(s.full.0, 1).to_f32() } else { value / 100.0 }
+    if scale.is_finite() { sp.imaging.clamp(scale, 0.001, 1.0) } else { 1.0 }
+}
+
+/// The width and height the export will have.
+pub fn ExportSettings.size(s: ExportSettings, typed: str) -> (u32, u32) {
+    let k = s.scale(typed)
+    (std.num.max((s.full.0.to_f32() * k).round().to_u32(), 1), std.num.max((s.full.1.to_f32() * k).round().to_u32(), 1))
+}
+
+/// The longest edge the export may have; none for full size.
+pub fn ExportSettings.longest(s: ExportSettings, typed: str) -> Option<u32> {
+    if s.scale(typed) >= 1.0 { return .None }
+    let (w, h) = s.size(typed)
+    .Some(std.num.max(w, h))
+}
+
+pub fn export_update(mut a: App, move m: ExportMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Ask(id) => ask_export(mut a, id)
+        .Format(i) => a.export.format = i
+        .Quality => a.export.quality = ev.value
+        .Share(i) => a.export.share = i
+        .InPixels(yes) => {
+            if a.export.in_pixels == yes { return }
+            // Keeps the size, in the new unit.
+            let (width, _) = a.export.size(a.ui.value(.Export(.Custom)))
+            let percent = width.to_f32() * 100.0 / std.num.max(a.export.full.0, 1).to_f32()
+            a.export.in_pixels = yes
+            a.ui.set_value(.Export(.Custom), if yes { "$width" } else { fixed(percent, 0) })
+        }
+        .Choose(id) => choose_export(mut a, id)
+        .Save { id, quality, max_size } => {
+            if ev.paths.is_empty() { return }
+            let to = ev.paths[0].clone()
+            a.export.folder = sp.revisions.folder_of(to)
+            a.send(.Behind, .Export(.Picture { id, to, quality, max_size }))
+        }
+        .Show(path) => a.ui.win.reveal(path)
+    }
+}
+
+/// Opens the export dialog for an image or a canvas.
+priv fn ask_export(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let found: Option<sp.library.Asset> = .None
+    let full: (u32, u32) = (0, 0)
+    if a.store is .Some(s) {
+        found = (try s.service.asset(id)).ok()
+        full = (try s.service.export_size(id)).ok() ?? full
+    }
+    let .Some(asset) = found else { return }
+    let canvas = asset.kind == .Canvas
+    if canvas && a.export.format > 1 { a.export.format = 0 }
+    a.export.full = full
+    a.ui.settle_slider("export-quality", 0)
+    open_dialog(mut a, Dialog { kind: .Export(ExportDialog { canvas }), title: "Export ${asset.name}", width: 420.0, ok_text: "Export…", on_ok: .Export(.Choose(id)) })
+}
+
+/// Asks where to save.
+priv fn choose_export(mut a: App, id: sp.revisions.Id) needs { Outside } {
+    let name = "${without_extension(a.asset_name(id))}.${EXPORT_FORMATS[a.export.format].1}"
+    let folder = if a.export.folder != "" { a.export.folder.clone() } else { pictures_folder() }
+    let max_size = a.export.longest(a.ui.value(.Export(.Custom)))
+    a.ui.ask_save(folder, name, .Export(.Save { id, quality: a.export.quality.round().to_u8(), max_size }))
+}
+
+/// A name without what follows its last dot. Only what follows a slash can name a file.
+priv fn without_extension(name: str) -> str {
+    let path = name.replace("\\", "/")
+    while path.ends_with("/") { path = path[..path.len() - 1].clone() }
+    let last = match try std.text.rfind(path, "/") { .Ok(i) => path[i + 1..].clone(), .Err(_) => path }
+    if last == "" || last == ".." { return name.clone() }
+    let dot = std.text.rfind(last, ".") ?? 0
+    if dot == 0 { last } else { last[0..dot].clone() }
+}
+
+/// The person's folder for pictures, or their own folder without one. Windows seldom sets HOME, and
+/// then its dialog picks the folder.
+priv fn pictures_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home == "" { return home }
+    let pictures = sp.revisions.join(home, "Pictures")
+    if sp.revisions.exists(pictures) { pictures } else { home }
+}
+
+pub fn export_work(root: str, move w: ExportWork) -> ExportDone needs { Away } {
+    match w { .Picture { id, to, quality, max_size } => .Picture { wrong: problem(try export_picture(root, id, to, quality, max_size)), to } }
+}
+
+priv fn export_picture(root: str, id: sp.revisions.Id, to: str, quality: u8, max_size: Option<u32>) needs { Away } fails { sp.base.Fault } {
+    sp.assets.Service.open(root)?.export(id, to, sp.assets.ExportOptions { quality, max_size })?
+}
+
+pub fn export_done(mut a: App, move d: ExportDone) needs { Outside } {
+    let .Picture { to, wrong } = move d
+    if wrong != "" { a.say_error(wrong); return }
+    a.ui.notify(notice(.Success, "Exported ${sp.revisions.name_of(to)}.").action("Show", .Export(.Show(to))))
+}
+
+priv fn small_label(s: str) -> El { div().text_xs().text_color(rgb(MUTED)).say(s.clone()) }
+
+pub fn export_body(a: App, d: ExportDialog) -> El {
+    let s = a.export
+    let formats: Vec<Segment> = []
+    for i in 0..if d.canvas { 2u64 } else { EXPORT_FORMATS.len() } { formats.push(Segment { label: EXPORT_FORMATS[i].0, msg: .Export(.Format(i)) }) }
+    let shares: Vec<Segment> = []
+    for i in 0..EXPORT_SHARES.len() { shares.push(Segment { label: EXPORT_SHARES[i].0, msg: .Export(.Share(i)) }) }
+    shares.push(Segment { label: "Custom", msg: .Export(.Share(EXPORT_SHARES.len())) })
+    let (width, height) = s.size(a.ui.value(.Export(.Custom)))
+    let size = div().flex().flex_col().gap(u(2.0)).child(small_label("Resolution")).child(segmented("export-share", shares, s.share))
+    if s.share == EXPORT_SHARES.len() {
+        let units: Vec<Segment> = [Segment { label: "Percent", msg: .Export(.InPixels(false)) }, Segment { label: "Width px", msg: .Export(.InPixels(true)) }]
+        size = size.child(div().flex().items_center().gap(u(2.0))
+            .child(div().w(120.0).child(field(a.ui, .Export(.Custom), FieldLook {})))
+            .child(div().w(170.0).child(segmented("export-unit", units, if s.in_pixels { 1 } else { 0 }))))
+    }
+    size = size.child(div().text_sm().text_color(rgb(MUTED)).say("$width × $height px"))
+    let e = div().flex().flex_col().gap(u(5.0))
+        .child(div().flex().flex_col().gap(u(2.0)).child(small_label("Format")).child(segmented("export-format", formats, s.format)))
+    if s.format == 0 { e = e.child(slider_row(a, "Quality", fixed(s.quality, 0), Slide { id: "export-quality", value: s.quality, min: 1.0, on: .Export(.Quality) })) }
+    e.child(size)
+}
+
+pub fn add_export_fields(mut a: App) { a.ui.add_field_with(.Export(.Custom), "", "50") }
+pub fn export_field(mut a: App, f: ExportField, what: FieldEvent) needs { Outside } {}

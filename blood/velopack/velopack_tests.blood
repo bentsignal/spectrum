@@ -1,0 +1,276 @@
+namespace sp.velopack
+
+priv const SQ_VERSION: str = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<package xmlns=\"http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd\">
+<metadata>
+<id>Spectrum</id>
+<title>Spectrum &amp; more</title>
+<version>0.1.7</version>
+<channel>stable-win</channel>
+<mainExe>spectrum-desktop.exe</mainExe>
+</metadata>
+</package>"
+
+priv fn number(mut out: Vec<u8>, n: u64, bytes: u64) { for i in 0..bytes { out.push((n >> (8 * i) & 255).to_u8()) } }
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(s)
+    out
+}
+
+/// A ZIP archive of one file, not compressed.
+priv fn archive(name: str, body: str) -> Vec<u8> {
+    let crc = std.hash.crc32(body).to_u64()
+    let out: Vec<u8> = []
+    let about: Vec<u8> = []
+    for n in [(0x0014u64, 2u64), (0, 2), (0, 2), (0, 4), (crc, 4), (body.len(), 4), (body.len(), 4), (name.len(), 2), (0, 2)] { number(mut about, n.0, n.1) }
+    number(mut out, HELD.to_u64(), 4)
+    out.push_bytes(about)
+    out.push_bytes(name)
+    out.push_bytes(body)
+    let list_at = out.len()
+    number(mut out, LISTED.to_u64(), 4)
+    number(mut out, 0x0014, 2)
+    out.push_bytes(about)
+    for n in [(0u64, 2u64), (0, 2), (0, 2), (0, 4), (0, 4)] { number(mut out, n.0, n.1) }
+    out.push_bytes(name)
+    let list_len = out.len() - list_at
+    for n in [(LIST_END.to_u64(), 4u64), (0, 4), (1, 2), (1, 2), (list_len, 4), (list_at, 4), (0, 2)] { number(mut out, n.0, n.1) }
+    out
+}
+
+priv fn at_version(version: str) -> str { SQ_VERSION.replace("0.1.7", version) }
+
+priv const MAC: bool = std.os.target() is .MacOs
+
+/// Where an install in `folder` has its app, and what its updater is called there.
+priv fn app_in(folder: str) -> str { if MAC { "$folder/Spectrum.app/Contents/MacOS" } else { "$folder\\current" } }
+priv fn updater_in(folder: str) -> str { if MAC { "${app_in(folder)}/UpdateMac" } else { "$folder\\Update.exe" } }
+
+/// A made-up install of 0.1.7 in `folder`.
+priv fn made_up(folder: str) -> Install needs { std.sys.Fs, std.sys.Clock, Native } fails { sp.base.Fault, std.sys.IoError } {
+    let packages = "$folder${SLASH}packages"
+    std.sys.Fs.make_dir_all(app_in(folder))?
+    std.sys.Fs.make_dir_all(packages)?
+    std.sys.Fs.write(updater_in(folder), bytes_of("old updater"))?
+    std.sys.Fs.write("${app_in(folder)}${SLASH}sq.version", bytes_of(SQ_VERSION))?
+    let here = Install.of("${app_in(folder)}${SLASH}spectrum-desktop.exe")?
+    // A Mac keeps them in the person's own caches, which are no place for a test.
+    here.packages = packages
+    here
+}
+
+/// A folder for one in `tmp`, written as the system writes paths.
+priv fn native(path: str) -> str { if MAC { path.clone() } else { path.replace("/", "\\") } }
+
+test "a manifest is read, and one without its essentials is refused" {
+    let m = Manifest.parse(SQ_VERSION)?
+    assert m.id == "Spectrum" && m.version == semver.Version.new(0, 1, 7) && m.main_exe == "spectrum-desktop.exe" && m.channel == "stable-win"
+    assert m.app_user_model_id() == "velopack.Spectrum"
+    let r = try Manifest.parse("<package><metadata><id>a</id><version>1.0.0</version></metadata></package>")
+    let .Err(e) = r else { assert false; return }
+    assert "$e" == "This update package is invalid: Missing required manifest property: mainExe."
+}
+
+test "an install is found from the program inside it" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = native(tmp.join("app")?)
+        let program = "${app_in(root)}${SLASH}spectrum-desktop.exe"
+        let r = try Install.of(program)
+        let .Err(e) = r else { assert false; return }
+        assert "$e" == "This application is not properly installed: ${if MAC { "UpdateMac does not exist in the expected path" } else { "Could not auto-locate app manifest" }}"
+        let _ = made_up(root)?
+        let here = Install.of(program)?
+        assert here.updater == updater_in(root) && here.manifest.version == semver.Version.new(0, 1, 7)
+        if MAC {
+            assert here.root == "$root/Spectrum.app" && here.packages.ends_with("/Library/Caches/velopack/Spectrum/packages")
+        } else {
+            assert here.root == root && here.packages == "$root\\packages" && !exists("$root\\.velopack_dir_test")
+        }
+    }
+}
+
+test "the installer's calls are told from a person's" {
+    assert is_hook(["--veloapp-install", "0.1.8"]) && is_hook(["--VeloApp-Obsolete", "0.1.8"])
+    assert !is_hook(["--veloapp-install"]) && !is_hook(["photo.jpg", "--veloapp-install"]) && !is_hook([])
+}
+
+test "starting up keeps the running version's package and the newest above it" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let here = made_up(native(tmp.join("app")?))?
+        for v in ["0.1.5", "0.1.7", "0.1.8-nightly", "0.1.8"] { std.sys.Fs.write("${here.packages}${SLASH}Spectrum-$v-full.nupkg", archive("Spectrum.nuspec", at_version(v)))? }
+        std.sys.Fs.write("${here.packages}${SLASH}Broken-full.nupkg", bytes_of("nothing"))?
+        clean_up(here)
+        let left: Vec<str> = []
+        for e in std.sys.Fs.list(here.packages)? { left.push(e.name.clone()) }
+        left.sort()
+        assert left == ["Broken-full.nupkg", "Spectrum-0.1.7-full.nupkg", "Spectrum-0.1.8-full.nupkg"]
+    }
+}
+
+/// A feed of a whole package of `version`, and of one that only updates another.
+priv fn feed(version: str) -> str { "{\"Assets\":[{\"PackageId\":\"Spectrum\",\"Version\":\"9.0.0\",\"Type\":\"Delta\"},{\"version\":\"$version\",\"TYPE\":\"Full\",\"FileName\":\"a.nupkg\",\"SHA256\":\"AB\",\"Size\":3}]}" }
+
+test "a feed offers its newest whole package, older ones too, but not what is installed" {
+    let here = Manifest.parse(SQ_VERSION)?
+    for v in ["0.1.8", "0.1.5", "0.1.7-nightly"] {
+        let .Package(a) = choose(read_feed(feed(v))?, here, "stable-win") else { assert false; return }
+        assert a.version == v && a.file_name == "a.nupkg" && a.sha256 == "AB" && a.size == 3
+    }
+    assert choose(read_feed(feed("0.1.7"))?, here, "stable-win") is .Same
+    assert choose(read_feed(feed("0.1.7"))?, here, "nightly-win") is .Package(_)
+    assert choose(read_feed("{\"Assets\":[]}")?, here, "stable-win") is .Nothing
+    let r = try read_feed("{\"Assets\":[{\"SHA256\":7}]}")
+    assert r is .Err(_)
+}
+
+test "a package's name cannot lead out of its folder" {
+    assert safe_name("..\\..\\Windows/evil.nupkg") == "evil.nupkg"
+    assert safe_name("a:b?.nupkg") == "a_b_.nupkg"
+}
+
+/// Answers one request on `listener` with `body`.
+priv fn serve(listener: std.os.Fd, body: [u8]) needs { std.sys.Net } {
+    let peer = std.sys.Net.accept(listener) catch { _ => return }
+    let asked = std.bytes.Bytes.new()
+    while !(asked.to_str() ?? "").ends_with("\r\n\r\n") { if (std.sys.Net.recv_upto(peer, mut asked, 4096) ?? 0) == 0 { break } }
+    let _ = try std.sys.Net.send(peer, "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\n\r\n")
+    let _ = try std.sys.Net.send(peer, body)
+    let _ = try std.sys.Net.close(move peer)
+}
+
+test "a package is fetched, checked and kept, and the older ones go" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sp.net.Native, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let here = made_up(native(tmp.join("app")?))?
+        std.sys.Fs.write("${here.packages}${SLASH}Spectrum-0.1.7-full.nupkg", archive("Spectrum.nuspec", SQ_VERSION))?
+        std.sys.Fs.write("${here.packages}${SLASH}Spectrum-0.1.6-full.partial", [1])?
+        let package = archive("lib/net/Squirrel.exe", "new updater")
+        let sum = std.crypto.Sha256.new()
+        sum.update(package)
+        let asset = Asset { version: "0.1.8", kind: "Full", file_name: "Spectrum-0.1.8-full.nupkg", sha1: "", sha256: hex(sum.finish()), size: package.len() }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+        let wrong = asset.clone()
+        wrong.sha256 = "00"
+        let heard: Vec<i32> = []
+        scope {
+            let t = fork {
+                serve(listener, package)
+                serve(listener, package)
+            }
+            let bad = try fetch(here, base, wrong, []) { _ => () }
+            let good = try fetch(here, base, asset, []) { p => heard.push(p) }
+            std.tasks.Task.join_ok(move t)
+            let .Err(e) = bad else { assert false; return }
+            assert "$e".starts_with("Checksum did not match for ")
+            assert good is .Ok(_)
+        }
+        assert heard.len() > 0 && heard[heard.len() - 1] == 100
+        let left: Vec<str> = []
+        for e in std.sys.Fs.list(here.packages)? { left.push(e.name.clone()) }
+        left.sort()
+        assert left == [".velopack_lock", "Spectrum-0.1.8-full.nupkg"]
+        assert std.sys.Fs.read_text(here.updater)? == if MAC { "old updater" } else { "new updater" }
+        // Nothing is asked for again.
+        fetch(here, "http://127.0.0.1:1/", asset, []) { _ => () }?
+    }
+}
+
+/// What a server answers with `body` when it says it has `whole` bytes.
+priv fn answer(status: str, body: [u8], whole: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes("HTTP/1.1 $status\r\nContent-Length: $whole\r\nConnection: close\r\n\r\n")
+    out.push_bytes(body)
+    out
+}
+
+/// Answers one request on `listener` with `raw` as it is.
+priv fn serve_raw(listener: std.os.Fd, raw: [u8]) needs { std.sys.Net } {
+    let peer = std.sys.Net.accept(listener) catch { _ => return }
+    let asked = std.bytes.Bytes.new()
+    while !(asked.to_str() ?? "").ends_with("\r\n\r\n") { if (std.sys.Net.recv_upto(peer, mut asked, 4096) ?? 0) == 0 { break } }
+    let _ = try std.sys.Net.send(peer, raw)
+    let _ = try std.sys.Net.close(move peer)
+}
+
+test "a package that is damaged, cut off, or missing changes nothing in the install" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sp.net.Native, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let here = made_up(native(tmp.join("app")?))?
+        std.sys.Fs.write("${here.packages}${SLASH}Spectrum-0.1.7-full.nupkg", archive("Spectrum.nuspec", SQ_VERSION))?
+        let package = archive("lib/app/Squirrel.exe", "new updater")
+        let sum = std.crypto.Sha256.new()
+        sum.update(package)
+        let asset = Asset { version: "0.1.8", kind: "Full", file_name: "Spectrum-0.1.8-full.nupkg", sha1: "", sha256: hex(sum.finish()), size: package.len() }
+        let damaged = package.clone()
+        damaged[package.len() / 2] = damaged[package.len() / 2] ^ 255
+        let answers = [answer("200 OK", damaged, package.len()), answer("200 OK", package[..package.len() / 2], package.len()), answer("404 Not Found", bytes_of("no"), 2)]
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+        let said: Vec<str> = []
+        for raw in answers {
+            scope {
+                let t = fork { serve_raw(listener, raw) }
+                if (try fetch(here, base, asset, []) { _ => () }) is .Err(e) { said.push("$e") }
+                std.tasks.Task.join_ok(move t)
+            }
+            assert exists("${here.packages}${SLASH}Spectrum-0.1.7-full.nupkg") && !exists(kept_at(here, asset))
+            assert std.sys.Fs.read_text(here.updater)? == "old updater"
+            assert (try apply(here, asset)) is .Err(_)
+        }
+        assert said.len() == 3 && said[0].starts_with("Checksum did not match for ") && (said[1].contains("the connection ended after") || MAC && said[1].ends_with("the connection was cut")) && said[2].ends_with("404")
+    }
+}
+
+test "a second update waits for the first, then says that one is under way" {
+    // A Mac's lock, which is the one Velopack's updater takes, is between programs and not within one.
+    if MAC { return }
+    provide { std.sys.Host, sp.net.Native, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let here = made_up(native(tmp.join("app")?))?
+        let lock = Lock.take("${here.packages}${SLASH}.velopack_lock")?
+        let asset = Asset { version: "0.1.8", kind: "Full", file_name: "Spectrum-0.1.8-full.nupkg", sha1: "", sha256: "AB", size: 1 }
+        let r = try fetch(here, "http://127.0.0.1:1/", asset, []) { _ => () }
+        lock.release()
+        let .Err(e) = r else { assert false; return }
+        assert "$e" == "another update is already under way"
+    }
+}
+
+test "only what needs quotes gets them" {
+    let here = Install { root: "C:\\My Apps\\S", updater: "C:\\My Apps\\S\\Update.exe", packages: "C:\\My Apps\\S\\packages", manifest: Manifest.parse(SQ_VERSION)? }
+    assert command_line(here.updater, apply_args(here, "C:\\p.nupkg", 12)) == "\"C:\\My Apps\\S\\Update.exe\" apply --package C:\\p.nupkg --waitPid 12 --root \"C:\\My Apps\\S\" --packageDir \"C:\\My Apps\\S\\packages\""
+    assert command_line("a", ["", "x\"y", "b c\\"]) == "\"a\" \"\" x\\\"y \"b c\\\\\""
+}
+
+test "a started program gets the environment and its folder" {
+    provide { std.sys.Host, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-velopack")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let folder = native(tmp.path())
+        if MAC {
+            start("/bin/sh", ["-c", "env > vars && mv vars vars.txt"], folder)?
+        } else {
+            start("C:\\Windows\\System32\\cmd.exe", ["/c", "set>vars&ren", "vars", "vars.txt"], folder)?
+        }
+        for _ in 0..100 {
+            if exists("$folder${SLASH}vars.txt") { break }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        let vars = std.text.from_utf8_lossy(std.sys.Fs.read("$folder${SLASH}vars.txt")?)
+        assert vars.lower().contains(if MAC { "\npath=/" } else { "systemroot=c:\\windows" }) || MAC && vars.starts_with("PATH=/")
+        let r = try start("$folder${SLASH}nothing.exe", [], folder)
+        assert r is .Err(_)
+    }
+}

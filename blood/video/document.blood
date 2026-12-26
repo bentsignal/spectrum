@@ -1,0 +1,300 @@
+/// A video: an edit of tracks and clips. Video tracks stack (the first is at the bottom); audio
+/// tracks mix. Every clip uses another asset in the library and shows part of it at a place on the
+/// timeline. Times are exact and clip edges sit on the video's frames.
+namespace sp.video
+
+/// An opaque color, `[red, green, blue]` in JSON.
+@derive(Copy, std.Eq)
+pub struct Color { pub red: u8 = 0, pub green: u8 = 0, pub blue: u8 = 0 }
+
+impl std.Json for Color {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let channels: Vec<u8> = [x.red, x.green, x.blue]
+        std.Json.to_json(channels, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Color fails { std.json.Bad } { Color.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Color fails { std.json.Bad } {
+        let start = at
+        let channels: Vec<u8> = std.Json.from_json_at(bytes, mut at, depth)?
+        if channels.len() != 3 { fail std.json.Bad { at: start, field: .None, expected: "three color channels", found: .OpenList } }
+        Color { red: channels[0], green: channels[1], blue: channels[2] }
+    }
+    fn absent() -> Color fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "three color channels", found: .Missing }
+    }
+}
+
+@derive(std.Eq, std.Json)
+pub struct Video {
+    pub name: str
+    pub width: u32
+    pub height: u32
+    pub rate: sp.time.FrameRate
+    /// What shows where no clip covers the frame.
+    pub background: Color = Color {}
+    /// Every track from the bottom of the timeline up; later video tracks are in front.
+    pub tracks: Vec<Track>
+    /// The next track or clip id.
+    pub next_id: u64
+}
+
+@derive(Copy, std.Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum TrackKind { Video, Audio }
+
+@derive(std.Eq, std.Json)
+pub struct Track {
+    pub id: u64
+    pub kind: TrackKind
+    pub name: str
+    /// Hidden video or muted audio does not show or play.
+    pub muted: bool = false
+    /// A locked track's clips do not change.
+    pub locked: bool = false
+    /// Clips in timeline order, never overlapping.
+    pub clips: Vec<Clip>
+}
+
+/// What a clip shows or plays. `asset` is the library's id for it.
+@derive(std.Eq, std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Source {
+    /// Footage's picture.
+    Footage { asset: str }
+    /// A sound track of footage or audio (`track` 0 is the first).
+    Sound { asset: str, track: u64 }
+    /// An image, held for the clip's length.
+    Image { asset: str }
+    /// A canvas, held for the clip's length.
+    Canvas { asset: str }
+}
+
+pub fn Source.asset(s: Source) -> str {
+    match s {
+        .Footage(asset) => asset.clone()
+        .Sound { asset, .. } => asset.clone()
+        .Image(asset) => asset.clone()
+        .Canvas(asset) => asset.clone()
+    }
+}
+
+/// The kind of track it goes on.
+pub fn Source.kind(s: Source) -> TrackKind { if s is .Sound { .. } { .Audio } else { .Video } }
+
+/// Stills last as long as their clips; footage and sound end.
+pub fn Source.is_still(s: Source) -> bool { s is .Image(_) | .Canvas(_) }
+
+/// Frames made between a source's frames in slow motion.
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Interpolation {
+    /// The nearest source frame, repeated.
+    Off
+    /// The two nearest frames blended.
+    Blend
+    /// New frames made by following each pixel's motion between the two nearest: the smoothest.
+    Motion
+}
+
+@derive(std.Eq, std.Json)
+pub struct Clip {
+    pub id: u64
+    pub name: str
+    pub source: Source
+    /// Where the clip starts on the timeline.
+    pub start: sp.time.Time
+    /// How long it lasts on the timeline.
+    pub duration: sp.time.Time
+    /// Where in the source it starts.
+    pub source_in: sp.time.Time
+    /// The source's length, for footage and sound.
+    pub source_duration: Option<sp.time.Time> = .None
+    /// Clips with the same link move, trim, split, and delete together, such as footage's picture
+    /// and its sound.
+    pub link: Option<u64> = .None
+    pub enabled: bool = true
+    /// Picture opacity, 0 to 1.
+    pub opacity: f32 = 1.0
+    /// Sound level, in decibels.
+    pub gain_db: f32 = 0.0
+    /// How fast the source plays.
+    pub speed: Speed = .Normal
+    /// How frames between the source's are made when a clip plays slower than its source.
+    pub interpolation: Interpolation = .Motion
+    /// The sound speeds up, slows down, and plays backward with the picture; off, it plays at
+    /// normal speed from the clip's in point.
+    pub sound_follows_speed: bool = true
+    /// How long the clip fades in from nothing and out to nothing, picture and sound.
+    pub fade_in: sp.time.Time = sp.time.Time { flicks: 0 }
+    pub fade_out: sp.time.Time = sp.time.Time { flicks: 0 }
+    /// The fade in mixes from the clip before, which plays on beneath it (a crossfade).
+    pub crossfade: bool = false
+}
+
+pub fn Clip.end(c: Clip) -> sp.time.Time { c.start.plus(c.duration) }
+
+/// Whether the clip shows at `time`.
+pub fn Clip.covers(c: Clip, time: sp.time.Time) -> bool { c.start <= time && time < c.end() }
+
+/// The source time showing at timeline `time`, following the clip's speed and repeating footage
+/// that runs out.
+pub fn Clip.source_time(c: Clip, time: sp.time.Time) -> sp.time.Time {
+    sp.time.Time.from_seconds(c.source_seconds(time))
+}
+
+/// The same in exact seconds, which may fall between source frames.
+pub fn Clip.source_seconds(c: Clip, time: sp.time.Time) -> f64 { c.wrap(c.unwrapped_seconds(time)) }
+
+/// The source seconds before repeating: past the source's end when playing fast, below zero when
+/// playing backward.
+pub fn Clip.unwrapped_seconds(c: Clip, time: sp.time.Time) -> f64 {
+    let offset = at_least_zero(time.minus(c.start))
+    if c.speed.is_absolute() {
+        c.speed.source_seconds(offset)
+    } else {
+        c.source_in.seconds() + c.speed.source_seconds(offset)
+    }
+}
+
+/// Repeats source seconds into the source's length.
+pub fn Clip.wrap(c: Clip, seconds: f64) -> f64 {
+    if c.source_duration is .Some(length) && length.flicks > 0 {
+        std.f64.rem_euclid(seconds, length.seconds())
+    } else {
+        std.f64.max(seconds, 0.0)
+    }
+}
+
+/// How much more source the clip could show past its end at normal speed, or `.None` where nothing
+/// runs out: stills, and clips with a speed, which repeat.
+pub fn Clip.source_left(c: Clip) -> Option<sp.time.Time> {
+    let .Some(length) = c.source_duration else { return .None }
+    if !c.speed.is_normal() { return .None }
+    .Some(at_least_zero(length.minus(c.source_in).minus(c.duration)))
+}
+
+priv const ZERO: sp.time.Time = sp.time.Time { flicks: 0 }
+
+priv fn at_least_zero(t: sp.time.Time) -> sp.time.Time { if t.flicks < 0 { ZERO } else { t } }
+priv fn earlier(a: sp.time.Time, b: sp.time.Time) -> sp.time.Time { if b < a { b } else { a } }
+priv fn later(a: sp.time.Time, b: sp.time.Time) -> sp.time.Time { if b > a { b } else { a } }
+
+/// A new video with two tracks for pictures and two for sound.
+pub fn Video.new(name: str, width: u32, height: u32, rate: sp.time.FrameRate) -> Video {
+    let v = Video {
+        name: name.clone()
+        width: std.num.max(width, 2)
+        height: std.num.max(height, 2)
+        rate
+        tracks: []
+        next_id: 1
+    }
+    let kinds: [TrackKind; 4] = [.Video, .Video, .Audio, .Audio]
+    for kind in kinds { let _ = v.add_track(kind) }
+    v
+}
+
+pub fn Video.take_id(mut v: Video) -> u64 {
+    let id = v.next_id
+    v.next_id += 1
+    id
+}
+
+/// Adds a track, returning its id: video above the other video tracks, audio at the bottom. Tracks
+/// run from the bottom up, as the timeline shows them reversed.
+pub fn Video.add_track(mut v: Video, kind: TrackKind) -> u64 {
+    let id = v.take_id()
+    let number: u64 = 1
+    let top: u64 = 0
+    for i in 0..v.tracks.len() {
+        if v.tracks[i].kind == kind { number += 1 }
+        if v.tracks[i].kind == .Video { top = i + 1 }
+    }
+    let name = if kind == .Video { "V$number" } else { "A$number" }
+    let at: u64 = if kind == .Video { top } else { 0 }
+    put_at(mut v.tracks, at, Track { id, kind, name, clips: [] })
+    id
+}
+
+/// Inserts where the caller knows there is a place: `at` is never past the end.
+priv fn put_at<T>(mut items: Vec<T>, at: u64, move item: T) {
+    items.insert(at, move item) catch { std.NotFound {} => {} }
+}
+
+/// Where a clip is: indexes into the video's tracks and that track's clips. An edit moves them.
+@derive(Copy, std.Eq)
+pub struct Place { pub track: u64, pub clip: u64 }
+
+/// The track with `name`, such as "V1".
+pub fn Video.track_named(v: Video, name: str) -> Option<u64> {
+    for i in 0..v.tracks.len() { if v.tracks[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The index of the track with `id`.
+pub fn Video.track_index(v: Video, id: u64) -> Option<u64> {
+    for i in 0..v.tracks.len() { if v.tracks[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Where the clip with `id` is.
+pub fn Video.find(v: Video, id: u64) -> Option<Place> {
+    for t in 0..v.tracks.len() {
+        for c in 0..v.tracks[t].clips.len() {
+            if v.tracks[t].clips[c].id == id { return .Some(Place { track: t, clip: c }) }
+        }
+    }
+    .None
+}
+
+pub fn Video.clip(v: Video, p: Place) -> view Clip { v.tracks[p.track].clips[p.clip] }
+
+/// The timeline's length: where its last clip ends.
+pub fn Video.duration(v: Video) -> sp.time.Time {
+    let end = ZERO
+    for t in v.tracks { for c in t.clips { end = later(end, c.end()) } }
+    end
+}
+
+/// Rounds a time to the nearest frame of this video.
+pub fn Video.snap(v: Video, time: sp.time.Time) -> sp.time.Time { snap_to(v.rate, time) }
+
+priv fn snap_to(rate: sp.time.FrameRate, time: sp.time.Time) -> sp.time.Time {
+    let half = sp.time.Time.of(rate.frame_duration().flicks / 2)
+    rate.time_of(rate.frame_at(time.plus(half)))
+}
+
+/// A clip with every clip linked to it.
+pub fn Video.linked(v: Video, id: u64) -> Vec<u64> {
+    let .Some(place) = v.find(id) else { return [] }
+    let .Some(link) = v.clip(place).link else { return [id] }
+    let ids: Vec<u64> = []
+    for t in v.tracks { for c in t.clips { if c.link == .Some(link) { ids.push(c.id) } } }
+    ids
+}
+
+/// One use of a library asset by a clip.
+@derive(std.Eq)
+pub struct Use { pub clip: u64, pub asset: str }
+
+/// The assets the video uses, by clip, for the library's references.
+pub fn Video.uses(v: Video) -> Vec<Use> {
+    let uses: Vec<Use> = []
+    for t in v.tracks { for c in t.clips { uses.push(Use { clip: c.id, asset: c.source.asset() }) } }
+    uses
+}
+
+/// The clips showing at `time` on enabled tracks of `kind`, bottom first.
+pub fn Video.at(v: Video, time: sp.time.Time, kind: TrackKind) -> Vec<Place> {
+    let places: Vec<Place> = []
+    for t in 0..v.tracks.len() {
+        if v.tracks[t].kind != kind || v.tracks[t].muted { continue }
+        for c in 0..v.tracks[t].clips.len() {
+            if v.tracks[t].clips[c].covers(time) {
+                if v.tracks[t].clips[c].enabled { places.push(Place { track: t, clip: c }) }
+                break
+            }
+        }
+    }
+    places
+}

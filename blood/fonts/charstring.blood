@@ -1,0 +1,378 @@
+namespace sp.fonts
+
+// Runs a glyph's program from a `CFF ` or `CFF2` table: a stack machine whose operators draw lines
+// and curves relative to the last point.
+
+priv const MAX_CALLS: u32 = 10
+
+priv struct Program {
+    pen: Pen = Pen {}
+    stack: Vec<f32> = []
+    limit: u64 = 48
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Set by the first move, which every other drawing operator needs.
+    started: bool = false
+    /// A contour is waiting to be closed.
+    open: bool = false
+    hints: u64 = 0
+    has_width: bool = false
+    ended: bool = false
+    accented: bool = false
+    own: Option<StringIndex> = .None
+    glyph: u16 = 0
+    weights: Vec<f32> = []
+    blended: bool = false
+    chose_set: bool = false
+}
+
+priv fn compact_outline(file: [u8], font: CompactFont, glyph: u16) -> Outline fails { Absent } {
+    let d = file[font.span.start..font.span.end]
+    let program = index_item(d, font.programs, glyph.to_u64())?
+    let p = Program { glyph }
+    if font.second {
+        p.limit = 513
+        choose_regions(font, 0, mut p)?
+    }
+    if font.cid is .None { p.own = .Some(font.own) }
+    run(d, font, program, 0, mut p)?
+    if !font.second && !p.ended { fail Absent {} }
+    finish_outline(move p.pen)?
+}
+
+priv fn choose_regions(font: CompactFont, set: u64, mut p: Program) fails { Absent } {
+    if set >= font.regions.len() || font.regions[set].len() > 64 { fail Absent {} }
+    p.weights = font.regions[set].clone()
+}
+
+@inline
+priv fn push(mut p: Program, v: f32) fails { Absent } {
+    if p.stack.len() >= p.limit { fail Absent {} }
+    p.stack.push(v)
+}
+
+@inline
+priv fn pop(mut p: Program) -> f32 fails { Absent } {
+    if p.stack.len() == 0 { fail Absent {} }
+    let v = p.stack[p.stack.len() - 1]
+    p.stack.truncate(p.stack.len() - 1)
+    v
+}
+
+/// A whole number from the stack that must fit in `0..limit`.
+priv fn whole(v: f32, limit: i64) -> u64 fails { Absent } {
+    if !std.f32.is_finite(v) { fail Absent {} }
+    let n = v.to_i64()
+    if n < 0 || n >= limit { fail Absent {} }
+    n.to_u64()
+}
+
+priv fn called(d: [u8], x: StringIndex, index: f32) -> [u8] fails { Absent } {
+    let bias: f32 = if x.count < 1240 { 107.0 } else if x.count < 33900 { 1131.0 } else { 32768.0 }
+    if !std.f32.is_finite(index) { fail Absent {} }
+    index_item(d, x, whole(index.to_i32().to_f32() + bias, 0x7FFFFFFF)?)?
+}
+
+priv fn run(d: [u8], font: CompactFont, code: [u8], depth: u32, mut p: Program) fails { Absent } {
+    let at: u64 = 0
+    while at < code.len() {
+        let op = code[at]
+        at += 1
+        if op >= 32 && op < 247 {
+            push(mut p, (op.to_i32() - 139).to_f32())?
+            continue
+        }
+        if op >= 247 && op < 255 {
+            let low = byte_at(code, at)?.to_i32()
+            at += 1
+            let n = if op < 251 { (op.to_i32() - 247) * 256 + low + 108 } else { 0 - (op.to_i32() - 251) * 256 - low - 108 }
+            push(mut p, n.to_f32())?
+            continue
+        }
+        match op {
+            255 => {
+                push(mut p, u32_at(code, at)?.to_i32().to_f32() / 65536.0)?
+                at += 4
+            }
+            28 => {
+                push(mut p, i16_at(code, at)?.to_f32())?
+                at += 2
+            }
+            1 | 3 | 18 | 23 => count_hints(font, mut p)
+            19 | 20 => {
+                count_hints(font, mut p)
+                at += (p.hints + 7) / 8
+            }
+            21 => move_to(font, 2, mut p)?
+            22 | 4 => {
+                if p.stack.len() == 2 && !p.has_width && !font.second {
+                    p.has_width = true
+                    p.stack[0] = p.stack[1]
+                    p.stack.truncate(1)
+                }
+                if p.stack.len() != 1 { fail Absent {} }
+                if op == 22 { p.x += p.stack[0] } else { p.y += p.stack[0] }
+                begin(mut p)
+            }
+            5 | 6 | 7 | 8 | 24 | 25 | 26 | 27 | 30 | 31 => {
+                if !p.started { fail Absent {} }
+                draw(op, mut p)?
+                p.stack.clear()
+            }
+            12 => {
+                let kind = byte_at(code, at)?
+                at += 1
+                if !p.started { fail Absent {} }
+                flex(kind, mut p)?
+                p.stack.clear()
+            }
+            10 | 29 => {
+                let index = pop(mut p)?
+                if depth == MAX_CALLS { fail Absent {} }
+                let list = font.shared
+                if op == 10 {
+                    if p.own is .None && font.cid is .Some(cid) { p.own = .Some(cid_subroutines(d, cid, p.glyph)?) }
+                    let .Some(own) = p.own else { fail Absent {} }
+                    list = own
+                }
+                run(d, font, called(d, list, index)?, depth + 1, mut p)?
+                if p.ended && !p.accented {
+                    if at < code.len() { fail Absent {} }
+                    return
+                }
+            }
+            11 => {
+                if font.second { fail Absent {} }
+                return
+            }
+            14 => {
+                if font.second { fail Absent {} }
+                end_glyph(d, font, depth, mut p)?
+                if at < code.len() { fail Absent {} }
+                p.ended = true
+                return
+            }
+            15 => {
+                if !font.second || p.blended || p.chose_set || p.stack.len() != 1 { fail Absent {} }
+                choose_regions(font, whole(p.stack[0], 0x10000)?, mut p)?
+                p.chose_set = true
+                p.stack.clear()
+            }
+            16 => {
+                if !font.second { fail Absent {} }
+                blend(mut p)?
+            }
+            _ => fail Absent {}
+        }
+    }
+}
+
+priv fn count_hints(font: CompactFont, mut p: Program) {
+    if p.stack.len() % 2 == 1 && !font.second { p.has_width = true }
+    p.hints += p.stack.len() / 2
+    p.stack.clear()
+}
+
+/// Folds each value's variations into it.
+priv fn blend(mut p: Program) fails { Absent } {
+    p.blended = true
+    let n = whole(pop(mut p)?, 0x10000)?
+    let k = p.weights.len()
+    if p.stack.len() < n * (k + 1) { fail Absent {} }
+    let start = p.stack.len() - n * (k + 1)
+    for v in 0..n {
+        let i = n - 1 - v
+        for j in 0..k {
+            let from = start + n + i * k + (k - 1 - j)
+            p.stack[start + i] = p.stack[start + i] + p.stack[from] * p.weights[k - 1 - j]
+        }
+    }
+    p.stack.truncate(start + n)
+}
+
+priv fn begin(mut p: Program) {
+    if p.open { p.pen.segments.push(.Close) }
+    p.open = true
+    p.started = true
+    pen_move(mut p.pen, p.x, p.y)
+    p.stack.clear()
+}
+
+priv fn move_to(font: CompactFont, needed: u64, mut p: Program) fails { Absent } {
+    let from: u64 = 0
+    if p.stack.len() == needed + 1 && !p.has_width && !font.second {
+        p.has_width = true
+        from = 1
+    }
+    if p.stack.len() != from + needed { fail Absent {} }
+    p.x += p.stack[from]
+    p.y += p.stack[from + 1]
+    begin(mut p)
+}
+
+/// Ends the glyph, first drawing the two glyphs an accented letter is made of.
+priv fn end_glyph(d: [u8], font: CompactFont, depth: u32, mut p: Program) fails { Absent } {
+    let n = p.stack.len()
+    if n == 4 || (n == 5 && !p.has_width) {
+        let accent = standard_glyph(d, font, pop(mut p)?)?
+        let base = standard_glyph(d, font, pop(mut p)?)?
+        let dy = pop(mut p)?
+        let dx = pop(mut p)?
+        if n == 5 {
+            let _ = pop(mut p)?
+            p.has_width = true
+        }
+        p.accented = true
+        if depth == MAX_CALLS { fail Absent {} }
+        run(d, font, index_item(d, font.programs, base.to_u64())?, depth + 1, mut p)?
+        p.x = dx
+        p.y = dy
+        run(d, font, index_item(d, font.programs, accent.to_u64())?, depth + 1, mut p)?
+    } else if n == 1 && !p.has_width {
+        let _ = pop(mut p)?
+        p.has_width = true
+    }
+    if p.open {
+        p.open = false
+        p.pen.segments.push(.Close)
+    }
+}
+
+@inline
+priv fn line(mut p: Program, dx: f32, dy: f32) {
+    p.x += dx
+    p.y += dy
+    pen_line(mut p.pen, p.x, p.y)
+}
+
+/// A curve whose three points are each given relative to the one before.
+@inline
+priv fn curve(mut p: Program, dx1: f32, dy1: f32, dx2: f32, dy2: f32, dx3: f32, dy3: f32) {
+    let x1 = p.x + dx1
+    let y1 = p.y + dy1
+    let x2 = x1 + dx2
+    let y2 = y1 + dy2
+    p.x = x2 + dx3
+    p.y = y2 + dy3
+    pen_cubic(mut p.pen, x1, y1, x2, y2, p.x, p.y)
+}
+
+priv fn curve_at(mut p: Program, i: u64) {
+    curve(mut p, p.stack[i], p.stack[i + 1], p.stack[i + 2], p.stack[i + 3], p.stack[i + 4], p.stack[i + 5])
+}
+
+priv fn draw(op: u8, mut p: Program) fails { Absent } {
+    let n = p.stack.len()
+    match op {
+        5 => {
+            if n % 2 != 0 { fail Absent {} }
+            for i in 0..n / 2 { line(mut p, p.stack[i * 2], p.stack[i * 2 + 1]) }
+        }
+        6 | 7 => {
+            if n == 0 { fail Absent {} }
+            for i in 0..n {
+                if (i % 2 == 0) == (op == 6) { line(mut p, p.stack[i], 0.0) } else { line(mut p, 0.0, p.stack[i]) }
+            }
+        }
+        8 => {
+            if n % 6 != 0 { fail Absent {} }
+            for i in 0..n / 6 { curve_at(mut p, i * 6) }
+        }
+        24 => {
+            if n < 8 || (n - 2) % 6 != 0 { fail Absent {} }
+            for i in 0..(n - 2) / 6 { curve_at(mut p, i * 6) }
+            line(mut p, p.stack[n - 2], p.stack[n - 1])
+        }
+        25 => {
+            if n < 8 || n % 2 != 0 { fail Absent {} }
+            for i in 0..(n - 6) / 2 { line(mut p, p.stack[i * 2], p.stack[i * 2 + 1]) }
+            curve_at(mut p, n - 6)
+        }
+        26 | 27 => {
+            let i = n % 2
+            if (n - i) % 4 != 0 { fail Absent {} }
+            if i == 1 {
+                if op == 27 { p.y += p.stack[0] } else { p.x += p.stack[0] }
+            }
+            while i < n {
+                let a = p.stack[i]
+                let b = p.stack[i + 1]
+                let c = p.stack[i + 2]
+                let e = p.stack[i + 3]
+                if op == 27 { curve(mut p, a, 0.0, b, c, e, 0.0) } else { curve(mut p, 0.0, a, b, c, 0.0, e) }
+                i += 4
+            }
+        }
+        _ => {
+            // Curves that start along one axis and end along the other, by turns.
+            if n < 4 { fail Absent {} }
+            let level = op == 31
+            let i: u64 = 0
+            while i < n {
+                if n - i < 4 { fail Absent {} }
+                let a = p.stack[i]
+                let b = p.stack[i + 1]
+                let c = p.stack[i + 2]
+                let e = p.stack[i + 3]
+                i += 4
+                let last: f32 = 0.0
+                if n - i == 1 {
+                    last = p.stack[i]
+                    i += 1
+                }
+                if level { curve(mut p, a, 0.0, b, c, last, e) } else { curve(mut p, 0.0, a, b, c, e, last) }
+                level = !level
+            }
+        }
+    }
+}
+
+/// Two curves drawn as one shallow bend.
+priv fn flex(kind: u8, mut p: Program) fails { Absent } {
+    let n = p.stack.len()
+    let x = p.x
+    let y = p.y
+    match kind {
+        34 => {
+            if n != 7 { fail Absent {} }
+            curve(mut p, p.stack[0], 0.0, p.stack[1], p.stack[2], p.stack[3], 0.0)
+            level_end(mut p, p.stack[4], p.stack[5], y, p.stack[6], y)
+        }
+        35 => {
+            if n != 13 { fail Absent {} }
+            curve_at(mut p, 0)
+            curve_at(mut p, 6)
+        }
+        36 => {
+            if n != 9 { fail Absent {} }
+            curve(mut p, p.stack[0], p.stack[1], p.stack[2], p.stack[3], p.stack[4], 0.0)
+            let y5 = p.y + p.stack[7]
+            level_end(mut p, p.stack[5], p.stack[6], y5, p.stack[8], y)
+        }
+        37 => {
+            if n != 11 { fail Absent {} }
+            curve_at(mut p, 0)
+            let x4 = p.x + p.stack[6]
+            let y4 = p.y + p.stack[7]
+            let x5 = x4 + p.stack[8]
+            let y5 = y4 + p.stack[9]
+            // The last number runs along whichever axis the bend mostly follows; the other returns
+            // to where it began.
+            let across = std.f32.abs(x5 - x) > std.f32.abs(y5 - y)
+            p.x = if across { x5 + p.stack[10] } else { x }
+            p.y = if across { y } else { y5 + p.stack[10] }
+            pen_cubic(mut p.pen, x4, y4, x5, y5, p.x, p.y)
+        }
+        _ => fail Absent {}
+    }
+}
+
+/// The second curve of a bend that ends at the height it began.
+priv fn level_end(mut p: Program, dx4: f32, dx5: f32, y5: f32, dx6: f32, y: f32) {
+    let x4 = p.x + dx4
+    let y4 = p.y
+    let x5 = x4 + dx5
+    p.x = x5 + dx6
+    p.y = y
+    pen_cubic(mut p.pen, x4, y4, x5, y5, p.x, y)
+}

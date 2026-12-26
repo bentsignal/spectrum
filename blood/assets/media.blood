@@ -1,0 +1,241 @@
+/// Footage and audio: imported into the library's media store, with a document recording what each
+/// file holds. The store keeps each file once, named by its content, and the index records which
+/// assets use which file.
+namespace sp.assets
+
+/// Imported footage and audio, which have no edits of their own.
+pub struct MediaModel {}
+
+impl sp.document.Model<sp.media.Media, sp.media.Command, sp.media.CommandOutput> for MediaModel {
+    fn application() -> str { sp.media.APPLICATION.clone() }
+    fn noun() -> str { sp.media.NOUN.clone() }
+    fn apply(mut _document: sp.media.Media, _command: sp.media.Command) -> sp.media.CommandOutput fails { sp.base.Fault } {
+        fail sp.base.Fault.new("footage and audio have no edits")
+    }
+    fn describe(output: sp.media.CommandOutput) -> str { output.message.clone() }
+    fn stepped(step: sp.document.Step) -> sp.media.CommandOutput { sp.media.stepped(step == .Undo) }
+    fn step(command: sp.media.Command) -> Option<sp.document.Step> {
+        match command { .Undo => .Some(.Undo), .Redo => .Some(.Redo) }
+    }
+    fn files(_document: sp.media.Media) -> Vec<sp.document.FileUse> { [] }
+    fn set_files(mut _document: sp.media.Media, _paths: Vec<str>) {}
+}
+
+/// Footage or audio, and where its file is.
+pub struct MediaView {
+    pub media: sp.media.Media
+    /// The whole path of the file in the library's media store.
+    pub path: str
+    pub revision: sp.revisions.Id
+}
+
+/// Opens footage or audio.
+pub fn Service.open_media(s: Service, id: sp.revisions.Id) -> MediaView needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    media_view(s, s.index.get(id)?)?
+}
+
+priv fn media_view(s: Service, asset: sp.library.Asset) -> MediaView needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if !(asset.kind is .Footage | .Audio) { fail sp.base.Fault.new("${asset.name} is a ${asset.kind.name()}, not footage or audio") }
+    let path = s.index.path(asset)?
+    let view = sp.document.read_session(MediaModel {}, path, reader(s, MediaModel {}, path)?)?
+    if !sp.library.is_store_name(view.document.file) { fail sp.base.Fault.new("${view.document.file} is not a media store file") }
+    MediaView { media: view.document.clone(), path: sp.revisions.join(media_folder(s), view.document.file), revision: view.revision }
+}
+
+priv fn media_folder(s: Service) -> str { sp.revisions.join(s.root, "media") }
+
+/// Imports a footage or audio file: copies it into the media store and adds its asset.
+pub fn Service.import_media(s: Service, path: str) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native } fails { sp.base.Fault } {
+    take_media(s, path, sp.media.probe(path)?) { _ => () }?.0
+}
+
+/// Copies a probed file into the media store and adds its asset, returning the file's length too.
+/// `progress` hears the bytes copied so far.
+priv fn take_media(s: Service, path: str, info: sp.media.MediaInfo, progress: u64 -> ()) -> (sp.library.Asset, u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let (file, bytes) = s.ingest(path, progress)?
+    let kind: sp.library.AssetKind = if info.is_footage() { .Footage } else { .Audio }
+    let asset = s.store_media(stem(path), kind, sp.media.Media { file: file.clone(), original_name: sp.revisions.name_of(path), bytes, info: info.clone() })?
+    // Emptying the trash may have deleted the stored file just before this asset claimed it.
+    if !sp.revisions.exists(sp.revisions.join(media_folder(s), file)) { let _ = s.ingest(path, progress)? }
+    (asset, bytes)
+}
+
+priv fn Service.store_media(s: Service, name: str, kind: sp.library.AssetKind, media: sp.media.Media) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let path = new_document(s, kind)?
+    make_folder(sp.revisions.folder_of(path))?
+    sp.document.create(MediaModel {}, path, media, s.actor, s.session)?
+    let asset = s.index.register(kind, name, path)?
+    s.index.use_media(asset.id, media.file)?
+    asset
+}
+
+/// Another asset of the same footage or audio, called `name`. The stored file is shared.
+pub fn Service.copy_media(s: Service, id: sp.revisions.Id, name: str) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let asset = s.index.get(id)?
+    s.store_media(name, asset.kind, media_view(s, asset)?.media)?
+}
+
+/// Copies a file into the media store, hashing it on the way, and returns its name there and its
+/// length. A file already there is kept as it is.
+priv fn Service.ingest(s: Service, source: str, progress: u64 -> ()) -> (str, u64) needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
+    let folder = media_folder(s)
+    make_folder(folder)?
+    let temporary = sp.revisions.join(folder, ".incoming-${sp.revisions.Id.new()?}")
+    try {
+        let (hash, bytes) = copy_hashed(source, temporary, progress) catch { e => fail sp.base.io(e, "could not copy $source") }
+        let file = "$hash.${store_extension(source)}"
+        let stored = sp.revisions.join(folder, file)
+        if sp.revisions.exists(stored) {
+            std.sys.Fs.remove(temporary) catch { e => fail sp.base.io(e, "could not delete $temporary") }
+        } else {
+            // Nothing may change a stored file: its name is its content.
+            keep_unchanged(temporary) catch { e => fail sp.base.io(e, "could not copy $source") }
+            std.sys.Fs.rename(temporary, stored) catch { e => fail sp.base.io(e, "could not write $stored") }
+        }
+        (file, bytes)
+    } catch {
+        e => {
+            let _ = try std.sys.Fs.remove(temporary)
+            fail e
+        }
+    }
+}
+
+/// Up to twelve letters and digits of a file's extension, in lowercase.
+priv fn store_extension(path: str) -> str {
+    let name = sp.revisions.name_of(path)
+    let dot = std.text.rfind(name, ".") ?? 0
+    let out: Vec<u8> = []
+    if dot > 0 {
+        let rest: [u8] = name[dot + 1..]
+        for c in rest {
+            let capital = c >= 'A' && c <= 'Z'
+            if out.len() < 12 && (capital || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') { out.push(if capital { c + 32 } else { c }) }
+        }
+    }
+    if out.is_empty() { "bin" } else { std.text.from_utf8_lossy(out) }
+}
+
+/// Copies a file a piece at a time, since footage is larger than memory, and returns its SHA-256 in
+/// hex and its length.
+priv fn copy_hashed(source: str, destination: str, progress: u64 -> ()) -> (str, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from = std.sys.Fs.open(source, .Read)?
+    defer std.sys.close_quiet(move from)
+    let to = std.sys.Fs.open(destination, .CreateNew)?
+    defer std.sys.close_quiet(move to)
+    let hash = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let done = 0u64
+    loop {
+        piece.clear()
+        let count = std.sys.Fs.read_at(from, done, PIECE, mut piece)?
+        if count == 0 { break }
+        hash.update(piece.view_of())
+        std.sys.Fs.write_all(to, piece.view_of())?
+        done += count
+        progress(done)
+    }
+    std.sys.Fs.sync(to, .Stable)?
+    (sp.document.hex(hash.finish()), done)
+}
+
+priv const PIECE: u64 = 8388608
+
+/// Makes a file read-only.
+priv fn keep_unchanged(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.close_quiet(move file)
+    std.sys.set_file_mode(file, 0o444)?
+}
+
+/// Where a stored file's playback copy goes.
+priv fn copy_path(s: Service, file: str) -> str { sp.revisions.join(sp.revisions.join(media_folder(s), ".cache"), "$file.playback.mkv") }
+
+/// Footage's playback copy, if it needs one and it is made.
+pub fn Service.playback_copy(s: Service, id: sp.revisions.Id) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } { copy_of(s, s.open_media(id)?.media) }
+
+priv fn copy_of(s: Service, media: sp.media.Media) -> Option<str> needs { std.sys.Fs } {
+    let path = copy_path(s, media.file)
+    if sp.media.needs_playback_copy(media.info) && sp.revisions.exists(path) { .Some(path) } else { .None }
+}
+
+/// Whether footage needs a playback copy that is not made yet.
+pub fn Service.needs_playback_copy(s: Service, id: sp.revisions.Id) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let media = s.open_media(id)?.media
+    sp.media.needs_playback_copy(media.info) && !sp.revisions.exists(copy_path(s, media.file))
+}
+
+/// Makes footage's playback copy if it needs one, returning it. `progress` hears the share done and
+/// stops the copy by returning false.
+pub fn Service.make_playback_copy(s: Service, id: sp.revisions.Id, progress: f32 -> bool) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let view = s.open_media(id)?
+    if !sp.media.needs_playback_copy(view.media.info) { return .None }
+    let path = copy_path(s, view.media.file)
+    if !sp.revisions.exists(path) {
+        make_folder(sp.revisions.folder_of(path))?
+        sp.media.make_playback_copy(view.path, path, progress)?
+    }
+    .Some(path)
+}
+
+/// The frame of footage showing at `time`, at most `max_size` pixels on its long edge.
+pub fn Service.footage_frame(s: Service, id: sp.revisions.Id, time: sp.time.Time, max_size: Option<u32> = .None) -> sp.media.Frame needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let view = s.open_media(id)?
+    if !view.media.info.is_footage() { fail sp.base.Fault.new("audio has no picture") }
+    let reader = sp.media.FrameReader.open(view.path)?
+    defer sp.media.FrameReader.close(move reader)
+    reader.frame_at(time, max_size)?
+}
+
+/// A picture of footage or a waveform of audio, at most `max` pixels on its longest edge, as a PNG
+/// file in the library. Footage's is from a tenth of the way in, past any fade from black, but no
+/// later than two seconds.
+pub fn Service.media_thumbnail(s: Service, id: sp.revisions.Id, max: u32) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let path = s.preview_path("$id-thumb-$max.png")
+    if sp.revisions.exists(path) { return path }
+    let view = media_view(s, s.index.lookup(id)?)?
+    let length = view.media.info.duration
+    let picture = if view.media.info.video is .Some(video) {
+        let time = sp.time.Time.of(std.num.min(length.flicks / 10, 2 * sp.time.FLICKS_PER_SECOND))
+        poster(view.path, copy_of(s, view.media), video.rotation, time, max)?
+    } else { waveform_picture(view.path, length, max)? }
+    save_picture(picture, path)?
+    path
+}
+
+/// The playback copy's frame at `time`, or the original's nearest keyframe: either decodes in a
+/// moment, so a grid of camera footage never takes the cores that editing needs.
+priv fn poster(file: str, copy: Option<str>, rotation: u16, time: sp.time.Time, max: u32) -> sp.imaging.Pixels needs { sp.media.Native, std.tasks.Tasks } fails { sp.base.Fault } {
+    let reader = sp.media.FrameReader.open(copy ?? file)?
+    defer sp.media.FrameReader.close(move reader)
+    if copy.is_none() { return reader.keyframe_near(time, .Some(max))?.image }
+    reader.set_rotation(rotation)
+    reader.frame_at(time, .Some(max))?.image
+}
+
+/// The waveform of a sound's first track, twice as wide as it is tall.
+priv fn waveform_picture(file: str, length: sp.time.Time, max: u32) -> sp.imaging.Pixels needs { sp.media.Native } fails { sp.base.Fault } {
+    let width = std.num.max(max, 16)
+    let height = std.num.max(max / 2, 8)
+    let peaks = sp.media.waveform(file, 0, length, std.num.max(width / 3, 1).to_u64())?
+    let out = sp.imaging.Pixels.filled(width, height, [31, 31, 31, 255])
+    let middle = height.to_f32() / 2.0
+    for bar in 0..peaks.len() {
+        let reach = std.f32.max(peaks[bar].sqrt() * middle * 0.9, 1.0)
+        let left = bar.to_u32() * 3
+        for y in (middle - reach).to_u32()..std.num.min((middle + reach).to_u32(), height) {
+            for x in left..std.num.min(left + 2, width) {
+                let at = out.at(x, y)
+                for i in 0..3u64 { out.data[at + i] = 150 }
+            }
+        }
+    }
+    out
+}
+
+/// Copies an imported file, unchanged, to a path outside the library.
+pub fn Service.export_original(s: Service, id: sp.revisions.Id, destination: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    s.check_export(destination)?
+    let file = s.open_media(id)?.path
+    let _ = std.sys.Fs.copy_file_with(file, destination, std.sys.CopyOptions { mode: .Default }) catch { e => fail sp.base.io(e, "could not write $destination") }
+}

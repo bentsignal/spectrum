@@ -1,0 +1,184 @@
+namespace sp.assets
+
+/// A PNG of one color to import.
+priv fn photo(dir: str, name: str, width: u32, height: u32) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let path = sp.revisions.join(dir, name)
+    let bytes = sp.image.encode(sp.imaging.Pixels.filled(width, height, [64, 64, 64, 255]), .Png, 100)?
+    std.sys.Fs.write(path, bytes) catch { e => fail sp.base.io(e, "test") }
+    path
+}
+
+priv fn library_in(dir: str) -> str { sp.revisions.join(dir, "library") }
+
+priv fn exposure(value: f32) -> sp.image.Command { .Adjust { patch: sp.imaging.AdjustmentPatch { exposure: .Some(value) } } }
+
+priv fn exposure_of(s: Service, id: sp.revisions.Id) -> f32 needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    s.image(id)?.adjustments.exposure
+}
+
+test "each image is its own document with its own history" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let sources = [photo(tmp.path(), "first.png", 8, 8)?, photo(tmp.path(), "second.png", 8, 8)?]
+        let s = Service.open(library_in(tmp.path()))?
+        let trip = s.create_project("Trip")?
+        let done = s.import_files(sources, .Some(trip.id))?
+        // Originals are owned by the library once imported.
+        for path in sources { std.sys.Fs.remove(path)? }
+        let a = done.assets[0].clone()
+        let b = done.assets[1].clone()
+        assert a.name == "first"
+        assert a.document != b.document
+        assert s.project_assets(trip.id)?.len() == 2
+        assert s.project_added(trip.id)?.len() == 2
+        assert s.imports()?[0].assets.len() == 2
+        let before = s.document_stamp(b.id)
+        assert before.is_some() && s.document_stamp(b.id) == before
+        let edited = s.edit_image(b.id, [exposure(1.0)])?
+        assert s.document_stamp(b.id) != before
+        assert edited.outputs[0].action == "adjust"
+        assert edited.view.can_undo && !edited.view.can_redo
+        assert exposure_of(s, a.id)? == 0.0
+        assert exposure_of(s, b.id)? == 1.0
+        assert s.undo_image(b.id)?.image.adjustments.exposure == 0.0
+        assert s.redo_image(b.id)?.image.adjustments.exposure == 1.0
+        s.apply_edits(b.id, [a.id, b.id])?
+        assert exposure_of(s, a.id)? == 1.0
+        let copy = s.duplicate(b.id)?
+        assert copy.name == "second copy"
+        let _ = s.undo_image(b.id)?
+        assert exposure_of(s, copy.id)? == 1.0
+        assert s.history(copy.id)?.revisions.len() == 1
+        assert s.rename(a.id, " Cover ")?.name == "Cover"
+
+        s.set_adjustments(copy.id, sp.imaging.Adjustments { exposure: 0.5 })?
+        assert exposure_of(s, copy.id)? == 0.5 && s.history(copy.id)?.revisions.len() == 2
+        assert Service.agent(library_in(tmp.path()))?.person_session() == s.person_session()
+
+        // Purging removes the document and its caches.
+        let document = sp.revisions.join(s.root, a.document)
+        let deleted = s.delete(a.id)?
+        assert deleted.usage.projects.len() == 1
+        assert s.trashed()?.len() == 1
+        assert s.purge_expired()?.is_empty()
+        s.purge(a.id)?
+        assert !sp.revisions.exists(document) && s.document_stamp(a.id).is_none()
+        assert s.assets()?.len() == 2
+    }
+}
+
+test "one bad file imports none" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let good = photo(tmp.path(), "good.png", 8, 8)?
+        let raw = sp.revisions.join(tmp.path(), "raw.ARW")
+        std.sys.Fs.write(raw, [1, 2, 3])?
+        let s = Service.open(library_in(tmp.path()))?
+        let failed = try s.import_files([good, raw])
+        let .Err(e) = failed else {
+            assert false
+            return
+        }
+        assert std.text.contains("$e", "Sony RAW")
+        assert s.assets()?.is_empty()
+        assert s.imports()?.is_empty()
+    }
+}
+
+test "exports and pictures follow the edits, and exports stay out of the library" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let s = Service.open(library_in(tmp.path()))?
+        let id = s.import_files([photo(tmp.path(), "wide.png", 120, 80)?])?.assets[0].id
+        let first = s.history(id)?.current
+        let plain = s.thumbnail(id, 32)?
+        assert s.thumbnail(id, 32)? == plain
+        assert sp.image.dimensions(std.sys.Fs.read(plain)?)? == (32, 21)
+        let turned = sp.imaging.Adjustments { rotation: 90 }
+        let at = s.edit_image(id, [.SetAdjustments { adjustments: turned }])?.view.revision
+        assert s.thumbnail(id, 32)? != plain
+        assert s.export_size(id)? == (80, 120)
+        let old = s.revision_preview(id, first, 32)?
+        assert sp.image.dimensions(std.sys.Fs.read(old)?)? == (32, 21)
+        let new = s.revision_preview(id, at, 32)?
+        assert sp.image.dimensions(std.sys.Fs.read(new)?)? == (21, 32)
+        for name in ["out.jpg", "out.png", "out.webp"] {
+            let path = sp.revisions.join(tmp.path(), name)
+            s.export(id, path)?
+            assert sp.image.dimensions(std.sys.Fs.read(path)?)? == (80, 120)
+        }
+        let small = sp.revisions.join(tmp.path(), "small.JPEG")
+        s.export(id, small, ExportOptions { quality: 50, max_size: .Some(60) })?
+        assert sp.image.dimensions(std.sys.Fs.read(small)?)? == (40, 60)
+        let inside = try s.export(id, sp.revisions.join(library_in(tmp.path()), "sneaky.png"))
+        let .Err(e) = inside else {
+            assert false
+            return
+        }
+        assert "$e" == "exports must be outside Spectrum's managed library"
+        let unknown = try s.export(id, sp.revisions.join(tmp.path(), "out.bmp"))
+        assert unknown is .Err(_)
+        // A purged image leaves a placeholder of its last size.
+        let _ = s.delete(id)?
+        s.purge(id)?
+        assert s.thumbnail(id, 32)?.ends_with("missing-80x120.png")
+    }
+}
+
+test "agents branch from the person and never overwrite their work" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = library_in(tmp.path())
+        let person = Service.open(root)?
+        let id = person.import_files([photo(tmp.path(), "photo.png", 8, 8)?])?.assets[0].id
+        let mine = person.edit_image(id, [exposure(0.5)])?.view.revision
+
+        // A separate agent works from where the person is, apart from them.
+        let agent = Service.agent(root)?
+        let session = agent.start_agent(id, .Separate, .Some("Helper"))?.agent_session
+        let helper = agent.with_session(.Some(session))?
+        let person_choosing = try person.with_session(.Some(session))
+        assert person_choosing is .Err(_)
+        assert exposure_of(helper, id)? == 0.5
+        let _ = helper.edit_image(id, [exposure(2.0)])?
+        assert exposure_of(helper, id)? == 2.0
+        let seen = person.open_image(id)?
+        assert seen.image.adjustments.exposure == 0.5
+        assert seen.revision == mine
+
+        // The person keeps working; their edit and the agent's are siblings.
+        let next = person.edit_image(id, [exposure(1.0)], .Some(mine))?.view.revision
+        let history = person.history(id)?
+        assert history.current == next
+        let siblings: u64 = 0
+        for r in history.revisions { if r.parent_id == .Some(mine) { siblings += 1 } }
+        assert siblings == 2
+        assert exposure_of(helper, id)? == 2.0
+
+        // Jumping to the agent's revision and editing branches from it.
+        let agent_at = helper.history(id)?.current
+        assert person.session_place(id, session)? == agent_at
+        person.move_to(id, agent_at)?
+        assert exposure_of(person, id)? == 2.0
+        let _ = person.edit_image(id, [exposure(3.0)])?
+        assert exposure_of(helper, id)? == 2.0
+        assert person.name_branch(id, agent_at, .Some("bright"))? != mine
+
+        // By default an agent works together: the person follows it until they edit, and the agent
+        // then starts again from the person's new work.
+        let _ = agent.edit_image(id, [exposure(-1.0)])?
+        assert exposure_of(person, id)? == 3.0
+        let _ = person.follow(id)?
+        assert exposure_of(person, id)? == -1.0
+        let _ = person.edit_image(id, [exposure(0.25)])?
+        let _ = agent.edit_image(id, [exposure(-0.5)])?
+        assert exposure_of(person, id)? == 0.25
+        assert person.open_image(id)?.image.adjustments.exposure == -0.5
+        assert person.history(id)?.sessions.len() >= 4
+        assert agent.agent_status(id, session)?.agent_session == session
+    }
+}

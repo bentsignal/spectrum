@@ -1,0 +1,184 @@
+/// Commands on the library and its assets.
+namespace sp.cli
+
+/// Runs a command and returns its answer as JSON text.
+priv fn run(a: Arguments) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    // What needs no library is answered without opening, and so perhaps creating, one.
+    match a.command {
+        .Schema => return laid_out(general_schema(), false)?
+        .Images { asset, command } => {
+            if command is .Schema { return laid_out(image_schema(), false)? }
+            if command is .Benchmark { strict, profile } { return laid_out(image_benchmark(strict, profile)?, false)? }
+            if is_editor_command(command) { let _ = target(asset)? }
+        }
+        .Canvas { asset, command } => {
+            if command is .Schema { return laid_out(canvas_schema(), false)? }
+            if command is .Benchmark { strict, profile } { return laid_out(canvas_benchmark(strict, profile)?, false)? }
+            if is_canvas_editor(command) { let _ = target(asset)? }
+        }
+        .Video(command) => { if command is .Schema { return laid_out(video_schema(), false)? } }
+        _ => ()
+    }
+    let root = a.library ?? sp.assets.default_root()?
+    let session = optional_id(a.session)
+    let options = sp.assets.OpenOptions { newer_anyway: a.open_newer_library }
+    let s = sp.assets.Service.agent(root, options)?.with_session(session)?
+    if s.upgrade_backup() is .Some(backup) { std.sys.Stdio.eprintln("Spectrum upgraded your library to a new format; a backup is at $backup") }
+    match a.command {
+        .Images { asset, command } => { if is_editor_command(command) { return laid_out(edit_image(s, target(asset)?, command)?, true)? } }
+        .Canvas { asset, command } => { if is_canvas_editor(command) { return laid_out(on_canvas(s, target(asset)?, command)?, true)? } }
+        _ => ()
+    }
+    let _ = s.purge_expired()?
+    match a.command {
+        .Footage(command) => laid_out(on_footage(s, command)?, false)?
+        .Audio(command) => laid_out(on_audio(s, command)?, false)?
+        .Video(command) => laid_out(on_videos(s, command)?, false)?
+        _ => laid_out(on_library(s, a.command, session)?, true)?
+    }
+}
+
+priv fn target(asset: Option<Id>) -> sp.revisions.Id fails { sp.base.Fault } {
+    let .Some(id) = asset else { fail sp.base.Fault.new("choose the asset to edit with --asset UUID") }
+    id.id
+}
+
+priv fn on_library(s: sp.assets.Service, command: Domain, session: Option<sp.revisions.Id>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    match command {
+        .Library { unassigned } => done(answer().with("root", s.root).with("format", sp.library.FORMAT).with("assets", if unassigned { s.unassigned()? } else { s.assets()? }))
+        .Projects { command } => on_projects(s, command)?
+        .Import(what) => import(s, what)?
+        .Imports => std.json.encode(s.imports()?)
+        .Rename { asset, name } => std.json.encode(s.rename(asset.id, name)?)
+        .Delete { asset } => {
+            let d = s.delete(asset.id)?
+            done(answer().with("trashed", d.trashed).with("projects", d.usage.projects).with("dependents", d.usage.dependents))
+        }
+        .Trash { command } => on_trash(s, command)?
+        .Copy { asset } => std.json.encode(s.duplicate(asset.id)?)
+        .Agent { command } => on_agents(s, command, session)?
+        .Images { asset, command } => {
+            if asset.is_some() { fail sp.base.Fault.new("library commands take asset UUIDs as arguments; --asset belongs to editor commands") }
+            on_images(s, command)?
+        }
+        .Canvas { asset, command } => {
+            if asset.is_some() { fail sp.base.Fault.new("library commands take asset UUIDs as arguments; --asset belongs to editor commands") }
+            on_canvases(s, command)?
+        }
+        _ => fail sp.base.Fault.new("unknown command")
+    }
+}
+
+priv fn on_projects(s: sp.assets.Service, command: Projects) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    match command {
+        .List => std.json.encode(s.projects()?)
+        .Create { name } => std.json.encode(s.create_project(name)?)
+        .Show { project } => show_project(s, project.id)?
+        .Rename { project, name } => std.json.encode(s.rename_project(project.id, name)?)
+        .Delete { project } => {
+            let id = project.id
+            s.delete_project(id)?
+            done(answer().with("deleted", id))
+        }
+        .Add { project, assets } => {
+            s.add_to_project(project.id, ids_of(assets))?
+            show_project(s, project.id)?
+        }
+        .Remove { project, assets } => {
+            s.remove_from_project(project.id, ids_of(assets))?
+            show_project(s, project.id)?
+        }
+    }
+}
+
+priv fn show_project(s: sp.assets.Service, id: sp.revisions.Id) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    done(answer().with("project", s.project(id)?).with("assets", s.project_assets(id)?))
+}
+
+priv fn import(s: sp.assets.Service, what: ImportArguments) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.media.Native } fails { sp.base.Fault } {
+    let project = optional_id(what.project)
+    let created = false
+    if what.new_project is .Some(name) {
+        project = .Some(s.create_project(name)?.id)
+        created = true
+    }
+    let imported = s.import_files(what.paths, project) catch {
+        e => {
+            if created && project is .Some(id) { s.delete_project(id)? }
+            fail e
+        }
+    }
+    done(answer().with("batch", imported.batch.id).with("project", project).with("assets", imported.assets))
+}
+
+priv fn on_trash(s: sp.assets.Service, command: Trash) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    match command {
+        .List => std.json.encode(s.trashed()?)
+        .Restore { asset } => std.json.encode(s.restore(asset.id)?)
+        .Empty => {
+            let purged: Vec<sp.revisions.Id> = []
+            for t in s.trashed()? {
+                s.purge(t.asset.id)?
+                purged.push(t.asset.id)
+            }
+            done(answer().with("purged", purged))
+        }
+    }
+}
+
+priv fn on_agents(s: sp.assets.Service, command: Agent, session: Option<sp.revisions.Id>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    match command {
+        .Start { asset, mode, name } => {
+            let c = s.start_agent(asset.id, if mode == .Together { .Together } else { .Separate }, name)?
+            done(answer().with("session", c.agent_session).with("mode", c.mode).with("base_revision", c.base_revision).with("continue", "pass --session with every command for this work"))
+        }
+        .Status { asset } => {
+            let .Some(agent) = session else { fail sp.base.Fault.new("pass the agent's --session") }
+            std.json.encode(s.agent_status(asset.id, agent)?)
+        }
+    }
+}
+
+priv fn on_images(s: sp.assets.Service, command: Images) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    match command {
+        .List => listed(s, .Image)?
+        .Import(what) => {
+            for path in what.paths { if !sp.image.is_supported_image(path) { fail sp.base.Fault.new("$path is not an image; `spectrum import` takes footage and audio") } }
+            import(s, what)?
+        }
+        .Adjust { image, patch } => {
+            let id = image.id
+            let wanted = std.json.decode<sp.imaging.AdjustmentPatch>(patch) catch { e => fail unreadable(e, patch, "the adjustments JSON could not be read") }
+            let _ = s.edit_image(id, [.Adjust { patch: wanted }])?
+            done(answer().with("asset", id).with("adjustments", s.image(id)?.adjustments))
+        }
+        .ApplyEdits { from, targets } => {
+            let source = from.id
+            let to = ids_of(targets)
+            s.apply_edits(source, to)?
+            done(answer().with("from", source).with("to", to))
+        }
+        .Command { image, json } => {
+            let id = image.id
+            let results = s.edit_image(id, decode_commands(json)?)?.outputs
+            done(answer().with("asset", id).with("results", results))
+        }
+        .Export { image, path, quality, max_size } => export(s, image, path, quality, max_size)?
+        _ => fail sp.base.Fault.new("choose the asset to edit with --asset UUID")
+    }
+}
+
+priv fn export(s: sp.assets.Service, asset: Id, path: str, quality: Quality, max_size: Option<u32>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    s.export(asset.id, path, sp.assets.ExportOptions { quality: quality.percent, max_size })?
+    done(answer().with("exported", path))
+}
+
+priv fn general_schema() -> str {
+    done(answer()
+        .with_text("images", image_schema())
+        .with_text("canvas", canvas_schema())
+        .with_text("library", r#"{"asset_types":["image","canvas","footage","audio","video"],"references":"live","import":"spectrum import <files>: images, footage (video with sound), and audio; footage and audio are copied into the library","copy":"independent, recursively copies referenced content"}"#)
+        .with("help", "spectrum images --help; spectrum canvas --help; spectrum footage --help; spectrum audio --help; spectrum video --help")
+        .with("targeting", "Library commands take asset UUIDs. Editor commands take --asset UUID; canvas layer IDs are local to the canvas.")
+        .with_text("agents", "{\"history\":\"each asset's history is an immutable tree of revisions; the person and each agent have their own session in it\",\"together\":\"the default: start from the person's revision; the person follows your edits until they edit themselves, which branches\",\"separate\":\"spectrum agent start <asset> --mode separate, then pass --session; the person never moves\",\"agent_prompt\":\"before starting, ask whether the person wants to work together or separately\"}"))
+}

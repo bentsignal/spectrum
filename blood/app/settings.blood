@@ -1,0 +1,238 @@
+/// The Settings page, Home's third mode beside Projects and Assets. It holds Updates: the installed
+/// version, the track it follows, and every release on that track to install, newer or older.
+/// Releases are listed once for every track and kept, so switching tracks is instant; Check now
+/// lists them again. Spectrum also checks quietly after it opens and every few hours, and says when
+/// a newer release is out.
+namespace sp.app
+
+priv const ROW: f32 = 56.0
+
+pub struct Updates {
+    pub track: Track = .Stable
+    pub current: Option<str> = .None
+    /// Every track's releases, once listed.
+    pub listed: Option<Vec<(Track, Vec<Release>)>> = .None
+    pub loading: bool = false
+    /// Why the last listing failed; the releases listed before stay shown.
+    pub failed: str = ""
+    /// The release downloading, and how far along, from 0 to 100.
+    pub installing: Option<(Release, i32)> = .None
+    /// The release downloaded, until the app is replaced.
+    pub ready: Option<sp.velopack.Asset> = .None
+    pub wrong: str = ""
+    /// The newest version already spoken of.
+    pub announced: str = ""
+}
+
+pub enum SettingsMsg {
+    Open
+    Check
+    TrackMenu
+    Follow(Track)
+    Install(u64)
+    /// The quiet check, on its timer.
+    Look
+    Apply
+}
+
+pub enum SettingsWork { List { quiet: bool }, Download { release: Release, track: Track } }
+
+pub enum SettingsDone {
+    Listed { all: Option<Vec<(Track, Vec<Release>)>>, wrong: str, quiet: bool }
+    Step(i32)
+    Downloaded { ready: Option<sp.velopack.Asset>, wrong: str }
+}
+
+pub fn settings_work(root: str, move w: SettingsWork) -> SettingsDone needs { Away } {
+    match w {
+        .List { quiet } => {
+            match try all_releases() {
+                .Ok(all) => .Listed { all: .Some(all), wrong: "", quiet }
+                .Err(e) => .Listed { all: .None, wrong: e.message.clone(), quiet }
+            }
+        }
+        .Download { release, track } => {
+            let got = try download_release(release, track) { step => Desk.tell(.Settings(.Step(step))) }
+            match got {
+                .Ok(ready) => .Downloaded { ready: .Some(ready), wrong: "" }
+                .Err(e) => .Downloaded { ready: .None, wrong: e.message.clone() }
+            }
+        }
+    }
+}
+
+pub fn settings_done(mut a: App, move d: SettingsDone) needs { Outside } {
+    match d {
+        .Listed { all, wrong, quiet } => {
+            if quiet && all.is_none() { watch_again(mut a); return }
+            a.updates.loading = false
+            a.updates.failed = wrong
+            if all.is_some() { a.updates.listed = all }
+            if quiet { announce(mut a); watch_again(mut a) }
+        }
+        .Step(n) => { if a.updates.installing is .Some((r, _)) { a.updates.installing = .Some((r.clone(), n)) } }
+        .Downloaded { ready, wrong } => {
+            if wrong != "" { a.updates.installing = .None; a.updates.wrong = wrong; return }
+            a.updates.ready = ready
+            // Close any editor so its waiting edits save, then give the saves a moment before the
+            // app is replaced.
+            go_home(mut a, .Settings)
+            let _ = a.ui.after(1500, .Settings(.Apply))
+        }
+    }
+}
+
+pub fn settings_update(mut a: App, move m: SettingsMsg, mut ev: Ev) needs { Outside } {
+    match m {
+        .Open => open_settings(mut a)
+        .Check => list_releases(mut a)
+        .TrackMenu => {
+            let list = menu()
+            for t in tracks() { list = list.checked(t.label(), t == a.updates.track, .Settings(.Follow(t))) }
+            open_menu(mut a, list, .Under(named("track")))
+        }
+        .Follow(t) => {
+            if t == a.updates.track { return }
+            a.updates.track = t
+            a.set_pref("update_track", .Str { value: t.name() })
+        }
+        .Install(i) => {
+            if a.updates.installing.is_some() { return }
+            let shown = a.updates.shown() ?? []
+            if i >= shown.len() { return }
+            a.updates.installing = .Some((shown[i].clone(), 0))
+            a.updates.wrong = ""
+            a.send(.Behind, .Settings(.Download { release: shown[i].clone(), track: a.updates.track }))
+        }
+        .Look => a.send(.Behind, .Settings(.List { quiet: true }))
+        .Apply => {
+            let .Some(asset) = a.updates.ready else { return }
+            let wrong = problem(try apply_release(asset))
+            if wrong == "" { a.ui.closing = true; return }
+            a.updates.installing = .None
+            a.updates.wrong = wrong
+        }
+    }
+}
+
+/// Lists the releases unless they already are.
+pub fn ensure_listed(mut a: App) { if a.updates.listed.is_none() { list_releases(mut a) } }
+
+priv fn list_releases(mut a: App) {
+    if a.updates.loading { return }
+    a.updates.loading = true
+    a.send(.Behind, .Settings(.List { quiet: false }))
+}
+
+pub fn open_settings(mut a: App) needs { Outside } {
+    if a.mode != .Settings || a.place != .Home { go_home(mut a, .Settings) }
+    ensure_listed(mut a)
+}
+
+/// Checks every track after Spectrum opens and every few hours. Copies built from source never do.
+pub fn watch_for_updates(mut a: App) { if a.updates.current.is_some() { let _ = a.ui.after(20000, .Settings(.Look)) } }
+
+priv fn watch_again(mut a: App) { let _ = a.ui.after(6 * 60 * 60 * 1000 + 20000, .Settings(.Look)) }
+
+priv fn announce(mut a: App) {
+    let shown = a.updates.shown() ?? []
+    if shown.is_empty() || shown[0].version == a.updates.announced || !is_newer(shown[0], a.updates.current) { return }
+    let version = shown[0].version.clone()
+    a.updates.announced = version.clone()
+    a.ui.notify(notice(.Info, "${sp.library.app_name()} $version is available.").action("Update…", .Settings(.Open)))
+}
+
+/// The releases on the track followed, once listed.
+priv fn Updates.shown(up: Updates) -> Option<Vec<Release>> {
+    let .Some(all) = up.listed else { return .None }
+    for t in all { if t.0 == up.track { return .Some(t.1.clone()) } }
+    .Some([])
+}
+
+/// The installed version, and the track it follows when there is a choice.
+priv fn summary(a: App) -> El {
+    let name = sp.library.app_name()
+    let e = div().h(ROW).px(u(4.0)).flex().items_center().justify_between().gap(u(3.0))
+        .child(div().font_medium().truncate().say(if a.updates.current is .Some(v) { "$name $v" } else { "$name, built from source" }))
+    if tracks().len() > 1 {
+        let b = button("track-button").outline().small().label(a.updates.track.label()).dropdown_caret(true).selected(a.ui.menu_open("track"))
+        e = e.child(dropdown(a.ui, "track", .TopRight, b.el(), .Settings(.TrackMenu)))
+    }
+    e
+}
+
+priv fn release_row(a: App, i: u64, r: Release) -> El {
+    let newer = is_newer(r, a.updates.current)
+    let (title, detail) = if a.updates.track == .Dev { (pull_request_title(r.title), "${r.version} · ${long_date(r.date)}") } else { ("Version ${r.version}", long_date(r.date)) }
+    let small = div().flex().items_center().text_xs().text_color(rgb(MUTED))
+    let doing: Option<i32> = if a.updates.installing is .Some((x, n)) && x.tag == r.tag { .Some(n) } else { .None }
+    let act = if doing is .Some(n) {
+        small.gap(u(2.0)).child(text(if n >= 100 { "Restarting…" } else { "$n%" })).child(div().w(96.0).child(progress(n.to_f32())))
+    } else if a.updates.current == .Some(r.version.clone()) {
+        small.gap(u(1.5)).child(icon_small(.Check)).child(text("Installed"))
+    } else {
+        let b = button_of("install", i).small().label(if newer { "Update" } else { "Install" }).disabled(a.updates.installing.is_some() || a.updates.current.is_none()).on_click(.Settings(.Install(i)))
+        (if newer { b.primary() } else { b.outline() }).el()
+    }
+    div().h(ROW).px(u(4.0)).flex().items_center().justify_between().gap(u(3.0))
+        .child(div().flex_1().min_w(0.0).flex().flex_col().gap(u(0.5))
+            .child(div().text_sm().truncate().say(title))
+            .child(div().text_xs().text_color(rgb(MUTED)).say(detail)))
+        .child(act)
+}
+
+priv fn note_row(s: str) -> El { div().h(ROW).px(u(4.0)).flex().items_center().text_sm().text_color(rgb(MUTED)).say(s.clone()) }
+
+priv fn bar(w: f32, h: f32) -> El { div().w(w).h(h).rounded_sm().bg(rgb(SURFACE)) }
+
+/// The size of a real row, so the list does not jump.
+priv fn placeholder_row() -> El {
+    div().h(ROW).px(u(4.0)).flex().items_center().justify_between()
+        .child(div().flex().flex_col().gap(u(1.5)).child(bar(120.0, 12.0)).child(bar(84.0, 10.0)))
+        .child(bar(64.0, 24.0))
+}
+
+priv fn releases(a: App) -> El {
+    let rows: Vec<El> = []
+    if a.updates.shown() is .Some(all) {
+        if all.is_empty() { rows.push(note_row("No releases on this track yet.")) }
+        for i in 0..all.len() { rows.push(release_row(a, i, all[i])) }
+    } else if a.updates.failed != "" { rows.push(note_row("Spectrum could not reach GitHub to list releases.")) } else { for _ in 0..3u32 { rows.push(placeholder_row()) } }
+    let list = div().flex().flex_col().rounded_lg().border_1().border_color(rgb(BORDER)).bg(rgb(SIDEBAR)).child(summary(a))
+    for r in move rows { list = list.child(div().border_t(1.0).border_color(rgb(BORDER)).child(r)) }
+    list
+}
+
+pub fn settings_main(a: App) -> El {
+    let up = a.updates
+    let page = div().flex().flex_col().gap(u(3.0))
+        .child(div().flex().items_center().justify_between()
+            .child(div().font_medium().say("Updates"))
+            .child(button("check-now").ghost().small().icon(.RefreshCw).label(if up.loading { "Checking…" } else { "Check now" }).disabled(up.loading).on_click(.Settings(.Check)).el()))
+        .child(releases(a))
+    let wrong = if up.wrong != "" { up.wrong.clone() } else if up.failed != "" { "Could not list releases: ${up.failed}" } else { "" }
+    if wrong != "" { page = page.child(div().text_xs().text_color(rgb(DANGER)).wrap_text().say(wrong)) }
+    div().id("settings").size_full().overflow_y_scroll().px(u(6.0))
+        .child(div().w_full().max_w(600.0).mx_auto().pt(u(2.0)).pb(u(12.0)).child(page))
+}
+
+/// The page's sections; there is one for now.
+pub fn settings_sidebar(a: App) -> El {
+    div().h(34.0).px(u(2.5)).flex().items_center().gap(u(2.5)).rounded_md().bg(rgb(SELECTED)).text_sm()
+        .child(icon_small(.ArrowDown)).child(text("Updates"))
+}
+
+/// A dev build's pull request, from its release title ("Spectrum Dev · #12 Title").
+pub fn pull_request_title(title: str) -> str {
+    for lead in ["Spectrum Dev · ", "Dev build · "] { if title.starts_with(lead) { return title[lead.len()..].clone() } }
+    title.clone()
+}
+
+/// `2026-11-30` as "Nov 30, 2026".
+pub fn long_date(date: str) -> str {
+    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let n: Vec<u64> = []
+    for part in date.split("-") { n.push(std.num.parse_u64(part) catch { _ => return date.clone() }) }
+    if n.len() < 3 || n[1] < 1 || n[1] > 12 { return date.clone() }
+    "${months[n[1] - 1]} ${n[2]}, ${n[0]}"
+}

@@ -26,20 +26,14 @@ benchmark with the heaviest real footage.
    footage, and a player with sound, J/K/L, frame steps, and a typeable
    timecode; hardware decoding. Left: a real camera clip from the user for
    the benchmark, and the user's review.
-2. **The edit** (built 2026-10-13): `spectrum-video` with tracks and clips,
+2. **The edit** (built 2026-10-13): `sp.video` with tracks and clips,
    overwrite and insert, move, trim, ripple, roll, slip, slide, razor,
    linked sound, track lock and mute, real-time playback, export (H.264,
    HEVC, ProRes), the desktop editor and `spectrum video`, pictures and
    waveforms on clips, media dragged onto the timeline or placed with `,`
    (insert) and `.` (overwrite), rows dragged taller from under their
    headers, and a timeline that scrolls (Shift-wheel) rather than squeeze
-   the monitor. Left: the user's review, and an intermittent GPUI crash
-   seen once in the benchmark's `video_tools` (2026-10-13; two reruns
-   passed): `blade_atlas.rs:229` flushed an upload for a texture already
-   freed, the race `retire.rs` guards against. Find which image is freed
-   within two frames of its upload in the video editor. On main at
-   afdfb80 the macOS runner's `video_speed` caught up twice (budget 0)
-   while Linux passed everything; reproduce on the macOS runner.
+   the monitor. Left: the user's review.
 3. **Speed** (built 2026-10-13): velocity keyframes and time remaps with
    Vegas's curves, repeat past the end, reverse, freeze, sound that follows
    (or not), blend and motion interpolation; a velocity line on the
@@ -51,5 +45,4 @@ benchmark with the heaviest real footage.
    clips into a canvas.
 5. Effect stacks, transitions, and audio editing.
 
-Playback at speed may need the [GPU compositor](gpu-compositor.md) and the
-shared pieces in [overhaul follow-ups](overhaul-follow-ups.md) item 3.
+Playback at speed may need the [GPU compositor](gpu-compositor.md).

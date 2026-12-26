@@ -1,0 +1,39 @@
+namespace sp.app
+
+/// gpui-component's Tooltip.
+priv fn tooltip_box(s: str) -> El {
+    div().child(h_flex().m(u(3.0)).bg(rgb(KIT_POPOVER)).text_color(rgb(KIT_TEXT)).border_1().border_color(rgb(KIT_BORDER))
+        .shadow_md().rounded(6.0).justify_between().py(u(0.5)).px(u(2.0)).text_sm().gap(u(3.0))
+        .child(div().say(s.clone())))
+}
+
+/// Adds the tooltip that is showing to the frame, over everything. It is laid out by itself, as
+/// small as it goes, and then placed: call it after `lay_out`.
+pub fn Ui.add_tooltip(mut ui: Ui) needs { sp.window.Native } {
+    let .Showing { path, over, text: said, x, y } = ui.tip else { return }
+    // It stays while the pointer is where its element was, even if that has moved.
+    let there = false
+    for i in 0..ui.frame.spots.len() {
+        let s = ui.frame.spots[i]
+        if s.node.tooltip.len() > 0 && s.tip_name(i.to_u32()) == path { there = true }
+    }
+    if !there || !contains(over, ui.mouse.0, ui.mouse.1) || ui.pressed.any({ p => p.path == path }) {
+        ui.tip = .Nothing
+        return
+    }
+    let whole = sp.window.Rect { x: 0.0, y: 0.0, w: ui.width, h: ui.height }
+    let e = tooltip_box(said)
+    let first = ui.add_root(move e, 0.0, 0.0, .None, whole).to_u64()
+    let size = ui.frame.spots[first].at
+    let (dx, dy) = (beside(x, size.w, ui.width), beside(y, size.h, ui.height))
+    for i in first..ui.frame.spots.len() {
+        ui.frame.spots[i].at.x += dx
+        ui.frame.spots[i].at.y += dy
+    }
+}
+
+/// Where a tooltip `long` goes along one side of a window `room` long, with the pointer at `at`:
+/// just after it, or before it if it would leave the window, or at the edge if it fits neither.
+pub fn beside(at: f32, long: f32, room: f32) -> f32 {
+    if at + 1.0 + long <= room { at + 1.0 } else { std.f32.max(at - 1.0 - long, 0.0) }
+}

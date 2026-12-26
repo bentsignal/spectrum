@@ -1,0 +1,273 @@
+/// How documents are changed on disk, the same way the Rust version does it. Edits go to a working
+/// copy in `.cache/<project>/live.sqlite` beside the document; the finished copy then replaces the
+/// document in one rename, so no one ever reads half an edit. `publish.lock` in the same folder lets
+/// one program at a time do this. Should the last step fail, the working copy is newer than the
+/// document, and the next edit or read finishes the job. The Rust version keeps the working copy
+/// open for as long as it shows the document, and may commit to it at any moment.
+namespace sp.revisions
+
+const WORKING: str = "live.sqlite"
+
+/// The folder of working copies and unpacked files for documents in the same folder as `path`.
+pub fn cache_root(path: str) -> str { join(folder_of(path), ".cache") }
+
+/// The folder that holds a document's working copy.
+priv fn working_folder(path: str, project: Id) -> str { join(cache_root(path), "$project") }
+
+/// rwx------
+priv const OWNER_ONLY: u32 = 448
+
+/// Closes a folder of working copies to the computer's other users on a Mac, as the Rust version
+/// does. Windows' folders in a person's own are closed already.
+priv fn keep_private(folder: str) needs { std.sys.Fs } {
+    if !(std.os.target() is .MacOs) { return }
+    let .Ok(fd) = move try std.sys.Fs.open(folder, .Read) else { return }
+    let _ = try std.sys.set_file_mode(fd, OWNER_ONLY)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Where the files inside a document are unpacked for programs to read.
+pub fn files_folder(path: str, project: Id) -> str { join(join(cache_root(path), "files"), "$project") }
+
+/// What identifies one state of a store's content.
+priv struct State { info: ProjectInfo, generation: u64, state_id: Option<Vec<u8>> }
+
+/// Read in one statement, since another program may commit between two.
+priv fn state_of(mut s: Store) -> State needs { std.sys.Fs } fails { sp.base.Fault } {
+    let found = query(mut s, "SELECT (SELECT value FROM spectrum_meta WHERE key = 'storage_generation'),
+        (SELECT value FROM spectrum_meta WHERE key = 'storage_state_id')", [])?
+    let row = found.rows[0]
+    State {
+        info: s.info()?
+        generation: if row.vals[0] is .Null { 0 } else { generation_from(bytes(row, 0)?)? }
+        state_id: if row.vals[1] is .Null { .None } else { .Some(bytes(row, 1)?) }
+    }
+}
+
+/// Whether to try again to reach a file another program is using, waiting a little if so.
+priv fn wait_more(start: u64) -> bool needs { std.sys.Clock } {
+    if std.sys.Clock.now() - start > PATIENCE_NS { return false }
+    std.sys.Clock.sleep(std.time.millis(10))
+    true
+}
+
+/// Reads the document file, and again when it is replaced meanwhile, as saving an edit does.
+/// Replacing it takes a moment in which Windows refuses to open it, so a refusal is tried again too.
+priv fn read_document<T>(path: str, body: |mut Store| -> Result<T, sp.base.Fault> from {}) -> T needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let start = std.sys.Clock.now()
+    loop {
+        let again = false
+        let found = read_once(path, mut again, body)
+        if found is .Ok(_) || !again || !wait_more(start) { return found? }
+    }
+}
+
+/// Reads the document file there is now. `again` tells whether another try may end better.
+priv fn read_once<T>(path: str, mut again: bool, body: |mut Store| -> Result<T, sp.base.Fault> from {}) -> Result<T, sp.base.Fault> needs { std.sys.Fs } {
+    let file = match move try std.sys.Fs.open(path, .Read) {
+        .Ok(file) => file
+        .Err(e) => {
+            again = true
+            return .Err(if e.kind is .NotFound { sp.base.Fault.new("could not find the document $path") } else { sp.base.io(e, "could not open $path") })
+        }
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    // Held for as long as it is read, so that no one writes to the file once it is replaced.
+    let locked = try std.sys.Fs.lock(file, .RangeShared { start: READING, len: 1 })
+    let s = match move try open_reader(path) {
+        .Ok(s) => s
+        .Err(e) => {
+            again = e is .Busy | .Io
+            return .Err(database_fault(e).because("could not open $path"))
+        }
+    }
+    // The file was locked and is still the document, so it is the one that was opened in between.
+    if (locked is .Err(e) && e.kind is .Denied | .WouldBlock) || !same_file(file, path) {
+        s.close()
+        again = true
+        return .Err(sp.base.Fault.new("$path was being saved each time it was read"))
+    }
+    let checked = try check_header(mut s)
+    let found: Result<T, sp.base.Fault> = if checked is .Err(e) { Result.Err(e.because("could not open $path")) } else { body(mut s) }
+    again = s.interrupted
+    s.close()
+    found
+}
+
+priv fn same_file(file: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat_fd(file), try std.sys.Fs.stat(path)) {
+        (.Ok(opened), .Ok(named)) => opened.file_id() == named.file_id()
+        _ => false
+    }
+}
+
+priv fn document_state(path: str) -> State needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    read_document(path) { mut s => try state_of(mut s) }?
+}
+
+/// Reads a document. `body` gets the store, open only for as long as it runs, and returns its
+/// outcome, as `{ mut s => try work(mut s) }` does. It may run again if the document is saved
+/// meanwhile.
+pub fn read<T>(path: str, body: |mut Store| -> Result<T, sp.base.Fault> from {}) -> T needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    finish_saving(path)?
+    read_document(path, body)?
+}
+
+/// Publishes a working copy that is newer than its document, which an interrupted save leaves.
+priv fn finish_saving(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let state = document_state(path)?
+    let working = join(working_folder(path, state.info.project_id), WORKING)
+    let saved = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    let edited = try std.sys.Fs.stat(working)
+    let .Ok(w) = edited else { return }
+    // The document is a copy made after the working copy's last change.
+    if w.modified.ns <= saved.modified.ns && length("$working-wal") == 0 { return }
+    // Opened to change, so that closing it tidies up after a program that was stopped.
+    match move try open_writer(working) {
+        .Err(_) => ()
+        .Ok(w) => {
+            let found = try generation(mut w)
+            w.close()
+            if found is .Ok(g) && g > state.generation { edit(path) { mut _s => .Ok(()) }? }
+        }
+    }
+}
+
+/// Changes a document: `body` edits the working copy, which then replaces the document. When `body`
+/// fails, what it did in finished transactions is still published, as every one of them is whole. It
+/// returns its outcome, as `{ mut s => try work(mut s) }` does, because the copy must be closed first.
+/// It runs again when the copy it edited turns out to have been thrown away.
+pub fn edit<T>(path: str, body: |mut Store| -> Result<T, sp.base.Fault> from {}) -> T needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let project = document_state(path)?.info.project_id
+    let lock_path = join(working_folder(path, project), "publish.lock")
+    for _ in 0..TRIES {
+        let ended = locked(lock_path) { lock => edit_locked(path, project, lock, body)? }?
+        match move ended {
+            .Done(found) => return found
+            .Discarded => ()
+            .Unsure => {
+                locked(lock_path) { lock => restore(path, project, lock)? }?
+                fail sp.base.Fault.new("another program replaced this document's working copy during the edit, which may be lost; check, and try again")
+            }
+        }
+    }
+    fail sp.base.Fault.new("another program keeps replacing this document's working copy; try again in a moment")
+}
+
+priv const TRIES: u64 = 5
+
+/// How an edit ended. The Rust version deletes a working copy it cannot use, lock file and all, and
+/// without taking the lock. It checks first that nobody has the copy open, but another program may
+/// open it right after. On Windows the files of a Rust program refuse to be deleted then; Blood's
+/// cannot, so an edit makes sure that it still has the copy everyone else sees before it publishes.
+priv enum Edited<T> {
+    Done(T)
+    /// The copy was gone, and the edit with it, before anyone could see it.
+    Discarded
+    /// The copy went at the very moment the document was replaced: someone else may have saved since.
+    Unsure
+}
+
+/// An edit, with the lock held.
+priv fn edit_locked<T>(path: str, project: Id, lock: Lock, body: |mut Store| -> Result<T, sp.base.Fault> from {}) -> Edited<T> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    // Read again now that no one can be part-way through saving.
+    let before = document_state(path)?
+    if before.info.project_id != project { fail corrupt("the document changed to another project while it opened") }
+    for folder in [cache_root(path), working_folder(path, project)] { keep_private(folder) }
+    let working = join(working_folder(path, project), WORKING)
+    let s = match move try open_working(path, working, before) {
+        .Ok(s) => s
+        .Err(e) => { if held(lock) { fail e }; return .Discarded }
+    }
+    let result = body(mut s)
+    let after = try generation(mut s)
+    let published: Result<bool, sp.base.Fault> = if after is .Ok(g) && g > before.generation { try publish(mut s, working, path, lock) } else { .Ok(result is .Ok || in_place(s, lock)) }
+    s.close()
+    match published {
+        .Ok(false) => return .Discarded
+        .Ok(true) => ()
+        .Err(e) => fail e.because("the edit was saved but not written to its document")
+    }
+    // The lock being ours, no one else can have saved. If not, only a new copy can hold more than the
+    // document does.
+    if !held(lock) && exists(working) { return .Unsure }
+    .Done(result?)
+}
+
+/// Whether the open working copy and the lock are still the ones other programs find.
+priv fn in_place(s: Store, lock: Lock) -> bool needs { std.sys.Fs } { held(lock) && s.db.in_place() }
+
+/// Publishes what the working copy now in place holds.
+priv fn restore(path: str, project: Id, lock: Lock) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let working = join(working_folder(path, project), WORKING)
+    if !exists(working) { return }
+    let s = open_writer(working) catch { e => fail database_fault(e) }
+    let published = try publish(mut s, working, path, lock)
+    s.close()
+    let _ = published?
+}
+
+/// Opens the working copy, first making it match the document unless it already does or holds
+/// newer work.
+priv fn open_working(path: str, working: str, document: State) -> Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if exists(working) {
+        let doubtful = from_before_restart(working)
+        match move try open_writer(working) {
+            // A log beside a copy that cannot be read may hold edits no document has.
+            .Err(e) => { if e is .Busy | .Io || length("$working-wal") > 0 && !doubtful { fail database_fault(e) } }
+            .Ok(s) => {
+                let found = try state_of(mut s)
+                if found is .Ok(state) {
+                    if state.info.project_id != document.info.project_id {
+                        s.close()
+                        fail corrupt("live cache belongs to a different project")
+                    }
+                    let same = state.generation == document.generation && state.state_id == document.state_id
+                    if (state.generation > document.generation || same) && (!doubtful || is_whole(mut s, working, path, same)) { return s }
+                }
+                s.close()
+                if found is .Err(e) && (length("$working-wal") > 0 && !doubtful || exists("$working-shm")) { fail e }
+            }
+        }
+        if exists("$working-shm") { fail sp.base.Fault.new("project changed elsewhere while its live cache is in use") }
+        // It may hold something of an edit the document lacks.
+        if doubtful { set_aside(working)? }
+    }
+    for suffix in ["-wal", "-shm"] {
+        if exists("$working$suffix") { std.sys.Fs.remove("$working$suffix") catch { e => fail sp.base.io(e, "could not refresh $working") } }
+    }
+    replace_with_copy(path, working)?
+    open_writer(working) catch { e => fail database_fault(e) }
+}
+
+/// Creates a document at `path`, where nothing may be yet.
+pub fn create(path: str, project: NewProject) -> ProjectInfo needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    if exists(path) { fail sp.base.Fault.new("refusing to replace $path") }
+    let staging = join(cache_root(path), "staging-${Id.new()?}")
+    std.sys.Fs.make_dir_all(staging) catch { e => fail sp.base.io(e, "could not make $staging") }
+    keep_private(cache_root(path))
+    keep_private(staging)
+    let info = create_store(join(staging, WORKING), project) catch {
+        e => {
+            let _ = try std.sys.Fs.remove_tree(staging)
+            fail e
+        }
+    }
+    let dir = working_folder(path, info.project_id)
+    std.sys.Fs.rename(staging, dir) catch { e => fail sp.base.io(e, "could not make $dir") }
+    locked(join(dir, "publish.lock")) { _ => replace_with_copy(join(dir, WORKING), path)? }?
+    info
+}
+
+/// Deletes a document with its working copy and unpacked files.
+pub fn remove(path: str) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    if exists(path) {
+        let project = document_state(path)?.info.project_id
+        for dir in [working_folder(path, project), files_folder(path, project)] {
+            if exists(dir) { std.sys.Fs.remove_tree(dir) catch { e => fail sp.base.io(e, "could not delete $dir") } }
+        }
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        if exists("$path$suffix") { std.sys.Fs.remove("$path$suffix") catch { e => fail sp.base.io(e, "could not delete $path") } }
+    }
+}

@@ -1,0 +1,196 @@
+namespace sp.image
+
+/// A TIFF file with one strip. `bits` is of each of `parts` samples; `light` is the photometric
+/// interpretation and `way` the compression.
+priv fn one_strip(width: u32, height: u32, bits: u32, parts: u32, light: u32, way: u32, data: [u8], big: bool = false, format: u32 = 1, predictor: u32 = 1) -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str(if big { "MM\x00*" } else { "II*\x00" })
+    let place = 8 + data.len().to_u32()
+    number(mut out, place, 4, big)
+    out.push_bytes(data)
+    // Three or four samples a pixel need room of their own for their bits.
+    let listed = parts > 2
+    number(mut out, 11, 2, big)
+    let after = place + 2 + 11 * 12 + 4
+    let count = data.len().to_u32()
+    for t in [(256u32, 4u32, 1u32, width), (257, 4, 1, height), (258, 3, parts, if listed { after } else { bits }), (259, 3, 1, way), (262, 3, 1, light), (273, 4, 1, 8), (277, 3, 1, parts), (278, 4, 1, height), (279, 4, 1, count), (317, 3, 1, predictor), (339, 3, parts, if listed { after + parts * 2 } else { format })] {
+        number(mut out, t.0, 2, big)
+        number(mut out, t.1, 2, big)
+        number(mut out, t.2, 4, big)
+        if t.1 == 3 && t.2 < 3 {
+            for i in 0..2u32 { number(mut out, if i < t.2 { t.3 } else { 0 }, 2, big) }
+        } else { number(mut out, t.3, 4, big) }
+    }
+    number(mut out, 0, 4, big)
+    if listed { for v in [bits, format] { for _ in 0..parts { number(mut out, v, 2, big) } } }
+    move out
+}
+
+priv fn number(mut out: Vec<u8>, v: u32, size: u32, big: bool) {
+    for i in 0..size { out.push(((v >> ((if big { size - 1 - i } else { i }) * 8)) & 255).to_u8()) }
+}
+
+@overflow(wrap)
+priv fn sum_of(d: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for v in d { h = (h ^ v.to_u64()) * 0x100000001b3 }
+    h
+}
+
+priv fn counted(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n { out.push((i + 1).to_u8()) }
+    move out
+}
+
+test "colors come out as they are stored" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let d = one_strip(3, 2, 8, 3, 2, 1, counted(18))
+        assert dimensions(d)? == (3, 2)
+        let p = decode(d)?
+        assert p.data[0..8] == [1, 2, 3, 255, 4, 5, 6, 255]
+        assert p.data[20..24] == [16, 17, 18, 255]
+    }
+}
+
+test "sixteen bits keep their depth until they are shown" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let samples: Vec<u8> = [0x12, 0x34, 0xff, 0xff, 0x00, 0x80, 0x00, 0x81]
+        let p = read_photo(one_strip(4, 1, 16, 1, 1, 1, samples, true))?
+        assert p.depth == .Sixteen && p.channels == 1
+        assert p.data[0..4] == [0x34, 0x12, 0xff, 0xff]
+        let shown = move p.pixels()
+        assert shown.data[0] == 18 && shown.data[4] == 255 && shown.data[8] == 0 && shown.data[12] == 1
+    }
+}
+
+test "in a white-is-zero photo the numbers run the other way" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = read_photo(one_strip(2, 1, 8, 1, 0, 1, [0, 200]))?
+        assert p.data[0..2] == [255, 55]
+    }
+}
+
+test "one bit a pixel is black or white" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = read_photo(one_strip(10, 1, 1, 1, 1, 1, [0b1010_0000, 0b0100_0000]))?
+        assert p.data[0..10] == [255, 0, 255, 0, 0, 0, 0, 0, 0, 255]
+    }
+}
+
+test "ink becomes light" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = decode(one_strip(1, 1, 8, 4, 5, 1, [0, 128, 255, 0]))?
+        assert p.data[0..4] == [255, 127, 0, 255]
+    }
+}
+
+test "each compression gives back what was packed" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let line: Vec<u8> = []
+        for _ in 0..6u32 { line.push_bytes([10, 20, 30]) }
+        for _ in 0..2u32 { line.push_bytes([40, 50, 60]) }
+        let packed: [u8; 28] = [11, 10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30, 11, 10, 20, 30, 10, 20, 30, 40, 50, 60, 40, 50, 60, 128, 128]
+        assert read_photo(one_strip(8, 1, 8, 3, 2, 32773, packed))?.data == line
+        let woven: [u8; 18] = [0x80, 0x02, 0x82, 0x81, 0xe8, 0x14, 0x12, 0x07, 0x05, 0x84, 0x40, 0xc5, 0x03, 0x21, 0xe4, 0x2c, 0x79, 0x01]
+        assert read_photo(one_strip(8, 1, 8, 3, 2, 5, woven))?.data == line
+        assert read_photo(one_strip(8, 1, 8, 3, 2, 8, std.compress.deflate.deflate_zlib_level(line, 6)))?.data == line
+    }
+}
+
+test "a fax page unrolls" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let page: [u8; 11] = [0x26, 0xa2, 0x99, 0xb8, 0x58, 0x9d, 0x03, 0x70, 0x01, 0x00, 0x10]
+        let p = read_photo(one_strip(20, 3, 1, 1, 1, 4, page))?
+        for col in 0..20u64 {
+            assert p.data[col] == (if col < 8 || col > 15 { 255u8 } else { 0u8 })
+            assert p.data[20 + col] == (if col < 6 || col > 15 { 255u8 } else { 0u8 })
+            assert p.data[40 + col] == 0
+        }
+    }
+}
+
+test "samples kept as steps from the pixel before add up" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = read_photo(one_strip(3, 1, 8, 1, 1, 8, std.compress.deflate.deflate_zlib_level([250, 10, 1], 6), false, 1, 2))?
+        assert p.data[0..3] == [250, 4, 5]
+    }
+}
+
+test "a TIFF export is the file Spectrum's Rust version writes" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let small = read_photo(one_strip(3, 2, 8, 3, 2, 1, counted(18)))?
+        let out = small.encode(.Tiff, 92)?
+        assert out.len() == 228 && sum_of(out) == 0x5657c2552d8b801a
+        let deep: Vec<u8> = []
+        for i in 1..19u32 { number(mut deep, i * 3000, 2, true) }
+        let out = read_photo(one_strip(3, 2, 16, 3, 2, 1, deep, true))?.encode(.Tiff, 92)?
+        assert out.len() == 246 && sum_of(out) == 0x60e1e05e3eeea0e4
+    }
+}
+
+test "a turned and cropped photo keeps its depth in a PNG file" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let deep: Vec<u8> = []
+        for i in 0..8u32 { number(mut deep, i * 1000, 2, false) }
+        let p = read_photo(one_strip(4, 2, 16, 1, 1, 1, deep))?
+        let turned = (move p).drawn(sp.imaging.Adjustments { rotation: 90 }, 0)
+        assert turned.width == 2 && turned.height == 4 && turned.depth == .Sixteen
+        // The lower left corner comes to the upper left one.
+        assert sample16(turned.data, 0) == 4000 && sample16(turned.data, 1) == 0
+        let png = turned.encode(.Png, 92)?
+        assert png[24] == 16 && png[25] == 0
+    }
+}
+
+test "damaged files fail and do not crash" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let whole = one_strip(3, 2, 8, 3, 2, 1, counted(18))
+        for n in 0..whole.len() - 13 { assert (try decode(whole[0..n])).is_err() }
+        // Every byte of the directory, changed.
+        for i in 26..whole.len() {
+            for v in [0u8, 1, 255] {
+                let bad = whole.clone()
+                bad[i] = v
+                let _ = try decode(bad)
+                let _ = try dimensions(bad)
+            }
+        }
+    }
+}
+
+priv fn refusal(d: [u8]) -> str needs { std.tasks.Tasks } {
+    let p = try decode(d)
+    match move p { .Ok(_) => "none", .Err(e) => e.message.clone() }
+}
+
+test "a refusal has the words Spectrum's Rust version has" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        assert refusal(one_strip(1, 1, 8, 1, 3, 1, [7])) == "The decoder for Tiff does not support the format features Photometric interpretation RGBPalette with bits per sample [8] is unsupported"
+        assert refusal(one_strip(1, 1, 16, 1, 1, 1, [7, 7], false, 2)) == "The decoder for Tiff does not support the format features Unhandled TIFF sample format 2 for 16 bits"
+        assert refusal(one_strip(4, 1, 4, 1, 1, 1, [7, 7])) == "The encoder or decoder for Tiff does not support the color type `Unknown(4)`"
+        assert refusal(one_strip(0, 1, 8, 1, 1, 1, [7])) == "Format error decoding Tiff: format error: invalid dimensions: 0x1: format error: invalid dimensions: 0x1: invalid dimensions: 0x1"
+        assert refusal(one_strip(9, 1, 8, 1, 1, 5, [7])) == "no lzw end code found"
+        assert refusal(one_strip(1, 1, 8, 1, 1, 2, [7])) == "The decoder for Tiff does not support the format features compression method Huffman is unsupported"
+    }
+}
+
+test "a large noisy photo comes back from its PNG file as it was" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        // More than two pieces of the compressed data, with the last one short.
+        let (w, h) = (1500u32, 1000u32)
+        let data: Vec<u8> = Vec.with_capacity(6000000)
+        let seed: u32 = 7
+        for _ in 0..w * h {
+            for c in 0..3u32 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+                data.push((60 + c * 40 + (seed >> 27)).to_u8())
+            }
+            data.push(255)
+        }
+        let png = Photo { width: w, height: h, channels: 4, depth: .Eight, data: data.clone() }.encode(.Png, 92)?
+        let chunks: u64 = 0
+        for i in 0..png.len() - 4 { if png[i] == 'I' && png[i + 1] == 'D' && png[i + 2] == 'A' && png[i + 3] == 'T' { chunks += 1 } }
+        assert chunks > 3
+        assert decode(png)?.data == data
+    }
+}

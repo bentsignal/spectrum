@@ -1,0 +1,229 @@
+namespace sp.fonts
+
+priv const MOST_PIXELS: u64 = 16_777_216
+/// Drawn glyphs kept for reuse; a cache empties itself when it grows past this.
+priv const MOST_CACHED: u64 = 67_108_864
+
+/// Which glyph, from which font, at which size.
+@derive(Copy, std.Eq, std.Hash)
+priv struct GlyphKey { font: u64, id: u16, size: u32 }
+
+/// Rendered glyphs kept for the next render. Keep one between edits; an empty one is always correct.
+pub struct GlyphCache { priv glyphs: Map<GlyphKey, Vec<u8>>, priv bytes: u64 }
+
+pub fn GlyphCache.new() -> GlyphCache { GlyphCache { glyphs: Map.new(), bytes: 0 } }
+
+/// Draws the whole layout.
+pub fn TextLayout.render(l: TextLayout, fonts: TextFonts, color: [u8; 4], mut cache: GlyphCache) -> sp.imaging.Pixels needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let g = l.geometry
+    l.render_region(fonts, color, Region { x: 0, y: 0, width: g.width, height: g.height }, mut cache)?
+}
+
+/// Draws one part of the layout, the same pixels `render` puts there.
+pub fn TextLayout.render_region(l: TextLayout, fonts: TextFonts, color: [u8; 4], part: Region, mut cache: GlyphCache) -> sp.imaging.Pixels needs { std.tasks.Tasks } fails { sp.base.Fault } {
+    let right = part.x.to_u64() + part.width.to_u64()
+    let bottom = part.y.to_u64() + part.height.to_u64()
+    if right > l.geometry.width.to_u64() || bottom > l.geometry.height.to_u64() {
+        fail sp.base.Fault.new("text render region exceeds the layout bounds")
+    }
+    let effects = l.effects
+    let outline: u64 = if effects.outline_color.a > 0 { std.f32.ceil(effects.outline_width).to_u64() } else { 0 }
+    let reach: u64 = if effects.shadow_color.a > 0 {
+        std.f32.ceil(std.f32.max(effects.shadow_offset_x.abs(), effects.shadow_offset_y.abs())).to_u64()
+    } else {
+        0
+    }
+    // Ink just outside the part can still reach into it through the outline and the shadow.
+    let margin = outline + reach
+    let area = Box {
+        left: part.x.to_i64() - std.num.min(part.x.to_u64(), margin).to_i64()
+        top: part.y.to_i64() - std.num.min(part.y.to_u64(), margin).to_i64()
+        right: std.num.min(right + margin, l.geometry.width.to_u64()).to_i64()
+        bottom: std.num.min(bottom + margin, l.geometry.height.to_u64()).to_i64()
+    }
+    let width = (area.right - area.left).to_u64()
+    let height = (area.bottom - area.top).to_u64()
+    if width * height > MOST_PIXELS { fail sp.base.Fault.new("shaped text exceeds the bounded rendering surface budget") }
+    let coverage: Vec<u8> = Vec.filled(width * height, 0u8)
+    let shown: Vec<u64> = []
+    for i in 0..l.glyphs.len() {
+        let b = l.glyphs[i].box
+        if b.right <= area.left || b.bottom <= area.top || b.left >= area.right || b.top >= area.bottom { continue }
+        if box_size(b) > MOST_PIXELS { fail sp.base.Fault.new("shaped glyph exceeds the bounded rendering budget") }
+        shown.push(i)
+    }
+    let next: u64 = 0
+    while next < shown.len() {
+        // As many glyphs as the cache holds, those it lacks drawn at once.
+        let lacking: Vec<NewGlyph> = []
+        let bytes: u64 = 0
+        let first = next
+        while next < shown.len() && (next == first || bytes <= MOST_CACHED / 2) {
+            let key = l.glyph_key(shown[next], fonts)
+            if !cache.glyphs.contains(key) && !lacking.any({ n => n.key == key }) {
+                lacking.push(NewGlyph { key, at: shown[next], drawn: [] })
+                bytes += box_size(l.glyphs[shown[next]].box)
+            }
+            next += 1
+        }
+        std.tasks.par_for_chunks_mut(mut lacking, 1) { _, mut one =>
+            let g = l.glyphs[one[0].at]
+            if outline_of(fonts, g.bundled, g.id) is .Some(o) {
+                one[0].drawn = rasterize(o, em_scale(metrics(fonts, g.bundled), l.size), (g.box.right - g.box.left).to_u32(), (g.box.bottom - g.box.top).to_u32())
+            }
+        }
+        for i in shown[first..next] {
+            let key = l.glyph_key(i, fonts)
+            let b = l.glyphs[i].box
+            if cache.glyphs.get_view(key) is .Some(drawn) {
+                if drawn.len() == box_size(b) { stamp(drawn[0..drawn.len()], b, area, mut coverage) }
+                continue
+            }
+            for n in lacking { if n.key == key && n.drawn.len() == box_size(b) { stamp(n.drawn[0..n.drawn.len()], b, area, mut coverage) } }
+        }
+        if cache.bytes + bytes > MOST_CACHED {
+            cache.glyphs.clear()
+            cache.bytes = 0
+        }
+        for n in lacking {
+            cache.bytes += n.drawn.len()
+            cache.glyphs.insert(n.key, n.drawn.clone())
+        }
+    }
+    let out = sp.imaging.Pixels.new(part.width, part.height)
+    if effects.shadow_color.a > 0 {
+        paint(mut out, coverage, area, part, effects.shadow_color, effects.shadow_offset_x.round().to_i64(), effects.shadow_offset_y.round().to_i64())
+    }
+    if outline > 0 {
+        paint(mut out, spread(coverage, width, height, outline), area, part, effects.outline_color, 0, 0)
+    }
+    paint(mut out, coverage, area, part, sp.imaging.Rgba { r: color[0], g: color[1], b: color[2], a: color[3] }, 0, 0)
+    out
+}
+
+/// A glyph that is not in the cache yet: the first place it is at, and its coverage.
+priv struct NewGlyph { key: GlyphKey, at: u64, drawn: Vec<u8> }
+
+priv fn TextLayout.glyph_key(l: TextLayout, i: u64, fonts: TextFonts) -> GlyphKey {
+    let g = l.glyphs[i]
+    let chosen = !g.bundled && fonts.chosen is .Some(_)
+    GlyphKey { font: if chosen { fonts.chosen_id } else { 0 }, id: g.id, size: l.size.to_bits() }
+}
+
+priv fn box_size(b: Box) -> u64 { (b.right - b.left).to_u64() * (b.bottom - b.top).to_u64() }
+
+/// Adds a glyph to the coverage of `area`; where glyphs overlap the stronger wins.
+priv fn stamp(glyph: [u8], b: Box, area: Box, mut coverage: [u8]) {
+    let stride = (area.right - area.left).to_u64()
+    let left = std.num.max(b.left, area.left)
+    let right = std.num.min(b.right, area.right)
+    for y in std.num.max(b.top, area.top)..std.num.min(b.bottom, area.bottom) {
+        let from = (y - b.top).to_u64() * (b.right - b.left).to_u64() + (left - b.left).to_u64()
+        let to = (y - area.top).to_u64() * stride + (left - area.left).to_u64()
+        let count = (right - left).to_u64()
+        strongest(mut coverage[to..to + count], glyph[from..from + count])
+    }
+}
+
+/// Each value becomes the larger of the two.
+priv fn strongest(mut to: [u8], from: [u8]) { for i in 0..std.num.min(to.len(), from.len) { to[i] = std.num.max(to[i], from[i]) } }
+
+/// Lays `color` over `out` wherever `area`'s coverage, moved by the offset, has ink.
+priv fn paint(mut out: sp.imaging.Pixels, coverage: [u8], area: Box, part: Region, color: sp.imaging.Rgba, x_offset: i64, y_offset: i64) needs { std.tasks.Tasks } {
+    if part.width == 0 { return }
+    let stride = area.right - area.left
+    // The part's first column is this one of the coverage.
+    let shift = part.x.to_i64() - x_offset - area.left
+    let first = std.num.clamp(-shift, 0, part.width.to_i64())
+    let last = std.num.clamp(stride - shift, first, part.width.to_i64())
+    std.tasks.par_for_chunks_mut(mut out.data, part.width.to_u64() * 4) { y, mut line =>
+        let from_y = part.y.to_i64() + y.to_i64() - y_offset - area.top
+        if from_y < 0 || from_y >= area.bottom - area.top || last <= first { return }
+        let start = (from_y * stride + shift + first).to_u64()
+        let inks = coverage[start..start + (last - first).to_u64()]
+        for i in 0..inks.len {
+            if inks[i] == 0 { continue }
+            let ink = inks[i].to_u32() * color.a.to_u32() / 255
+            if ink > 0 { lay(mut line, (first.to_u64() + i) * 4, color, ink.to_u8()) }
+        }
+    }
+}
+
+priv fn lay(mut data: [u8], at: u64, color: sp.imaging.Rgba, alpha: u8) {
+    if data[at + 3] == 0 || alpha == 255 {
+        data[at] = color.r
+        data[at + 1] = color.g
+        data[at + 2] = color.b
+        data[at + 3] = alpha
+        return
+    }
+    let top = alpha.to_f32() / 255.0
+    let under = data[at + 3].to_f32() / 255.0
+    let all = top + under * (1.0 - top)
+    let over: [u8; 3] = [color.r, color.g, color.b]
+    for c in 0..3u64 {
+        let below = data[at + c].to_f32()
+        data[at + c] = nearest((over[c].to_f32() * top + below * under * (1.0 - top)) / all)
+    }
+    data[at + 3] = nearest(all * 255.0)
+}
+
+/// The nearest byte to a value that is not negative, halves going up, without a call to the C library.
+@inline
+priv fn nearest(value: f32) -> u8 {
+    let whole = value.to_u32()
+    std.num.min(whole + if value - whole.to_f32() >= 0.5 { 1 } else { 0 }, 255).to_u8()
+}
+
+/// Each pixel takes the strongest coverage within `radius` across and down, which is how an
+/// outline grows out of the glyphs.
+priv fn spread(coverage: [u8], width: u64, height: u64, radius: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let across: Vec<u8> = Vec.filled(coverage.len(), 0u8)
+    if coverage.len() == 0 { return across }
+    // The strongest of `window` neighbors is found by doubling: two runs of `run` cover the window.
+    let window = 2 * radius + 1
+    let run: u64 = 1
+    while run * 2 <= window { run *= 2 }
+    std.tasks.par_for_chunks_mut(mut across, width) { y, mut line =>
+        let from = coverage[y * width..(y + 1) * width]
+        let any: u8 = 0
+        for c in from { any |= c }
+        if any == 0 { return }
+        let held: Vec<u8> = Vec.filled(width + 2 * radius, 0u8)
+        let _ = std.slice.copy_from(mut held[radius..radius + width], from)
+        let of: u64 = 1
+        while of < run {
+            raise_by(mut held, of)
+            of *= 2
+        }
+        for x in 0..width { line[x] = std.num.max(held[x], held[x + window - run]) }
+    }
+    let out: Vec<u8> = Vec.filled(coverage.len(), 0u8)
+    std.tasks.par_for_chunks_mut(mut out, width * SPREAD_BAND) { band, mut rows =>
+        let count = rows.len() / width
+        let y0 = band * SPREAD_BAND
+        // The rows this band is made from, with clear ones past the ends.
+        let held: Vec<u8> = Vec.filled((count + 2 * radius) * width, 0u8)
+        let first = if y0 > radius { y0 - radius } else { 0 }
+        let last = std.num.min(y0 + count + radius, height)
+        let _ = std.slice.copy_from(mut held[(first + radius - y0) * width..(last + radius - y0) * width], across[first * width..last * width])
+        let of: u64 = 1
+        while of < run {
+            raise_by(mut held, of * width)
+            of *= 2
+        }
+        for y in 0..count {
+            let to = y * width
+            let (a, b) = (y * width, (y + window - run) * width)
+            strongest(mut rows[to..to + width], held[a..a + width])
+            strongest(mut rows[to..to + width], held[b..b + width])
+        }
+    }
+    out
+}
+
+// Rows of an outline made as one task.
+priv const SPREAD_BAND: u64 = 64
+
+/// Each value becomes the larger of it and the one `by` after it.
+priv fn raise_by(mut values: [u8], by: u64) { for i in 0..values.len() - by { values[i] = std.num.max(values[i], values[i + by]) } }

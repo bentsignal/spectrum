@@ -1,0 +1,203 @@
+/// Saving into the file the edit before replaced, and working copies a power failure damaged.
+namespace sp.revisions
+
+priv struct Saved { f: Fixture, latest: Id, folder: str }
+
+/// A document saved often enough that a spare is in use. It holds a file of many pages.
+priv fn saved(dir: str) -> Saved needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let f = fixture(dir)?
+    let next = step(f, f.session, f.info.root_revision, "Photo")
+    let photo: Vec<u8> = []
+    for i in 0..300_000u32 { photo.push((((i % 60_000) * 7 >> 3) & 255).to_u8()) }
+    next.files.push(File.new("image/jpeg", move photo))
+    let latest = edit(f.path) { mut s => try s.append(next) }?.id
+    for i in 0..3 { latest = add(f, f.session, latest, "Edit $i")? }
+    Saved { folder: working_folder(f.path, f.info.project_id), f, latest }
+}
+
+priv fn revision_count(d: Saved) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    read(d.f.path) { mut s => try { s.revisions(d.f.info.default_track_id)?.len() } }?
+}
+
+priv fn id_of(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.file_id() }
+
+priv fn spares(d: Saved) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in SPARES { if exists(join(d.folder, name)) { out.push(join(d.folder, name)) } }
+    out
+}
+
+test "an edit goes into the file the edit before replaced" {
+    if !KEEPS_SPARES { return }
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = saved(tmp.path())?
+        for i in 0..4 {
+            let now = spares(d)
+            assert now.len() == 1
+            let spare = id_of(now[0])?
+            let document = id_of(d.f.path)?
+            assert spare != document
+            d.latest = add(d.f, d.f.session, d.latest, "Again $i")?
+            assert id_of(d.f.path)? == spare
+            assert id_of(spares(d)[0])? == document
+            assert same_content(d.f.path, join(d.folder, WORKING))?
+        }
+        assert revision_count(d)? == 9
+        // Names of the wrong kind in a spare's place only cost a whole copy.
+        std.sys.Fs.remove(spares(d)[0])?
+        for name in SPARES { std.sys.Fs.make_dir_all(join(d.folder, name))? }
+        d.latest = add(d.f, d.f.session, d.latest, "Whole")?
+        assert revision_count(d)? == 10
+    }
+}
+
+test "whoever reads a document keeps the state they opened" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = saved(tmp.path())?
+        let before = std.sys.Fs.read(d.f.path)?
+        let old = std.sys.Fs.open(d.f.path, .Read)?
+        defer std.sys.Fs.close_quiet(move old)
+        read(d.f.path) { mut s => try {
+            let latest = d.latest
+            for i in 0..4 { latest = add(d.f, d.f.session, latest, "While reading $i")? }
+            assert s.revisions(d.f.info.default_track_id)?.len() == 5
+            assert is_sound(mut s)?
+        } }?
+        let now = std.bytes.Bytes.new()
+        read_up_to(old, 0, before.len(), mut now)?
+        assert now.view_of() == before.view_of()
+        assert revision_count(d)? == 9
+    }
+}
+
+test "a file with another name is never written to" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = saved(tmp.path())?
+        // Someone's own second name for the document, as a backup made with hard links has.
+        let backup = join(tmp.path(), "backup.spectrum")
+        std.sys.Fs.link_os(std.path.OsPath.from_str(d.f.path), std.path.OsPath.from_str(backup))?
+        let content = std.sys.Fs.read(backup)?
+        for i in 0..4 { d.latest = add(d.f, d.f.session, d.latest, "After $i")? }
+        assert std.sys.Fs.read(backup)? == content
+        if !KEEPS_SPARES { return }
+        // What a save leaves that stops just before it replaces the document: a spare that still is it.
+        let spare = spares(d)[0]
+        std.sys.Fs.remove(spare)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(d.f.path), std.path.OsPath.from_str(spare))?
+        assert !renew(spare, join(d.folder, WORKING), d.f.path)?
+        d.latest = add(d.f, d.f.session, d.latest, "Last")?
+        assert revision_count(d)? == 10
+    }
+}
+
+/// Makes a working copy look last written long ago, before the computer started.
+priv fn age(d: Saved) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let then = std.sys.FileTime.At { value: std.time.Timestamp { ns: 1_000_000_000_000_000_000 } }
+    std.sys.Fs.set_times(join(d.folder, WORKING), then, then)?
+}
+
+/// A page in the middle of the photo never reached the disk.
+priv fn lose_page(working: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(working, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let zeros: Vec<u8> = []
+    for _ in 0..BLOCK { zeros.push(0u8) }
+    write_whole(fd, 40 * BLOCK, zeros)?
+}
+
+priv fn damaged(d: Saved) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: u64 = 0
+    for e in std.sys.Fs.list(d.folder)? { if e.name.starts_with("damaged-") { found += 1 } }
+    found
+}
+
+test "a working copy that lost pages to a power failure is replaced by the document" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = saved(tmp.path())?
+        let working = join(d.folder, WORKING)
+        age(d)?
+        d.latest = add(d.f, d.f.session, d.latest, "Unharmed")?
+        assert damaged(d)? == 0
+        lose_page(working)?
+        age(d)?
+        d.latest = add(d.f, d.f.session, d.latest, "After the failure")?
+        assert damaged(d)? == 1
+        assert read(d.f.path) { mut s => try { is_sound(mut s)? } }?
+        assert revision_count(d)? == 7
+    }
+}
+
+test "after a power failure a working copy newer than its document counts only when it is whole" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-rev")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = saved(tmp.path())?
+        let old = join(tmp.path(), "old")
+        for whole in [true, false] {
+            let _ = std.sys.Fs.copy_file(d.f.path, old)?
+            let count = revision_count(d)?
+            let unpublished = add(d.f, d.f.session, d.latest, "Newer")?
+            // The rename that put it in the document's place was lost.
+            std.sys.Fs.remove(d.f.path)?
+            std.sys.Fs.rename(old, d.f.path)?
+            if !whole { lose_page(join(d.folder, WORKING))? }
+            age(d)?
+            let from = if whole { unpublished } else { d.latest }
+            d.latest = add(d.f, d.f.session, from, "Next")?
+            assert revision_count(d)? == count + (if whole { 2 } else { 1 })
+        }
+    }
+}
+
+/// Content that differs between versions in some blocks and in length.
+priv fn version(v: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for block in 0..5 + v % 2 {
+        for _ in 0..BLOCK { out.push(if block % 2 == 0 { 7u8 } else { v.to_u8() }) }
+    }
+    out
+}
+
+/// Saves a document a few times on a disk that loses power.
+layer PowerFailure: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/docs/.cache/p")?
+        std.sys.Fs.write_durable("/docs/d", version(1), .Stable)?
+        std.sys.Fs.write_durable("/docs/.cache/p/live.sqlite", version(1), .Stable)?
+        for dir in ["/", "/docs", "/docs/.cache", "/docs/.cache/p"] { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
+    }
+    fn run() fails { std.sys.IoError } {
+        for v in 2..6u64 {
+            std.sys.Fs.write("/docs/.cache/p/live.sqlite", version(v))?
+            let ready = ready_copy("/docs/.cache/p/live.sqlite", "/docs/d", "/docs/new")?
+            // The first save finds no spare; the others must use one, where there are any.
+            if (v > 2 && KEEPS_SPARES) == (ready == "/docs/new") { fail std.sys.IoError { kind: .NotFound, path: ready } }
+            keep_as_spare("/docs/d", "/docs/.cache/p/live.sqlite", ready)
+            std.sys.Fs.rename(ready, "/docs/d")?
+        }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let found = std.sys.Fs.read("/docs/d")?
+        for v in 1..6u64 { if found == version(v) { return true } }
+        false
+    }
+}
+
+test "losing power at any moment of saving leaves a whole document" {
+    provide { std.sim.SimDisk, std.sys.SimFs, PowerFailure } {
+        let swept = std.sim.sim_fs_cut_sweep()?
+        assert swept.baseline()
+        // Where every save is a clone there is less to interrupt.
+        assert swept.edges() > (if KEEPS_SPARES { 20 } else { 10 })
+        assert swept.first_bad() == (0u64, false)
+        assert swept.passed()
+    }
+}
