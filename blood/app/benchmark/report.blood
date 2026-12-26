@@ -7,6 +7,8 @@ pub struct Outcome {
     pub samples: Map<str, Vec<f64>>
     /// A failure the scenario found itself, such as input with no effect.
     pub problem: Option<str> = .None
+    /// A failure that depends on how fast the computer is: it fails a strict run, not the gate.
+    pub slow: Option<str> = .None
 }
 
 priv fn in_order(samples: Vec<f64>) -> Vec<f64> {
@@ -67,6 +69,7 @@ pub fn bench_report(outcomes: Vec<Outcome>, o: BenchOptions) -> bool needs { std
             failures.push("${out.name}: $p")
             gate_failures.push("${out.name}: $p")
         }
+        if out.slow is .Some(p) { failures.push("${out.name}: $p") }
         let checks: Vec<Checked> = []
         for b in all {
             if b.scenario != out.name { continue }

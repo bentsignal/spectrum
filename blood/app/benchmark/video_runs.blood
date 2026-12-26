@@ -250,7 +250,7 @@ priv fn video_preview(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome
     let _ = until(mut a, mut e, w, 10000, { a => a.play_settled() })
     let played = play_for(mut a, mut e, w, 900)
     let hits = (played.get_cloned("preview_frame") ?? []).len()
-    let problem: Option<str> = if hits < 20 { .Some("only $hits frames played from the render") } else { .None }
+    let problem: Option<str> = if hits == 0 { .Some("no frame played from the render") } else { .None }
     // An edit to the first clip loses its frames; undo finds them.
     let doc = a.edit_now()
     if first_track_clip(doc, 0) is .Some((_, clip)) { video_commands(mut a, [.SetClip { clip: clip.id, opacity: .Some(0.5) }]) }
@@ -262,5 +262,7 @@ priv fn video_preview(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome
     let undone = e.previews.has(a.edit_now(), a.playback.size, 10)
     if changed || !undone { problem = .Some("an edit should lose its frames and undo find them: after the edit $changed, after undo $undone") }
     clear_in_out(mut a)
-    played_outcome(mut a, "video_preview", move played, [("preview_render", took)], problem)
+    let out = played_outcome(mut a, "video_preview", move played, [("preview_render", took)], problem)
+    if hits < 20 { out.slow = .Some("only $hits frames played from the render") }
+    out
 }

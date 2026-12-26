@@ -70,11 +70,13 @@ priv fn played_outcome(mut a: App, name: str, move played: Map<str, Vec<f64>>, e
 priv fn footage_play(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
     let _ = seek(mut a, sp.time.Time.zero())
     let _ = until(mut a, mut e, w, 10000, { a => a.play_settled() })
+    let began = clock_now()
     let played = play_for(mut a, mut e, w, 3000)
+    let passed = ms_since(began) / 1000.0
     let problems: Vec<str> = []
     let reached = a.frame_shown() ?? 0
-    let expected = a.playback.timing.rate.fps() * 3.0
-    if reached.to_f64() < expected * 0.85 || reached.to_f64() > expected * 1.15 { problems.push("playing three seconds reached frame $reached") }
+    let expected = std.f64.min(a.playback.timing.rate.fps() * passed, (a.playback.timing.frames - 1).to_f64())
+    if reached.to_f64() < expected * 0.85 || reached.to_f64() > expected * 1.15 { problems.push("playing ${fixed(passed.to_f32(), 2)} s reached frame $reached") }
     for p in transport_problems(mut a, mut e, w) { problems.push(p.clone()) }
     played_outcome(mut a, "footage_play", move played, [], all_problems(problems))
 }
@@ -109,12 +111,14 @@ priv fn transport_problems(mut a: App, mut e: sp.program.Engine, w: Works) -> Ve
         let start = if forward { second } else { last - second }
         let _ = seek(mut a, rate.time_of(start))
         let _ = settled_frame(mut a, mut e, w)
+        let began = clock_now()
         strike(mut a, if forward { "l" } else { "j" })
         pause(mut a, mut e, w, 1000)
         strike(mut a, "k")
+        let frames = rate.fps() * ms_since(began) / 1000.0
         let at = settled_frame(mut a, mut e, w)
         let moved = if forward { at - start } else { start - at }
-        if moved < second / 2 || moved > second * 3 / 2 { problems.push("${if forward { "L" } else { "J" }} for a second moved $moved frames") }
+        if moved.to_f64() < frames * 0.5 || moved.to_f64() > frames * 1.5 { problems.push("${if forward { "L" } else { "J" }} moved $moved frames in the time of ${std.f64.round(frames).to_i64()}") }
     }
     problems
 }
@@ -124,15 +128,18 @@ priv fn audio_play(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) 
     enter_project(mut a, f.motion)
     open_item(mut a, .Media(f.song))
     let drawn = until(mut a, mut e, w, 20000, { a => if a.player is .Some(p) { p.waveform.is_some() } else { false } })
+    // However long the wait really took: a busy computer stretches it.
+    let began = clock_now()
     let _ = toggle_play(mut a)
     pause(mut a, mut e, w, 1500)
     let _ = toggle_play(mut a)
+    let passed = ms_since(began) / 1000.0
     spin(mut a, mut e, w, 0)
     let at = a.playhead().seconds()
     let problem: Option<str> = if drawn.is_none() {
         .Some("the waveform never showed")
-    } else if at < 1.1 || at > 1.9 {
-        .Some("playing a second and a half reached ${fixed(at.to_f32(), 2)} s")
+    } else if at < passed - 0.4 || at > passed + 0.4 {
+        .Some("playing ${fixed(passed.to_f32(), 2)} s reached ${fixed(at.to_f32(), 2)} s")
     } else { .None }
     let extra: Vec<(str, f64)> = if drawn is .Some(took) { [("elapsed", took)] } else { [] }
     outcome(mut a, "audio_play", extra, problem)
