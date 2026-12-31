@@ -93,6 +93,8 @@ pub enum TimelineDragKind {
     Fade { clip: u64, out: bool }
     /// The grip above the ruler, from the timeline's height.
     Panel { height: f32 }
+    /// The scroll bar's thumb, held `grab` points from its left, in a bar for `span` seconds.
+    Bar { grab: f32, span: f64 }
 }
 
 /// What a right-click was on, for the menu it opens.
