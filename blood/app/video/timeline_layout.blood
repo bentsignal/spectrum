@@ -1,5 +1,6 @@
 /// Where everything on the timeline is, from the top: a grip that sets how tall the timeline is, the
-/// ruler, and the tracks, top to bottom in one list that scrolls as one, as in Vegas. Any track can
+/// ruler, the tracks, top to bottom in one list that scrolls as one, as in Vegas, and a scroll bar
+/// for time. Any track can
 /// go anywhere (drag its name); video tracks higher in the list are in front. A track grows from
 /// its top edge, which follows the pointer.
 namespace sp.app
@@ -9,6 +10,8 @@ pub const LINE_GRIP: f32 = 10.0
 pub const LINE_RULER: f32 = 26.0
 /// Where the tracks start.
 pub const LINE_TOP: f32 = LINE_GRIP + LINE_RULER
+/// The scroll bar along the bottom, which moves through time.
+pub const LINE_BAR: f32 = 14.0
 priv const VIDEO_ROW: f32 = 54.0
 priv const AUDIO_ROW: f32 = 42.0
 /// How short and tall a dragged row can be.
@@ -17,7 +20,7 @@ pub const ROW_MOST: f32 = 240.0
 /// How near an edge, in points, counts as grabbing it.
 priv const EDGE_REACH: f32 = 6.0
 /// How short the timeline can get.
-pub const PANEL_MIN: f32 = LINE_TOP + AUDIO_ROW
+pub const PANEL_MIN: f32 = LINE_TOP + AUDIO_ROW + LINE_BAR
 /// What the monitor keeps however tall the timeline grows: the header, the transport, and a sliver
 /// of picture.
 priv const MONITOR_MIN: f32 = HEADER_HEIGHT + 56.0 + 48.0
@@ -72,6 +75,7 @@ pub fn LineView.box_of(v: LineView, row: LineRow, clip: sp.video.Clip) -> ClipBo
 
 /// The timeline's rows, in points from its top.
 pub struct LineLayout {
+    /// Where the tracks' area ends, above the scroll bar.
     pub height: f32
     /// Each track's row, top to bottom. Rows may reach past the tracks' area, which cuts them off.
     pub rows: Vec<LineRow>
@@ -122,7 +126,7 @@ priv fn LineView.lay_rows(v: LineView, doc: sp.video.Video, order: Vec<u64>) -> 
     let content: f32 = 0.0
     for t in doc.tracks { content += v.row_height(t) }
     // A little room below the last track, to drop onto.
-    let room = std.f32.max(content + 24.0 - (v.at.h - LINE_TOP), 0.0)
+    let room = std.f32.max(content + 24.0 - (v.at.h - LINE_BAR - LINE_TOP), 0.0)
     let top = LINE_TOP - held(v.scroll_y, 0.0, room)
     let rows: Vec<LineRow> = Vec.with_capacity(order.len())
     for i in order {
@@ -130,7 +134,7 @@ priv fn LineView.lay_rows(v: LineView, doc: sp.video.Video, order: Vec<u64>) -> 
         rows.push(LineRow { track: doc.tracks[i].id, kind: doc.tracks[i].kind, top, height })
         top += height
     }
-    LineLayout { height: v.at.h, rows, room }
+    LineLayout { height: v.at.h - LINE_BAR, rows, room }
 }
 
 /// What is under a point of the timeline.
@@ -150,6 +154,8 @@ pub enum LineHit {
     Fade { clip: u64, out: bool }
     /// Track space with no clip, or no track.
     Empty { track: Option<u64> }
+    /// The scroll bar along the bottom.
+    Bar
 }
 
 /// `marks` are In and Out.
@@ -161,6 +167,7 @@ pub fn LineView.hit(v: LineView, doc: sp.video.Video, l: LineLayout, marks: (Opt
         if v.near(marks.0, x) { return .Mark { out: false } }
         return .Ruler
     }
+    if y >= v.at.h - LINE_BAR { return .Bar }
     let row = l.row_at(y)
     if x < TIMELINE_HEADER {
         for r in l.rows { if r.top > LINE_TOP - 4.0 && std.f32.abs(y - r.top) <= 4.0 { return .RowEdge { track: r.track, height: r.height } } }

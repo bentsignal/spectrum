@@ -1,0 +1,130 @@
+/// Moving through time on the timeline: the scroll bar along its bottom, scrolling by itself while
+/// a drag nears either side of the tracks, and turning the page when playback runs off them.
+namespace sp.app
+
+/// How near a side of the tracks a drag starts scrolling, in points.
+priv const EDGE_NEAR: f32 = 32.0
+/// How short the bar's thumb can get, so it stays easy to catch.
+priv const THUMB_LEAST: f32 = 24.0
+/// How often a drag held near a side scrolls, in milliseconds.
+priv const EDGE_EVERY: u32 = 16
+
+/// How wide the tracks, and the bar under them, are.
+pub fn LineView.tracks_wide(v: LineView) -> f32 { std.f32.max(v.at.w - TIMELINE_HEADER, 1.0) }
+
+/// The seconds across the tracks.
+pub fn LineView.seconds_shown(v: LineView) -> f64 { (v.tracks_wide() / v.zoom).to_f64() }
+
+/// The seconds the bar stands for: the whole edit and a little after, or as far as is scrolled.
+pub fn LineView.span(v: LineView, duration: sp.time.Time) -> f64 {
+    let shown = v.seconds_shown()
+    std.f64.max(duration.seconds() + shown * 0.25, v.scroll + shown)
+}
+
+/// The bar's thumb in a bar for `span` seconds: its left, from the bar's left, and its width.
+pub fn LineView.thumb(v: LineView, span: f64) -> (f32, f32) {
+    let room = v.tracks_wide()
+    let wide = std.f32.min(std.f32.max((v.seconds_shown() / span).to_f32() * room, THUMB_LEAST), room)
+    let past = span - v.seconds_shown()
+    let left = if past > 0.0 { (v.scroll / past).to_f32() * (room - wide) } else { 0.0 }
+    (held(left, 0.0, room - wide), wide)
+}
+
+/// The scroll that puts the thumb's left `left` points along a bar for `span` seconds.
+pub fn LineView.scroll_for_thumb(v: LineView, span: f64, left: f32) -> f64 {
+    let free = v.tracks_wide() - v.thumb(span).1
+    if free <= 0.0 { return 0.0 }
+    held(left / free, 0.0, 1.0).to_f64() * std.f64.max(span - v.seconds_shown(), 0.0)
+}
+
+/// Seconds to scroll each step while a drag is at `x` across the timeline: the further past a side,
+/// the faster, and nothing away from them. It goes no earlier than the start, nor much past the end.
+pub fn LineView.edge_step(v: LineView, x: f32, duration: sp.time.Time) -> f64 {
+    let left = TIMELINE_HEADER + EDGE_NEAR
+    let right = v.at.w - EDGE_NEAR
+    let points = if x < left && v.scroll > 0.0 {
+        -(std.f32.min(left - x, EDGE_NEAR * 3.0) * 0.4 + 2.0)
+    } else if x > right && v.scroll + v.seconds_shown() < v.span(duration) {
+        std.f32.min(x - right, EDGE_NEAR * 3.0) * 0.4 + 2.0
+    } else { 0.0 }
+    (points / v.zoom).to_f64()
+}
+
+/// Whether a drag of this kind follows the pointer in time, so the timeline scrolls under it near a
+/// side.
+priv fn TimelineDragKind.follows_time(k: TimelineDragKind) -> bool {
+    match k {
+        .Playhead | .Move | .Trim { .. } | .Roll { .. } | .Slide { .. } | .Mark { .. } | .Fade { .. } => true
+        _ => false
+    }
+}
+
+/// A press on the bar holds its thumb; beside the thumb, the thumb jumps under the pointer first.
+pub fn press_timeline_bar(mut a: App, ev: Ev) {
+    let now = a.ui.now
+    a.with_video() { mut v =>
+        let view = v.view()
+        let span = view.span(v.doc.duration())
+        let (left, wide) = view.thumb(span)
+        let x = v.local(ev.x, ev.y).0 - TIMELINE_HEADER
+        let grab = x - left
+        if grab < 0.0 || grab > wide {
+            grab = wide / 2.0
+            v.scroll = view.scroll_for_thumb(span, x - grab)
+        }
+        // The bar keeps the span it had, so the thumb stays under the pointer as it goes.
+        v.drag = .Some(TimelineDrag { base: v.doc.clone(), kind: .Bar { grab, span }, from: (0.0, ev.y), started: now })
+    }
+}
+
+/// The held thumb follows the pointer at `x` across the timeline.
+pub fn drag_timeline_bar(mut a: App, grab: f32, span: f64, x: f32) {
+    a.with_video() { mut v => v.scroll = v.view().scroll_for_thumb(span, x - TIMELINE_HEADER - grab) }
+}
+
+/// The seconds the bar stands for as drawn: while its thumb is held, what they were when it was
+/// pressed.
+pub fn VideoEditor.bar_span(v: VideoEditor, view: LineView) -> f64 {
+    if v.drag is .Some(d) && d.kind is .Bar { span, .. } { return span }
+    view.span(v.doc.duration())
+}
+
+/// After a drag moves, starts scrolling if it is near a side.
+pub fn scroll_near_edge(mut a: App) {
+    let .Some(v) = a.video else { return }
+    if v.timeline.edge_scrolling || a.edge_step() == 0.0 { return }
+    a.with_video() { mut v => v.timeline.edge_scrolling = true }
+    let _ = a.ui.after(EDGE_EVERY, on_timeline(.EdgeScroll))
+}
+
+/// A step of scrolling while a drag is held near a side: the drag follows to where the pointer now
+/// is in time, as if it had moved.
+pub fn edge_scroll(mut a: App) needs { Outside } {
+    let step = a.edge_step()
+    if step == 0.0 {
+        a.with_video() { mut v => v.timeline.edge_scrolling = false }
+        return
+    }
+    a.with_video() { mut v => v.scroll = std.f64.max(v.scroll + step, 0.0) }
+    timeline_move(mut a, Ev { x: a.ui.mouse.0, y: a.ui.mouse.1, mods: a.ui.mods, held: .Some(.Left) })
+    let _ = a.ui.after(EDGE_EVERY, on_timeline(.EdgeScroll))
+}
+
+priv fn App.edge_step(a: App) -> f64 {
+    let .Some(v) = a.video else { return 0.0 }
+    let .Some(d) = v.drag else { return 0.0 }
+    if !d.kind.follows_time() { return 0.0 }
+    v.view().edge_step(v.local(a.ui.mouse.0, a.ui.mouse.1).0, v.doc.duration())
+}
+
+/// While playing, the timeline turns the page when the playhead runs off its right side, as in
+/// Vegas, and turns back when it is before the left (playing backward, or looping).
+pub fn page_to_playhead(mut a: App) {
+    if !a.is_playing() || a.dragging_on_timeline() { return }
+    let .Some(v) = a.video else { return }
+    let now = a.playhead().seconds()
+    let view = v.view()
+    let shown = view.seconds_shown()
+    let to = if now >= view.scroll + shown { now - shown * 0.02 } else if now < view.scroll { now - shown * 0.98 } else { return }
+    a.with_video() { mut v => v.scroll = std.f64.max(to, 0.0) }
+}

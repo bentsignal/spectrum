@@ -14,7 +14,8 @@ pub fn timeline(a: App) -> El {
     let e = div().id("timeline").relative().w_full().h(view.at.h).overflow_hidden().bg(rgb(BACKGROUND))
         .child(timeline_grip()).child(timeline_ruler(v, view, width)).child(timeline_tracks(a, v, view, width))
     let playhead = view.x_of(a.playhead())
-    if playhead >= TIMELINE_HEADER { e = e.child(div().absolute().top(LINE_GRIP).bottom(0.0).left(playhead).w(1.5).bg(rgb(PLAYHEAD))) }
+    if playhead >= TIMELINE_HEADER { e = e.child(div().absolute().top(LINE_GRIP).bottom(LINE_BAR).left(playhead).w(1.5).bg(rgb(PLAYHEAD))) }
+    e = e.child(timeline_bar(v, view))
     e = e.maybe(razor_mark(v)).maybe(key_typing(a, v)).maybe(key_bubble(v))
     // While a drag runs, it follows the pointer anywhere in the window, however the timeline moves
     // under it.
@@ -57,6 +58,17 @@ priv fn timeline_ruler(v: VideoEditor, view: LineView, width: f32) -> El {
     // What is rendered ahead, along the bottom.
     for r in v.strip.runs { e = e.child(div().absolute().left(r.0).bottom(1.0).w(r.1 - r.0).h(3.0).bg(rgb(RENDERED))) }
     e
+}
+
+/// The scroll bar along the bottom, under the tracks.
+priv fn timeline_bar(v: VideoEditor, view: LineView) -> El {
+    let (left, wide) = view.thumb(v.bar_span(view))
+    let holding = v.drag is .Some(d) && d.kind is .Bar { .. }
+    let thumb = div().id("timeline-thumb").absolute().left(left).top(3.0).w(wide).h(LINE_BAR - 7.0).rounded_full()
+        .bg(rgb(if holding { 0x6a6a6a } else { 0x4a4a4a }))
+    if !holding { thumb = thumb.hover(lit(0x5a5a5a)) }
+    div().id("timeline-bar").absolute().left(0.0).bottom(0.0).w_full().h(LINE_BAR).bg(rgb(SIDEBAR)).border_t(1.0).border_color(rgb(BORDER))
+        .child(div().absolute().left(TIMELINE_HEADER).top(0.0).right(0.0).h_full().child(thumb))
 }
 
 /// A razor beside the pointer (a crosshair) over the tracks.

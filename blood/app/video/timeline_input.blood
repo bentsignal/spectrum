@@ -3,8 +3,9 @@
 /// snap to the playhead and other clips' edges. The grip above the ruler sets how tall the timeline
 /// is (a double-click resets it), a track's top edge its height, and dragging a track's name moves
 /// the track. The wheel zooms around the pointer, as in Vegas; sideways, or with Shift, it scrolls
-/// time; over the track names, or with Alt, it scrolls the tracks. Drags follow the pointer
-/// anywhere in the window.
+/// time; over the track names, or with Alt, it scrolls the tracks. The bar along the bottom scrolls
+/// time too. Drags follow the pointer anywhere in the window, and near a side of the tracks the
+/// timeline scrolls under them (`timeline_scroll`).
 namespace sp.app
 
 priv fn reset_panel(mut a: App) needs { Outside } {
@@ -39,6 +40,10 @@ pub fn timeline_down(mut a: App, ev: Ev) needs { Outside } {
             start_panel_drag(mut a, ev)
             return
         }
+        .Bar => {
+            press_timeline_bar(mut a, ev)
+            return
+        }
         .Clip { clip, .. } => {
             if open.tool == .Razor {
                 let cut = sp.video.Command.Split { at: open.doc.snap(time), clips: [clip] }
@@ -66,7 +71,7 @@ pub fn timeline_down(mut a: App, ev: Ev) needs { Outside } {
 priv fn VideoEditor.press(mut v: VideoEditor, hit: LineHit, shift: bool, room: f32) -> Option<TimelineDragKind> {
     match hit {
         .Header(track) => .Some(.TrackOrder(track))
-        .Grip => .None
+        .Grip | .Bar => .None
         .RowEdge { track, height } => .Some(.Resize { track, height, scroll: std.f32.min(v.scroll_y, room) })
         .Mark(out) => .Some(.Mark(out))
         .Fade { clip, out } => {
@@ -184,8 +189,10 @@ pub fn timeline_move(mut a: App, ev: Ev) needs { Outside } {
             v.scroll_y = std.f32.max(scroll + grown - height, 0.0)
         }
         .TrackOrder(_) => a.with_video() { mut v => v.track_drop = .Some(y) }
+        .Bar { grab, span } => drag_timeline_bar(mut a, grab, span, x)
         _ => { if command is .Some(c) { try_drag(mut a, c) } }
     }
+    scroll_near_edge(mut a)
 }
 
 /// The razor marks where it would cut, and the pointer shows what a press would grab.

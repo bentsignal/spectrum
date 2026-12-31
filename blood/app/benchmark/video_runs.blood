@@ -83,8 +83,12 @@ priv fn drag_line(mut a: App, mut e: sp.program.Engine, w: Works, from: (f32, f3
     release_at(mut a, to)
 }
 
+/// Shows the timeline from its start, where these drags aim: playing may have turned its page.
+priv fn show_from_start(mut a: App) { a.with_video() { mut v => v.scroll = 0.0 } }
+
 /// Drags the end of the first clip back and forth, as a person trims.
 priv fn video_trim(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome needs { Outside } {
+    show_from_start(mut a)
     let _ = until(mut a, mut e, w, 10000, { a => a.video_idle() })
     let _ = a.drain()
     let .Some((track, clip)) = first_track_clip(a.edit_now(), 0) else { return outcome(mut a, "video_trim", [], .Some("the video closed")) }
@@ -154,6 +158,7 @@ priv enum EditButton { Freeze, Reverse, KeyInRemap }
 
 /// Each tool and edit, used once, then checked.
 priv fn video_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
+    show_from_start(mut a)
     let _ = until(mut a, mut e, w, 10000, { a => a.video_idle() })
     let _ = a.drain()
     let problems: Vec<str> = []

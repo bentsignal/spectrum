@@ -93,8 +93,50 @@ test "tall tracks scroll" {
     v.heights.insert(1, 200.0)
     v.scroll_y = 9999.0
     let l = v.layout(doc, .None)
-    assert l.room == 440.0 + 24.0 - (320.0 - LINE_TOP)
+    assert l.room == 440.0 + 24.0 - (320.0 - LINE_BAR - LINE_TOP)
     assert l.rows[0].top == LINE_TOP - l.room
+}
+
+test "the scroll bar spans the edit and follows the scroll" {
+    let doc = two_tracks()
+    let v = test_view()
+    // 0.916 seconds across the tracks; the edit is 6.
+    v.zoom = 1000.0
+    let span = v.span(doc.duration())
+    assert close_to(span, 6.0 + v.seconds_shown() * 0.25)
+    let (left, wide) = v.thumb(span)
+    assert left == 0.0 && std.f32.abs(wide - v.tracks_wide() * (v.seconds_shown() / span).to_f32()) < 0.01
+    // Dragged to the end, the last of the edit shows at the right.
+    let end = v.scroll_for_thumb(span, v.tracks_wide())
+    assert close_to(end, span - v.seconds_shown())
+    v.scroll = end
+    assert std.f32.abs(v.thumb(span).0 + wide - v.tracks_wide()) < 0.01
+    assert v.scroll_for_thumb(span, -50.0) == 0.0
+    // Scrolled past the edit, the bar reaches as far.
+    v.scroll = 30.0
+    assert close_to(v.span(doc.duration()), 30.0 + v.seconds_shown())
+}
+
+test "a drag near a side scrolls, but not before the start or far past the end" {
+    let doc = two_tracks()
+    let v = test_view()
+    v.zoom = 1000.0
+    assert v.edge_step(500.0, doc.duration()) == 0.0
+    assert v.edge_step(v.at.w + 40.0, doc.duration()) > v.edge_step(v.at.w - 4.0, doc.duration())
+    assert v.edge_step(v.at.w - 4.0, doc.duration()) > 0.0
+    assert v.edge_step(TIMELINE_HEADER, doc.duration()) == 0.0
+    v.scroll = 2.0
+    assert v.edge_step(TIMELINE_HEADER, doc.duration()) < 0.0
+    v.scroll = 6.0
+    assert v.edge_step(v.at.w, doc.duration()) == 0.0
+}
+
+test "the bottom of the timeline is its scroll bar" {
+    let doc = two_tracks()
+    let v = test_view()
+    let l = v.layout(doc, .None)
+    assert v.hit(doc, l, NO_MARKS, 500.0, 320.0 - 4.0) is .Bar
+    assert l.height == 320.0 - LINE_BAR
 }
 
 test "a moved clip snaps to the playhead and to other clips" {

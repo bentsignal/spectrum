@@ -3,8 +3,8 @@
 /// for how edits run, show, and save.
 ///
 /// `timeline_layout`, `timeline_snap`, and `speed_graph` are the arithmetic; `timeline_view`,
-/// `timeline_tracks`, and `timeline_paint` draw; `timeline_input`, `speed_edit`, and `clip_edits`
-/// change things; `timeline_menu`, `clip_sidebar`, `speed_sidebar`, `media_sidebar`, and `adding`
+/// `timeline_tracks`, and `timeline_paint` draw; `timeline_input`, `timeline_scroll`, `speed_edit`,
+/// and `clip_edits` change things; `timeline_menu`, `clip_sidebar`, `speed_sidebar`, `media_sidebar`, and `adding`
 /// are what is offered around it.
 namespace sp.app
 
@@ -19,6 +19,8 @@ pub struct TimelineState {
     pub at: sp.window.Rect = NOWHERE
     pub adding: Option<Adding> = .None
     pub key_field: Option<KeyTyping> = .None
+    /// A drag held near a side of the tracks is scrolling them, a step at a time.
+    pub edge_scrolling: bool = false
 }
 
 /// The open "Add media" list: the chosen tile, and whether the arrow keys go to the grid.
@@ -40,6 +42,8 @@ pub enum TimelineMsg {
     Release
     Hover
     Wheel
+    /// A step of scrolling while a drag is held near a side.
+    EdgeScroll
     Drop
     Track(sp.video.Command)
     /// A command the palette and the menus list.
@@ -93,6 +97,7 @@ pub fn timeline_update(mut a: App, move m: TimelineMsg, mut ev: Ev) needs { Outs
         .Release => timeline_release(mut a)
         .Hover => { if !ev.over { a.with_video() { mut v => v.hover = .None } } }
         .Wheel => timeline_wheel(mut a, ev)
+        .EdgeScroll => edge_scroll(mut a)
         .Drop => { if a.ui.dropped is .Some(d) && d is .Media(m) { drop_media(mut a, m.id, ev.x, ev.y) } }
         .Track(c) => video_commands(mut a, [c])
         .Do(what) => do_video_act(mut a, what)
@@ -131,6 +136,7 @@ pub fn timeline_frame(mut a: App) needs { Outside } {
         let tall = held(v.panel, PANEL_MIN, panel_most(h))
         v.timeline.at = rect(left, h - tall, w - SIDEBAR_WIDTH, tall)
     }
+    page_to_playhead(mut a)
     request_clip_visuals(mut a)
 }
 
