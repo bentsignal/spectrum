@@ -1,0 +1,20 @@
+name: Keep what Blood compiled
+description: >
+  Keeps Blood's cache, as the blood action named it, for the runs after this one: at the end of a job,
+  also one that failed, since its objects are as good as any. A job that was cancelled keeps nothing.
+runs:
+  using: composite
+  steps:
+    - name: Trim Blood's cache
+      if: env.BLOOD_CACHE_KEY != '' && env.BLOOD_CACHE_HIT != 'true'
+      shell: bash
+      run: |
+        blood cache prune --max-gb "$BLOOD_CACHE_MAX_GB" || true
+        du -sh ~/.cache/blood ~/AppData/Local/blood 2>/dev/null || true
+    - if: env.BLOOD_CACHE_KEY != '' && env.BLOOD_CACHE_HIT != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: |
+          ~/.cache/blood
+          ~/AppData/Local/blood
+        key: ${{ env.BLOOD_CACHE_KEY }}

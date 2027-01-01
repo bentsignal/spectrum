@@ -4,7 +4,8 @@
 # On a Mac it makes out/Spectrum.app as well. That needs Xcode,
 # and ffmpeg.sh builds the FFmpeg if FFMPEG_DIR names none. SPECTRUM_VERSION, SPECTRUM_BUNDLE_ID, and
 # SPECTRUM_CODESIGN_IDENTITY with SPECTRUM_APPLE_TEAM_ID set what the bundle says and who signs it.
-# SPECTRUM_FLAVOR=dev builds Spectrum Dev: its icon, name, library, and releases are its own.
+# SPECTRUM_FLAVOR=dev makes a dev build: Spectrum with the warm icon, named Spectrum Dev, with a library
+# of its own (blood/library/place.blood); SPECTRUM_PULL_REQUEST names the pull request it is made from.
 set -euo pipefail
 cd "$(dirname "$0")"
 out=out/spectrum
@@ -34,10 +35,10 @@ R
 
 # The app as macOS wants it: one folder with the program, its icon, and what it says about itself.
 bundle() {
-  local icon=Spectrum title=Spectrum id=com.bentsignal.spectrum app plist
-  if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then icon=SpectrumDev title="Spectrum Dev" id=com.bentsignal.spectrum.dev; fi
-  id="${SPECTRUM_BUNDLE_ID:-$id}"
-  app="$root/out/$title.app" plist="$root/out/$title.app/Contents/Info.plist"
+  # A dev build is installed in Spectrum's place, so only its icon and name are its own.
+  local icon=Spectrum title=Spectrum id="${SPECTRUM_BUNDLE_ID:-com.bentsignal.spectrum}" app plist
+  if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then icon=SpectrumDev title="Spectrum Dev"; fi
+  app="$root/out/Spectrum.app" plist="$root/out/Spectrum.app/Contents/Info.plist"
   rm -rf -- "$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   install -m 0755 "$to/spectrum-desktop" "$app/Contents/MacOS/spectrum-desktop"
@@ -97,7 +98,7 @@ to="$PWD/$out"
 # Downloads the packages package.lock names, unless they are here already.
 blood pkg fetch
 if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then
-  # Blood sets no constant from outside, so Spectrum Dev is built from a copy that says it is.
+  # Blood sets no constant from outside, so a dev build is built from a copy that says it is one.
   copy=out/dev/blood
   rm -rf -- out/dev
   mkdir -p "$copy/.blood"
@@ -107,6 +108,9 @@ if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then
   # A Mac's sed has no way to say -i that the others take too.
   sed 's/^const DEV: bool = false$/const DEV: bool = true/' library/place.blood > "$copy/library/place.blood"
   grep -q '^const DEV: bool = true$' "$copy/library/place.blood"
+  pr="${SPECTRUM_PULL_REQUEST:-0}"
+  sed "s/^const PULL_REQUEST: u64 = 0$/const PULL_REQUEST: u64 = $pr/" app/updates.blood > "$copy/app/updates.blood"
+  grep -q "^const PULL_REQUEST: u64 = $pr$" "$copy/app/updates.blood"
   cd "$copy"
 fi
 LINK="$libraries" blood build sp.cli.main --release -o "$to/spectrum$ext" --db .blood/cli

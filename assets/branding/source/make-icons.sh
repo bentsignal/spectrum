@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Renders every app icon from the Blender scene: the macOS Icon Composer
-# packages for Spectrum and Spectrum Dev, and their Windows .ico files.
+# packages for Spectrum and its dev builds, and their Windows .ico files.
 #
 #   bash assets/branding/source/make-icons.sh
 #
@@ -18,7 +18,7 @@ render() {
 render
 render dev
 
-# macOS: Spectrum Dev's package is Spectrum's with the warm art.
+# macOS: dev builds' package is Spectrum's with the warm art.
 install -m 0644 "$work/spectrum-mark.png" "$work/spectrum-mark-mono.png" \
   "$branding/Spectrum.icon/Assets/"
 rm -rf -- "$branding/SpectrumDev.icon"

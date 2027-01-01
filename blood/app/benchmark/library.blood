@@ -69,6 +69,8 @@ priv fn fill_benchmark(folder: str, o: BenchOptions) -> Fixtures needs { Making 
     let root = sp.revisions.join(folder, "library")
     let small = sp.revisions.join(folder, "photo.jpg")
     let large = sp.revisions.join(folder, "large.jpg")
+    // Each part is named as it starts, so a run's log shows what the time went to.
+    std.sys.Stdio.eprintln("benchmark library: photos")
     if o.photo is .Some(p) { small = p.clone(); large = p.clone() } else {
         // A typical full-frame camera, and a high-resolution one.
         make_photo(small, 6000, 4000, 0)?
@@ -81,6 +83,7 @@ priv fn fill_benchmark(folder: str, o: BenchOptions) -> Fixtures needs { Making 
     let across = s.image(photo)?.width
     s.set_adjustments(edited_photo, full_pass())?
 
+    std.sys.Stdio.eprintln("benchmark library: canvases")
     let canvas = s.create_canvas("Benchmark canvas", 1920, 1080, .Some(project))?.id
     let photo_layer = s.place(canvas, photo)?
     let text_layer = last_made(s.edit_canvas(canvas, [
@@ -93,15 +96,21 @@ priv fn fill_benchmark(folder: str, o: BenchOptions) -> Fixtures needs { Making 
     let blend_canvas = blend_canvas_of(s, project, photo, across)?
     let (poster_canvas, poster_layer) = poster_of(s, project, photo, across)?
     let (feature_canvas, feature_layer) = feature_canvas_of(s, project, photo, across)?
+    std.sys.Stdio.eprintln("benchmark library: history")
     let history = long_history(s, root, project, small)?
+    std.sys.Stdio.eprintln("benchmark library: footage")
 
-    let clip = if o.footage is .Some(f) { f.clone() } else { make_footage(folder)? }
+    // `--footage` that is not there yet is made there, and kept for the runs after this one.
+    let clip = if o.footage is .Some(f) { f.clone() } else { sp.revisions.join(folder, "C0001.MP4") }
+    if !(std.sys.Fs.exists(clip) catch { _ => false }) { make_footage(clip)? }
     // Motion work has its own project, as a person keeps it, so the photo and canvas checks see the same
     // grid they always have.
     let motion = s.create_project("Benchmark motion")?.id
     let footage = s.import_files([clip], .Some(motion))?.assets[0].id
+    std.sys.Stdio.eprintln("benchmark library: playback copy")
     // As after import, once Spectrum has readied it for playback.
     let _ = s.make_playback_copy(footage) { _ => true }?
+    std.sys.Stdio.eprintln("benchmark library: video")
     let song = s.import_files([make_song(folder)?], .Some(motion))?.assets[0].id
     let video = benchmark_edit(s, motion, footage, photo, song)?
     // Hundreds of megabytes were just written; flushing them now keeps that out of the first saves

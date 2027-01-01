@@ -30,23 +30,24 @@ priv fn make_photo(path: str, width: u32, height: u32, seed: u32) needs { std.sy
 
 priv const FOOTAGE_SECONDS: u32 = 6
 
-/// A Sony-style clip made with the `ffmpeg` command: moving test patterns with grain, so it codes like
-/// a real picture rather than flat color.
-priv fn make_footage(folder: str) -> str needs { std.sys.Process } fails { sp.base.Fault } {
-    let path = sp.revisions.join(folder, "C0001.MP4")
+/// A Sony-style clip made with the `ffmpeg` command at `path`: moving test patterns with grain, so it
+/// codes like a real picture rather than flat color. It is whole or not there at all, so that a run
+/// may keep it for the next.
+pub fn make_footage(path: str) needs { std.sys.Process, std.sys.Fs } fails { sp.base.Fault } {
+    let partial = "$path.part"
     let command = std.sys.argv_command([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y"
         "-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=60000/1001:d=$FOOTAGE_SECONDS,noise=alls=10:allf=t"
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=$FOOTAGE_SECONDS"
         "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv422p10le"
         "-b:v", "150M", "-x265-params", "log-level=error:keyint=60"
-        "-tag:v", "hvc1", "-c:a", "pcm_s24le", "-ac", "2", path.clone()
+        "-tag:v", "hvc1", "-c:a", "pcm_s24le", "-ac", "2", "-f", "mp4", partial.clone()
     ])
     let _ = std.sys.Process.run(command) catch {
         std.sys.Nonzero { .. } => fail sp.base.Fault.new("ffmpeg could not make the benchmark footage")
         _ => fail sp.base.Fault.new("the benchmark makes its footage with the ffmpeg command; install FFmpeg")
     }
-    path
+    std.sys.Fs.rename(partial, path) catch { e => fail sp.base.io(e, "could not keep the benchmark footage") }
 }
 
 /// Ten seconds of stereo sound at 44.1 kHz as a WAV file: a tone that swells and fades, so its waveform

@@ -1,12 +1,13 @@
 name: CI
 
-# Pull requests are gated on every test and on the interaction benchmark's
-# correctness (every feature works, saves, undoes, and shows no error), on
-# macOS and Windows. Timing is not judged here: shared runners are too uneven,
-# so it is checked before a nightly is promoted. Each pull request from this
-# repository also gets a Spectrum Dev build for macOS and Windows, released as
-# dev-pr-<number>. Pushes to main only check and keep the caches warm; releases
-# are cut by hand (see release.yml).
+# Pull requests are gated on every check and test, and on the interaction benchmark's correctness
+# (every feature works, saves, undoes, and shows no error), on macOS and Windows. The tests and the
+# app's build and benchmark run side by side on machines of their own, and each keeps what Blood
+# compiled for the next run. Timing is not judged here: shared runners are too uneven, so it is
+# checked before a release. Each pull request from this repository also gets a dev build for macOS
+# and Windows, released as dev-pr-<number>, which Spectrum offers in Settings to those who show dev
+# builds. Pushes to main only check and keep the caches warm; releases are made by hand (see
+# release.yml).
 on:
   push:
     branches: [main]
@@ -20,6 +21,10 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
 jobs:
   test:
     name: Check and test (${{ matrix.label }})
@@ -32,22 +37,21 @@ jobs:
           - os: windows-latest
             label: Windows
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
         working-directory: blood
     steps:
       - uses: actions/checkout@v7
-        with:
-          # The bundle's build number is the count of commits.
-          fetch-depth: 0
-      # The tests and the benchmark make their clips with the `ffmpeg` command.
-      # The app gets its own FFmpeg from the next step.
+      # The tests make their clips with the `ffmpeg` command. The app gets its own FFmpeg from the
+      # next step.
       - name: Install the ffmpeg command
         if: runner.os == 'macOS'
         run: brew install ffmpeg
       - uses: ./.github/actions/blood
+        with:
+          cache: test
       # Ahead of the app's own FFmpeg, whose command has no H.264 or HEVC to write.
       - name: Install the ffmpeg command
         if: runner.os == 'Windows'
@@ -56,6 +60,7 @@ jobs:
           echo 'C:\ProgramData\chocolatey\bin' >> "$GITHUB_PATH"
 
       - name: Fetch the packages it uses
+        id: fetch
         run: blood pkg fetch
       - name: Check documents, tasks, and the size of sources
         run: blood run sp.repo.main -- check
@@ -75,6 +80,7 @@ jobs:
           done
           [ -z "$failed" ] || { echo "::error::mistakes in:$failed"; exit 1; }
       - name: Check every program
+        if: always() && steps.fetch.outcome == 'success'
         run: |
           failed=
           for program in sp.app.main sp.cli.main sp.bench.main sp.repo.main; do
@@ -83,24 +89,80 @@ jobs:
             echo "::endgroup::"
           done
           [ -z "$failed" ] || { echo "::error::mistakes in:$failed"; exit 1; }
-      - name: Build the app and the command line
-        id: build
-        run: bash build.sh
-
-      # --gate fails only on what is the same on any machine. The report keeps
-      # every timing.
-      - name: Every feature works, saves, undoes, and shows no error
-        timeout-minutes: 30
-        run: out/spectrum/spectrum-desktop --benchmark --hidden --profile ci --gate --report out/interaction-report.json
       # All at once, so that what they share is compiled once.
       - name: Test
-        if: always() && steps.build.outcome == 'success'
+        if: always() && steps.fetch.outcome == 'success'
         timeout-minutes: 60
         run: |
           blood test sp.base sp.time sp.imaging sp.fonts sp.flex sp.codecs sp.raw sp.image sp.canvas sp.media sp.video \
             sp.program sp.revisions sp.document sp.library sp.assets sp.cli sp.net sp.velopack sp.window sp.app sp.repo \
             --timeout 180 --slowest 10
+      - name: Keep what a crash left
+        if: failure() && runner.os == 'macOS'
+        run: |
+          mkdir -p out/crashes
+          cp "$HOME"/Library/Logs/DiagnosticReports/*.ips out/crashes/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-crashes-${{ matrix.label }}
+          path: blood/out/crashes/
+          if-no-files-found: ignore
+      - uses: ./.github/actions/save-blood-cache
+        if: success() || failure()
 
+  app:
+    name: Build and try the app (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macOS
+          - os: windows-latest
+            label: Windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The bundle's build number is the count of commits.
+          fetch-depth: 0
+      # The benchmark and the pictures make their clips with the `ffmpeg` command.
+      - name: Install the ffmpeg command
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - uses: ./.github/actions/blood
+        with:
+          cache: build
+      - name: Install the ffmpeg command
+        if: runner.os == 'Windows'
+        run: |
+          choco install ffmpeg --no-progress -y
+          echo 'C:\ProgramData\chocolatey\bin' >> "$GITHUB_PATH"
+
+      - name: Build the app and the command line
+        id: build
+        run: bash build.sh
+      # The benchmark's 4K footage takes ffmpeg a minute and a half to make. It is
+      # kept until the recipe in photos.blood changes.
+      - name: Keep the benchmark's footage
+        uses: actions/cache@v5
+        with:
+          path: blood/out/benchmark-footage
+          key: benchmark-footage-${{ runner.os }}-${{ hashFiles('blood/app/benchmark/photos.blood') }}
+      # --gate fails only on what is the same on any machine. The report keeps
+      # every timing.
+      - name: Every feature works, saves, undoes, and shows no error
+        timeout-minutes: 30
+        run: |
+          mkdir -p out/benchmark-footage
+          out/spectrum/spectrum-desktop --benchmark --hidden --profile ci --gate --report out/interaction-report.json \
+            --footage "$PWD/out/benchmark-footage/C0001.MP4"
       - name: Take pictures of the app
         if: always() && steps.build.outcome == 'success'
         timeout-minutes: 8
@@ -119,15 +181,18 @@ jobs:
             blood/out/interaction-report.json
             blood/out/crashes/
           if-no-files-found: ignore
+      - uses: ./.github/actions/save-blood-cache
+        if: success() || failure()
 
   dev-build:
     name: Dev build
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/packages.yml
     with:
-      track: dev
+      track: pr
       version: 0.0.${{ github.run_number }}
       flavor: dev
+      pull-request: ${{ github.event.pull_request.number }}
     secrets: inherit
 
   publish-dev-build:
@@ -153,6 +218,6 @@ jobs:
           set -euo pipefail
           tag="dev-pr-$NUMBER"
           gh release delete "$tag" --cleanup-tag --yes 2>/dev/null || true
-          notes="Spectrum Dev built from #$NUMBER at $SHA. Install it from Spectrum Dev's Settings, or download SpectrumDev-macOS.dmg or SpectrumDev-Windows-Setup.exe. Removed when the pull request closes."
+          notes="A dev build of #$NUMBER at $SHA, not a release. Spectrum offers it in Settings to those who turn on Show dev builds; it keeps a library of its own. Removed when the pull request closes."
           gh release create "$tag" packages/* --prerelease --latest=false \
-            --target "$SHA" --title "Spectrum Dev · #$NUMBER $TITLE" --notes "$notes"
+            --target "$SHA" --title "Dev build · #$NUMBER $TITLE" --notes "$notes"

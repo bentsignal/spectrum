@@ -1,22 +1,26 @@
 # Builds, signs, and packs Spectrum for macOS and Windows into Velopack
 # releases, as the artifacts packages-macOS and packages-Windows. Called by
-# CI for dev builds and by Release for nightlies.
+# CI for dev builds and by Release for releases.
 name: Packages
 
 on:
   workflow_call:
     inputs:
       track:
-        description: stable, nightly, or dev
+        description: stable, or pr for a pull request's dev build
         type: string
         required: true
       version:
         type: string
         required: true
       flavor:
-        description: dev builds Spectrum Dev
+        description: dev makes a dev build, with a library of its own; the pr track takes only those
         type: string
         default: ""
+      pull-request:
+        description: the pull request a dev build is made from
+        type: string
+        default: "0"
 
 permissions:
   contents: read
@@ -40,6 +44,7 @@ jobs:
     env:
       SPECTRUM_FLAVOR: ${{ inputs.flavor }}
       SPECTRUM_VERSION: ${{ inputs.version }}
+      SPECTRUM_PULL_REQUEST: ${{ inputs.pull-request }}
     defaults:
       run:
         shell: bash
@@ -49,6 +54,8 @@ jobs:
           # The Mac bundle's build number is the count of commits.
           fetch-depth: 0
       - uses: ./.github/actions/blood
+        with:
+          cache: package-${{ inputs.track }}
       - uses: ./.github/actions/macos-signing
         if: runner.os == 'macOS' && vars.SPECTRUM_MACOS_SIGNING_ENABLED == 'true'
         with:
@@ -74,3 +81,5 @@ jobs:
           name: packages-${{ matrix.label }}
           path: blood/out/releases/
           if-no-files-found: error
+      - uses: ./.github/actions/save-blood-cache
+        if: success() || failure()

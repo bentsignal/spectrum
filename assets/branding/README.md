@@ -8,7 +8,7 @@ glass and translucency off. Never inset it into the safe area: the fill then
 shows as a band around the art. `spectrum-mark-mono.png` is a white luminance
 mask used only for the Clear and Tinted styles. Do not premask artwork.
 
-`SpectrumDev.icon` is the same with warm art, for Spectrum Dev. `windows/`
+`SpectrumDev.icon` is the same with warm art, for dev builds. `windows/`
 holds each app's `.ico`: the art on a rounded square with a 6% margin, as
 Windows 11 app icons are drawn, at 16 to 256 pixels.
 

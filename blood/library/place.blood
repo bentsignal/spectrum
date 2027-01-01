@@ -1,13 +1,15 @@
 namespace sp.library
 
-/// Whether this is Spectrum Dev, a separate app with its own library, so testing never touches the
-/// person's real one. The release script sets it for builds made from a pull request.
+/// Whether this is a dev build, made from a pull request, which build.sh sets. A dev build is installed
+/// in Spectrum's place, but keeps its own library, which every dev build shares, so that trying one
+/// never touches the person's real one. It is the library the separate Spectrum Dev app kept, before
+/// dev builds moved into Spectrum.
 const DEV: bool = false
 
-/// Whether this is Spectrum Dev.
+/// Whether this is a dev build.
 pub fn is_dev() -> bool { DEV }
 
-/// The app's name: "Spectrum", or "Spectrum Dev".
+/// The app's name: "Spectrum", or "Spectrum Dev" for a dev build.
 pub fn app_name() -> str { if DEV { "Spectrum Dev" } else { "Spectrum" } }
 
 /// Where Spectrum keeps its library, settings, and caches. People's work is here: this place must

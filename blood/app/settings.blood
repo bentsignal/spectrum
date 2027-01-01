@@ -1,16 +1,19 @@
 /// The Settings page, Home's third mode beside Projects and Assets. It holds Updates: the installed
-/// version, the track it follows, and every release on that track to install, newer or older.
-/// Releases are listed once for every track and kept, so switching tracks is instant; Check now
-/// lists them again. Spectrum also checks quietly after it opens and every few hours, and says when
-/// a newer release is out.
+/// version and every stable release to install, newer or older. "Show dev builds" adds the dev
+/// builds, one for each open pull request, which install in Spectrum's place and keep a library of
+/// their own; on a dev build they are always shown, with a button back to the newest stable release.
+/// Releases are listed once and kept; Check now lists them again. Spectrum also checks quietly after
+/// it opens and every few hours, and says when a newer release, or a newer build of its pull
+/// request, is out.
 namespace sp.app
 
 priv const ROW: f32 = 56.0
 
 pub struct Updates {
-    pub track: Track = .Stable
+    /// Whether the dev builds are listed.
+    pub show_dev: bool = false
     pub current: Option<str> = .None
-    /// Every track's releases, once listed.
+    /// The stable releases and, when shown, the dev builds, once listed.
     pub listed: Option<Vec<(Track, Vec<Release>)>> = .None
     pub loading: bool = false
     /// Why the last listing failed; the releases listed before stay shown.
@@ -27,15 +30,14 @@ pub struct Updates {
 pub enum SettingsMsg {
     Open
     Check
-    TrackMenu
-    Follow(Track)
-    Install(u64)
+    ShowDev
+    Install(Track, u64)
     /// The quiet check, on its timer.
     Look
     Apply
 }
 
-pub enum SettingsWork { List { quiet: bool }, Download { release: Release, track: Track } }
+pub enum SettingsWork { List { quiet: bool, dev: bool }, Download { release: Release, track: Track } }
 
 pub enum SettingsDone {
     Listed { all: Option<Vec<(Track, Vec<Release>)>>, wrong: str, quiet: bool }
@@ -45,8 +47,8 @@ pub enum SettingsDone {
 
 pub fn settings_work(root: str, move w: SettingsWork) -> SettingsDone needs { Away } {
     match w {
-        .List { quiet } => {
-            match try all_releases() {
+        .List { quiet, dev } => {
+            match try all_releases(dev) {
                 .Ok(all) => .Listed { all: .Some(all), wrong: "", quiet }
                 .Err(e) => .Listed { all: .None, wrong: e.message.clone(), quiet }
             }
@@ -67,8 +69,11 @@ pub fn settings_done(mut a: App, move d: SettingsDone) needs { Outside } {
             if quiet && all.is_none() { watch_again(mut a); return }
             a.updates.loading = false
             a.updates.failed = wrong
-            if all.is_some() { a.updates.listed = all }
+            let listed = all.is_some()
+            if listed { a.updates.listed = all }
             if quiet { announce(mut a); watch_again(mut a) }
+            // Dev builds shown while a listing without them was under way.
+            if listed && a.updates.show_dev && a.updates.releases(.Dev).is_none() { list_releases(mut a) }
         }
         .Step(n) => { if a.updates.installing is .Some((r, _)) { a.updates.installing = .Some((r.clone(), n)) } }
         .Downloaded { ready, wrong } => {
@@ -86,25 +91,21 @@ pub fn settings_update(mut a: App, move m: SettingsMsg, mut ev: Ev) needs { Outs
     match m {
         .Open => open_settings(mut a)
         .Check => list_releases(mut a)
-        .TrackMenu => {
-            let list = menu()
-            for t in tracks() { list = list.checked(t.label(), t == a.updates.track, .Settings(.Follow(t))) }
-            open_menu(mut a, list, .Under(named("track")))
+        .ShowDev => {
+            if sp.library.is_dev() { return }
+            a.updates.show_dev = !a.updates.show_dev
+            a.set_pref("show_dev_builds", .Bool { value: a.updates.show_dev })
+            if a.updates.show_dev && a.updates.releases(.Dev).is_none() { list_releases(mut a) }
         }
-        .Follow(t) => {
-            if t == a.updates.track { return }
-            a.updates.track = t
-            a.set_pref("update_track", .Str { value: t.name() })
-        }
-        .Install(i) => {
+        .Install(track, i) => {
             if a.updates.installing.is_some() { return }
-            let shown = a.updates.shown() ?? []
+            let shown = a.updates.releases(track) ?? []
             if i >= shown.len() { return }
             a.updates.installing = .Some((shown[i].clone(), 0))
             a.updates.wrong = ""
-            a.send(.Behind, .Settings(.Download { release: shown[i].clone(), track: a.updates.track }))
+            a.send(.Behind, .Settings(.Download { release: shown[i].clone(), track }))
         }
-        .Look => a.send(.Behind, .Settings(.List { quiet: true }))
+        .Look => a.send(.Behind, .Settings(.List { quiet: true, dev: a.updates.show_dev }))
         .Apply => {
             let .Some(asset) = a.updates.ready else { return }
             let wrong = problem(try apply_release(asset))
@@ -121,7 +122,7 @@ pub fn ensure_listed(mut a: App) { if a.updates.listed.is_none() { list_releases
 priv fn list_releases(mut a: App) {
     if a.updates.loading { return }
     a.updates.loading = true
-    a.send(.Behind, .Settings(.List { quiet: false }))
+    a.send(.Behind, .Settings(.List { quiet: false, dev: a.updates.show_dev }))
 }
 
 pub fn open_settings(mut a: App) needs { Outside } {
@@ -129,41 +130,51 @@ pub fn open_settings(mut a: App) needs { Outside } {
     ensure_listed(mut a)
 }
 
-/// Checks every track after Spectrum opens and every few hours. Copies built from source never do.
+/// Checks after Spectrum opens and every few hours. Copies built from source never do.
 pub fn watch_for_updates(mut a: App) { if a.updates.current.is_some() { let _ = a.ui.after(20000, .Settings(.Look)) } }
 
 priv fn watch_again(mut a: App) { let _ = a.ui.after(6 * 60 * 60 * 1000 + 20000, .Settings(.Look)) }
 
+/// Says once when there is something newer: on a dev build, a newer build of its pull request; on
+/// a release, a newer release.
 priv fn announce(mut a: App) {
-    let shown = a.updates.shown() ?? []
-    if shown.is_empty() || shown[0].version == a.updates.announced || !is_newer(shown[0], a.updates.current) { return }
-    let version = shown[0].version.clone()
-    a.updates.announced = version.clone()
-    a.ui.notify(notice(.Info, "${sp.library.app_name()} $version is available.").action("Update…", .Settings(.Open)))
+    let newer: Option<Release> = if sp.library.is_dev() {
+        newer_build(a.updates.releases(.Dev) ?? [], a.updates.current)
+    } else {
+        let stable = a.updates.releases(.Stable) ?? []
+        if stable.is_empty() { .None } else { .Some(stable[0].clone()) }
+    }
+    let .Some(r) = newer else { return }
+    if r.version == a.updates.announced || !is_newer(r, a.updates.current) { return }
+    a.updates.announced = r.version.clone()
+    let said = if sp.library.is_dev() { "A new build of ${pull_request_title(r.title)} is available." } else { "Spectrum ${r.version} is available." }
+    a.ui.notify(notice(.Info, said).action(if sp.library.is_dev() { "Install…" } else { "Update…" }, .Settings(.Open)))
 }
 
-/// The releases on the track followed, once listed.
-priv fn Updates.shown(up: Updates) -> Option<Vec<Release>> {
+/// A track's releases, once listed.
+priv fn Updates.releases(up: Updates, track: Track) -> Option<Vec<Release>> {
     let .Some(all) = up.listed else { return .None }
-    for t in all { if t.0 == up.track { return .Some(t.1.clone()) } }
-    .Some([])
+    for t in all { if t.0 == track { return .Some(t.1.clone()) } }
+    .None
 }
 
-/// The installed version, and the track it follows when there is a choice.
+/// The installed version, and on a dev build the way back to stable.
 priv fn summary(a: App) -> El {
     let name = sp.library.app_name()
-    let e = div().h(ROW).px(u(4.0)).flex().items_center().justify_between().gap(u(3.0))
+    let about = div().flex_1().min_w(0.0).flex().flex_col().gap(u(0.5))
         .child(div().font_medium().truncate().say(if a.updates.current is .Some(v) { "$name $v" } else { "$name, built from source" }))
-    if tracks().len() > 1 {
-        let b = button("track-button").outline().small().label(a.updates.track.label()).dropdown_caret(true).selected(a.ui.menu_open("track"))
-        e = e.child(dropdown(a.ui, "track", .TopRight, b.el(), .Settings(.TrackMenu)))
-    }
-    e
+    let e = div().h(ROW).px(u(4.0)).flex().items_center().justify_between().gap(u(3.0))
+    if !sp.library.is_dev() { return e.child(about) }
+    about = about.child(div().text_xs().text_color(rgb(MUTED)).truncate().say("A dev build, with a library of its own. Yours opens again on stable."))
+    let stable = a.updates.releases(.Stable) ?? []
+    let back = button("back-to-stable").primary().small().label(if stable.is_empty() { "Back to stable" } else { "Back to stable ${stable[0].version}" })
+        .disabled(stable.is_empty() || a.updates.installing.is_some() || a.updates.current.is_none()).on_click(.Settings(.Install(.Stable, 0)))
+    e.child(about).child(back.el())
 }
 
-priv fn release_row(a: App, i: u64, r: Release) -> El {
+priv fn release_row(a: App, track: Track, i: u64, r: Release) -> El {
     let newer = is_newer(r, a.updates.current)
-    let (title, detail) = if a.updates.track == .Dev { (pull_request_title(r.title), "${r.version} · ${long_date(r.date)}") } else { ("Version ${r.version}", long_date(r.date)) }
+    let (title, detail) = if track == .Dev { (pull_request_title(r.title), "${r.version} · ${long_date(r.date)}") } else { ("Version ${r.version}", long_date(r.date)) }
     let small = div().flex().items_center().text_xs().text_color(rgb(MUTED))
     let doing: Option<i32> = if a.updates.installing is .Some((x, n)) && x.tag == r.tag { .Some(n) } else { .None }
     let act = if doing is .Some(n) {
@@ -171,7 +182,8 @@ priv fn release_row(a: App, i: u64, r: Release) -> El {
     } else if a.updates.current == .Some(r.version.clone()) {
         small.gap(u(1.5)).child(icon_small(.Check)).child(text("Installed"))
     } else {
-        let b = button_of("install", i).small().label(if newer { "Update" } else { "Install" }).disabled(a.updates.installing.is_some() || a.updates.current.is_none()).on_click(.Settings(.Install(i)))
+        let b = button_of(if track == .Dev { "install-dev" } else { "install" }, i).small().label(if newer { "Update" } else { "Install" })
+            .disabled(a.updates.installing.is_some() || a.updates.current.is_none()).on_click(.Settings(.Install(track, i)))
         (if newer { b.primary() } else { b.outline() }).el()
     }
     div().h(ROW).px(u(4.0)).flex().items_center().justify_between().gap(u(3.0))
@@ -192,15 +204,28 @@ priv fn placeholder_row() -> El {
         .child(bar(64.0, 24.0))
 }
 
-priv fn releases(a: App) -> El {
+/// A track's releases in a card, under `head`, a row of its own when there is one.
+priv fn releases(a: App, track: Track, move head: Option<El>, empty: str) -> El {
     let rows: Vec<El> = []
-    if a.updates.shown() is .Some(all) {
-        if all.is_empty() { rows.push(note_row("No releases on this track yet.")) }
-        for i in 0..all.len() { rows.push(release_row(a, i, all[i])) }
-    } else if a.updates.failed != "" { rows.push(note_row("Spectrum could not reach GitHub to list releases.")) } else { for _ in 0..3u32 { rows.push(placeholder_row()) } }
-    let list = div().flex().flex_col().rounded_lg().border_1().border_color(rgb(BORDER)).bg(rgb(SIDEBAR)).child(summary(a))
-    for r in move rows { list = list.child(div().border_t(1.0).border_color(rgb(BORDER)).child(r)) }
+    if a.updates.releases(track) is .Some(all) {
+        if all.is_empty() { rows.push(note_row(empty)) }
+        for i in 0..all.len() { rows.push(release_row(a, track, i, all[i])) }
+    } else if a.updates.failed != "" { rows.push(note_row("Spectrum could not reach GitHub to list releases.")) } else { for _ in 0..(if track == .Dev { 2u32 } else { 3u32 }) { rows.push(placeholder_row()) } }
+    let list = div().flex().flex_col().rounded_lg().border_1().border_color(rgb(BORDER)).bg(rgb(SIDEBAR))
+    let first = true
+    if head is .Some(h) { list = list.child(h.clone()); first = false }
+    for r in move rows {
+        list = list.child(if first { div().child(r) } else { div().border_t(1.0).border_color(rgb(BORDER)).child(r) })
+        first = false
+    }
     list
+}
+
+/// The switch that shows the dev builds, and what they are.
+priv fn dev_switch(a: App) -> El {
+    div().flex().flex_col().gap(u(1.0)).pt(u(2.0))
+        .child(toggle("show-dev-builds", "Show dev builds", a.updates.show_dev).on_click(.Settings(.ShowDev)))
+        .child(div().text_xs().text_color(rgb(MUTED)).wrap_text().say("Builds of changes that are not released yet, one for each open pull request. They use a library of their own, and yours opens again when you go back to stable."))
 }
 
 pub fn settings_main(a: App) -> El {
@@ -209,7 +234,12 @@ pub fn settings_main(a: App) -> El {
         .child(div().flex().items_center().justify_between()
             .child(div().font_medium().say("Updates"))
             .child(button("check-now").ghost().small().icon(.RefreshCw).label(if up.loading { "Checking…" } else { "Check now" }).disabled(up.loading).on_click(.Settings(.Check)).el()))
-        .child(releases(a))
+        .child(releases(a, .Stable, .Some(summary(a)), "No releases yet."))
+    if !sp.library.is_dev() { page = page.child(dev_switch(a)) }
+    if up.show_dev {
+        page = page.child(div().font_medium().pt(u(2.0)).say("Dev builds"))
+            .child(releases(a, .Dev, .None, "No open pull request has a build."))
+    }
     let wrong = if up.wrong != "" { up.wrong.clone() } else if up.failed != "" { "Could not list releases: ${up.failed}" } else { "" }
     if wrong != "" { page = page.child(div().text_xs().text_color(rgb(DANGER)).wrap_text().say(wrong)) }
     div().id("settings").size_full().overflow_y_scroll().px(u(6.0))
@@ -222,9 +252,9 @@ pub fn settings_sidebar(a: App) -> El {
         .child(icon_small(.ArrowDown)).child(text("Updates"))
 }
 
-/// A dev build's pull request, from its release title ("Spectrum Dev · #12 Title").
+/// A dev build's pull request, from its release title ("Dev build · #12 Title").
 pub fn pull_request_title(title: str) -> str {
-    for lead in ["Spectrum Dev · ", "Dev build · "] { if title.starts_with(lead) { return title[lead.len()..].clone() } }
+    for lead in ["Dev build · ", "Spectrum Dev · "] { if title.starts_with(lead) { return title[lead.len()..].clone() } }
     title.clone()
 }
 

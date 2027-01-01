@@ -294,7 +294,10 @@ static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         float s = (float)GetDpiForWindow(h) / 96.0f;
         MINMAXINFO *m = (MINMAXINFO *)lp;
-        if (w.o.min_w <= 0) break;
+        // A window nobody sees keeps the size it asks for, however small the screen, so that a
+        // benchmark lays out the same on a build machine's small screen as on a person's.
+        if (w.o.hidden) m->ptMaxTrackSize.x = m->ptMaxTrackSize.y = 32000;
+        if (w.o.min_w <= 0) return 0;
         m->ptMinTrackSize.x = (int)(w.o.min_w * s) + w.frame_w;
         m->ptMinTrackSize.y = (int)(w.o.min_h * s) + w.frame_h;
         return 0;

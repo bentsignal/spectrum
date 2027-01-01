@@ -1,27 +1,37 @@
 #!/usr/bin/env bash
 # Packs the app that build.sh built into a Velopack release, in out/releases:
 #
-#   bash blood/pack.sh <stable|nightly|dev> <version> [package id]
+#   bash blood/pack.sh <stable|pr> <version> [package id]
 #
-# An id of your own, such as SpectrumBloodTest, makes an app that installs beside Spectrum and is
-# never mistaken for it. SPECTRUM_FLAVOR=dev packs Spectrum Dev, which build.sh must have built too.
+# `stable` is a release; `pr` is a pull request's dev build, which build.sh must have built with
+# SPECTRUM_FLAVOR=dev, and no other. Both are Spectrum, so that one replaces the other in place. An id
+# of your own, such as SpectrumBloodTest, makes an app that installs beside Spectrum and is never
+# mistaken for it.
 # Needs `vpk` on PATH, of the version .github/workflows/packages.yml names, and on Windows FFMPEG_DIR
 # as build.sh does. On a Mac the app is signed with SPECTRUM_CODESIGN_IDENTITY (for this computer only
 # without it), and notarized when SPECTRUM_NOTARY_PROFILE names a profile in SPECTRUM_KEYCHAIN; give
 # build.sh SPECTRUM_VERSION and, for an id of your own, SPECTRUM_BUNDLE_ID.
 set -euo pipefail
 cd "$(dirname "$0")"
-track="${1:?usage: pack.sh <stable|nightly|dev> <version> [package id]}"
-version="${2:?usage: pack.sh <stable|nightly|dev> <version> [package id]}"
-icon=Spectrum title=Spectrum
-if [ "${SPECTRUM_FLAVOR:-}" = dev ]; then icon=SpectrumDev title="Spectrum Dev"; fi
-id="${3:-$icon}" own_title="$title"
-[ "$id" = "$icon" ] || title="$id"
+track="${1:?usage: pack.sh <stable|pr> <version> [package id]}"
+version="${2:?usage: pack.sh <stable|pr> <version> [package id]}"
+id="${3:-Spectrum}" title="${3:-Spectrum}"
 case "$(uname -s)" in
 MINGW* | MSYS*) channel="$track-win" ;;
 Darwin) channel="$track-osx" ;;
 *) echo "Releases are packed on macOS and Windows" >&2; exit 1 ;;
 esac
+
+# A release that is a dev build would open dev builds' library, and a dev build that is not would open
+# the person's own: each track takes only its own kind.
+built_as() {
+  case "$("$1" --version)" in
+  "Spectrum Dev "*) [ "$track" = pr ] || { echo "$1 is a dev build, which only the pr track takes" >&2; exit 1; } ;;
+  "Spectrum "*) [ "$track" = stable ] || { echo "$1 is no dev build, which the $track track needs" >&2; exit 1; } ;;
+  *) echo "$1 says it is neither Spectrum nor a dev build of it" >&2; exit 1 ;;
+  esac
+}
+case "$track" in stable | pr) ;; *) echo "no such track: $track" >&2; exit 1 ;; esac
 
 out=out/releases work=out/pack app=out/pack/app
 rm -rf -- "$out" "$work"
@@ -29,13 +39,13 @@ mkdir -p "$out" "$work"
 
 # Packs what build.sh made as an app, and makes the disk image people download from what vpk signed.
 pack_mac() {
-  local bundle="out/$title.app" stage="$work/dmg" dmg="$out/$id-macOS.dmg" portable args
-  if [ "$id" != "$icon" ]; then
+  local bundle="out/Spectrum.app" stage="$work/dmg" dmg="$out/$id-macOS.dmg" portable args
+  if [ "$id" != Spectrum ]; then
     # An app of its own name, beside Spectrum in Applications.
     bundle="$work/$title.app"
-    ditto "out/$own_title.app" "$bundle"
+    ditto out/Spectrum.app "$bundle"
   fi
-  "$bundle/Contents/MacOS/spectrum-desktop" --version
+  built_as "$bundle/Contents/MacOS/spectrum-desktop"
   args=(-u "$id" -v "$version" -p "$bundle" -e spectrum-desktop --packTitle "$title" -c "$channel"
     -o "$work" --delta None --noInst --signAppIdentity "${SPECTRUM_CODESIGN_IDENTITY:--}"
     --signEntitlements ../packaging/macos/Spectrum.entitlements)
@@ -72,18 +82,12 @@ install -m 0755 out/spectrum/spectrum-desktop.exe out/spectrum/spectrum.exe "$ap
 install -m 0644 ../LICENSE ../THIRD_PARTY.md ../packaging/licenses/UBUNTU-FONT-LICENCE-1.0.txt "$app/"
 install -m 0644 "${FFMPEG_DIR:?FFMPEG_DIR names the FFmpeg build that is packed}"/bin/*.dll "$app/"
 install -m 0644 "$FFMPEG_DIR/LICENSE.txt" "$app/FFMPEG-LICENSE.txt"
-# Spectrum packed as Spectrum Dev would share its library and follow its releases, or the other way.
-named="$("$app/spectrum-desktop.exe" --version)"
-case "$named" in
-"Spectrum Dev "*) built=SpectrumDev ;;
-*) built=Spectrum ;;
-esac
-[ "$built" = "$icon" ] || { echo "out/spectrum holds $named, which cannot be packed as $icon" >&2; exit 1; }
-echo "$named"
+built_as "$app/spectrum-desktop.exe"
+"$app/spectrum-desktop.exe" --version
 "$app/spectrum.exe" --version
 
 vpk pack -u "$id" -v "$version" -p "$app" -e spectrum-desktop.exe --packTitle "$title" \
-  -i "../assets/branding/windows/$icon.ico" -c "$channel" -o "$work" --delta None
+  -i ../assets/branding/windows/Spectrum.ico -c "$channel" -o "$work" --delta None
 setup=("$work"/*Setup.exe)
 cp -- "${setup[0]}" "$out/$id-Windows-Setup.exe"
 cp -- "$work/releases.$channel.json" "$work"/*-full.nupkg "$out/"
