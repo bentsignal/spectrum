@@ -1,15 +1,17 @@
 /// Where everything on the timeline is, from the top: a grip that sets how tall the timeline is, the
 /// ruler, the tracks, top to bottom in one list that scrolls as one, as in Vegas, and a scroll bar
-/// for time. Any track can
-/// go anywhere (drag its name); video tracks higher in the list are in front. A track grows from
-/// its top edge, which follows the pointer.
+/// for time, with markers in a bar above the ruler. Any track can go anywhere (drag its name);
+/// video tracks higher in the list are in front. A track grows from the line below it, which follows
+/// the pointer.
 namespace sp.app
 
 /// The strip above the ruler that drags the timeline taller or shorter.
 pub const LINE_GRIP: f32 = 10.0
+/// The bar of markers, between the grip and the ruler.
+pub const LINE_MARKS: f32 = 18.0
 pub const LINE_RULER: f32 = 26.0
 /// Where the tracks start.
-pub const LINE_TOP: f32 = LINE_GRIP + LINE_RULER
+pub const LINE_TOP: f32 = LINE_GRIP + LINE_MARKS + LINE_RULER
 /// The scroll bar along the bottom, which moves through time.
 pub const LINE_BAR: f32 = 14.0
 priv const VIDEO_ROW: f32 = 54.0
@@ -145,9 +147,11 @@ pub enum LineHit {
     Ruler
     /// In or Out on the ruler, which drags.
     Mark { out: bool }
+    /// A marker's tag or name, in the bar above the ruler.
+    Marker(u64)
     /// A track's name: dragging it moves the track.
     Header { track: u64 }
-    /// The top edge that drags a row taller or shorter.
+    /// The line below a row, which drags it taller (down) or shorter (up).
     RowEdge { track: u64, height: f32 }
     Clip { clip: u64, edge: Option<sp.video.Edge> }
     /// A clip's fade handle at its top corner (or where its fade ends).
@@ -162,6 +166,10 @@ pub enum LineHit {
 pub fn LineView.hit(v: LineView, doc: sp.video.Video, l: LineLayout, marks: (Option<sp.time.Time>, Option<sp.time.Time>), x: f32, y: f32) -> LineHit {
     // The grip reaches a little into the ruler, so it is easy to catch.
     if y < LINE_GRIP + 3.0 { return .Grip }
+    if y < LINE_GRIP + LINE_MARKS {
+        if v.marker_at(doc, x) is .Some(id) { return .Marker(id) }
+        return .Ruler
+    }
     if y < LINE_TOP {
         if v.near(marks.1, x) { return .Mark { out: true } }
         if v.near(marks.0, x) { return .Mark { out: false } }
@@ -170,7 +178,10 @@ pub fn LineView.hit(v: LineView, doc: sp.video.Video, l: LineLayout, marks: (Opt
     if y >= v.at.h - LINE_BAR { return .Bar }
     let row = l.row_at(y)
     if x < TIMELINE_HEADER {
-        for r in l.rows { if r.top > LINE_TOP - 4.0 && std.f32.abs(y - r.top) <= 4.0 { return .RowEdge { track: r.track, height: r.height } } }
+        for r in l.rows {
+            let bottom = r.top + r.height
+            if bottom > LINE_TOP + 4.0 && std.f32.abs(y - bottom) <= 4.0 { return .RowEdge { track: r.track, height: r.height } }
+        }
         return if row is .Some(r) { .Header { track: r.track } } else { .Empty { track: .None } }
     }
     let .Some(r) = row else { return .Empty { track: .None } }

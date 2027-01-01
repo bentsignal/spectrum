@@ -1,0 +1,203 @@
+/// A look at an asset without leaving the grid it is in, as Quick Look gives: a photo or canvas as
+/// large as the window allows, footage, audio, or a video played with a scrub bar. Double-click at
+/// Home, Space on the selection, or Preview in an asset's menu opens it, also from the video
+/// editor's Media tab; Escape closes it. The arrows go to the asset before or after (left and right
+/// step frames in what plays, Up and Down go on). In the editor, the edit's playback comes back
+/// where it was once the preview closes.
+namespace sp.app
+
+/// Long edge a still is drawn at for the preview.
+priv const LOOK: u32 = 2048
+
+pub struct Peek {
+    pub id: sp.revisions.Id
+    pub name: str
+    pub kind: sp.library.AssetKind
+    /// The assets the arrows go through, in the order shown.
+    pub list: Vec<sp.revisions.Id>
+    /// The still, drawn large, once it comes.
+    pub still: Option<(sp.window.ImageId, f32, f32)> = .None
+    /// Where the open video's playhead was before something else played.
+    pub back_to: Option<sp.time.Time> = .None
+    /// Whether the open video's sound was off.
+    pub muted: bool = false
+    /// Something the preview played has the playback, rather than the open video.
+    pub borrowed: bool = false
+}
+
+priv fn plays(kind: sp.library.AssetKind) -> bool { kind == .Footage || kind == .Audio || kind == .Video }
+
+/// Whether the preview is playing something, which then has the playback.
+pub fn App.peek_plays(a: App) -> bool { if a.peek is .Some(p) { plays(p.kind) } else { false } }
+
+/// Opens a preview of `id`, going through `list` with the arrows.
+pub fn open_peek(mut a: App, id: sp.revisions.Id, list: Vec<sp.revisions.Id>) needs { Outside } {
+    let .Some(s) = a.store else { return }
+    let found: Option<sp.library.Asset> = .None
+    for e in s.entries { if e.asset.id == id && e.purge_after.is_none() { found = .Some(e.asset.clone()) } }
+    let .Some(asset) = found else { return }
+    if asset.kind == .Music { return }
+    // Going on from one preview to the next keeps where the edit was.
+    let back_to: Option<sp.time.Time> = .None
+    let muted = a.playback.muted
+    let borrowed = false
+    if a.peek is .Some(p) {
+        back_to = p.back_to
+        muted = p.muted
+        borrowed = p.borrowed
+    } else if a.video.is_some() { back_to = .Some(a.playhead()) }
+    let _ = let_go(mut a, false)
+    if (a.video.is_some() || borrowed) && a.is_playing() { a.playback.play_at(0) }
+    borrowed = borrowed || plays(asset.kind)
+    a.peek = .Some(Peek { id, name: asset.name.clone(), kind: asset.kind, list: list.clone(), back_to, muted, borrowed })
+    set_focus(mut a, .Workspace)
+    match asset.kind {
+        .Footage | .Audio => load_player(mut a, id)
+        .Video => {
+            let view = try { s.service.open_video(id)? } catch { e => { a.say_error(e.message); let _ = close_peek(mut a); return } }
+            a.playback.open_video("$id", view.video)
+        }
+        _ => {
+            want_thumbnails(mut a, [id])
+            a.send(.Now, .Look(id))
+        }
+    }
+    a.shown_time = ""
+    a.ui.stale = true
+}
+
+/// Closes the preview. Says whether one was open.
+pub fn close_peek(mut a: App) -> bool needs { Outside } { let_go(mut a, true) }
+
+/// Lets go of what the preview shows; with `restore`, the playback goes back to the open video,
+/// where it was, or to nothing.
+priv fn let_go(mut a: App, restore: bool) -> bool needs { Outside } {
+    let .Some(p) = std.mem.take(mut a.peek) else { return false }
+    if p.still is .Some(still) { a.ui.win.free_image(still.0) }
+    // Not `close_player`: closing the playback would throw away the edit's rendered preview.
+    if plays(p.kind) && std.mem.take(mut a.player) is .Some(player) { if player.waveform is .Some(image) { a.ui.win.free_image(image) } }
+    if restore && p.borrowed {
+        if a.video is .Some(v) {
+            a.playback.open_video("${v.id}", v.doc)
+            a.playback.seek(p.back_to ?? sp.time.Time.zero())
+            a.playback.mute(p.muted)
+        } else { a.playback.close() }
+        a.shown_time = ""
+    }
+    a.ui.stale = true
+    true
+}
+
+/// The asset `by` places along the preview's list.
+priv fn step_peek(mut a: App, by: i32) needs { Outside } {
+    let .Some(p) = a.peek else { return }
+    let .Some(at) = p.list.find_index({ id => id == p.id }) else { return }
+    let to = at.to_i64() + by.to_i64()
+    if to < 0 || to >= p.list.len().to_i64() { return }
+    let list = p.list.clone()
+    open_peek(mut a, list[to.to_u64()], list)
+}
+
+/// Space on the grid's selection previews the first selected.
+pub fn peek_selected(mut a: App) -> bool needs { Outside } {
+    if a.open != .Overview || a.selection.is_empty() { return false }
+    let list = a.visible_ids()
+    let first = a.selection[0]
+    let id = first
+    for i in list { if a.selection.contains(i) { id = i; break } }
+    open_peek(mut a, id, list)
+    true
+}
+
+/// The large still came, or `None` when it could not be drawn.
+pub fn look_done(mut a: App, id: sp.revisions.Id, move picture: Option<sp.imaging.Pixels>) needs { Outside } {
+    let .Some(pixels) = picture else { return }
+    let .Some(p) = std.mem.take(mut a.peek) else { return }
+    if p.id == id && p.still.is_none() {
+        p.still = .Some((a.ui.win.image(pixels.data.view_of(), pixels.width, pixels.height), pixels.width.to_f32(), pixels.height.to_f32()))
+    }
+    a.peek = .Some(p)
+}
+
+/// The still, drawn large, away from the app.
+pub fn look_picture(root: str, id: sp.revisions.Id) -> sp.imaging.Pixels needs { Away } fails { sp.base.Fault } {
+    let path = sp.assets.Service.open(root)?.thumbnail(id, LOOK)?
+    sp.image.decode(read_file(path)?.view_of())?
+}
+
+/// Keys while a preview is open. It takes them all, as nothing behind it shows.
+pub fn peek_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
+    let .Some(p) = a.peek else { return false }
+    if k.mods.secondary() && k.key == "q" { return false }
+    if k.mods.ctrl || k.mods.alt || k.mods.meta { return true }
+    let playing = plays(p.kind)
+    match k.key {
+        "escape" => { let _ = close_peek(mut a) }
+        "space" => { if playing { let _ = toggle_play(mut a) } else { let _ = close_peek(mut a) } }
+        "left" => { if playing { let _ = step_frames(mut a, if k.mods.shift { -10 } else { -1 }) } else { step_peek(mut a, -1) } }
+        "right" => { if playing { let _ = step_frames(mut a, if k.mods.shift { 10 } else { 1 }) } else { step_peek(mut a, 1) } }
+        "up" => step_peek(mut a, -1)
+        "down" => step_peek(mut a, 1)
+        "j" | "k" | "l" | "home" | "end" => { if playing { let _ = player_key(mut a, k) } }
+        _ => {}
+    }
+    true
+}
+
+/// The preview over everything, while one is open.
+pub fn peek_layer(a: App) -> Option<El> {
+    let .Some(p) = a.peek else { return .None }
+    let inset = u(12.0)
+    let (w, h) = (std.f32.max(a.ui.width - inset * 2.0, 100.0), std.f32.max(a.ui.height - inset * 2.0 - 48.0, 100.0))
+    let playing = plays(p.kind)
+    let room = if playing { h - TRANSPORT_HEIGHT } else { h }
+    let body = div().w_full().h(room).flex().items_center().justify_center().bg(rgb(0x000000))
+    if playing {
+        let wave: Option<sp.window.ImageId> = if a.player is .Some(pl) && pl.media.info.video.is_none() { pl.waveform } else { .None }
+        if wave is .Some(image) {
+            body = body.p(u(8.0)).child(div().relative().w_full().h(WAVEFORM_PREVIEW)
+                .child(img(image, 2048.0, WAVEFORM_PREVIEW).size_full().object_fit(.Fill))
+                .child(div().absolute().top(-24.0).bottom(-24.0).left_part(a.played_share()).w(2.0).bg(rgb(TEXT))))
+        } else if a.playback.picture is .Some(f) {
+            body = body.child(img(f.image, f.w, f.h).size_full().object_fit(.Contain))
+        }
+    } else if p.still is .Some(still) {
+        body = body.child(img(still.0, still.1, still.2).size_full().object_fit(.Contain))
+    } else if a.store is .Some(s) && s.thumbs.get_cloned(p.id) is .Some(t) && t is .Ready { image, w: tw, h: th, .. } {
+        // The grid's picture stands in until the large one comes.
+        body = body.child(img(image, tw, th).size_full().object_fit(.Contain).opacity(0.6))
+    }
+    let count = if p.list.find_index({ id => id == p.id }) is .Some(i) { "${i + 1} of ${p.list.len()}" } else { "" }
+    let title = div().h(48.0).flex_shrink_0().px(u(4.0)).flex().items_center().gap(u(3.0)).border_b(1.0).border_color(rgb(BORDER))
+        .child(div().text_sm().font_medium().truncate().say(p.name.clone()))
+        .child(div().text_sm().text_color(rgb(FAINT)).say(kind_label(p.kind)))
+        .child(div().flex_1())
+        .child(div().text_xs().text_color(rgb(FAINT)).say(count))
+        .child(button("preview-close").ghost().small().icon(.Close).tooltip("Close (Esc)").on_click(.Grid(.ClosePeek)).el())
+    let panel = div().id("preview").w(w).flex().flex_col().rounded_xl().border_1().border_color(rgb(0x2e2e2e)).bg(rgb(0x191919))
+        .shadow_lg().overflow_hidden().on(.Down(.Left), .Stop)
+        .child(title).child(body)
+    if playing { panel = panel.child(peek_transport(a)) }
+    .Some(div().id("preview-backdrop").absolute().inset_0().occlude().bg(black(0.6)).flex().justify_center().items_center()
+        .on(.Down(.Left), .Grid(.ClosePeek)).on(.Wheel, .Stop).child(panel))
+}
+
+priv const WAVEFORM_PREVIEW: f32 = 240.0
+
+/// Play, where the playhead is, the scrub bar, the length, and mute.
+priv fn peek_transport(a: App) -> El {
+    let playing = a.is_playing()
+    let pb = a.playback
+    let e = div().id("preview-transport").h(TRANSPORT_HEIGHT).flex_shrink_0().px(u(6.0)).flex().items_center().gap(u(4.0))
+        .border_t(1.0).border_color(rgb(BORDER))
+        .child(button("preview-play").ghost().icon(if playing { .Pause } else { .Play })
+            .tooltip(if playing { "Pause (Space)" } else { "Play (Space)" }).on_click(.Video(.TogglePlay)).el())
+        .child(div().w(96.0).text_sm().text_color(rgb(MUTED)).say(a.playhead().timecode(pb.timing.rate)))
+        .child(scrub_bar(a.played_share()))
+        .child(div().text_sm().text_color(rgb(FAINT)).say(pb.timing.duration.timecode(pb.timing.rate)))
+    if pb.sound {
+        e = e.child(button("preview-mute").ghost().small().icon(if pb.muted { .VolumeOff } else { .Volume })
+            .tooltip(if pb.muted { "Unmute" } else { "Mute" }).on_click(.Video(.ToggleMute)).el())
+    }
+    e.on_mouse_move(.Video(.ScrubMove)).on_mouse_up(.Left, .Video(.ScrubUp))
+}

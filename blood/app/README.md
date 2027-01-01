@@ -13,7 +13,7 @@ are `sp.window` (GPUI's too), and `gpui/` holds the elements and widgets between
 | `gpui/button*`, `field*`, `menu*`, `slider`, `dialog`, `notice`, `tooltip`, `kbd` | gpui-component's widgets |
 | `gpui/frame`, `events`, `paint`, `text` | Places, listeners, and drawing of a frame |
 | `controls` | Sliders with a readout, segments, chips, and groups for sidebars |
-| `shell`, `titlebar`, `header`, `sidebar`, `grid`, `library`, `palette`, … | Everything around the editors |
+| `shell`, `titlebar`, `header`, `sidebar`, `grid`, `peek`, `library`, `palette`, … | Everything around the editors; `peek` previews an asset over a grid |
 | `photo/`, `colors/`, `canvas/`, `video/`, `history/`, `export/` | The editors, an area each |
 | `script` | Runs a script of input and takes pictures |
 

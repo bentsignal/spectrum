@@ -1,5 +1,6 @@
 /// The Media tab: the project's footage, audio, images, and canvases as a grid to search, drag onto
-/// the timeline, or choose for , and .
+/// the timeline, or choose for , and . Right-click one to play or preview it, rename, rotate,
+/// export, or delete it, as in the project's grid.
 namespace sp.app
 
 /// Media being dragged onto the timeline.
@@ -23,10 +24,11 @@ pub fn video_media_sidebar(a: App) -> El {
             .child(div().px(u(0.5)).text_xs().text_color(rgb(FAINT)).say(kind_label(m.kind)))
             // Drag onto the timeline; a click chooses it for , (insert) and . (overwrite); a
             // double-click adds it at the playhead.
-            .on_drag(.Media(DraggedMedia { id: m.id, name: m.name.clone() })).on_click(on_timeline(.Media(m.id))))
+            .on_drag(.Media(DraggedMedia { id: m.id, name: m.name.clone() })).on_click(on_timeline(.Media(m.id)))
+            .on_mouse_down(.Right, .Grid(.MediaMenu(m.id))))
     }
     div().flex().flex_col().gap(u(3.0))
         .child(field(a.ui, timeline_box(.Media), FieldLook { size: .Small }))
         .child(div().flex().flex_wrap().gap(10.0).children(tiles))
-        .child(small_note("Drag onto a track, or choose one and press , to insert or . to overwrite at the playhead."))
+        .child(small_note("Drag onto a track, or choose one and press , to insert or . to overwrite at the playhead. Right-click to play, rename, or delete."))
 }

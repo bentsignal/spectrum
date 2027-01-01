@@ -24,8 +24,8 @@ pub fn timeline_tracks(a: App, v: VideoEditor, view: LineView, width: f32) -> El
         clips = clips.child(lane)
         clips = v.clips_of(a, view, row, v.doc.tracks[i], width, clips)
         names = names.child(track_name(v.doc.tracks[i], y, row.height, moves))
-            // The top edge drags the row taller or shorter.
-            .child(div().id_of("row-edge", row.track).absolute().left(0.0).top(y - 4.0).w(TIMELINE_HEADER).h(8.0).cursor(.ResizeRow))
+            // The line below drags the row taller or shorter.
+            .child(div().id_of("row-edge", row.track).absolute().left(0.0).top(y + row.height - 4.0).w(TIMELINE_HEADER).h(8.0).cursor(.ResizeRow))
     }
     // Lines and waveforms are drawn in points of the timeline, set back here.
     clips = clips.child(canvas(.Video(.Timeline(.Lines))).absolute().left(-TIMELINE_HEADER).top(-LINE_TOP).w(width).h(layout.height))

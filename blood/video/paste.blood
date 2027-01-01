@@ -1,0 +1,137 @@
+/// Copying clips and pasting them at another time. A copy keeps everything a clip has: its speed,
+/// fades, levels, and links. Pasting keeps the clips' places relative to each other, and moves them
+/// outward, track by track, until every one has room: onto the track above a clip pasted over
+/// itself, or onto a new track when the top one is full.
+namespace sp.video
+
+/// What `ClipTransfer` text says it is.
+pub const CLIP_TRANSFER_FORMAT: str = "spectrum.video.clips"
+pub const CLIP_TRANSFER_VERSION: u32 = 1
+
+/// A copied clip, and which track of its kind it was on, counting out from the middle of the
+/// timeline: 0 is V1 or A1, 1 is V2 or A2.
+@derive(std.Eq, std.Json)
+pub struct Copied { pub clip: Clip, pub lane: u64 = 0 }
+
+/// Copied clips as the clipboard holds them.
+@derive(std.Eq, std.Json)
+pub struct ClipTransfer {
+    pub format: str = CLIP_TRANSFER_FORMAT
+    pub version: u32 = CLIP_TRANSFER_VERSION
+    pub clips: Vec<Copied>
+}
+
+/// The clips as text for the clipboard.
+pub fn ClipTransfer.to_text(t: ClipTransfer) -> str { std.json.encode(t) }
+
+/// Copied clips from clipboard text; other text fails.
+pub fn ClipTransfer.from_text(text: str) -> ClipTransfer fails { sp.base.Fault } {
+    let t = std.json.decode<ClipTransfer>(text) catch { e => fail sp.base.json(e, "the clipboard holds no video clips") }
+    if t.format != CLIP_TRANSFER_FORMAT { fail sp.base.Fault.new("the clipboard holds no video clips") }
+    if t.version != CLIP_TRANSFER_VERSION { fail sp.base.Fault.new("copied clips of version ${t.version} (this Spectrum reads $CLIP_TRANSFER_VERSION)") }
+    t
+}
+
+/// The clips with their linked clips, as a paste takes them.
+pub fn Video.copy_clips(v: Video, clips: Vec<u64>) -> Vec<Copied> fails { sp.base.Fault } {
+    let out: Vec<Copied> = []
+    for id in v.with_links(clips) {
+        let p = found(v, id)?
+        out.push(Copied { clip: v.tracks[p.track].clips[p.clip].clone(), lane: lane_of(v, p.track) })
+    }
+    if out.is_empty() { none<()>("clip")? }
+    out
+}
+
+/// How far out from the middle a track is, among the tracks of its kind.
+priv fn lane_of(v: Video, track: u64) -> u64 {
+    let kind = v.tracks[track].kind
+    let lane: u64 = 0
+    for i in 0..v.tracks.len() {
+        let nearer = if kind == .Video { i < track } else { i > track }
+        if nearer && v.tracks[i].kind == kind { lane += 1 }
+    }
+    lane
+}
+
+/// The index of the track `lane` out from the middle among those of `kind`, if there is one.
+priv fn lane_track(v: Video, kind: TrackKind, lane: u64) -> Option<u64> {
+    let n: u64 = 0
+    for i in 0..v.tracks.len() {
+        // Video tracks count up from V1; audio tracks sit below, counting down from A1.
+        let at = if kind == .Video { i } else { v.tracks.len() - 1 - i }
+        if v.tracks[at].kind != kind { continue }
+        if n == lane { return .Some(at) }
+        n += 1
+    }
+    .None
+}
+
+/// Whether the clips fit `shift` lanes further out, `by` later: each lands on an unlocked track
+/// with nothing there, or past the last track, where a new one will be.
+priv fn fits(v: Video, kind: TrackKind, clips: Vec<Copied>, shift: u64, by: sp.time.Time) -> bool {
+    for c in clips {
+        let .Some(t) = lane_track(v, kind, c.lane + shift) else { continue }
+        if v.tracks[t].locked { return false }
+        let from = c.clip.start.plus(by)
+        let to = c.clip.end().plus(by)
+        if v.tracks[t].clips.any({ o => o.start < to && o.end() > from }) { return false }
+    }
+    true
+}
+
+/// Pastes copies of `clips` with the earliest starting at `at`. Gives the new clips' ids.
+pub fn Video.paste(mut v: Video, clips: Vec<Copied>, at: sp.time.Time) -> Vec<u64> fails { sp.base.Fault } {
+    if clips.is_empty() { fail sp.base.Fault.new("nothing to paste") }
+    let earliest = clips[0].clip.start
+    for c in clips {
+        let _ = asset_id(c.clip.source.asset())?
+        c.clip.speed.check()?
+        if c.clip.duration <= ZERO { fail sp.base.Fault.new("a pasted clip lasts longer than nothing") }
+        earliest = earlier(earliest, c.clip.start)
+    }
+    let by = v.snap(at_least_zero(at)).minus(earliest)
+    // Each link among the copies becomes a new one, so the copies move together but apart from
+    // the clips they came from.
+    let links: Vec<(u64, u64)> = []
+    let made: Vec<u64> = []
+    let kinds: [TrackKind; 2] = [.Video, .Audio]
+    for kind in kinds {
+        let group: Vec<Copied> = []
+        for c in clips { if c.clip.source.kind() == kind { group.push(c.clone()) } }
+        if group.is_empty() { continue }
+        let shift: u64 = 0
+        while !fits(v, kind, group, shift, by) { shift += 1 }
+        for c in group {
+            let lane = c.lane + shift
+            while lane_track(v, kind, lane).is_none() { let _ = v.add_track(kind) }
+            let clip = c.clip.clone()
+            clip.id = v.take_id()
+            clip.start = v.snap(clip.start.plus(by))
+            if c.clip.link is .Some(old) {
+                let link: Option<u64> = .None
+                for l in links { if l.0 == old { link = .Some(l.1) } }
+                if link.is_none() {
+                    let fresh = v.take_id()
+                    links.push((old, fresh))
+                    link = .Some(fresh)
+                }
+                clip.link = link
+            }
+            // A crossfade mixes from the clip before, which only stays when it was copied too.
+            if clip.crossfade { clip.crossfade = group.any({ o => o.lane == c.lane && o.clip.end() == c.clip.start }) }
+            made.push(clip.id)
+            let .Some(track) = lane_track(v, kind, lane) else { return none("track")? }
+            place_clip(mut v.tracks[track], move clip)
+        }
+    }
+    // A link left with one clip links nothing.
+    for t in 0..v.tracks.len() {
+        for i in 0..v.tracks[t].clips.len() {
+            let id = v.tracks[t].clips[i].id
+            if v.tracks[t].clips[i].link.is_none() || !made.contains(id) { continue }
+            if v.linked(id).len() < 2 { v.tracks[t].clips[i].link = .None }
+        }
+    }
+    made
+}

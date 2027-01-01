@@ -19,6 +19,10 @@ pub struct TimelineState {
     pub at: sp.window.Rect = NOWHERE
     pub adding: Option<Adding> = .None
     pub key_field: Option<KeyTyping> = .None
+    /// The box for a marker's name, while it is open.
+    pub naming: Option<Naming> = .None
+    /// The marker under the pointer, lit up.
+    pub marker_hover: Option<u64> = .None
     /// A drag held near a side of the tracks is scrolling them, a step at a time.
     pub edge_scrolling: bool = false
 }
@@ -61,6 +65,10 @@ pub enum TimelineMsg {
     Opacity
     Volume
     Media(sp.revisions.Id)
+    RenameMarker(u64)
+    DeleteMarker(u64)
+    /// From a media tile's menu.
+    AddAt { id: sp.revisions.Id, insert: bool }
     /// The nth tile of the "Add media" list.
     AddTile(u64)
     CloseAdding
@@ -80,6 +88,8 @@ pub enum TimelineField {
     /// The Media tab's search, and the "Add media" list's.
     Media
     Adding
+    /// A marker's name, as it is typed.
+    MarkerName
     /// The chosen speed keyframe's.
     KeyTime
     KeyValue
@@ -95,7 +105,7 @@ pub fn timeline_update(mut a: App, move m: TimelineMsg, mut ev: Ev) needs { Outs
         .Move => { if !a.dragging_on_timeline() { timeline_move(mut a, ev) } }
         .Follow => { if a.dragging_on_timeline() { timeline_move(mut a, ev) } }
         .Release => timeline_release(mut a)
-        .Hover => { if !ev.over { a.with_video() { mut v => v.hover = .None } } }
+        .Hover => { if !ev.over { a.with_video() { mut v => v.hover = .None; v.timeline.marker_hover = .None } } }
         .Wheel => timeline_wheel(mut a, ev)
         .EdgeScroll => edge_scroll(mut a)
         .Drop => { if a.ui.dropped is .Some(d) && d is .Media(m) { drop_media(mut a, m.id, ev.x, ev.y) } }
@@ -120,6 +130,9 @@ pub fn timeline_update(mut a: App, move m: TimelineMsg, mut ev: Ev) needs { Outs
             a.with_video() { mut v => v.media = .Some(id) }
             if ev.clicks == 2 { add_to_timeline(mut a, id, .Overwrite) }
         }
+        .RenameMarker(id) => rename_marker(mut a, id)
+        .DeleteMarker(id) => delete_marker(mut a, id)
+        .AddAt { id, insert } => add_to_timeline(mut a, id, if insert { .Insert } else { .Overwrite })
         .AddTile(i) => add_adding(mut a, i, if ev.mods.shift { .Insert } else { .Overwrite })
         .CloseAdding => { let _ = close_adding(mut a) }
     }
@@ -130,11 +143,10 @@ pub fn App.dragging_on_timeline(a: App) -> bool { if a.video is .Some(v) { v.dra
 /// Before each frame, while a video is open.
 pub fn timeline_frame(mut a: App) needs { Outside } {
     let (w, h) = (a.ui.width, a.ui.height)
-    let left = if a.sidebar_right { 0.0f32 } else { SIDEBAR_WIDTH }
     a.with_view_kept() { mut v =>
         // It ends where the window does.
         let tall = held(v.panel, PANEL_MIN, panel_most(h))
-        v.timeline.at = rect(left, h - tall, w - SIDEBAR_WIDTH, tall)
+        v.timeline.at = rect(SIDEBAR_WIDTH, h - tall, w - SIDEBAR_WIDTH, tall)
     }
     page_to_playhead(mut a)
     request_clip_visuals(mut a)
@@ -154,6 +166,7 @@ pub fn paint_timeline(a: App, p: TimelinePaint, at: sp.window.Rect, mut pen: Pen
 pub fn add_timeline_fields(mut a: App) {
     a.ui.add_field(timeline_box(.Media), "Search media")
     a.ui.add_field(timeline_box(.Adding), "Search media")
+    a.ui.add_field(timeline_box(.MarkerName), "Marker name")
     a.ui.add_field(timeline_box(.KeyTime), "Time")
     a.ui.add_field(timeline_box(.KeyValue), "Value")
 }
@@ -162,6 +175,7 @@ pub fn timeline_field(mut a: App, f: TimelineField, what: FieldEvent) needs { Ou
     match f {
         .Media => {}
         .Adding => {}
+        .MarkerName => marker_typed(mut a, what)
         .KeyTime => key_typed(mut a, true, what)
         .KeyValue => key_typed(mut a, false, what)
     }

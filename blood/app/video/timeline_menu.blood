@@ -28,6 +28,10 @@ pub enum VideoAct {
     SetOut
     ClearInOut
     NextCut
+    CopyClips
+    CutClips
+    PasteClips
+    AddMarker
     /// Only in the clip's menu: the Speed tab.
     OpenSpeed
 }
@@ -52,6 +56,9 @@ priv fn video_acts() -> Vec<Listed> {
     [
         listed(.AddMedia, "Add media…", "Media", "", "Search the project's media; Enter adds it at the playhead")
         listed(.Cut, "Cut at playhead", "Edit", "S", "Cut the selected clips, or every clip, at the playhead")
+        listed(.CopyClips, "Copy", "Edit", key_for("⌘C", "Ctrl+C"), "Copy the selected clips, with their linked sound")
+        listed(.CutClips, "Cut", "Edit", key_for("⌘X", "Ctrl+X"), "Copy the selected clips and remove them, leaving a gap")
+        listed(.PasteClips, "Paste", "Edit", key_for("⌘V", "Ctrl+V"), "Paste copied clips at the playhead, on a free track")
         listed(.Delete, "Delete", "Edit", "⌫", "Remove the selected clips, leaving a gap")
         listed(.RippleDelete, "Ripple delete", "Edit", "⇧⌫", "Remove the selected clips and close the gap")
         listed(.Link, "Link or unlink", "Edit", key_for("⌘L", "Ctrl+L"), "Picture and sound move together, or on their own")
@@ -72,6 +79,7 @@ priv fn video_acts() -> Vec<Listed> {
         listed(.SetIn, "Set In", "Preview", "I", "Where a preview render starts, at the playhead")
         listed(.SetOut, "Set Out", "Preview", "O", "Where a preview render ends, at the playhead")
         listed(.ClearInOut, "Clear In and Out", "Preview", key_for("⌥X", "Alt+X"), "Preview renders cover the whole edit again")
+        listed(.AddMarker, "Add marker", "Edit", "M", "A named marker at the playhead; type its name and press Enter")
         listed(.NextCut, "Go to the next cut", "Move", "↓", "Down goes to the next, Up to the one before")
     ]
 }
@@ -115,6 +123,10 @@ pub fn do_video_act(mut a: App, what: VideoAct) needs { Outside } {
         .SetOut => set_out_point(mut a)
         .ClearInOut => clear_in_out(mut a)
         .NextCut => jump_to_cut(mut a, true)
+        .CopyClips => { let _ = copy_video_clips(mut a) }
+        .CutClips => cut_video_clips(mut a)
+        .PasteClips => paste_video_clips(mut a)
+        .AddMarker => start_marker(mut a)
         .OpenSpeed => set_mode(mut a, .Speed)
     }
 }
@@ -123,24 +135,32 @@ pub fn do_video_act(mut a: App, what: VideoAct) needs { Outside } {
 pub fn open_timeline_menu(mut a: App) needs { Outside } {
     let .Some(v) = a.video else { return }
     let m = menu().min_w(220.0)
+    let pastes = a.ui.win.clipboard() is .Some(words) && (try sp.video.ClipTransfer.from_text(words)).is_ok()
     m = match v.menu {
         .Key { .. } => key_menu(m, v)
-        .Clip(_) => m.item("Cut at playhead", on_timeline(.Do(.Cut))).item("Delete", on_timeline(.Do(.Delete)))
+        .Clip(_) => m.keyed("Copy", key_for("⌘C", "Ctrl+C"), true, on_timeline(.Do(.CopyClips)))
+            .keyed("Cut", key_for("⌘X", "Ctrl+X"), true, on_timeline(.Do(.CutClips)))
+            .keyed("Paste", key_for("⌘V", "Ctrl+V"), pastes, on_timeline(.Do(.PasteClips))).separator()
+            .item("Cut at playhead", on_timeline(.Do(.Cut))).item("Delete", on_timeline(.Do(.Delete)))
             .item("Ripple delete", on_timeline(.Do(.RippleDelete))).item("Link or unlink", on_timeline(.Do(.Link)))
             .item("Enable or disable", on_timeline(.Do(.Enable))).separator()
             .item("Freeze frame", on_timeline(.Do(.Freeze))).item("Reverse", on_timeline(.Do(.Reverse)))
             .item("Reset speed", on_timeline(.Do(.ResetSpeed))).item("Speed…", on_timeline(.Do(.OpenSpeed)))
-        .Track(track) => track_items(m).item("Remove track", on_timeline(.Track(.RemoveTrack(track))))
+        .Marker(id) => m.item("Rename marker…", on_timeline(.RenameMarker(id))).item("Delete marker", on_timeline(.DeleteMarker(id)))
+        .Track(track) => paste_item(track_items(m), pastes).item("Remove track", on_timeline(.Track(.RemoveTrack(track))))
         .Timeline => {
             let razor = v.tool == .Razor
-            track_items(m).item(if razor { "Select tool" } else { "Razor tool" }, on_timeline(.Tool(if razor { .Select } else { .Razor })))
+            paste_item(track_items(m), pastes).item(if razor { "Select tool" } else { "Razor tool" }, on_timeline(.Tool(if razor { .Select } else { .Razor })))
         }
     }
     open_menu(mut a, m, .Pointer)
 }
 
+priv fn paste_item(move m: Menu, pastes: bool) -> Menu { m.keyed("Paste", key_for("⌘V", "Ctrl+V"), pastes, on_timeline(.Do(.PasteClips))) }
+
 priv fn track_items(move m: Menu) -> Menu {
-    m.item("Add video track", on_timeline(.Do(.AddVideoTrack))).item("Add audio track", on_timeline(.Do(.AddAudioTrack))).separator()
+    m.keyed("Add marker", "M", true, on_timeline(.Do(.AddMarker))).separator()
+        .item("Add video track", on_timeline(.Do(.AddVideoTrack))).item("Add audio track", on_timeline(.Do(.AddAudioTrack))).separator()
 }
 
 priv fn key_menu(move m: Menu, v: VideoEditor) -> Menu {

@@ -98,7 +98,7 @@ priv fn rank(doc: sp.video.Video, kind: sp.video.TrackKind, track: u64) -> i32 {
 /// What the pointer shows over `hit`: an edge to extend, In or Out to drag, a track's name to move.
 pub fn cursor_over(hit: LineHit, tool: VideoTool) -> Option<sp.window.Cursor> {
     match hit {
-        .Mark { .. } => .Some(.ResizeColumn)
+        .Mark { .. } | .Marker(_) => .Some(.ResizeColumn)
         .Fade { .. } => .Some(.Pointer)
         .Header { .. } => .Some(.Grab)
         .Clip { edge, .. } => if edge.is_some() && (tool == .Roll || tool == .Select || tool == .Ripple) { .Some(.ResizeEw) } else { .None }

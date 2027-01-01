@@ -65,10 +65,12 @@ test "the top track is the last and presses find what is there" {
     assert l.rows[1].track == 1 && l.rows[1].top == LINE_TOP + 54.0
     let y = LINE_TOP + 30.0
     assert v.hit(doc, l, NO_MARKS, 300.0, 5.0) is .Grip
-    assert v.hit(doc, l, NO_MARKS, 300.0, 20.0) is .Ruler
-    assert v.hit(doc, l, (.Some(moment(1.0)), .None), TIMELINE_HEADER + 102.0, 20.0) is .Mark(false)
+    let ruler = LINE_GRIP + LINE_MARKS + 10.0
+    assert v.hit(doc, l, NO_MARKS, 300.0, ruler) is .Ruler
+    assert v.hit(doc, l, (.Some(moment(1.0)), .None), TIMELINE_HEADER + 102.0, ruler) is .Mark(false)
     assert v.hit(doc, l, NO_MARKS, 20.0, y) is .Header(2)
-    assert v.hit(doc, l, NO_MARKS, 20.0, LINE_TOP + 55.0) is .RowEdge { track: 1, .. }
+    // The line between two rows sizes the one above it.
+    assert v.hit(doc, l, NO_MARKS, 20.0, LINE_TOP + 55.0) is .RowEdge { track: 2, .. }
     assert v.hit(doc, l, NO_MARKS, 300.0, y) is .Clip { clip: 10, edge: .None }
     assert v.hit(doc, l, NO_MARKS, TIMELINE_HEADER + 2.0, y) is .Clip { clip: 10, edge: .Some(.Start) }
     // Where two clips meet, the first one's end.
@@ -217,4 +219,18 @@ test "the pointer shows what a press would grab" {
     assert cursor_over(.Mark(true), .Razor) == .Some(.ResizeColumn)
     assert cursor_over(.Fade { clip: 10, out: true }, .Select) == .Some(.Pointer)
     assert cursor_over(.Header(1), .Select) == .Some(.Grab)
+}
+
+test "markers are pressed by their tag or name, the later on top" {
+    let doc = two_tracks()
+    doc.markers = [sp.video.Marker { id: 30, at: moment(1.0), name: "Intro" }, sp.video.Marker { id: 31, at: moment(1.1) }]
+    let v = test_view()
+    let l = v.layout(doc, .None)
+    let bar = LINE_GRIP + LINE_MARKS / 2.0
+    assert v.hit(doc, l, NO_MARKS, TIMELINE_HEADER + 101.0, bar) is .Marker(30)
+    // The second starts ten points on: the first's name has only that room.
+    assert v.hit(doc, l, NO_MARKS, TIMELINE_HEADER + 112.0, bar) is .Marker(31)
+    assert v.hit(doc, l, NO_MARKS, TIMELINE_HEADER + 400.0, bar) is .Ruler
+    let spots = v.marker_spots(doc, 992.0)
+    assert spots.len() == 2 && spots[0].room < 10.0 && spots[1].room > 100.0
 }

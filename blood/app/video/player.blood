@@ -66,6 +66,8 @@ pub fn toggle_play(mut a: App) -> bool {
     a.playback.play_at(if playing { 0 } else { 1 })
     let began = a.playhead()
     let back: Option<sp.time.Time> = .None
+    // What a preview plays is not the edit's.
+    if a.peek_plays() { a.ui.stale = true; return true }
     a.with_video() { mut v =>
         if playing {
             back = if v.return_to_start { v.played_from } else { .None }

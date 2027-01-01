@@ -70,7 +70,7 @@ pub struct Playback {
 pub struct PlayedFrame { pub image: sp.window.ImageId, pub w: f32, pub h: f32, pub index: i64, pub sharp: bool }
 
 /// Whether footage, audio, or a video is open to play.
-pub fn App.can_play(a: App) -> bool { a.open is .Media(_) && a.player.is_some() || a.open is .Video(_) && a.video.is_some() }
+pub fn App.can_play(a: App) -> bool { a.open is .Media(_) && a.player.is_some() || a.open is .Video(_) && a.video.is_some() || a.peek_plays() }
 
 /// Paused, with the frame at the playhead on screen.
 pub fn App.play_settled(a: App) -> bool { a.playback.settled && a.playback.asks.is_empty() }

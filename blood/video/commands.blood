@@ -57,6 +57,10 @@ pub enum Command {
     /// Cuts `clips` (every clip there when empty) at `at`.
     Split { at: sp.time.Time, clips: Vec<u64> = [] }
     Delete { clips: Vec<u64>, ripple: bool = false }
+    /// Places copies of clips (from `Video.copy_clips`) with the earliest at `at`, keeping their
+    /// places relative to each other. They go on the tracks they came from, or further out where
+    /// those have no room, with new tracks made as needed.
+    Paste { clips: Vec<Copied>, at: sp.time.Time }
     Link { clips: Vec<u64> }
     Unlink { clips: Vec<u64> }
     SetClip {
@@ -77,6 +81,11 @@ pub enum Command {
     /// Keeps the clip's timing as velocity or time remap keyframes; every frame stays where it was
     /// (within a quarter frame).
     ConvertSpeed { clip: u64, to: SpeedForm }
+    /// Adds a marker at `at` (on the nearest frame), named `name`.
+    AddMarker { at: sp.time.Time, name: str = "" }
+    /// Renames a marker or moves it to another time.
+    SetMarker { marker: u64, name: Option<str> = .None, at: Option<sp.time.Time> = .None }
+    DeleteMarker { marker: u64 }
     Undo
     Redo
 }
@@ -90,6 +99,8 @@ pub struct CommandOutput {
     @std.Json(omit_empty: true) pub clip_ids: Vec<u64> = []
     /// How far an edit moved, after its edges stopped at neighbors.
     @std.Json(omit_empty: true) pub moved: Option<sp.time.Time> = .None
+    /// The marker the command made.
+    @std.Json(omit_empty: true) pub marker: Option<u64> = .None
 }
 
 pub const APPLICATION: str = "spectrum.video"
@@ -195,6 +206,10 @@ priv fn apply_to(mut v: Video, command: Command) -> CommandOutput fails { sp.bas
             v.delete(clips, ripple)?
             output("delete", if ripple { "Ripple deleted" } else { "Deleted clips" })
         }
+        .Paste { clips, at } => {
+            let made = v.paste(clips, at)?
+            made_clips("paste", "Pasted clips", move made)
+        }
         .Link(clips) => {
             v.link(clips, true)?
             output("link", "Linked clips")
@@ -242,8 +257,34 @@ priv fn apply_to(mut v: Video, command: Command) -> CommandOutput fails { sp.bas
             output("reverse", "Reversed a clip")
         }
         .ConvertSpeed { clip, to } => convert_speed(mut v, clip, to)?
+        .AddMarker { at, name } => {
+            let id = v.take_id()
+            let at = v.snap(at_least_zero(at))
+            place_marker(mut v, Marker { id, at, name: name.trim() })
+            CommandOutput { ok: true, action: "add_marker", message: "Added a marker", marker: .Some(id) }
+        }
+        .SetMarker { marker, name, at } => {
+            let .Some(i) = v.markers.find_index({ m => m.id == marker }) else { return none("marker")? }
+            let m = v.markers.remove(i) catch { std.NotFound {} => none("marker")? }
+            if name is .Some(n) { m.name = n.trim() }
+            if at is .Some(t) { m.at = v.snap(at_least_zero(t)) }
+            place_marker(mut v, move m)
+            output("set_marker", "Changed a marker")
+        }
+        .DeleteMarker(marker) => {
+            if !v.markers.any({ m => m.id == marker }) { return none("marker")? }
+            v.markers.retain { m => m.id != marker }
+            output("delete_marker", "Deleted a marker")
+        }
         .Undo | .Redo => fail sp.base.Fault.new("history is stepped by the workspace")
     }
+}
+
+/// Puts a marker among the others, in time order.
+priv fn place_marker(mut v: Video, move m: Marker) {
+    let at: u64 = 0
+    while at < v.markers.len() && v.markers[at].at <= m.at { at += 1 }
+    put_at(mut v.markers, at, move m)
 }
 
 priv fn within_clip(fade: sp.time.Time, length: sp.time.Time) -> sp.time.Time { earlier(at_least_zero(fade), length) }
@@ -273,6 +314,7 @@ priv fn set_format(mut v: Video, width: u32, height: u32, rate: sp.time.FrameRat
             v.tracks[t].clips[c].duration = later(end.minus(start), rate.frame_duration())
         }
     }
+    for i in 0..v.markers.len() { v.markers[i].at = snap_to(rate, v.markers[i].at) }
     output("set_format", "$width × $height at $rate")
 }
 

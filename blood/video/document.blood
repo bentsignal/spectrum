@@ -34,8 +34,19 @@ pub struct Video {
     pub background: Color = Color {}
     /// Every track from the bottom of the timeline up; later video tracks are in front.
     pub tracks: Vec<Track>
-    /// The next track or clip id.
+    /// The next track, clip, or marker id.
     pub next_id: u64
+    /// Named places on the timeline, in time order. Left out of the JSON when there are none, so a
+    /// video without any is written as it always was.
+    @std.Json(omit_empty: true) pub markers: Vec<Marker> = []
+}
+
+/// A named place on the timeline, on a frame.
+@derive(std.Eq, std.Json)
+pub struct Marker {
+    pub id: u64
+    pub at: sp.time.Time
+    pub name: str = ""
 }
 
 @derive(Copy, std.Eq, std.Json, std.Show)

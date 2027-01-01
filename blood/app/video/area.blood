@@ -80,7 +80,8 @@ pub fn video_done(mut a: App, move d: VideoDone) needs { Outside } {
 
 pub fn video_frame(mut a: App) needs { Outside } {
     follow_playhead(mut a)
-    if a.video.is_some() { timeline_frame(mut a) }
+    // While a preview plays, the timeline stays where the edit was.
+    if a.video.is_some() && !a.peek_plays() { timeline_frame(mut a) }
 }
 
 pub fn paint_video(a: App, p: VideoPaint, at: sp.window.Rect, mut pen: Pen) needs { sp.window.Native } {

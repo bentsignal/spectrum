@@ -1,4 +1,4 @@
-/// Drawing the timeline: the grip, the ruler, the playhead, the razor's mark, and what is open over
+/// Drawing the timeline: the grip, the markers (`markers`), the ruler, the playhead, the razor's mark, and what is open over
 /// it. The tracks are in `timeline_tracks`.
 namespace sp.app
 
@@ -12,11 +12,12 @@ pub fn timeline(a: App) -> El {
     let view = v.view()
     let width = std.f32.max(view.at.w, 400.0)
     let e = div().id("timeline").relative().w_full().h(view.at.h).overflow_hidden().bg(rgb(BACKGROUND))
-        .child(timeline_grip()).child(timeline_ruler(v, view, width)).child(timeline_tracks(a, v, view, width))
+        .child(timeline_grip()).child(timeline_markers(v, view, width)).child(timeline_ruler(v, view, width)).child(timeline_tracks(a, v, view, width))
+        .children(marker_lines(v, view, width))
     let playhead = view.x_of(a.playhead())
     if playhead >= TIMELINE_HEADER { e = e.child(div().absolute().top(LINE_GRIP).bottom(LINE_BAR).left(playhead).w(1.5).bg(rgb(PLAYHEAD))) }
     e = e.child(timeline_bar(v, view))
-    e = e.maybe(razor_mark(v)).maybe(key_typing(a, v)).maybe(key_bubble(v))
+    e = e.maybe(razor_mark(v)).maybe(key_typing(a, v)).maybe(key_bubble(v)).maybe(marker_naming(a, v, view))
     // While a drag runs, it follows the pointer anywhere in the window, however the timeline moves
     // under it.
     if v.drag.is_some() { e = e.on(.AnyMove, on_timeline(.Follow)).on(.AnyUp, on_timeline(.Release)) } else if v.cursor is .Some(c) { e = e.cursor(c) }
@@ -33,7 +34,7 @@ priv fn timeline_grip() -> El {
 }
 
 priv fn timeline_ruler(v: VideoEditor, view: LineView, width: f32) -> El {
-    let e = div().absolute().left(0.0).top(LINE_GRIP).w(width).h(LINE_RULER).bg(rgb(SIDEBAR)).border_b(1.0).border_color(rgb(BORDER))
+    let e = div().absolute().left(0.0).top(LINE_GRIP + LINE_MARKS).w(width).h(LINE_RULER).bg(rgb(SIDEBAR)).border_b(1.0).border_color(rgb(BORDER))
     let rate = v.doc.rate
     let per = ruler_step(view.zoom, rate)
     let index = rate.frame_at(sp.time.Time.from_seconds(view.scroll)) / per * per

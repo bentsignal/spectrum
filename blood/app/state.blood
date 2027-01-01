@@ -95,7 +95,6 @@ pub struct App {
     pub place: Place = .Home
     pub mode: Mode = .Projects
     pub open: Open = .Overview
-    pub sidebar_right: bool = false
     /// The library, unless it could not open: `closed` says why.
     pub store: Option<Store> = .None
     pub closed: str = ""
@@ -137,6 +136,8 @@ pub struct App {
     pub canvas_ui: CanvasControls = CanvasControls {}
     pub canvas: CanvasState = CanvasState {}
     pub player: Option<Player> = .None
+    /// An asset shown over everything, from a grid: its preview.
+    pub peek: Option<Peek> = .None
     pub video: Option<VideoEditor> = .None
     /// What plays, for either.
     pub playback: Playback = Playback {}

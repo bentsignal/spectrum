@@ -78,6 +78,7 @@ pub fn timeline_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
     for t in VIDEO_TOOLS { if t.key() == k.key { set_video_tool(mut a, t); return true } }
     match k.key {
         "s" => { split_at_playhead(mut a); true }
+        "m" => { start_marker(mut a); true }
         "," => add_chosen_media(mut a, .Insert)
         "." => add_chosen_media(mut a, .Overwrite)
         _ => false

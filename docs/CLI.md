@@ -81,6 +81,8 @@ spectrum video command <video> '[{"command":"split","at":705600000,"clips":[]}]'
 spectrum video inspect | frame <video> out.png --at 3s | export <video> out.mp4 [--codec h264|hevc|prores] [--width --height --rate --bitrate --from --to]
 spectrum video settings <video> [--width 3840 --height 2160 --rate 59.94 --background 101010]
 spectrum video fade <video> <clip> [--in 1s] [--out 15f]   # picture and sound
+spectrum video copy <video> 3,4 --at 10s   # with their linked sound, onto tracks with room
+spectrum video marker <video> --at 1:05 --name Chorus | --id <marker> [--name --at | --delete]
 spectrum schema
 ```
 
@@ -88,8 +90,8 @@ Footage (video with its sound) and audio are copied into the library's media
 store on import, so the originals can be deleted. `info` lists the picture's
 size, exact frame rate, frame count, codec, and every sound track. A video's
 commands (`spectrum video schema`) place, move, trim, ripple, roll, slip,
-slide, cut, and delete clips, and freeze or reverse them; JSON times are
-flicks (1/705,600,000 s).
+slide, cut, paste, and delete clips, freeze or reverse them, and add, rename,
+move, or delete markers; JSON times are flicks (1/705,600,000 s).
 
 A placed image stays linked: editing the image updates every canvas that uses
 it, and canvas exports render its current edits. Exports must be outside the
