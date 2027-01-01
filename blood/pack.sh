@@ -90,8 +90,9 @@ built_as "$app/spectrum-desktop.exe"
 
 signing=()
 if [ -n "${SPECTRUM_WINDOWS_SIGN_PARAMS:-}" ]; then signing=(--signParams "$SPECTRUM_WINDOWS_SIGN_PARAMS"); fi
-vpk pack -u "$id" -v "$version" -p "$app" -e spectrum-desktop.exe --packTitle "$title" \
-  -i ../assets/branding/windows/Spectrum.ico -c "$channel" -o "$work" --delta None "${signing[@]}"
+# Git Bash would read SignTool's "/fd ..." as a path and rewrite it, so vpk is given its arguments as written.
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' vpk pack -u "$id" -v "$version" -p "$app" -e spectrum-desktop.exe \
+  --packTitle "$title" -i ../assets/branding/windows/Spectrum.ico -c "$channel" -o "$work" --delta None "${signing[@]}"
 setup=("$work"/*Setup.exe)
 cp -- "${setup[0]}" "$out/$id-Windows-Setup.exe"
 if [ -n "${SPECTRUM_WINDOWS_SIGN_PARAMS:-}" ]; then
