@@ -19,16 +19,16 @@ worktree, and remote state. Never overwrite unrelated changes or force-push
    changed (`blood test sp.<name>`). Take turns with heavy builds.
 2. Push and open the pull request. CI is the gate: every check and test, and
    the interaction benchmark's correctness, on macOS and Windows. Fix every
-   failure and push again; never merge a red pull request.
+   failure and push again.
 3. CI does not judge timing: shared runners and a busy build machine are too
-   uneven. Timing is checked before a nightly is promoted, with the strict
-   benchmark on the user's Mac. Never raise a benchmark budget without the
-   user's approval.
-4. CI builds Spectrum Dev from the pull request (release `dev-pr-<number>`);
-   the user installs it from Spectrum Dev's Updates. Say when it is ready.
-5. Merge when CI passes and any review the user asked for is done, then
-   report the merged commit. Cut a nightly or promote one to stable only when
-   the user asks ([Development](docs/DEVELOPMENT.md), "Releases").
+   uneven. Timing is checked before a release, with the strict benchmark on
+   the user's Mac. Never raise a benchmark budget without the user's approval.
+4. CI also publishes the pull request's dev build (release `dev-pr-<number>`),
+   which the user installs from Spectrum's Settings with "Show dev builds" on.
+   Tell the user it is ready to try once every CI check has passed, so that
+   what they try is what would ship.
+5. Make a release only when the user asks ([Development](docs/DEVELOPMENT.md),
+   "Releases").
 
 End each run with `bash scripts/clean.sh`, which removes the build output of
 merged and idle worktrees. Never remove source, uncommitted changes, user

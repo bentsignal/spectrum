@@ -56,6 +56,10 @@ priv fn refuse(e: sp.base.Fault) -> u8 needs { std.sys.Stdio } {
 
 pub const VERSION: str = "0.1.0"
 
+/// The size the window opens at, and the benchmark's everywhere.
+pub const WINDOW_W: f32 = 1280.0
+pub const WINDOW_H: f32 = 820.0
+
 priv fn option(args: Vec<str>, name: str) -> Option<str> {
     for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) } }
     .None
@@ -72,14 +76,14 @@ priv fn begin(root: str, move script: Option<Script>, bench: Option<Bench>, outp
 }
 
 priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, output: sp.program.Output, hidden: bool, works: Works) needs { Program } fails { sp.base.Fault } {
-    let (w, h) = if script is .Some(s) { s.size() } else { (1280.0f32, 820.0f32) }
+    let (w, h) = if script is .Some(s) { s.size() } else { (WINDOW_W, WINDOW_H) }
     let win = sp.window.Window.open(sp.window.Options { title: sp.library.app_name(), w, h, min_w: 860.0, min_h: 560.0, hidden_run: hidden, lights_x: 18.0, lights_y: 19.0 })?
     let ui = Ui { win: move win, text: Lettering { text: sp.window.Text.open() }, tree: sp.flex.Tree.new(), scene: .Some(sp.window.Scene.new()), now: std.sys.Clock.now().to_i64(), wall: std.sys.Clock.wall().ns / 1000000000 }
     let a = App { ui: move ui, root: root.clone() }
     a.ui.caret.active = a.ui.win.active()
     a.ui.steady_bars = a.ui.win.keeps_scroll_bars()
     add_fields(mut a)
-    a.updates.track = a.saved_track()
+    a.updates.show_dev = a.shows_dev_builds()
     a.updates.current = current_version()
     load_color_format(mut a)
     open_library(mut a, false)

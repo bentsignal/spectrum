@@ -23,10 +23,9 @@ a history tree view ([revision lifecycle](../../tasks/revision-lifecycle.md)).
 
 ## Builds and releases
 
-Work ships as pull requests. Each one gets a Spectrum Dev build
-(`dev-pr-<number>`) that the user installs from Spectrum Dev's Settings; say
-when it is ready. Nightlies and stable releases are cut only when the user
-asks. The [agent guide](../../AGENTS.md) and [Development](../DEVELOPMENT.md),
+Work ships as pull requests. Each one gets a dev build (`dev-pr-<number>`)
+that the user installs from Spectrum's Settings; say when it is ready.
+Releases are made only when the user asks. The [agent guide](../../AGENTS.md) and [Development](../DEVELOPMENT.md),
 "Releases", describe both.
 
 ## Decisions to preserve

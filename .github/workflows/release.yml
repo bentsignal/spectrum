@@ -1,26 +1,11 @@
-# Releases are cut by hand from the Actions tab (or `gh workflow run
-# release.yml -f action=nightly`), never on merge:
-#
-# - nightly builds main for macOS (signed and notarized) and Windows, checks
-#   that the newest stable release updates to it and keeps its library, and
-#   publishes it as the prerelease "Spectrum 0.1.<run> Nightly", tag
-#   v0.1.<run>-nightly.
-# - promote makes a tested nightly stable without rebuilding it: release
-#   "Spectrum 0.1.<run>", tag v0.1.<run>, marked latest, with the nightly's
-#   downloads and packages renamed for the stable track (the same bytes).
+# Releases are made by hand from the Actions tab (or `gh workflow run release.yml`), never on merge.
+# There is one track: this builds main for macOS (signed and notarized) and Windows, checks that the
+# newest release updates to it and keeps its library, and publishes it as "Spectrum 0.1.<run>", tag
+# v0.1.<run>, marked latest. Every installed Spectrum offers it as an update.
 name: Release
 
 on:
   workflow_dispatch:
-    inputs:
-      action:
-        type: choice
-        options: [nightly, promote]
-        default: nightly
-      release:
-        description: "promote: the nightly's tag, such as v0.1.12-nightly (empty: the newest nightly)"
-        type: string
-        required: false
 
 permissions:
   contents: read
@@ -29,7 +14,7 @@ concurrency: release
 
 jobs:
   version:
-    if: inputs.action == 'nightly' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -41,19 +26,18 @@ jobs:
     needs: version
     uses: ./.github/workflows/packages.yml
     with:
-      track: nightly
+      track: stable
       version: ${{ needs.version.outputs.version }}
     secrets: inherit
 
-  # The newest stable release, installed and updated to this one, keeps its
-  # library and opens it.
+  # The newest release, installed and updated to this one, keeps its library and opens it.
   update:
     needs: [version, packages]
     uses: ./.github/workflows/update-check.yml
     with:
       version: ${{ needs.version.outputs.version }}
 
-  publish-nightly:
+  publish:
     needs: [version, packages, update]
     runs-on: ubuntu-latest
     permissions:
@@ -73,67 +57,17 @@ jobs:
       - name: Publish
         run: |
           set -euo pipefail
-          previous="$(git tag --list 'v*-nightly' --sort=-v:refname | head -n 1)"
+          # Tags of nightlies, which there were until 0.1.10, do not count.
+          previous="$(git tag --list 'v*' --sort=-v:refname | grep -v -e '-nightly$' | head -n 1 || true)"
           {
-            echo "Nightly build of \`main\` at $GITHUB_SHA."
-            echo
             echo "Download **Spectrum-macOS.dmg** or **Spectrum-Windows-Setup.exe**, or update from Spectrum's Settings."
+            echo
+            echo "Built from \`main\` at $GITHUB_SHA."
             echo
             if [[ -n "$previous" ]]; then
               echo "Changes since $previous:"
               git log --first-parent --format='- %s' "$previous..HEAD"
             fi
           } > notes.md
-          gh release create "v$VERSION-nightly" packages/* --prerelease --latest=false \
-            --target "$GITHUB_SHA" --title "Spectrum $VERSION Nightly" --notes-file notes.md
-
-  promote:
-    if: inputs.action == 'promote'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      CHOSEN: ${{ inputs.release }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Promote
-        run: |
-          set -euo pipefail
-          nightly="$CHOSEN"
-          if [[ -z "$nightly" ]]; then
-            nightly="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq \
-              '[.[] | select(.assets | any(.name == "releases.nightly-osx.json"))][0].tag_name')"
-          fi
-          [[ "$nightly" == v*-nightly ]] || { echo "no nightly to promote: $nightly" >&2; exit 1; }
-          version="${nightly#v}"
-          version="${version%-nightly}"
-          tag="v$version"
-          commit="$(git rev-list -n 1 "$nightly")"
-          mkdir nightly stable
-          gh release download "$nightly" -D nightly
-          # The same downloads and packages, named for the stable track;
-          # the feeds name the renamed packages.
-          for file in nightly/*; do
-            name="$(basename "$file")"
-            cp -- "$file" "stable/${name//nightly/stable}"
-          done
-          sed -i 's/-nightly-/-stable-/g' stable/releases.stable-*.json
-          ls -l stable
-          previous="$(git tag --list 'v*' --sort=-v:refname | grep -v -e '-nightly$' | head -n 1 || true)"
-          {
-            echo "Download **Spectrum-macOS.dmg** or **Spectrum-Windows-Setup.exe**, or update from Spectrum's Settings."
-            echo
-            echo "Tested as $nightly, built from \`main\` at $commit."
-            echo
-            if [[ -n "$previous" ]]; then
-              echo "Changes since $previous:"
-              git log --first-parent --format='- %s' "$previous..$commit"
-            fi
-          } > notes.md
-          gh release create "$tag" stable/* --latest --target "$commit" \
-            --title "Spectrum $version" --notes-file notes.md
-          echo "Promoted $nightly to $tag."
+          gh release create "v$VERSION" packages/* --latest \
+            --target "$GITHUB_SHA" --title "Spectrum $VERSION" --notes-file notes.md

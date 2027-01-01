@@ -17,9 +17,10 @@ People keep real work in Spectrum (since 2026-11-28), so a library is never
 wiped or set aside. The library records its storage format; every format
 change ships with an upgrade from the previous one, run after backing up what
 it rewrites. An older Spectrum refuses a newer library, with a warned "open
-anyway". Releases come in two tracks, stable and nightly, plus Spectrum Dev
-(a separate app and library) for testing pull requests; the app can install
-any release on its track, older ones included.
+anyway". There is one release track, stable; the app can install any
+release, older ones included, and, when asked to show them, the dev build of
+each open pull request, which keeps a library of its own that releases never
+open.
 
 Open Spectrum and start working. Imported photos, canvases, and future video and
 audio work live in one app-managed library; users never choose file names or

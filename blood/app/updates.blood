@@ -1,25 +1,29 @@
-/// Updates from GitHub's releases. Spectrum follows the stable or the nightly track; Spectrum Dev
-/// lists one build for each open pull request.
+/// Updates from GitHub's releases. Everyone follows the stable releases. Those who ask for them in
+/// Settings also see dev builds, one for each open pull request, which install in Spectrum's place
+/// like an older or newer release, and keep a library of their own (`sp.library.is_dev`).
 namespace sp.app
 
 @derive(Copy, std.Eq)
-pub enum Track { Stable, Nightly, Dev }
+pub enum Track { Stable, Dev }
 
-pub fn Track.name(t: Track) -> str { match t { .Stable => "stable", .Nightly => "nightly", .Dev => "dev" } }
-
-pub fn Track.label(t: Track) -> str { match t { .Stable => "Stable", .Nightly => "Nightly", .Dev => "Dev builds" } }
+/// What the track's feeds are called: `releases.stable-win.json`, or `releases.pr-win.json` for a
+/// pull request's build. The separate Spectrum Dev app, which is gone, followed `dev`; it finds
+/// nothing of these.
+pub fn Track.name(t: Track) -> str { match t { .Stable => "stable", .Dev => "pr" } }
 
 /// The Velopack channel: the track on this operating system.
 pub fn Track.channel(t: Track) -> str { "${t.name()}-${match std.os.target_os() { 2 => "win", 1 => "osx", _ => "linux" }}" }
 
-/// The tracks this app can follow.
-pub fn tracks() -> Vec<Track> { if sp.library.is_dev() { [.Dev] } else { [.Stable, .Nightly] } }
+/// The pull request a dev build was made from, which build.sh sets; 0 in any other build.
+const PULL_REQUEST: u64 = 0
 
-/// The track chosen in preferences, or the app's first.
-pub fn App.saved_track(a: App) -> Track needs { std.sys.Fs } {
-    let all = tracks()
-    if a.pref("update_track") is .Some(v) && v.as_str() is .Some(name) { for t in all { if t.name() == name { return t } } }
-    all[0]
+/// The track this copy is on.
+pub fn this_track() -> Track { if sp.library.is_dev() { .Dev } else { .Stable } }
+
+/// Whether Settings lists the dev builds: always on one, and when asked for on a release.
+pub fn App.shows_dev_builds(a: App) -> bool needs { std.sys.Fs } {
+    if sp.library.is_dev() { return true }
+    a.pref("show_dev_builds") is .Some(v) && v.as_bool() == .Some(true)
 }
 
 /// One release that can be installed.
@@ -37,8 +41,13 @@ pub struct Release {
 priv fn headers() -> Vec<sp.net.Header> { [sp.net.Header { name: "User-Agent", value: "Spectrum-updater" }, sp.net.Header { name: "Accept", value: "application/vnd.github+json" }] }
 
 /// Whether the installer started the app only to tell it something, so that it should end at once.
-/// Runs before anything else.
-pub fn updates_startup() -> bool needs { sp.velopack.Native, std.sys.Clock, std.sys.Env, std.sys.Fs } { sp.velopack.startup(std.os.args()) }
+/// Runs before anything else. After an install or an update it also leaves the way back to stable
+/// that needs nothing of the app (`recovery.blood`).
+pub fn updates_startup() -> bool needs { sp.velopack.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args = std.os.args()
+    if sp.velopack.is_hook(args) { on_hook(args[0]) }
+    sp.velopack.startup(args)
+}
 
 /// The version installed, or none when this copy was not installed from a release.
 pub fn current_version() -> Option<str> needs { sp.velopack.Native, std.sys.Clock, std.sys.Fs } {
@@ -52,14 +61,15 @@ pub fn is_newer(r: Release, current: Option<str>) -> bool {
     theirs > ours
 }
 
-/// The releases on every track this app follows, each newest first, from one listing of the
+/// The stable releases, and the dev builds when `dev`, each newest first, from one listing of the
 /// repository's releases.
-pub fn all_releases() -> Vec<(Track, Vec<Release>)> needs { Away } fails { sp.base.Fault } {
+pub fn all_releases(dev: bool) -> Vec<(Track, Vec<Release>)> needs { Away } fails { sp.base.Fault } {
     let text = sp.net.get("https://api.github.com/repos/$REPOSITORY/releases?per_page=100", headers())?
     let listed = std.json.Value.parse(text) catch { e => fail sp.base.json(e, "could not read GitHub's release list") }
     if !(listed is .List { .. }) { fail sp.base.Fault.new("GitHub sent no release list") }
     let out: Vec<(Track, Vec<Release>)> = []
-    for t in tracks() { out.push((t, with_versions(on_track(listed, t), t))) }
+    out.push((.Stable, with_versions(on_track(listed, .Stable), .Stable)))
+    if dev { out.push((.Dev, with_versions(on_track(listed, .Dev), .Dev))) }
     out
 }
 
@@ -126,6 +136,19 @@ priv fn feed_version(base: str, track: Track) -> Option<str> needs { sp.net.Nati
     let text = sp.net.get("${base}releases.${track.channel()}.json", headers()) catch { _ => return .None }
     let assets = sp.velopack.read_feed(text) catch { _ => return .None }
     for a in assets { if a.kind == "Full" { return .Some(a.version.clone()) } }
+    .None
+}
+
+/// The pull request a dev build's release is for, from its tag, `dev-pr-<number>`; 0 for any other.
+pub fn pull_request_of(r: Release) -> u64 {
+    if !r.tag.starts_with("dev-pr-") { return 0 }
+    std.num.parse_u64(r.tag[7..]) catch { _ => 0 }
+}
+
+/// The newest build of the pull request this dev build was made from, when it is not this one.
+pub fn newer_build(builds: Vec<Release>, current: Option<str>) -> Option<Release> {
+    if PULL_REQUEST == 0 { return .None }
+    for r in builds { if pull_request_of(r) == PULL_REQUEST && current != Option.Some(r.version.clone()) { return .Some(r.clone()) } }
     .None
 }
 

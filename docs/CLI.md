@@ -7,8 +7,8 @@ benchmarks do not create a library.
 
 `--library <directory>` or `SPECTRUM_LIBRARY` selects a library; otherwise the
 default library in Spectrum's application-data directory is used. In packages,
-`spectrum` is the desktop executable started under that name. Spectrum Dev
-(pull request builds) keeps its own library. `spectrum library` reports the
+`spectrum` is the desktop executable started under that name. A dev build (of
+a pull request) keeps its own library. `spectrum library` reports the
 library's storage `format`; a library saved by a newer Spectrum is refused
 unless `--open-newer-library` is given.
 

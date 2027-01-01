@@ -3,7 +3,8 @@ namespace sp.app
 priv const LISTED: str = "[
     {\"tag_name\": \"v0.1.8\", \"name\": \"Spectrum 0.1.8\", \"draft\": false, \"published_at\": \"2026-12-20T10:11:12Z\", \"assets\": [{\"name\": \"releases.stable-win.json\"}, {\"name\": \"setup.exe\"}]}
     , {\"tag_name\": \"v0.1.9\", \"name\": \"Not out yet\", \"draft\": true, \"assets\": [{\"name\": \"releases.stable-win.json\"}]}
-    , {\"tag_name\": \"v0.1.8-nightly\", \"name\": null, \"assets\": [{\"name\": \"releases.nightly-win.json\"}]}
+    , {\"tag_name\": \"dev-pr-12\", \"name\": null, \"assets\": [{\"name\": \"releases.pr-win.json\"}]}
+    , {\"tag_name\": \"dev-pr-11\", \"name\": \"Spectrum Dev · #11 Old\", \"assets\": [{\"name\": \"releases.dev-win.json\"}]}
     , {\"tag_name\": \"notes\", \"assets\": []}
 ]"
 
@@ -15,8 +16,34 @@ test "a track has the releases that carry its feed, but no drafts" {
     let stable = on_track(listed, .Stable)
     assert stable.len() == 1 && stable[0].title == "Spectrum 0.1.8" && stable[0].date == "2026-12-20"
     assert stable[0].base == "https://github.com/bentsignal/spectrum/releases/download/v0.1.8/"
-    let nightly = on_track(listed, .Nightly)
-    assert nightly.len() == 1 && nightly[0].title == "v0.1.8-nightly" && nightly[0].date == ""
+    // The separate Spectrum Dev app's builds are not dev builds of Spectrum.
+    let dev = on_track(listed, .Dev)
+    assert dev.len() == 1 && dev[0].title == "dev-pr-12" && dev[0].date == "" && pull_request_of(dev[0]) == 12
+}
+
+test "a dev build's pull request is read from its tag" {
+    let r = at("0.0.5")
+    r.tag = "dev-pr-125"
+    assert pull_request_of(r) == 125
+    r.tag = "v0.1.10"
+    assert pull_request_of(r) == 0
+    r.tag = "dev-pr-x"
+    assert pull_request_of(r) == 0
+    // Only a dev build has a pull request to hear of.
+    assert newer_build([r], .Some("0.0.1")).is_none()
+    assert pull_request_title("Dev build · #12 Scroll bar") == "#12 Scroll bar" && pull_request_title("Spectrum Dev · #3 A") == "#3 A"
+}
+
+test "the way back to stable is written so that PowerShell reads each path whole" {
+    assert quoted("C:\\Users\\O'Neil") == "'C:\\Users\\O''Neil'"
+    // "a" in UTF-16 is 61 00.
+    assert encoded("a") == "YQA="
+    let script = way_back("C:\\Users\\me\\AppData\\Local\\Spectrum", STABLE_SETUP)
+    assert script.contains("'https://github.com/bentsignal/spectrum/releases/latest/download/Spectrum-Windows-Setup.exe'")
+    assert script.contains("'C:\\Users\\me\\AppData\\Local\\Spectrum\\current\\spectrum-desktop.exe'")
+    for c in script.chars() { assert c < 128 }
+    let made = shortcut_command("C:\\s.lnk", "C:\\x\\go.ps1", "C:\\x", "C:\\Windows")
+    assert made.contains("CreateShortcut('C:\\s.lnk')") && made.contains("[char]34 + 'C:\\x\\go.ps1' + [char]34")
 }
 
 test "releases sort newest first, those without a version last" {

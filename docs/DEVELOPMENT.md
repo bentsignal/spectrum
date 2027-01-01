@@ -62,31 +62,40 @@ nothing was built for three days.
 
 ## Releases
 
-Each GitHub release carries a download per system (`Spectrum-macOS.dmg`,
-signed and notarized, and `Spectrum-Windows-Setup.exe`, unsigned, so
-SmartScreen asks once), and the Velopack package and feed per system that the
-app updates from, such as `releases.nightly-osx.json`.
+There is one track, stable. `gh workflow run release.yml` builds `main` into
+"Spectrum 0.1.<run>" (tag `v0.1.<run>`), marked latest, with the changes since
+the last release. Before it is published, a throwaway Mac and Windows computer
+install the newest release, make a library with it, update it to the new one,
+and check that nothing in the library changed (`blood/screens/update.py`). Each
+release carries a download per system (`Spectrum-macOS.dmg`, signed and
+notarized, and `Spectrum-Windows-Setup.exe`, unsigned, so SmartScreen asks
+once), and the Velopack package and feed each system updates from, such as
+`releases.stable-osx.json`. New users download one of the first two from the
+[latest release](https://github.com/bentsignal/spectrum/releases/latest).
 
-- **Dev builds**: every pull request push, as Spectrum Dev (its own app,
-  library, and icon), release `dev-pr-<number>`, version `0.0.<run>`. Deleted
-  when the pull request closes.
-- **Nightly**: `gh workflow run release.yml -f action=nightly` builds `main`
-  into "Spectrum 0.1.<run> Nightly" (tag `v0.1.<run>-nightly`), a prerelease
-  listing its changes. Before it is published, a throwaway Mac and Windows
-  computer install the newest stable release, make a library with it, update
-  it to the nightly, and check that nothing in the library changed
-  (`blood/screens/update.py`).
-- **Stable**: `gh workflow run release.yml -f action=promote [-f release=v0.1.N-nightly]`
-  publishes that nightly as "Spectrum 0.1.N" (tag `v0.1.N`), marked latest: the
-  same bytes, with files renamed for the stable track.
+Every push to a pull request gets a **dev build**, release `dev-pr-<number>`,
+version `0.0.<run>`, feed `releases.pr-<system>.json`, deleted when the pull
+request closes. Spectrum's Settings (Command+3) lists the releases to install,
+newer or older; "Show dev builds" adds one row per open pull request. A dev
+build installs in Spectrum's place and says "Spectrum Dev" in its window, with
+the warm icon. It opens the dev library, which every dev build shares and no
+release touches (`%APPDATA%\SpectrumDev\data`, or `~/Library/Application
+Support/Spectrum Dev`: the library of the Spectrum Dev app there was before).
+Its Settings always list the dev builds and have "Back to stable", which
+installs the newest release, whose library is as it was. `pack.sh` packs a dev
+build only for the `pr` track, and the `pr` track only a dev build.
 
-Spectrum's Settings page (Command+3) lists its track's releases to
-install, newer or older, then restarts; Spectrum Dev lists open pull requests.
-New users download `Spectrum-macOS.dmg` or `Spectrum-Windows-Setup.exe` from
-the [latest release](https://github.com/bentsignal/spectrum/releases/latest).
-Timing is checked only here, never in CI or on the shared build machine: before
-promoting, run `bash scripts/compare-releases.sh` on the user's Mac with nothing
-heavy running. It fails when the nightly is over 25% and 20 ms slower than stable.
+When a build cannot start or reach its Settings, the way back needs nothing of
+it. On Windows, "Spectrum - go back to stable" in the Start menu downloads the
+newest `Spectrum-Windows-Setup.exe` and runs it, which replaces whatever build
+is installed (`blood/app/recovery.blood`; each install and update writes it).
+On a Mac, download the newest `Spectrum-macOS.dmg` and drag Spectrum over the
+one in Applications.
+
+Timing is checked only before a release, never in CI or on the shared build
+machine: on the user's Mac, with nothing heavy running, build `main` and run
+`bash scripts/compare-releases.sh`. It fails when the build is over 25% and
+20 ms slower than the latest release.
 
 Releases up to 0.1.8 were written in Rust. They read and write the same
 library, so going back to one works; their source is in Git before the pull

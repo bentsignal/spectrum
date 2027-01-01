@@ -3,16 +3,16 @@
 #
 #   bash scripts/compare-releases.sh [--runs N] [<baseline> [<candidate>]]
 #
-# Each side is a release tag (its macOS download is fetched) or a path to a
-# spectrum-desktop executable or .app. The baseline defaults to the latest
-# stable release and the candidate to the newest nightly; to measure work in
-# progress, pass `v0.1.N blood/out/spectrum/spectrum-desktop`.
+# Each side is a release tag (its macOS download is fetched), such as v0.1.N or
+# a pull request's dev-pr-N, or a path to a spectrum-desktop executable or .app.
+# The baseline defaults to the latest release and the candidate to what
+# `bash blood/build.sh` built here, such as main before a release.
 #
 # Runs the interaction benchmark N times per side (default 3), alternating
 # sides, and compares medians: a timing more than 25% and 20 ms slower, or a
 # broken feature, fails. The fixed budgets are shown as targets only. Each run
 # waits (up to ten minutes) for the machine to be quiet; the user's Mac decides
-# promotions. Reports stay in blood/out/compare-releases/<time>.
+# releases. Reports stay in blood/out/compare-releases/<time>.
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
@@ -23,8 +23,7 @@ if [[ "${1:-}" == --runs ]]; then
 fi
 repo=bentsignal/spectrum
 baseline="${1:-$(gh release view -R "$repo" --json tagName -q .tagName)}"
-candidate="${2:-$(gh release list -R "$repo" --limit 50 --json tagName -q \
-  '[.[] | select(.tagName | endswith("-nightly"))][0].tagName')}"
+candidate="${2:-blood/out/spectrum/spectrum-desktop}"
 
 work="$repo_root/blood/out/compare-releases/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$work"

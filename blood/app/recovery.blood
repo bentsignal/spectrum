@@ -1,0 +1,97 @@
+/// A way back to the stable release that needs nothing of the app, for a build so broken that it
+/// cannot reach its Settings. On Windows it is "Spectrum - go back to stable" in the Start menu: a
+/// script in the install's folder that downloads the newest stable installer and runs it, which puts
+/// that release in place of whatever build is there. The library is elsewhere and stays as it is.
+/// Every install and update writes both again, and uninstalling removes them. A Mac has no such
+/// place; there the newest `Spectrum-macOS.dmg`, dragged over the app, does the same.
+namespace sp.app
+
+priv const SHORTCUT: str = "Spectrum - go back to stable.lnk"
+priv const SCRIPT: str = "go-back-to-stable.ps1"
+pub const STABLE_SETUP: str = "https://github.com/bentsignal/spectrum/releases/latest/download/Spectrum-Windows-Setup.exe"
+
+/// What the installer tells the app, with `hook` its first argument. Nothing here may keep it from
+/// ending at once, so what fails is left.
+priv fn on_hook(hook: str) needs { sp.velopack.Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !(std.os.target() is .Windows) { return }
+    let .Some(data) = std.sys.Env.var("APPDATA") else { return }
+    let shortcut = "$data\\Microsoft\\Windows\\Start Menu\\Programs\\$SHORTCUT"
+    match hook.lower() {
+        "--veloapp-install" | "--veloapp-updated" => {
+            let here = sp.velopack.Install.here() catch { _ => return }
+            let script = "${here.root}\\$SCRIPT"
+            let bytes: Vec<u8> = []
+            bytes.push_bytes(way_back(here.root, STABLE_SETUP))
+            if (try std.sys.Fs.write(script, bytes)).is_err() { return }
+            let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+            let _ = try std.sys.Process.run_status(std.sys.argv_command([
+                "$system\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"
+                "-EncodedCommand", encoded(shortcut_command(shortcut, script, here.root, system))
+            ]))
+        }
+        "--veloapp-uninstall" => { let _ = try std.sys.Fs.remove(shortcut) }
+        _ => {}
+    }
+}
+
+/// The PowerShell that makes the shortcut. It starts in the user's own folder, since the installer
+/// renames the install's folder while it works.
+pub fn shortcut_command(shortcut: str, script: str, root: str, system: str) -> str {
+    let powershell = quoted("$system\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+    let icon = quoted("$root\\current\\spectrum-desktop.exe,0")
+    "$$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${quoted(shortcut)})
+$$s.TargetPath = $powershell
+$$s.Arguments = '-NoProfile -ExecutionPolicy Bypass -File ' + [char]34 + ${quoted(script)} + [char]34
+$$s.WorkingDirectory = $$env:USERPROFILE
+$$s.IconLocation = $icon
+$$s.Description = 'Installs the newest stable release of Spectrum in place of the build you have. Your library stays as it is.'
+$$s.Save()
+"
+}
+
+/// Text in PowerShell's single quotes, which mean nothing but themselves doubled.
+pub fn quoted(s: str) -> str { "'${s.replace("'", "''")}'" }
+
+/// PowerShell's `-EncodedCommand`: UTF-16 in Base64, so that no quote in a path is taken apart on the
+/// way.
+pub fn encoded(command: str) -> str {
+    let bytes: Vec<u8> = []
+    for unit in std.utf16.utf8_to_utf16(command) {
+        bytes.push((unit & 255).to_u8())
+        bytes.push((unit >> 8).to_u8())
+    }
+    let out = ""
+    std.enc.push_base64(mut out, bytes, bytes.len(), .Standard)
+    out
+}
+
+/// The script, for an install in `root`, getting the installer from `setup`. It is ASCII, which
+/// Windows PowerShell reads without a byte order mark.
+pub fn way_back(root: str, setup: str) -> str {
+    "# Written by Spectrum at each install and update. It needs nothing of the app, so that it works
+# when a build cannot start: it installs the newest stable release in place of any build.
+$$ErrorActionPreference = 'Stop'
+$$Host.UI.RawUI.WindowTitle = 'Spectrum - go back to stable'
+Set-Location $$env:TEMP
+$$setup = Join-Path $$env:TEMP 'Spectrum-Windows-Setup.exe'
+try {
+    Write-Host 'This installs the newest stable release of Spectrum in place of the build you have.'
+    Write-Host 'Your library stays as it is. Spectrum closes if it is open.'
+    Write-Host ''
+    Write-Host 'Downloading...'
+    & curl.exe -fL --retry 3 --progress-bar -o $$setup ${quoted(setup)}
+    if ($$LASTEXITCODE) { throw \"the download failed (curl error $$LASTEXITCODE)\" }
+    Write-Host 'Installing...'
+    $$done = Start-Process -FilePath $$setup -ArgumentList '--silent' -Wait -PassThru
+    if ($$done.ExitCode) { throw \"the installer ended with error $$($$done.ExitCode)\" }
+    Remove-Item $$setup -ErrorAction SilentlyContinue
+    Start-Process -FilePath ${quoted("$root\\current\\spectrum-desktop.exe")}
+    Write-Host 'Done: Spectrum is on the stable release again.'
+    Start-Sleep -Seconds 3
+} catch {
+    Write-Host \"Spectrum could not go back to stable: $$_\" -ForegroundColor Red
+    Write-Host 'Download Spectrum-Windows-Setup.exe from https://github.com/bentsignal/spectrum/releases/latest and run it.'
+    Read-Host 'Press Enter to close'
+}
+"
+}

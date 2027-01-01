@@ -8,6 +8,12 @@ pub fn run_scenarios(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures
     // Let the library load.
     pause(mut a, mut e, w, 1800)
     let out: Vec<Outcome> = []
+    // Every run lays out the same, whatever the screen: in a window of another size the scenarios aim
+    // at other places, and what fails on one computer passes on another.
+    let (wide, tall) = a.ui.win.size()
+    if std.f32.abs(wide - WINDOW_W) > 1.0 || std.f32.abs(tall - WINDOW_H) > 1.0 {
+        out.push(outcome(mut a, "window", [], .Some("the window is ${wide}x$tall, not ${WINDOW_W}x$WINDOW_H")))
+    }
     for name in SCENARIOS {
         if only is .Some(names) && !names.contains(name) { continue }
         // Each names itself as it starts, so a crash shows where it happened.
