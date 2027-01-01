@@ -82,7 +82,7 @@ newer or older; "Show dev builds" adds one row per open pull request. A dev
 build installs in Spectrum's place and says "Spectrum Dev" in its window, with
 the warm icon. It opens the dev library, which every dev build shares and no
 release touches (`%APPDATA%\SpectrumDev\data`, or `~/Library/Application
-Support/Spectrum Dev`: the library of the Spectrum Dev app there was before).
+Support/Spectrum Dev`).
 Its Settings always list the dev builds and have "Back to stable", which
 installs the newest release, whose library is as it was. `pack.sh` packs a dev
 build only for the `pr` track, and the `pr` track only a dev build.

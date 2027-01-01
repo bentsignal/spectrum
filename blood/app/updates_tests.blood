@@ -16,7 +16,7 @@ test "a track has the releases that carry its feed, but no drafts" {
     let stable = on_track(listed, .Stable)
     assert stable.len() == 1 && stable[0].title == "Spectrum 0.1.8" && stable[0].date == "2026-12-20"
     assert stable[0].base == "https://github.com/bentsignal/spectrum/releases/download/v0.1.8/"
-    // The separate Spectrum Dev app's builds are not dev builds of Spectrum.
+    // Releases on the old `releases.dev-*` feeds are not dev builds.
     let dev = on_track(listed, .Dev)
     assert dev.len() == 1 && dev[0].title == "dev-pr-12" && dev[0].date == "" && pull_request_of(dev[0]) == 12
 }

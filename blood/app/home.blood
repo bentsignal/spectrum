@@ -55,7 +55,7 @@ pub fn home_update(mut a: App, move m: HomeMsg, mut ev: Ev) needs { Outside } {
 pub fn projects_sidebar(a: App) -> El {
     div().flex().flex_col().gap(u(5.0))
         .child(button("new-project").primary().icon(.Plus).label("New project").on_click(.Home(.New)).el().w_full())
-        .child(button("import-project").ghost().label("Import project…").tooltip("Opens a project exported from another library, such as Spectrum Dev's.").on_click(.Home(.ChooseImport)).el().w_full())
+        .child(button("import-project").ghost().label("Import project…").tooltip("Opens a project exported from another library, such as a release's in a dev build.").on_click(.Home(.ChooseImport)).el().w_full())
         .child(field(a.ui, .ProjectSearch, FieldLook { prefix: .Some(search_mark()), cleanable: true }).w(FIELD_WIDTH))
 }
 

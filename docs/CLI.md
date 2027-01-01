@@ -7,8 +7,8 @@ benchmarks do not create a library.
 
 `--library <directory>` or `SPECTRUM_LIBRARY` selects a library; otherwise the
 default library in Spectrum's application-data directory is used. In packages,
-`spectrum` is the desktop executable started under that name. Spectrum Dev
-(pull request builds) keeps its own library. `spectrum library` reports the
+`spectrum` is the desktop executable started under that name. A dev build (of
+a pull request) keeps its own library. `spectrum library` reports the
 library's storage `format`; a library saved by a newer Spectrum is refused
 unless `--open-newer-library` is given.
 
@@ -95,8 +95,8 @@ commands (`spectrum video schema`) place, move, trim, ripple, roll, slip,
 slide, cut, paste, and delete clips, freeze or reverse them, and add, rename,
 move, or delete markers; JSON times are flicks (1/705,600,000 s).
 
-`projects export` moves a project to another library, such as from Spectrum's
-into Spectrum Dev's. It writes the project's assets, and any asset its canvases
+`projects export` moves a project to another library, such as the one dev
+builds open. It writes the project's assets, and any asset its canvases
 and videos use that is not in it (footage a video cuts, say), to a new or empty
 folder outside the library: `project.json` lists them, `documents/` holds each
 one's current document, and `files/` its originals, named by content. The

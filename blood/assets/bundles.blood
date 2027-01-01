@@ -1,4 +1,4 @@
-/// Projects carried from one library to another, such as from Spectrum's library into Spectrum Dev's.
+/// Projects carried from one library to another, such as from a release's library into the one dev builds open.
 /// Exporting writes a project to a folder outside the library: a record of its assets in
 /// `project.json`, each asset's document as it is now in `documents/`, and every file they were made
 /// from in `files/`, named by content. Importing reads such a folder into a new project with assets
