@@ -29,3 +29,7 @@ test "several exports to one folder get their own names" {
         assert free_path(folder, "Dusk.mp4", [first, second]) == sp.revisions.join(folder, "Dusk 3.mp4")
     }
 }
+
+test "a project's folder name has nothing a system refuses" {
+    assert file_safe("Trip: day 1/2") == "Trip  day 1 2" && file_safe(" ?? ") == "Untitled"
+}

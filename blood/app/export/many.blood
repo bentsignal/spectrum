@@ -92,6 +92,13 @@ pub fn free_path(folder: str, name: str, taken: [str]) -> str needs { std.sys.Fs
     path
 }
 
+/// A name with what no system allows in a file name taken out.
+pub fn file_safe(name: str) -> str {
+    let out = name.clone()
+    for c in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"] { out = out.replace(c, " ") }
+    if out.trim() == "" { "Untitled" } else { out.trim() }
+}
+
 priv fn chosen(taken: [str], path: str) -> bool {
     for t in taken { if t == path { return true } }
     false

@@ -11,6 +11,14 @@ pub enum HomeMsg {
     Delete(Vec<sp.revisions.Id>)
     New
     OpenAnyway
+    /// Asks for the folder to export a project to, to open in another library.
+    ChooseExport(sp.revisions.Id)
+    /// The folder picked, in `ev.paths`.
+    ExportTo(sp.revisions.Id)
+    /// Asks for a project exported from another library.
+    ChooseImport
+    /// The folder picked, in `ev.paths`.
+    ImportFrom
 }
 
 pub fn home_update(mut a: App, move m: HomeMsg, mut ev: Ev) needs { Outside } {
@@ -29,12 +37,25 @@ pub fn home_update(mut a: App, move m: HomeMsg, mut ev: Ev) needs { Outside } {
         }
         .New => open_new_project(mut a)
         .OpenAnyway => open_newer_library(mut a)
+        .ChooseExport(id) => a.ui.ask_files(true, false, "Export here", .Home(.ExportTo(id)))
+        .ExportTo(id) => {
+            if ev.paths.is_empty() { return }
+            // Into a new folder named for the project, as the export needs one of its own.
+            let name = if a.store is .Some(s) { s.project_name(id) ?? "Project" } else { "Project" }
+            a.send(.Export, .Export(.Project { id, folder: free_path(ev.paths[0], file_safe(name), []) }))
+        }
+        .ChooseImport => a.ui.ask_files(true, false, "Import project", .Home(.ImportFrom))
+        .ImportFrom => {
+            if ev.paths.is_empty() { return }
+            a.send(.Behind, .Export(.ImportProject(ev.paths[0].clone())))
+        }
     }
 }
 
 pub fn projects_sidebar(a: App) -> El {
     div().flex().flex_col().gap(u(5.0))
         .child(button("new-project").primary().icon(.Plus).label("New project").on_click(.Home(.New)).el().w_full())
+        .child(button("import-project").ghost().label("Import project…").tooltip("Opens a project exported from another library, such as Spectrum Dev's.").on_click(.Home(.ChooseImport)).el().w_full())
         .child(field(a.ui, .ProjectSearch, FieldLook { prefix: .Some(search_mark()), cleanable: true }).w(FIELD_WIDTH))
 }
 
@@ -103,7 +124,10 @@ priv fn project_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
     let ids: Vec<sp.revisions.Id> = []
     if a.store is .Some(s) { for p in s.projects { if picked.contains(p.id) { ids.push(p.id) } } }
     let m = menu().min_w(240.0)
-    if ids.len() == 1 { m = m.item("Rename…", .Home(.Rename(id))).separator() }
+    if ids.len() == 1 {
+        m = m.item("Rename…", .Home(.Rename(id)))
+            .described("Export project…", "Writes it, with its files, to a folder another library can import.", TEXT, .Home(.ChooseExport(id))).separator()
+    }
     let label = if ids.len() == 1 { "Delete project" } else { "Delete ${ids.len()} projects" }
     m = m.described(label, "Their assets stay in your library.", DANGER, .Home(.AskDelete(ids)))
     open_menu(mut a, m, .Pointer)

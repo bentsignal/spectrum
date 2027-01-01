@@ -61,12 +61,18 @@ pub enum ExportWork {
     /// Each asset to its file, one after another. Pictures take `quality` and `scale`; videos
     /// `codec`, `scale`, and `sound`; footage and audio are copied as they are.
     Many { jobs: Vec<(sp.revisions.Id, str)>, quality: u8, scale: f32, codec: sp.media.VideoCodec, sound: bool }
+    /// A project and its files, into `folder`, for another library to import.
+    Project { id: sp.revisions.Id, folder: str }
+    /// A project another library exported.
+    ImportProject(str)
 }
 pub enum ExportDone {
     Picture { to: str, wrong: str }
     Step { done: u64, count: u64, share: f32 }
     /// Those written, and what stopped the rest.
     Many { to: Vec<str>, wrong: str }
+    Project { to: str, wrong: str }
+    ImportedProject { project: Option<sp.library.Project>, wrong: str }
 }
 
 @derive(Copy, std.Eq, std.Hash)
@@ -202,8 +208,23 @@ pub fn export_work(root: str, move w: ExportWork) -> ExportDone needs { Away } {
             let r = try export_each(root, jobs, quality, scale, codec, sound, mut to)
             .Many { to, wrong: problem(r) }
         }
+        .Project { id, folder } => match try project_out(root, id, folder) {
+            .Ok(to) => .Project { to, wrong: "" }
+            .Err(e) => .Project { to: "", wrong: e.message.clone() }
+        }
+        .ImportProject(folder) => match try project_in_from(root, folder) {
+            .Ok(p) => .ImportedProject { project: .Some(p), wrong: "" }
+            .Err(e) => .ImportedProject { project: .None, wrong: e.message.clone() }
+        }
     }
 }
+
+priv fn project_out(root: str, id: sp.revisions.Id, folder: str) -> str needs { Away } fails { sp.base.Fault } {
+    let _ = sp.assets.Service.open(root)?.export_project(id, folder)?
+    folder.clone()
+}
+
+priv fn project_in_from(root: str, folder: str) -> sp.library.Project needs { Away } fails { sp.base.Fault } { sp.assets.Service.open(root)?.import_project(folder)?.project }
 
 priv fn export_picture(root: str, id: sp.revisions.Id, to: str, quality: u8, max_size: Option<u32>) needs { Away } fails { sp.base.Fault } {
     sp.assets.Service.open(root)?.export(id, to, sp.assets.ExportOptions { quality, max_size })?
@@ -218,6 +239,16 @@ pub fn export_done(mut a: App, move d: ExportDone) needs { Outside } {
             if to.is_empty() { return }
             let said = if to.len() == 1 { "Exported ${sp.revisions.name_of(to[0])}." } else { "Exported ${to.len()} files." }
             a.ui.notify(notice(.Success, said).action("Show", .Export(.Show(to[0].clone()))))
+        }
+        .Project { to, wrong } => {
+            if wrong != "" { a.say_error(wrong); return }
+            a.ui.notify(notice(.Success, "Exported the project to ${sp.revisions.name_of(to)}. Import it from another library's Projects.").action("Show", .Export(.Show(to))))
+        }
+        .ImportedProject { project, wrong } => {
+            if wrong != "" { a.say_error(wrong); return }
+            reload(mut a)
+            let .Some(p) = project else { return }
+            a.ui.notify(notice(.Success, "Imported ${p.name}.").action("Open", .Library(.GoToProject(p.id))))
         }
         .Picture { to, wrong } => {
             if wrong != "" { a.say_error(wrong); return }
