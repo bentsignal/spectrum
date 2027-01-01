@@ -103,3 +103,35 @@ test "adjustments read back as they were written" {
     let a = Adjustments { exposure: 0.4, crop: .Some(CropRect { x: 0.1, y: 0.0, width: 0.5, height: 1.0 }) }
     assert std.json.decode<Adjustments>(std.json.encode(a))? == a
 }
+
+test "a quarter turn turns what was shown, crop and mirror included" {
+    let source = textured(12, 8)
+    let crops: Vec<Option<CropRect>> = [.None, .Some(CropRect { x: 0.25, y: 0.5, width: 0.5, height: 0.25 }), .Some(CropRect { x: 0.5, y: 0.0, width: 0.5, height: 0.75 })]
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        for rotation in [0i32, 90, 180, 270] {
+            for flips in 0..4u32 {
+                for crop in crops {
+                    let a = Adjustments { rotation, flip_horizontal: flips % 2 == 1, flip_vertical: flips / 2 == 1, crop }
+                    let before = drawn(source, a)
+                    for clockwise in [true, false] {
+                        let turned = a.clone()
+                        turned.turn(clockwise)
+                        let expected = drawn(before, Adjustments { rotation: if clockwise { 90 } else { 270 } })
+                        assert drawn(source, turned) == expected
+                        assert adjusted_size(12, 8, turned) == (expected.width, expected.height)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a quarter turn keeps the straightening and a whole number of turns" {
+    let a = Adjustments { rotation: -90, straighten: 3.0 }
+    a.turn(false)
+    assert a.rotation == 180
+    assert a.straighten == 3.0
+    a.turn(true)
+    a.turn(true)
+    assert a.rotation == 0
+}

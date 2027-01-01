@@ -1,0 +1,122 @@
+namespace sp.image
+
+/// A TIFF structure whose first directory has a width and, unless it is 0, an orientation.
+priv fn exif_tiff(orientation: u32, big: bool) -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str(if big { "MM\x00*" } else { "II*\x00" })
+    number(mut out, 8, 4, big)
+    number(mut out, if orientation == 0 { 1 } else { 2 }, 2, big)
+    for e in [(0x0100u32, 4u32, 640u32), (0x0112, 3, orientation)] {
+        if e.0 == 0x0112 && orientation == 0 { continue }
+        number(mut out, e.0, 2, big)
+        number(mut out, e.1, 2, big)
+        number(mut out, 1, 4, big)
+        // A short value sits at the start of its four bytes.
+        if e.1 == 3 { number(mut out, e.2, 2, big); number(mut out, 0, 2, big) } else { number(mut out, e.2, 4, big) }
+    }
+    number(mut out, 0, 4, big)
+    move out
+}
+
+/// A JPEG file's start: a JFIF segment, then `exif` in an APP1 segment, then the picture's start.
+priv fn exif_jpeg(exif: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE0, 0, 16]
+    out.push_bytes(std.bytes.of_str("JFIF\x00"))
+    for _ in 0..9 { out.push(0) }
+    out.push_bytes([0xFF, 0xE1])
+    number(mut out, exif.len().to_u32() + 8, 2, true)
+    out.push_bytes(std.bytes.of_str("Exif\x00\x00"))
+    out.push_bytes(exif)
+    out.push_bytes([0xFF, 0xDA, 0, 2, 0xFF, 0xD9])
+    move out
+}
+
+test "a TIFF file says its orientation in either byte order" {
+    for big in [false, true] {
+        assert exif_orientation(exif_tiff(6, big)) == 6
+        assert exif_orientation(exif_tiff(8, big)) == 8
+        assert exif_orientation(exif_tiff(3, big)) == 3
+        assert exif_orientation(exif_tiff(0, big)) == 1
+    }
+}
+
+test "a JPEG file says its orientation in its EXIF segment" {
+    for big in [false, true] {
+        assert exif_orientation(exif_jpeg(exif_tiff(6, big))) == 6
+        assert exif_orientation(exif_jpeg(exif_tiff(8, big))) == 8
+        assert exif_orientation(exif_jpeg(exif_tiff(0, big))) == 1
+    }
+}
+
+test "PNG and WebP files say their orientation in their EXIF chunks" {
+    let exif = exif_tiff(6, true)
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    number(mut png, exif.len().to_u32(), 4, true)
+    png.push_bytes(std.bytes.of_str("eXIf"))
+    png.push_bytes(exif)
+    number(mut png, 0, 4, true)
+    assert exif_orientation(png) == 6
+    let webp: Vec<u8> = std.bytes.of_str("RIFF\x00\x00\x00\x00WEBPEXIF")
+    number(mut webp, exif.len().to_u32(), 4, false)
+    webp.push_bytes(exif)
+    assert exif_orientation(webp) == 6
+}
+
+test "damaged or missing EXIF counts as upright" {
+    let whole = exif_jpeg(exif_tiff(6, false))
+    // Cut short anywhere, a file never reads as anything but upright or its own orientation.
+    for end in 0..whole.len() {
+        let o = exif_orientation(whole[0..end])
+        assert o == 1 || o == 6
+    }
+    let strange = exif_tiff(6, false)
+    strange[4] = 0xF0
+    strange[7] = 0x7F
+    assert exif_orientation(exif_jpeg(strange)) == 1
+    assert exif_orientation(exif_tiff(9, true)) == 1
+    // A directory that claims more entries than the file holds.
+    let endless = exif_tiff(0, false)
+    endless[8] = 0xFF
+    endless[9] = 0xFF
+    assert exif_orientation(endless) == 1
+    assert exif_orientation([0xFF, 0xD8, 0xFF, 0xE1, 0, 0, 0, 0]) == 1
+    assert exif_orientation([]) == 1
+    assert exif_orientation(one_strip(2, 2, 8, 1, 1, 1, [1, 2, 3, 4])) == 1
+}
+
+test "each orientation is undone by its turn and flip" {
+    // A picture as EXIF orientation `o` stores it, turned upright by the adjustments, is as it was.
+    let upright = Photo { width: 3, height: 2, channels: 1, depth: .Eight, data: [1, 2, 3, 4, 5, 6] }
+    let stored: Vec<(u32, u32, u32, Vec<u8>)> = [
+        (1, 3, 2, [1, 2, 3, 4, 5, 6]), (2, 3, 2, [3, 2, 1, 6, 5, 4]), (3, 3, 2, [6, 5, 4, 3, 2, 1]), (4, 3, 2, [4, 5, 6, 1, 2, 3])
+        (5, 2, 3, [1, 4, 2, 5, 3, 6]), (6, 2, 3, [3, 6, 2, 5, 1, 4]), (7, 2, 3, [6, 3, 5, 2, 4, 1]), (8, 2, 3, [4, 1, 5, 2, 6, 3])
+    ]
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        for s in stored {
+            let p = Photo { width: s.1, height: s.2, channels: 1, depth: .Eight, data: s.3.clone() }
+            let shown = p.drawn(upright_adjustments(s.0), 0)
+            assert shown.width == upright.width && shown.height == upright.height && shown.data == upright.data
+        }
+    }
+}
+
+test "an imported JPEG starts upright, its pixels as the file has them" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-orientation")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let plain = encode(sp.imaging.Pixels.filled(6, 4, [90, 120, 150, 255]), .Jpeg, 90)?
+        let turned: Vec<u8> = [0xFF, 0xD8]
+        let app1: Vec<u8> = [0xFF, 0xE1]
+        let exif = exif_tiff(6, true)
+        number(mut app1, exif.len().to_u32() + 8, 2, true)
+        app1.push_bytes(std.bytes.of_str("Exif\x00\x00"))
+        app1.push_bytes(exif)
+        turned.push_bytes(app1)
+        turned.push_bytes(plain[2..])
+        let path = "${tmp.path()}/turned.jpg"
+        std.sys.Fs.write(path, turned)?
+        let image = Image.import(path)?
+        assert image.width == 6 && image.height == 4
+        assert image.adjustments == sp.imaging.Adjustments { rotation: 90 }
+        assert decode(turned)? == decode(plain)?
+    }
+}

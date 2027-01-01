@@ -125,3 +125,20 @@ priv fn placed(image: Pixels, a: Adjustments) -> Pixels needs { std.tasks.Tasks 
     }
     rearranged(image, a.rotation, a.flip_horizontal, a.flip_vertical, a.crop)
 }
+
+/// Turns the finished picture a quarter turn, its crop with it, so it shows what it showed before.
+pub fn Adjustments.turn(mut a: Adjustments, clockwise: bool) {
+    // A mirror reverses the direction of a turn made before it, and the pipeline turns first.
+    let mirrored = a.flip_horizontal != a.flip_vertical
+    let step = if clockwise != mirrored { 90 } else { 270 }
+    a.rotation = ((a.rotation % 360 + 360) % 360 / 90 * 90 + step) % 360
+    if a.crop is .Some(c) {
+        let c = c.sanitized()
+        let turned = if clockwise {
+            CropRect { x: std.f32.max(1.0 - c.y - c.height, 0.0), y: c.x, width: c.height, height: c.width }
+        } else {
+            CropRect { x: c.y, y: std.f32.max(1.0 - c.x - c.width, 0.0), width: c.height, height: c.width }
+        }
+        a.crop = .Some(turned)
+    }
+}
