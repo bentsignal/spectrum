@@ -4,7 +4,8 @@
 ///
 /// It makes a throwaway library holding a 24-megapixel photo (or `--photo`, such as a camera RAW
 /// file), a 45-megapixel photo with a full editing pass, canvases from one photo to twelve, and 4K
-/// 10-bit 4:2:2 HEVC footage at 59.94 fps (or `--footage`, such as a camera's clip). Then it drives the
+/// 10-bit 4:2:2 HEVC footage at 59.94 fps (or `--footage`, such as a camera's clip; one not there yet is
+/// made there, for runs after it to use). Then it drives the
 /// app with the mouse and keyboard events a window sends, and measures what a person feels: how long an
 /// edit takes to reach the screen, how long the main thread stalls, how long the canvas takes to
 /// settle, and errors shown. Under `--strict` it fails when any budget is missed. The scenarios,

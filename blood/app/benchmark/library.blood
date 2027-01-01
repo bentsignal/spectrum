@@ -100,7 +100,9 @@ priv fn fill_benchmark(folder: str, o: BenchOptions) -> Fixtures needs { Making 
     let history = long_history(s, root, project, small)?
     std.sys.Stdio.eprintln("benchmark library: footage")
 
-    let clip = if o.footage is .Some(f) { f.clone() } else { make_footage(folder)? }
+    // `--footage` that is not there yet is made there, and kept for the runs after this one.
+    let clip = if o.footage is .Some(f) { f.clone() } else { sp.revisions.join(folder, "C0001.MP4") }
+    if !(std.sys.Fs.exists(clip) catch { _ => false }) { make_footage(clip)? }
     // Motion work has its own project, as a person keeps it, so the photo and canvas checks see the same
     // grid they always have.
     let motion = s.create_project("Benchmark motion")?.id

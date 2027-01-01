@@ -148,11 +148,21 @@ jobs:
       - name: Build the app and the command line
         id: build
         run: bash build.sh
+      # The benchmark's 4K footage takes ffmpeg a minute and a half to make. It is
+      # kept until the recipe in photos.blood changes.
+      - name: Keep the benchmark's footage
+        uses: actions/cache@v5
+        with:
+          path: blood/out/benchmark-footage
+          key: benchmark-footage-${{ runner.os }}-${{ hashFiles('blood/app/benchmark/photos.blood') }}
       # --gate fails only on what is the same on any machine. The report keeps
       # every timing.
       - name: Every feature works, saves, undoes, and shows no error
         timeout-minutes: 30
-        run: out/spectrum/spectrum-desktop --benchmark --hidden --profile ci --gate --report out/interaction-report.json
+        run: |
+          mkdir -p out/benchmark-footage
+          out/spectrum/spectrum-desktop --benchmark --hidden --profile ci --gate --report out/interaction-report.json \
+            --footage "$PWD/out/benchmark-footage/C0001.MP4"
       - name: Take pictures of the app
         if: always() && steps.build.outcome == 'success'
         timeout-minutes: 8
