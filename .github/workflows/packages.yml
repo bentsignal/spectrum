@@ -71,7 +71,7 @@ jobs:
       # spares the account's 5,000 signatures a month; they are installed from inside Spectrum,
       # where Windows asks nothing.
       - name: Get ready to sign
-        if: runner.os == 'Windows' && (inputs.track == 'stable' || inputs.track == 'pr') && vars.SPECTRUM_WINDOWS_SIGNING_ENABLED == 'true'
+        if: runner.os == 'Windows' && inputs.track == 'stable' && vars.SPECTRUM_WINDOWS_SIGNING_ENABLED == 'true'
         shell: pwsh
         env:
           ENDPOINT: ${{ vars.SPECTRUM_SIGNING_ENDPOINT }}
