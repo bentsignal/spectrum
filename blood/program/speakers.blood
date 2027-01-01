@@ -170,6 +170,62 @@ priv fn Speaker.heard(mut s: Speaker) -> u64 needs { Wave, std.sys.Clock } {
     s.last
 }
 
+/// Plays `piece`, the sound that comes after what waits, faded to silence, and stops once that is
+/// heard. Cut off mid-swing, a wave clicks: stopping at once is heard as a crackle at every pause.
+/// What waits still plays, under a tenth of a second.
+priv fn Speaker.stop_softly(mut s: Speaker, mut piece: [f32]) needs { Wave, std.sys.Clock } {
+    if s.output == .Speakers && s.written > 0 && !s.lost {
+        ramp_out(mut piece)
+        let until = std.sys.Clock.now() + STOP_MOST
+        let queued = false
+        while !s.lost && std.sys.Clock.now() < until {
+            if !queued {
+                if s.free_block() is .Some(i) {
+                    s.play(i, piece)
+                    queued = true
+                }
+            }
+            if queued && s.heard() >= s.written { break }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+    }
+    s.stop()
+}
+
+/// How long a soft stop may wait for its fade to be heard: a driver that never says it has played
+/// everything is stopped at once after it.
+priv const STOP_MOST: u64 = 300000000
+/// Frames over which sound fades in as it starts and out as it stops: 5 ms, too short to hear as a
+/// fade, long enough that the wave does not jump.
+priv const RAMP_FRAMES: u64 = 240
+
+/// Fades in the start of the sound: `piece` is stereo that begins `first` frames after it.
+priv fn ramp_in(mut piece: [f32], first: u64) {
+    if first >= RAMP_FRAMES { return }
+    for f in 0..std.num.min(piece.len() / 2, RAMP_FRAMES - first) {
+        let gain = (first + f).to_f32() / RAMP_FRAMES.to_f32()
+        piece[f * 2] *= gain
+        piece[f * 2 + 1] *= gain
+    }
+}
+
+/// Fades `piece` out from its first frame, silent from `RAMP_FRAMES` on.
+priv fn ramp_out(mut piece: [f32]) {
+    for f in 0..piece.len() / 2 {
+        let gain = if f + 1 >= RAMP_FRAMES { 0.0f32 } else { 1.0 - (f + 1).to_f32() / RAMP_FRAMES.to_f32() }
+        piece[f * 2] *= gain
+        piece[f * 2 + 1] *= gain
+    }
+}
+
+/// Fills `piece` with one stereo frame held: what fades out when the sound after it is not read yet.
+priv fn hold(mut piece: [f32], left: f32, right: f32) {
+    for f in 0..piece.len() / 2 {
+        piece[f * 2] = left
+        piece[f * 2 + 1] = right
+    }
+}
+
 /// Stops at once, dropping what waits.
 priv fn Speaker.stop(mut s: Speaker) needs { Wave } {
     if std.os.target() is .MacOs && s.device != 0 { Wave.mac_reset(s.device) }
@@ -202,14 +258,23 @@ priv fn play_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.s
     let before = 0u64
     // The generation no output could be opened for. The next one tries again.
     let without: Option<u64> = .None
+    // The next block, taken ahead of when it plays, so a stop has it to fade out.
     let piece: Vec<f32> = Vec.filled(BLOCK_FRAMES * 2, 0.0f32)
+    let ahead = false
+    // The last frame played.
+    let left = 0.0f32
+    let right = 0.0f32
     loop {
         // An output left open keeps the sound hardware awake, so it closes after a while unused.
         let woken = wait_for_bell(bell, if playing { .Some(5000000) } else if speakers.len() > 0 { .Some(OUTPUT_REST) } else { .None })
         if woken == .Closed { break }
         let (newest, plays) = std.sync.Shared.with_mutex(desk) { mut d => (d.generation, d.playing) }
         if newest != generation {
-            if playing && speakers.len() > 0 { speakers[0].stop() }
+            if playing && speakers.len() > 0 {
+                if !ahead { hold(mut piece, left, right) }
+                speakers[0].stop_softly(mut piece)
+            }
+            ahead = false
             generation = newest
             playing = false
             before = 0
@@ -228,9 +293,15 @@ priv fn play_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.s
             continue
         }
         playing = true
-        while speakers[0].free_block() is .Some(i) {
-            if !next_block(desk, generation, mut piece) { break }
+        if !ahead { ahead = next_block(desk, generation, mut piece) }
+        while ahead && speakers[0].free_block() is .Some(i) {
+            // Started at full level, a wave can begin mid-swing: that clicks.
+            let first = speakers[0].written
+            ramp_in(mut piece, first)
             speakers[0].play(i, piece)
+            left = piece[piece.len() - 2]
+            right = piece[piece.len() - 1]
+            ahead = next_block(desk, generation, mut piece)
             if speakers[0].lost { break }
         }
         let heard = before + speakers[0].heard()
