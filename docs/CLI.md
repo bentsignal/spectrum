@@ -7,8 +7,8 @@ benchmarks do not create a library.
 
 `--library <directory>` or `SPECTRUM_LIBRARY` selects a library; otherwise the
 default library in Spectrum's application-data directory is used. In packages,
-`spectrum` is the desktop executable started under that name. A dev build (of
-a pull request) keeps its own library. `spectrum library` reports the
+`spectrum` is the desktop executable started under that name. Spectrum Dev
+(pull request builds) keeps its own library. `spectrum library` reports the
 library's storage `format`; a library saved by a newer Spectrum is refused
 unless `--open-newer-library` is given.
 
@@ -53,6 +53,8 @@ spectrum import <files...> [--project <uuid> | --new-project "Trip"]   # images,
 spectrum images import <files...> [--project <uuid> | --new-project "Trip"]
 spectrum imports
 spectrum projects list|create|show|rename|delete|add|remove
+spectrum projects export <project> <folder>   # to a new or empty folder outside the library
+spectrum projects import <folder> [--name "Trip"]   # as a new project with new asset UUIDs
 spectrum rename <asset> "New name"
 spectrum copy <asset>           # a canvas copy also copies its images
 spectrum delete <asset>         # to the trash for 30 days
@@ -92,6 +94,17 @@ size, exact frame rate, frame count, codec, and every sound track. A video's
 commands (`spectrum video schema`) place, move, trim, ripple, roll, slip,
 slide, cut, paste, and delete clips, freeze or reverse them, and add, rename,
 move, or delete markers; JSON times are flicks (1/705,600,000 s).
+
+`projects export` moves a project to another library, such as from Spectrum's
+into Spectrum Dev's. It writes the project's assets, and any asset its canvases
+and videos use that is not in it (footage a video cuts, say), to a new or empty
+folder outside the library: `project.json` lists them, `documents/` holds each
+one's current document, and `files/` its originals, named by content. The
+library is only read, and its history stays behind: each asset arrives as it
+is now. `projects import` adds the folder to the library it runs on as a new
+project (a taken name gets a number) whose assets get new UUIDs; canvases and
+videos are pointed at them, and `was` lists each asset's old UUID in the same
+order. The folder is checked first, and a damaged one imports nothing.
 
 A placed image stays linked: editing the image updates every canvas that uses
 it, and canvas exports render its current edits. Exports must be outside the

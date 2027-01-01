@@ -1,0 +1,141 @@
+/// Projects written to a folder by one library and read into another.
+namespace sp.assets
+
+/// The new id of the asset that had `old` in the library it came from.
+priv fn arrived(done: ImportedProject, old: sp.revisions.Id) -> sp.revisions.Id fails { sp.base.Fault } {
+    for i in 0..done.was.len() { if done.was[i] == old { return done.assets[i].id } }
+    fail sp.base.Fault.new("$old did not come")
+}
+
+/// The files a library keeps in its media store.
+priv fn stored_media(s: Service) -> Vec<str> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<str> = []
+    let folder = sp.revisions.join(s.root, "media")
+    if !sp.revisions.exists(folder) { return out }
+    for entry in std.sys.Fs.list(folder) catch { e => fail sp.base.io(e, "test") } { if !entry.name.starts_with(".") { out.push(entry.name.clone()) } }
+    out
+}
+
+/// A project of an edited photo, a canvas showing it, and a video of footage that is not in the
+/// project, then the photo: its id, the footage's, the canvas's, and the video's.
+priv fn trip(s: Service, dir: str) -> (sp.revisions.Id, sp.revisions.Id, sp.revisions.Id, sp.revisions.Id, sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let project = s.create_project("Trip")?.id
+    let beach = s.import_files([photo(dir, "beach.png", 8, 8)?], .Some(project))?.assets[0].id
+    let _ = s.edit_image(beach, [exposure(0.5)])?
+    let red = s.import_media(red_clip(dir)?)?.id
+    let poster = s.create_canvas("Poster", 32, 32, .Some(project))?.id
+    let _ = s.place(poster, beach)?
+    let cut = s.create_video("Cut", 64, 36, THIRTY, .Some(project))?.id
+    let _ = s.add_to_video(cut, red, at_frame(0))?
+    let _ = s.add_to_video(cut, beach, at_frame(60))?
+    (project, beach, red, poster, cut)
+}
+
+test "a project goes to another library with new ids, its documents, and what its video uses" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.media.Native, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-bundle")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let from = Service.open(sp.revisions.join(tmp.path(), "from"))?
+        let (project, beach, red, poster, cut) = trip(from, tmp.path())?
+        let stamps: Vec<Option<(i64, u64)>> = []
+        for id in [beach, red, poster, cut] { stamps.push(from.document_stamp(id)) }
+
+        let folder = sp.revisions.join(tmp.path(), "Trip export")
+        let bundle = from.export_project(project, folder)?
+        assert bundle.format == BUNDLE_FORMAT
+        assert bundle.project == "Trip"
+        assert bundle.assets.len() == 4
+        assert !bundle.assets.any({ a => a.id == red && a.in_project })
+        // Exporting only reads the library.
+        let after: Vec<Option<(i64, u64)>> = []
+        for id in [beach, red, poster, cut] { after.push(from.document_stamp(id)) }
+        assert after == stamps
+        assert from.assets()?.len() == 4
+        assert (try from.export_project(project, folder)) is .Err(_)
+        assert (try from.export_project(project, sp.revisions.join(from.root, "inside"))) is .Err(_)
+        assert !sp.revisions.exists(sp.revisions.join(from.root, "inside"))
+
+        let to = Service.open(sp.revisions.join(tmp.path(), "to"))?
+        let _ = to.create_project("trip")?
+        let done = to.import_project(folder)?
+        assert done.project.name == "Trip 2"
+        assert done.project.assets == 3
+        assert to.imports()?[0].assets.len() == 4
+        let new_beach = arrived(done, beach)?
+        let new_red = arrived(done, red)?
+        let new_poster = arrived(done, poster)?
+        let new_cut = arrived(done, cut)?
+        assert new_beach != beach && new_red != red && new_cut != cut
+        assert to.asset(new_beach)?.name == "beach"
+        assert to.asset(new_red)?.name == "Red"
+        assert to.asset(new_cut)?.name == "Cut"
+        assert !to.project_assets(done.project.id)?.any({ a => a.id == new_red })
+
+        // The documents are as they were, the originals the same bytes.
+        assert to.image(new_beach)?.adjustments == from.image(beach)?.adjustments
+        assert to.image(new_beach)?.adjustments.exposure == 0.5
+        assert std.sys.Fs.read(to.image(new_beach)?.path)? == std.sys.Fs.read(from.image(beach)?.path)?
+        let media = to.open_media(new_red)?
+        assert media.media.original_name == "Red.MP4"
+        assert std.sys.Fs.read(media.path)? == std.sys.Fs.read(from.open_media(red)?.path)?
+
+        // What the video and canvas use is the new assets, and the library knows it.
+        let video = to.video(new_cut)?
+        assert video.tracks.len() == from.video(cut)?.tracks.len()
+        assert video.uses().len() == from.video(cut)?.uses().len()
+        assert video.uses().any({ u => u.asset == "$new_red" })
+        assert video.uses().any({ u => u.asset == "$new_beach" })
+        assert !video.uses().any({ u => u.asset == "$red" || u.asset == "$beach" })
+        assert to.usage(new_red)?.dependents.any({ a => a.id == new_cut })
+        let layers = to.saved_canvas(new_poster)?.layers
+        assert layers.any({ l => l.image_asset == .Some("$new_beach") })
+        assert to.usage(new_beach)?.dependents.any({ a => a.id == new_poster })
+
+        // And it plays.
+        assert is_red(to.video_frame(new_cut, at_frame(10), 64, 36)?.pixel(30, 20))
+        let _ = to.thumbnail(new_poster, 32)?
+    }
+}
+
+test "a damaged or partial project folder imports nothing" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.media.Native, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-bundle-bad")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let from = Service.open(sp.revisions.join(tmp.path(), "from"))?
+        let (project, _, red, _, _) = trip(from, tmp.path())?
+        let folder = sp.revisions.join(tmp.path(), "export")
+        let bundle = from.export_project(project, folder)?
+        let to = Service.open(sp.revisions.join(tmp.path(), "to"))?
+
+        assert (try to.import_project(tmp.path())) is .Err(_)
+        let manifest = sp.revisions.join(folder, "project.json")
+        let kept = std.sys.Fs.read(manifest)?
+        std.sys.Fs.write_atomic(manifest, "{\"format\":\"spectrum.project\",\"version\":99,\"project\":\"Trip\",\"assets\":[]}")?
+        assert (try to.import_project(folder)) is .Err(_)
+        std.sys.Fs.write(manifest, kept)?
+
+        // Other footage in the footage's place is found out once something is already added.
+        let footage: Vec<str> = []
+        for a in bundle.assets { if a.id == red { footage = a.files.clone() } }
+        let file = sp.revisions.join(sp.revisions.join(folder, "files"), footage[0])
+        let original = std.sys.Fs.read(file)?
+        let blue = sp.revisions.join(tmp.path(), "blue.mp4")
+        make_clip(["-f", "lavfi", "-i", "color=blue:s=64x36:r=30:d=2", "-c:v", "mpeg4"], blue)?
+        std.sys.Fs.write(file, std.sys.Fs.read(blue)?)?
+        let failed = try to.import_project(folder)
+        let .Err(e) = failed else { assert false; return }
+        assert "$e".contains("changed since it was exported")
+        assert to.assets()?.is_empty()
+        assert to.projects()?.is_empty()
+        assert to.trashed()?.is_empty()
+        assert stored_media(to)?.is_empty()
+
+        // A missing file stops it before anything is added.
+        std.sys.Fs.remove(file)?
+        assert (try to.import_project(folder)) is .Err(_)
+        assert to.assets()?.is_empty()
+
+        std.sys.Fs.write(file, original)?
+        assert to.import_project(folder)?.assets.len() == 4
+    }
+}

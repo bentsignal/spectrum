@@ -52,9 +52,15 @@ pub fn Service.import_media(s: Service, path: str) -> sp.library.Asset needs { s
 /// Copies a probed file into the media store and adds its asset, returning the file's length too.
 /// `progress` hears the bytes copied so far.
 priv fn take_media(s: Service, path: str, info: sp.media.MediaInfo, progress: u64 -> ()) -> (sp.library.Asset, u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    take_media_as(s, path, info, stem(path), sp.revisions.name_of(path), progress)?
+}
+
+/// `take_media` for a file whose asset is called `name` and which was first called `original`, as
+/// when it comes from another library.
+priv fn take_media_as(s: Service, path: str, info: sp.media.MediaInfo, name: str, original: str, progress: u64 -> ()) -> (sp.library.Asset, u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     let (file, bytes) = s.ingest(path, progress)?
     let kind: sp.library.AssetKind = if info.is_footage() { .Footage } else { .Audio }
-    let asset = s.store_media(stem(path), kind, sp.media.Media { file: file.clone(), original_name: sp.revisions.name_of(path), bytes, info: info.clone() })?
+    let asset = s.store_media(name, kind, sp.media.Media { file: file.clone(), original_name: original.clone(), bytes, info: info.clone() })?
     // Emptying the trash may have deleted the stored file just before this asset claimed it.
     if !sp.revisions.exists(sp.revisions.join(media_folder(s), file)) { let _ = s.ingest(path, progress)? }
     (asset, bytes)
