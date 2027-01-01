@@ -1,6 +1,8 @@
-/// Exporting images and canvases: a dialog for format, quality, and resolution (a share of full
-/// size, or a custom percent or width, with the height following), then the system's save dialog.
-/// The choices and the last folder carry over to the next export.
+/// Exporting from the grid and the header. Images and canvases get a dialog for format, quality,
+/// and resolution (a share of full size, or a custom percent or width, with the height following);
+/// videos one for format, size, and sound; footage and audio go out as the files that came in. Then
+/// the system's save dialog, or a folder for several at once. The choices and the last folder carry
+/// over to the next export.
 namespace sp.app
 
 /// Names and extensions; canvases offer the first two.
@@ -21,10 +23,28 @@ pub struct ExportSettings {
     priv full: (u32, u32) = UNKNOWN_SIZE
     /// Where the last export went.
     priv folder: str = ""
+    /// Which of `VIDEO_CODECS` videos are written with.
+    priv codec: u64 = 0
+    /// Which of `VIDEO_SHARES` videos are written at.
+    priv video_share: u64 = 0
+    priv sound: bool = true
+    /// Several being written: how many are done, of how many, and the share of the current one.
+    priv running: Option<(u64, u64, f32)> = .None
 }
 
 pub enum ExportMsg {
     Ask(sp.revisions.Id)
+    /// Export these, each by its kind.
+    AskMany(Vec<sp.revisions.Id>)
+    Codec(u64)
+    VideoShare(u64)
+    Sound
+    /// The dialog's button for anything but one picture: asks for a file, or a folder for several.
+    ChooseMany(Vec<sp.revisions.Id>)
+    /// The person picked the file in `ev.paths` for this one.
+    SaveOne(sp.revisions.Id)
+    /// The person picked the folder in `ev.paths` for these.
+    Folder(Vec<sp.revisions.Id>)
     Format(u64)
     Quality
     Share(u64)
@@ -36,13 +56,29 @@ pub enum ExportMsg {
     Show(str)
 }
 
-pub enum ExportWork { Picture { id: sp.revisions.Id, to: str, quality: u8, max_size: Option<u32> } }
-pub enum ExportDone { Picture { to: str, wrong: str } }
+pub enum ExportWork {
+    Picture { id: sp.revisions.Id, to: str, quality: u8, max_size: Option<u32> }
+    /// Each asset to its file, one after another. Pictures take `quality` and `scale`; videos
+    /// `codec`, `scale`, and `sound`; footage and audio are copied as they are.
+    Many { jobs: Vec<(sp.revisions.Id, str)>, quality: u8, scale: f32, codec: sp.media.VideoCodec, sound: bool }
+}
+pub enum ExportDone {
+    Picture { to: str, wrong: str }
+    Step { done: u64, count: u64, share: f32 }
+    /// Those written, and what stopped the rest.
+    Many { to: Vec<str>, wrong: str }
+}
 
 @derive(Copy, std.Eq, std.Hash)
 pub enum ExportField { Custom }
 
-pub struct ExportDialog { pub canvas: bool }
+pub struct ExportDialog {
+    pub canvas: bool
+    /// Videos, with their own choices.
+    pub videos: bool = false
+    /// How many are exported at once.
+    pub count: u64 = 1
+}
 
 /// The share of full size to export at, at most all of it. `typed` is what the custom field says.
 pub fn ExportSettings.scale(s: ExportSettings, typed: str) -> f32 {
@@ -67,7 +103,32 @@ pub fn ExportSettings.longest(s: ExportSettings, typed: str) -> Option<u32> {
 
 pub fn export_update(mut a: App, move m: ExportMsg, mut ev: Ev) needs { Outside } {
     match m {
-        .Ask(id) => ask_export(mut a, id)
+        .Ask(id) => ask_many(mut a, [id])
+        .AskMany(ids) => ask_many(mut a, ids)
+        .Codec(i) => a.export.codec = i
+        .VideoShare(i) => a.export.video_share = i
+        .Sound => a.export.sound = !a.export.sound
+        .ChooseMany(ids) => choose_many(mut a, ids)
+        .SaveOne(id) => {
+            if ev.paths.is_empty() { return }
+            let to = ev.paths[0].clone()
+            a.export.folder = sp.revisions.folder_of(to)
+            export_many(mut a, [(id, to)])
+        }
+        .Folder(ids) => {
+            if ev.paths.is_empty() { return }
+            let folder = ev.paths[0].clone()
+            a.export.folder = folder.clone()
+            let jobs: Vec<(sp.revisions.Id, str)> = []
+            let taken: Vec<str> = []
+            for id in ids {
+                let .Some(file) = file_name(a, id) else { continue }
+                let to = free_path(folder, file, taken)
+                taken.push(to.clone())
+                jobs.push((id, to))
+            }
+            export_many(mut a, jobs)
+        }
         .Format(i) => a.export.format = i
         .Quality => a.export.quality = ev.value
         .Share(i) => a.export.share = i
@@ -134,7 +195,14 @@ priv fn pictures_folder() -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 pub fn export_work(root: str, move w: ExportWork) -> ExportDone needs { Away } {
-    match w { .Picture { id, to, quality, max_size } => .Picture { wrong: problem(try export_picture(root, id, to, quality, max_size)), to } }
+    match w {
+        .Picture { id, to, quality, max_size } => .Picture { wrong: problem(try export_picture(root, id, to, quality, max_size)), to }
+        .Many { jobs, quality, scale, codec, sound } => {
+            let to: Vec<str> = []
+            let r = try export_each(root, jobs, quality, scale, codec, sound, mut to)
+            .Many { to, wrong: problem(r) }
+        }
+    }
 }
 
 priv fn export_picture(root: str, id: sp.revisions.Id, to: str, quality: u8, max_size: Option<u32>) needs { Away } fails { sp.base.Fault } {
@@ -142,14 +210,26 @@ priv fn export_picture(root: str, id: sp.revisions.Id, to: str, quality: u8, max
 }
 
 pub fn export_done(mut a: App, move d: ExportDone) needs { Outside } {
-    let .Picture { to, wrong } = move d
-    if wrong != "" { a.say_error(wrong); return }
-    a.ui.notify(notice(.Success, "Exported ${sp.revisions.name_of(to)}.").action("Show", .Export(.Show(to))))
+    match d {
+        .Step { done, count, share } => a.export.running = .Some((done, count, share))
+        .Many { to, wrong } => {
+            a.export.running = .None
+            if wrong != "" { a.say_error(wrong) }
+            if to.is_empty() { return }
+            let said = if to.len() == 1 { "Exported ${sp.revisions.name_of(to[0])}." } else { "Exported ${to.len()} files." }
+            a.ui.notify(notice(.Success, said).action("Show", .Export(.Show(to[0].clone()))))
+        }
+        .Picture { to, wrong } => {
+            if wrong != "" { a.say_error(wrong); return }
+            a.ui.notify(notice(.Success, "Exported ${sp.revisions.name_of(to)}.").action("Show", .Export(.Show(to))))
+        }
+    }
 }
 
 priv fn small_label(s: str) -> El { div().text_xs().text_color(rgb(MUTED)).say(s.clone()) }
 
 pub fn export_body(a: App, d: ExportDialog) -> El {
+    if d.videos { return video_export_body(a) }
     let s = a.export
     let formats: Vec<Segment> = []
     for i in 0..if d.canvas { 2u64 } else { EXPORT_FORMATS.len() } { formats.push(Segment { label: EXPORT_FORMATS[i].0, msg: .Export(.Format(i)) }) }
@@ -162,9 +242,10 @@ pub fn export_body(a: App, d: ExportDialog) -> El {
         let units: Vec<Segment> = [Segment { label: "Percent", msg: .Export(.InPixels(false)) }, Segment { label: "Width px", msg: .Export(.InPixels(true)) }]
         size = size.child(div().flex().items_center().gap(u(2.0))
             .child(div().w(120.0).child(field(a.ui, .Export(.Custom), FieldLook {})))
-            .child(div().w(170.0).child(segmented("export-unit", units, if s.in_pixels { 1 } else { 0 }))))
+            .child(if d.count == 1 { div().w(170.0).child(segmented("export-unit", units, if s.in_pixels { 1 } else { 0 })) } else { div().say("%") }))
     }
-    size = size.child(div().text_sm().text_color(rgb(MUTED)).say("$width × $height px"))
+    if d.count == 1 { size = size.child(div().text_sm().text_color(rgb(MUTED)).say("$width × $height px")) }
+    if d.count > 1 { size = size.child(div().text_sm().text_color(rgb(MUTED)).say("Each at ${fixed(s.scale(a.ui.value(.Export(.Custom))) * 100.0, 0)}% of its own size")) }
     let e = div().flex().flex_col().gap(u(5.0))
         .child(div().flex().flex_col().gap(u(2.0)).child(small_label("Format")).child(segmented("export-format", formats, s.format)))
     if s.format == 0 { e = e.child(slider_row(a, "Quality", fixed(s.quality, 0), Slide { id: "export-quality", value: s.quality, min: 1.0, on: .Export(.Quality) })) }

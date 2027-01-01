@@ -311,7 +311,8 @@ priv fn asset_menu(mut a: App, id: sp.revisions.Id, ids: Vec<sp.revisions.Id>) n
     if media {
         m = m.item("Add at playhead", on_timeline(.AddAt { id, insert: false })).item("Insert at playhead", on_timeline(.AddAt { id, insert: true })).separator()
     }
-    if n == 1 { m = m.item("Export…", .Export(.Ask(id))).item("Rename…", .Grid(.Rename(id))) }
+    if export_as(a, ids) is .Some(_) { m = m.item(if n == 1 { "Export…" } else { "Export $n…" }, .Export(.AskMany(ids.clone()))) }
+    if n == 1 { m = m.item("Rename…", .Grid(.Rename(id))) }
     m = m.item("Add to project…", .Grid(.AddTo(ids.clone())))
     let images: Vec<sp.revisions.Id> = []
     if a.store is .Some(s) { for i in ids { if s.is_image(i) { images.push(i) } } }

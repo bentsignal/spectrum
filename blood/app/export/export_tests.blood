@@ -18,3 +18,14 @@ test "an exported file is named without the ending the asset has" {
     assert without_extension("Day 1/2") == "2" && without_extension("Day 1/") == "Day 1" && without_extension("a\\b.png") == "b"
     assert without_extension("Dusk") == "Dusk" && without_extension(".hidden") == ".hidden"
 }
+
+test "several exports to one folder get their own names" {
+    provide { std.sys.Host } {
+        let folder = "no such folder"
+        let first = free_path(folder, "Dusk.mp4", [])
+        assert first == sp.revisions.join(folder, "Dusk.mp4")
+        let second = free_path(folder, "Dusk.mp4", [first.clone()])
+        assert second == sp.revisions.join(folder, "Dusk 2.mp4")
+        assert free_path(folder, "Dusk.mp4", [first, second]) == sp.revisions.join(folder, "Dusk 3.mp4")
+    }
+}

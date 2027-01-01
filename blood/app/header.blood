@@ -48,5 +48,6 @@ pub fn header(a: App) -> El {
         let exported: Option<sp.revisions.Id> = match a.open { .Image(id) => .Some(id), .Canvas(id) => .Some(id), _ => .None }
         if exported is .Some(id) { row = row.child(button("export").ghost().small().label("Export…").on_click(.Export(.Ask(id))).el()) }
     }
+    if export_status(a) is .Some(said) { row = row.child(div().text_sm().text_color(rgb(MUTED)).say(said)) }
     row
 }
