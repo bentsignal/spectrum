@@ -10,7 +10,9 @@
 # Needs `vpk` on PATH, of the version .github/workflows/packages.yml names, and on Windows FFMPEG_DIR
 # as build.sh does. On a Mac the app is signed with SPECTRUM_CODESIGN_IDENTITY (for this computer only
 # without it), and notarized when SPECTRUM_NOTARY_PROFILE names a profile in SPECTRUM_KEYCHAIN; give
-# build.sh SPECTRUM_VERSION and, for an id of your own, SPECTRUM_BUNDLE_ID.
+# build.sh SPECTRUM_VERSION and, for an id of your own, SPECTRUM_BUNDLE_ID. On Windows the programs and
+# the installer are signed when SPECTRUM_WINDOWS_SIGN_PARAMS holds SignTool's options, and then the
+# installer must come out signed.
 set -euo pipefail
 cd "$(dirname "$0")"
 track="${1:?usage: pack.sh <stable|pr> <version> [package id]}"
@@ -86,9 +88,15 @@ built_as "$app/spectrum-desktop.exe"
 "$app/spectrum-desktop.exe" --version
 "$app/spectrum.exe" --version
 
+signing=()
+if [ -n "${SPECTRUM_WINDOWS_SIGN_PARAMS:-}" ]; then signing=(--signParams "$SPECTRUM_WINDOWS_SIGN_PARAMS"); fi
 vpk pack -u "$id" -v "$version" -p "$app" -e spectrum-desktop.exe --packTitle "$title" \
-  -i ../assets/branding/windows/Spectrum.ico -c "$channel" -o "$work" --delta None
+  -i ../assets/branding/windows/Spectrum.ico -c "$channel" -o "$work" --delta None "${signing[@]}"
 setup=("$work"/*Setup.exe)
 cp -- "${setup[0]}" "$out/$id-Windows-Setup.exe"
+if [ -n "${SPECTRUM_WINDOWS_SIGN_PARAMS:-}" ]; then
+  powershell -NoProfile -Command "if ((Get-AuthenticodeSignature -LiteralPath '$out/$id-Windows-Setup.exe').Status -ne 'Valid') { exit 1 }" \
+    || { echo "The installer is not signed." >&2; exit 1; }
+fi
 cp -- "$work/releases.$channel.json" "$work"/*-full.nupkg "$out/"
 ls -l "$out"
