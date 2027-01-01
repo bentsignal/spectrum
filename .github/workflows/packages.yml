@@ -66,6 +66,28 @@ jobs:
           app-password: ${{ secrets.SPECTRUM_APPLE_APP_PASSWORD }}
       - name: Build
         run: bash blood/build.sh
+      # Windows releases are signed with the owner's Azure Artifact Signing certificate, through
+      # Microsoft's SignTool plug-in: its login may only sign. Dev builds are not signed, which
+      # spares the account's 5,000 signatures a month; they are installed from inside Spectrum,
+      # where Windows asks nothing.
+      - name: Get ready to sign
+        if: runner.os == 'Windows' && inputs.track == 'stable' && vars.SPECTRUM_WINDOWS_SIGNING_ENABLED == 'true'
+        shell: pwsh
+        env:
+          ENDPOINT: ${{ vars.SPECTRUM_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.SPECTRUM_SIGNING_ACCOUNT }}
+          PROFILE_NAME: ${{ vars.SPECTRUM_SIGNING_PROFILE }}
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'signing-client.zip'
+          curl.exe -fsSL --retry 5 --retry-all-errors -o $package 'https://www.nuget.org/api/v2/package/Microsoft.ArtifactSigning.Client/1.0.146'
+          if ((Get-FileHash $package).Hash -ne '7761E5D8F31E54B764DA21D33CD8B0A2940E1B05526C7DFCB5E94B0431426F70') { throw 'the signing client is not the file expected' }
+          $client = Join-Path $env:RUNNER_TEMP 'signing-client'
+          Expand-Archive $package $client
+          $dlib = Join-Path $client 'bin\x64\Azure.CodeSigning.Dlib.dll'
+          if ((Get-AuthenticodeSignature $dlib).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'the signing client is not signed by Microsoft' }
+          $metadata = Join-Path $env:RUNNER_TEMP 'signing.json'
+          @{ Endpoint = $env:ENDPOINT; CodeSigningAccountName = $env:ACCOUNT; CertificateProfileName = $env:PROFILE_NAME } | ConvertTo-Json | Set-Content $metadata -Encoding ascii
+          "SPECTRUM_WINDOWS_SIGN_PARAMS=/fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib `"$dlib`" /dmdf `"$metadata`"" >> $env:GITHUB_ENV
       # vpk is a .NET tool; this also tells it where .NET lives (DOTNET_ROOT).
       - uses: actions/setup-dotnet@v5
         with:
@@ -75,6 +97,10 @@ jobs:
           dotnet tool install -g vpk --version "$VPK_VERSION"
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Pack
+        env:
+          AZURE_TENANT_ID: ${{ vars.SPECTRUM_AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.SPECTRUM_AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.SPECTRUM_AZURE_CLIENT_SECRET }}
         run: bash blood/pack.sh "${{ inputs.track }}" "${{ inputs.version }}"
       - uses: actions/upload-artifact@v7
         with:

@@ -68,9 +68,11 @@ the last release. Before it is published, a throwaway Mac and Windows computer
 install the newest release, make a library with it, update it to the new one,
 and check that nothing in the library changed (`blood/screens/update.py`). Each
 release carries a download per system (`Spectrum-macOS.dmg`, signed and
-notarized, and `Spectrum-Windows-Setup.exe`, unsigned, so SmartScreen asks
-once), and the Velopack package and feed each system updates from, such as
-`releases.stable-osx.json`. New users download one of the first two from the
+notarized, and `Spectrum-Windows-Setup.exe`, signed in CI with the owner's Azure
+Artifact Signing certificate through a login that may only sign; see
+`.github/workflows/packages.yml`), and the Velopack package and feed each
+system updates from, such as `releases.stable-osx.json`. Dev builds are not
+signed: they install from inside Spectrum, where Windows asks nothing. New users download one of the first two from the
 [latest release](https://github.com/bentsignal/spectrum/releases/latest).
 
 Every push to a pull request gets a **dev build**, release `dev-pr-<number>`,
