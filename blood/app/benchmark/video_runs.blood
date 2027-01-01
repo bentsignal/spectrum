@@ -107,7 +107,7 @@ priv fn video_trim(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome ne
 }
 
 /// Whether two edits look the same: tracks, background, size, and rate.
-priv fn same_edit(a: sp.video.Video, b: sp.video.Video) -> bool { a.tracks == b.tracks && a.background == b.background && a.width == b.width && a.height == b.height && a.rate == b.rate }
+priv fn same_edit(a: sp.video.Video, b: sp.video.Video) -> bool { a.tracks == b.tracks && a.markers == b.markers && a.background == b.background && a.width == b.width && a.height == b.height && a.rate == b.rate }
 
 /// The edit as it is saved, read through the library the app has open: opening it anew on the main
 /// thread would count as the app's own lateness.
