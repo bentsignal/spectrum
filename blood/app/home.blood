@@ -55,7 +55,6 @@ pub fn home_update(mut a: App, move m: HomeMsg, mut ev: Ev) needs { Outside } {
 pub fn projects_sidebar(a: App) -> El {
     div().flex().flex_col().gap(u(5.0))
         .child(button("new-project").primary().icon(.Plus).label("New project").on_click(.Home(.New)).el().w_full())
-        .child(button("import-project").ghost().label("Import project…").tooltip("Opens a project exported from another library, such as a release's in a dev build.").on_click(.Home(.ChooseImport)).el().w_full())
         .child(field(a.ui, .ProjectSearch, FieldLook { prefix: .Some(search_mark()), cleanable: true }).w(FIELD_WIDTH))
 }
 
@@ -70,6 +69,17 @@ priv fn App.matching_projects(a: App) -> Vec<sp.revisions.Id> {
 }
 
 pub fn projects_grid(a: App, room: f32) -> El {
+    let grid = project_covers(a, room)
+    if !sp.library.is_dev() || a.store.is_none() { return grid }
+    // Dev builds keep their own library, so testing one starts by bringing a project in. Out of the
+    // way, since nothing else needs it.
+    div().relative().size_full().child(grid)
+        .child(div().absolute().right(u(4.0)).bottom(u(4.0))
+            .child(button("import-project").outline().small().label("Import project…")
+                .tooltip("Adds a project exported from another library.").on_click(.Home(.ChooseImport)).el()))
+}
+
+priv fn project_covers(a: App, room: f32) -> El {
     let .Some(store) = a.store else { return library_closed(a) }
     if store.projects.is_empty() {
         return empty("No projects yet", "Projects group assets from your library for a piece of work.")
