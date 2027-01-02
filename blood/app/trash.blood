@@ -54,7 +54,7 @@ pub fn deleting_body(d: Deleting) -> El {
 pub fn dialog_body(a: App, k: DialogKind) -> El {
     match k {
         .Rename => field(a.ui, .Rename, FieldLook {})
-        .NewProject => field(a.ui, .NewProject, FieldLook {})
+        .NewProject => new_project_body(a)
         .Say(s) => div().text_sm().text_color(rgb(MUTED)).say(s.clone())
         .Delete(d) => deleting_body(d)
         .Export(d) => export_body(a, d)

@@ -343,9 +343,9 @@ priv fn asset_menu(mut a: App, id: sp.revisions.Id, ids: Vec<sp.revisions.Id>) n
     let images: Vec<sp.revisions.Id> = []
     if a.store is .Some(s) { for i in ids { if s.is_image(i) { images.push(i) } } }
     if !images.is_empty() {
-        let cmd = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
-        m = m.separator().keyed("Rotate left", "$cmd[", true, .Grid(.Turn { ids: images.clone(), clockwise: false }))
-            .keyed("Rotate right", "$cmd]", true, .Grid(.Turn { ids: images.clone(), clockwise: true }))
+        let mac = std.os.target() is .MacOs
+        m = m.separator().keyed("Rotate left", if mac { "⇧⌘R" } else { "Ctrl+Shift+R" }, true, .Grid(.Turn { ids: images.clone(), clockwise: false }))
+            .keyed("Rotate right", if mac { "⌘R" } else { "Ctrl+R" }, true, .Grid(.Turn { ids: images.clone(), clockwise: true }))
         if n == 1 { m = m.item("Copy edits", .Grid(.CopyEdits(id))) }
         if a.copied_edits.is_some() {
             let label = if images.len() == 1 { "Paste edits" } else { "Paste edits onto ${images.len()} images" }

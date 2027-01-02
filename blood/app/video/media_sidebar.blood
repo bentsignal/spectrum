@@ -28,7 +28,6 @@ pub fn video_media_sidebar(a: App) -> El {
             .on_mouse_down(.Right, .Grid(.MediaMenu(m.id))))
     }
     div().flex().flex_col().gap(u(3.0))
-        .child(field(a.ui, timeline_box(.Media), FieldLook { size: .Small }))
+        .child(field(a.ui, timeline_box(.Media), FieldLook { prefix: .Some(icon_small(.Search).text_color(rgb(MUTED))) }))
         .child(div().flex().flex_wrap().gap(10.0).children(tiles))
-        .child(small_note("Drag onto a track, or choose one and press , to insert or . to overwrite at the playhead. Right-click to play, rename, or delete."))
 }

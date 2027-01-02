@@ -48,6 +48,7 @@ pub fn open_peek(mut a: App, id: sp.revisions.Id, list: Vec<sp.revisions.Id>) ne
     } else if a.video.is_some() { back_to = .Some(a.playhead()) }
     let _ = let_go(mut a, false)
     if (a.video.is_some() || borrowed) && a.is_playing() { a.playback.play_at(0) }
+    if !borrowed && plays(asset.kind) && a.video.is_some() { a.behind_peek = std.mem.take(mut a.playback.picture) }
     borrowed = borrowed || plays(asset.kind)
     a.peek = .Some(Peek { id, name: asset.name.clone(), kind: asset.kind, list: list.clone(), back_to, muted, borrowed })
     set_focus(mut a, .Workspace)
@@ -79,6 +80,9 @@ priv fn let_go(mut a: App, restore: bool) -> bool needs { Outside } {
     // Not `close_player`: closing the playback would throw away the edit's rendered preview.
     if plays(p.kind) && std.mem.take(mut a.player) is .Some(player) { if player.waveform is .Some(image) { a.ui.win.free_image(image) } }
     if restore && p.borrowed {
+        // The edit's frame goes back on screen at once; the engine's next frame of it replaces it.
+        if a.playback.picture is .Some(played) { a.ui.win.free_image(played.image) }
+        a.playback.picture = std.mem.take(mut a.behind_peek)
         if a.video is .Some(v) {
             a.playback.open_video("${v.id}", v.doc)
             a.playback.seek(p.back_to ?? sp.time.Time.zero())

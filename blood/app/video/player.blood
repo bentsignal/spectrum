@@ -189,6 +189,7 @@ priv fn waveform_picture(levels: Vec<f32>) -> sp.imaging.Pixels {
 /// The window lost its pictures: asks for the frame on screen again.
 pub fn show_played_again(mut a: App) needs { sp.window.Native } {
     a.playback.picture = .None
+    a.behind_peek = .None
     if a.can_play() && !a.is_playing() { let at = a.playhead(); a.playback.seek(at) }
     let .Some(p) = std.mem.take(mut a.player) else { return }
     let drawn = p.waveform.is_some()

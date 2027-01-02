@@ -164,6 +164,7 @@ priv fn Window.event(mut w: Window, r: Raw) -> Option<Event> needs { Native } {
             }
             .Some(.Picked(paths))
         }
+        23 => .Some(.Opened(waiting_names(r.text)))
         _ => .None
     }
 }

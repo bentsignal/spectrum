@@ -66,6 +66,20 @@ static void no_files(void) {
 - (void)concludeDragOperation:(id<NSDraggingInfo>)info { no_files(); }
 @end
 
+// ---- Files the system opens with the app ----
+
+void shell_opened(NSArray<NSURL *> *urls) {
+    static Bytes paths;
+    paths.len = 0;
+    for (NSURL *u in urls) {
+        if (u.fileURL) add_path(&paths, u.path);
+    }
+    if (!paths.len) return;
+    SpEvent e = {SP_OPENED};
+    tell_event(&e, paths.data, paths.len);
+    sp_window_wake();
+}
+
 // ---- File dialogs ----
 
 static bool asking;

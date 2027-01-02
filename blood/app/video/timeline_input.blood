@@ -1,6 +1,6 @@
 /// The timeline's input. Pressing a clip selects it and starts the current tool's drag (move or
 /// trim with Select, ripple trim, roll, slip, slide); the Razor cuts where clicked. Edges and moves
-/// snap to the playhead and other clips' edges. The grip above the ruler sets how tall the timeline
+/// snap to the playhead, markers, and other clips' edges, and so does the playhead. The grip above the ruler sets how tall the timeline
 /// is (a double-click resets it), the line below a track its height, and dragging a track's name
 /// moves the track. The wheel zooms around the pointer, as in Vegas; sideways, or with Shift, Ctrl,
 /// or Cmd, it scrolls time; over the track names, or with Alt, it scrolls the tracks. The bar along
@@ -49,7 +49,7 @@ pub fn timeline_down(mut a: App, ev: Ev) needs { Outside } {
         .Marker(id) => {
             if ev.clicks == 2 { rename_marker(mut a, id); return }
             // A click goes to the marker; dragging moves it.
-            if marker_of(open.doc, id) is .Some(m) { seek_to(mut a, m.at, false) }
+            if marker_of(open.doc, id) is .Some(m) { a.playback.seek(m.at); a.ui.stale = true }
         }
         .Clip { clip, .. } => {
             if open.tool == .Razor {
@@ -129,15 +129,16 @@ priv fn VideoEditor.clip_drag(v: VideoEditor, clip: u64, edge: Option<sp.video.E
     }
 }
 
-/// Moves the playhead; with `snaps`, to a clip's edge, In, or Out that is near.
-priv fn seek_to(mut a: App, time: sp.time.Time, snaps: bool) {
-    let to = a.near_edge(time, snaps)
+/// Moves the playhead, to a clip's edge, a marker, In, or Out that is near while snapping is on.
+/// Shift does the opposite of snapping for the moment.
+priv fn seek_to(mut a: App, time: sp.time.Time, shift: bool) {
+    let to = a.near_edge(time, shift)
     a.playback.seek(to)
     a.ui.stale = true
 }
 
-priv fn App.near_edge(a: App, time: sp.time.Time, snaps: bool) -> sp.time.Time {
-    if a.video is .Some(v) && snaps { v.view().snapped_time(v.doc, v.marks(), time) } else { time }
+priv fn App.near_edge(a: App, time: sp.time.Time, shift: bool) -> sp.time.Time {
+    if a.video is .Some(v) && v.snapping != shift { v.view().snapped_time(v.doc, v.marks(), time) } else { time }
 }
 
 /// Notes what a right-click was on, selecting the clip or keyframe if it was not, and opens its

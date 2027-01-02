@@ -138,6 +138,9 @@ pub struct App {
     pub player: Option<Player> = .None
     /// An asset shown over everything, from a grid: its preview.
     pub peek: Option<Peek> = .None
+    /// The open video's frame, kept on screen behind a preview that has the playback, so the
+    /// editor does not show what the preview plays.
+    pub behind_peek: Option<PlayedFrame> = .None
     pub video: Option<VideoEditor> = .None
     /// What plays, for either.
     pub playback: Playback = Playback {}

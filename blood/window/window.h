@@ -57,6 +57,7 @@ enum {
     SP_WAKE,
     SP_LOST,       // the graphics card was reset: every texture is gone
     SP_PICKED,     // text: paths, each ended by a zero; none when the person cancelled
+    SP_OPENED,     // text: paths, each ended by a zero: files the system asks the app to open
 };
 enum { SP_BUTTON_LEFT, SP_BUTTON_RIGHT, SP_BUTTON_MIDDLE, SP_BUTTON_BACK, SP_BUTTON_FORWARD };
 enum { SP_CTRL = 1, SP_SHIFT = 2, SP_ALT = 4, SP_META = 8 };

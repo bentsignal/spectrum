@@ -24,8 +24,10 @@ pub enum Shortcut {
     Copy
     Cut
     Paste
-    /// Ctrl+] and Ctrl+[: the selected images, or the open one, a quarter turn.
+    /// Ctrl+R, and Ctrl+Shift+R the other way: the selected images, or the open one, a quarter turn.
     Turn(bool)
+    /// Ctrl+[: back out of what is open, as the sidebar's back button does.
+    Back
     Guides
     Snapping
     Deselect
@@ -54,6 +56,7 @@ pub fn shortcut_of(k: KeyIn) -> Option<Shortcut> {
             "c" => .Some(.CopyEdits)
             "v" => .Some(.PasteEdits)
             "i" => .Some(.Invert)
+            "r" => .Some(.Turn(false))
             ";" => .Some(.Snapping)
             "=" => .Some(.ZoomIn)
             _ => .None
@@ -71,8 +74,8 @@ pub fn shortcut_of(k: KeyIn) -> Option<Shortcut> {
             "c" => .Some(.Copy)
             "x" => .Some(.Cut)
             "v" => .Some(.Paste)
-            "]" => .Some(.Turn(true))
-            "[" => .Some(.Turn(false))
+            "r" => .Some(.Turn(true))
+            "[" => .Some(.Back)
             ";" => .Some(.Guides)
             "d" => .Some(.Deselect)
             "=" => .Some(.ZoomIn)
@@ -153,6 +156,7 @@ pub fn do_shortcut(mut a: App, s: Shortcut) needs { Outside } {
         .Cut => { if a.video.is_some() { cut_video_clips(mut a) } }
         .Paste => { if a.video.is_some() { paste_video_clips(mut a) } else { paste_layer(mut a) } }
         .Turn(clockwise) => turn_images(mut a, .None, clockwise)
+        .Back => back(mut a)
         .Guides => toggle_guides(mut a)
         .Snapping => toggle_snapping(mut a)
         .Deselect => deselect(mut a)

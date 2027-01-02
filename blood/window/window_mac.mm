@@ -517,6 +517,9 @@ static bool redraws_lights(void) {
 }
 
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app { return YES; }
+
+// Comes once launching is done, also for the file the app was started to open.
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls { shell_opened(urls); }
 @end
 
 static void start_app(void) {

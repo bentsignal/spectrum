@@ -89,6 +89,8 @@ priv fn start(root: str, move script: Option<Script>, bench: Option<Bench>, outp
     open_library(mut a, false)
     start_following(mut a)
     if bench is .None { watch_for_updates(mut a) }
+    // Windows starts the app with a project's file that was double-clicked.
+    if bench.is_none() && script.is_none() { open_files(mut a, opened_at_start()) }
     // Beside the playback engine, whose threads end with it.
     let held = move script
     sp.program.run(sp.program.Options { output }) { mut engine => run(mut a, mut engine, std.mem.take(mut held), bench, works) }

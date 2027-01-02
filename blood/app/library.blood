@@ -271,6 +271,18 @@ pub fn open_new_project(mut a: App) needs { Outside } {
     set_focus(mut a, .Field(.NewProject))
 }
 
+/// A name for the new project, which Enter creates; or a project exported as a `.spectrum` file to
+/// bring in instead, as a new project whatever it was called.
+pub fn new_project_body(a: App) -> El {
+    let e = div().flex().flex_col().gap(u(3.0)).child(field(a.ui, .NewProject, FieldLook {}))
+    // Assets on their way into the new project have nowhere to go in an imported one.
+    if !a.pending_add.is_empty() { return e }
+    e.child(div().flex().items_center().gap(u(2.0))
+        .child(div().text_xs().text_color(rgb(FAINT)).say("Or bring in one exported from Spectrum."))
+        .child(div().flex_1())
+        .child(button("import-project").ghost().small().label("Import a project…").on_click(.Home(.ImportInstead)).el()))
+}
+
 /// Asks for a new name for `what`.
 pub fn open_rename(mut a: App, title: str, now: str, what: Renaming) needs { Outside } {
     a.ui.set_value(.Rename, now)

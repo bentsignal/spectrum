@@ -206,6 +206,8 @@ pub enum Event {
     FilesOver { x: f32, y: f32, count: u32 }
     FilesGone
     Dropped { paths: Vec<str>, x: f32, y: f32 }
+    /// The system asks the app to open these files, as when one is double-clicked in Finder.
+    Opened(Vec<str>)
     /// The person asked to close the window. It stays open until `close`.
     Close
     /// The system wants the window drawn again.

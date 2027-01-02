@@ -211,6 +211,25 @@ test "the arrows move selected clips a frame, and the playhead when none is sele
     }
 }
 
+test "the playhead snaps to a clip's start while snapping is on, and Shift lets go" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let folder = std.r#test.TempDir.with_prefix("sp_app_playhead_snap")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let a = editor_app(folder.path())?
+        video_commands(mut a, [a_clip(1.0, 2.0)])
+        let (start, near) = (sp.time.Time.from_seconds(1.0), sp.time.Time.from_seconds(1.01))
+        seek_to(mut a, near, false)
+        assert a.playhead() == start
+        seek_to(mut a, near, true)
+        assert a.playhead() == near
+        a.with_video() { mut v => v.snapping = false }
+        seek_to(mut a, near, false)
+        assert a.playhead() == near
+        seek_to(mut a, near, true)
+        assert a.playhead() == start
+    }
+}
+
 priv fn first_clip(doc: sp.video.Video) -> sp.video.Clip {
     for t in doc.tracks { for c in t.clips { return c.clone() } }
     doc.tracks[0].clips[0].clone()
