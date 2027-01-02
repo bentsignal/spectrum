@@ -165,6 +165,34 @@ test "sound is the same in small windows as in one, and after a jump" {
     }
 }
 
+test "after a jump into clips cut in a row, the sound played is the same as straight through" {
+    provide { sp.media.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("sp_program_jump")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("counting.mp4")?
+        counting_clip(path)?
+        let v = sp.video.Video.new("Edit", 64, 48, NTSC)
+        let _ = counting_video(mut v, CLIP, 60)?
+        for cut in [20i64, 40] { let _ = sp.video.apply(mut v, .Split { at: at(cut), clips: [] })? }
+        let whole = Vec.filled<f32>(72000 * 2, 0.0)
+        let p = Program.new()
+        defer Program.close(move p)
+        p.set_file(CLIP, path)
+        p.sound(v, sp.time.Time.zero(), mut whole)?
+        assert loudest(whole) > 0.05
+        // Into the second clip in the pieces the player reads, with the readers left where the
+        // last play ended, and on across the cut into the third.
+        for jump in [50000u64, 43210, 50000] {
+            let piece = Vec.filled<f32>(SOUND_PIECE * 2, 0.0)
+            for n in 0..4u64 {
+                let from = jump + n * SOUND_PIECE
+                p.sound(v, sp.time.Time.from_samples(from.to_i64(), RATE), mut piece)?
+                for i in 0..SOUND_PIECE * 2 { assert std.f32.abs(piece[i] - whole[from * 2 + i]) < 0.002 }
+            }
+        }
+    }
+}
+
 test "an export holds every frame and the sound, and stopping one costs nothing" {
     provide { sp.media.Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks } {
         let folder = std.r#test.TempDir.with_prefix("sp_program_export")?

@@ -7,6 +7,11 @@ namespace sp.program
 priv const SOUND_AHEAD: u64 = 48000
 /// Stereo frames read at a time.
 priv const SOUND_PIECE: u64 = 4096
+/// Sound waiting before it starts to play: a quarter second. The output holds less than a tenth, so
+/// starting on the first piece left the next read under 85 ms to arrive, and the first read at a
+/// new place (the file not cached yet, a clip's file opened) can take longer: the output ran dry
+/// and crackled at the start.
+priv const START_AHEAD: u64 = 3 * SOUND_PIECE
 
 /// What the sound threads play.
 priv enum SoundScene {
@@ -106,10 +111,7 @@ priv fn make_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.s
         let frames = try { stage.read(mut piece)? } catch { _ => 0u64 }
         let kept = std.sync.Shared.with_mutex(desk) { mut d =>
             if d.generation != playing { return false }
-            d.make_room()
-            for i in 0..frames * 2 { d.waiting.push(piece[i]) }
-            d.playing = true
-            d.ended = frames < SOUND_PIECE
+            take_in(mut d, piece, frames)
             true
         }
         if !kept || frames < SOUND_PIECE { active = .None }
@@ -119,6 +121,15 @@ priv fn make_sound(desk: std.sync.Shared<std.sync.Mutex<SoundDesk>>, bell: std.s
     let SoundStage { readers, program, .. } = move stage
     readers.drain_with { move r => r.close() }
     program.close()
+}
+
+/// Adds `frames` stereo frames read, fewer than a piece at the end of the sound. It plays once
+/// enough waits, or all of it does.
+priv fn take_in(mut d: SoundDesk, piece: [f32], frames: u64) {
+    d.make_room()
+    for i in 0..frames * 2 { d.waiting.push(piece[i]) }
+    d.ended = frames < SOUND_PIECE
+    if d.ended || d.waiting.len() - d.taken >= START_AHEAD * 2 { d.playing = true }
 }
 
 /// Drops what has played once it is worth moving the rest.
