@@ -167,6 +167,8 @@ pub fn do_shortcut(mut a: App, s: Shortcut) needs { Outside } {
 /// Arrows step frames in the player and jump between cuts in a video, move through the mode list
 /// while it is open, and nudge the selected layer otherwise.
 priv fn nudge_or_step(mut a: App, x: i32, y: i32) needs { Outside } {
+    // In the video editor, selected clips move; with none, the playhead does.
+    if x != 0 && a.open is .Video(_) && nudge_clips(mut a, x.to_i64()) { return }
     if x != 0 && step_frames(mut a, x) { return }
     if (y == 1 || y == -1) && a.mode_menu { step_mode(mut a, y); return }
     if (y == 1 || y == -1) && a.video.is_some() { jump_to_cut(mut a, y > 0); return }
