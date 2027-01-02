@@ -23,6 +23,15 @@ pub fn Library.use_media(l: Library, asset: sp.revisions.Id, file: str) needs { 
     let _ = writing(l) { mut x => try run(mut x, "INSERT OR IGNORE INTO media_uses VALUES(?1,?2)", [key(asset), text(file)]) }?
 }
 
+/// Marks stored media files as no longer wanted, such as those a failed import brought in, so that
+/// `delete_unused_media` deletes them unless an asset uses them.
+pub fn Library.release_media(l: Library, files: [str]) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    if files.is_empty() { return }
+    let _ = writing(l) { mut x => try {
+        for file in files { let _ = run(mut x, "INSERT OR IGNORE INTO media_released VALUES(?1)", [text(file)])? }
+    } }?
+}
+
 /// Deletes media files no asset uses: those that `forget` released, and any left by an import that
 /// never finished. Returns their names.
 pub fn Library.delete_unused_media(l: Library) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {

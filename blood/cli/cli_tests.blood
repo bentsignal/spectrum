@@ -110,11 +110,12 @@ test "a project exported from one library imports into another with new ids" {
         let trip = ask(from, ["import", picture(tmp.path(), "a.png", 4, 4, grey)?, "--new-project", "Trip"])?
         let project = at(trip, "project")?
         let image = at(trip, "assets.0.id")?
-        let folder = sp.revisions.join(tmp.path(), "Trip")
-        let exported = ask(from, ["projects", "export", project.clone(), folder.clone()])?
+        let file = sp.revisions.join(tmp.path(), "Trip")
+        let exported = ask(from, ["projects", "export", project.clone(), file.clone()])?
         assert at(exported, "assets.0.id")? == image
+        assert at(exported, "exported")? == "$file.spectrum"
         assert (try ask(from, ["projects", "export", project.clone(), sp.revisions.join(from, "inside")])) is .Err(_)
-        let arrived = ask(to, ["projects", "import", folder.clone(), "--name", "Holiday"])?
+        let arrived = ask(to, ["projects", "import", "$file.spectrum", "--name", "Holiday"])?
         assert at(arrived, "project.name")? == "Holiday"
         assert at(arrived, "was.0")? == image
         assert at(arrived, "assets.0.name")? == "a"

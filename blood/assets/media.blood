@@ -66,6 +66,14 @@ priv fn take_media_as(s: Service, path: str, info: sp.media.MediaInfo, name: str
     (asset, bytes)
 }
 
+/// Adds an asset for footage or audio already in the media store at `path`, under its content's
+/// name, as importing a project puts it there.
+priv fn claim_media(s: Service, path: str, info: sp.media.MediaInfo, name: str, original: str) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let st = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    let kind: sp.library.AssetKind = if info.is_footage() { .Footage } else { .Audio }
+    s.store_media(name, kind, sp.media.Media { file: sp.revisions.name_of(path), original_name: original.clone(), bytes: st.len, info: info.clone() })?
+}
+
 priv fn Service.store_media(s: Service, name: str, kind: sp.library.AssetKind, media: sp.media.Media) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
     let path = new_document(s, kind)?
     make_folder(sp.revisions.folder_of(path))?

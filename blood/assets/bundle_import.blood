@@ -1,0 +1,372 @@
+/// Importing a project another library exported to a `.spectrum` file (`bundles.blood`). The whole
+/// archive is read and checked before any asset is added: footage goes straight into the media
+/// store as it is read, named and checked by its content, and other files wait in a folder of the
+/// library's previews until their documents take them in.
+namespace sp.assets
+
+/// An asset read from a written project, ready to add.
+priv struct Arriving {
+    entry: BundledAsset
+    contents: Contents
+    /// The ids, in the library it came from, of the assets it uses.
+    uses: Vec<str>
+}
+
+/// A document read from a written project, with its files pointing at their copies in this library.
+priv enum Contents { Image(sp.image.Image), Canvas(sp.canvas.Document), Media(sp.media.Media, str), Video(sp.video.Video) }
+
+/// What the archive holds, read out of it.
+priv struct Unpacked {
+    bundle: Bundle
+    /// Each asset's document, by its name in the archive.
+    documents: std.Map<str, Vec<u8>>
+    /// Where each file of `files/` is now, by its name.
+    paths: std.Map<str, str>
+}
+
+/// Reads a project from a file that `export_project` wrote, into a new project in this library,
+/// called `name` or else what it was called, with a number after it when that is taken. Its assets
+/// are new, with ids of their own, which their canvases and videos use in place of the old ones.
+/// The whole file is read and checked before anything is added, and a failure takes away what was.
+/// `progress` hears the share read and stops the import by returning false.
+pub fn Service.import_project(s: Service, file: str, name: Option<str>, progress: f32 -> bool) -> ImportedProject needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let from = std.sys.Fs.open(file, .Read) catch { e => fail sp.base.io(e, "could not open $file") }
+    defer std.sys.close_quiet(move from)
+    let length = std.sys.Fs.size(from) catch { e => fail sp.base.io(e, "could not read $file") }
+    let staging = sp.revisions.join(sp.revisions.join(s.root, "previews"), ".import-${sp.revisions.Id.new()?}")
+    let placed: Vec<str> = []
+    let result = try add_unpacked(s, from, length, file, staging, name, mut placed, progress)
+    let _ = try std.sys.Fs.remove_tree(staging)
+    match result {
+        .Ok(done) => {
+            let _ = progress(1.0)
+            done
+        }
+        .Err(e) => {
+            // Footage this import put in the store, which no asset took, goes too.
+            let _ = try s.index.release_media(placed)
+            let _ = try s.index.delete_unused_media()
+            fail e.because("nothing of $file was imported")
+        }
+    }
+}
+
+/// Reads the archive and adds what it holds, adding to `placed` each file it puts in the media store.
+priv fn add_unpacked(s: Service, from: std.os.Fd, length: u64, file: str, staging: str, name: Option<str>, mut placed: Vec<str>, progress: f32 -> bool) -> ImportedProject needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let u = unpack(s, from, length, file, staging, mut placed, progress)?
+    let arriving: Vec<Arriving> = []
+    for entry in u.bundle.assets { arriving.push(read_arriving(entry, u, file)?) }
+    let order = creation_order(arriving)?
+    let project = if name is .Some(wanted) { s.index.create_project(wanted)? } else { free_project(s, u.bundle.project)? }
+    let made: Vec<sp.revisions.Id> = []
+    try {
+        let moved: std.Map<str, sp.revisions.Id> = std.Map.new()
+        let assets: Vec<Option<sp.library.Asset>> = []
+        for _ in arriving { assets.push(.None) }
+        for i in order {
+            let asset = arrive(s, arriving[i], moved)?
+            made.push(asset.id)
+            moved.insert("${arriving[i].entry.id}", asset.id)
+            assets[i] = .Some(asset)
+        }
+        let members: Vec<sp.revisions.Id> = []
+        let listed: Vec<sp.library.Asset> = []
+        let was: Vec<sp.revisions.Id> = []
+        for i in 0..arriving.len() {
+            let .Some(asset) = assets[i] else { fail sp.base.Fault.new("an asset of $file was not added") }
+            if arriving[i].entry.in_project { members.push(asset.id) }
+            listed.push(asset.clone())
+            was.push(arriving[i].entry.id)
+        }
+        let batch = s.index.record_import(made)?
+        s.index.add_to_project(project.id, members)?
+        ImportedProject { project: s.index.project(project.id)?, batch, assets: listed, was }
+    } catch {
+        e => {
+            take_back(s, made)
+            let _ = try s.index.delete_project(project.id)
+            fail e
+        }
+    }
+}
+
+/// Reads every entry of the archive: `project.json` first, which says what else must be there, and
+/// then the documents and files in any order. Each file is checked against its name as it is read.
+priv fn unpack(s: Service, from: std.os.Fd, length: u64, file: str, staging: str, mut placed: Vec<str>, progress: f32 -> bool) -> Unpacked needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let .Some(first) = read_entry(from, 0, length, file)? else { fail sp.base.Fault.new("$file is empty") }
+    if first.name != MANIFEST || first.kind != FILE_ENTRY { fail sp.base.Fault.new("$file is not a project Spectrum exported: it does not start with $MANIFEST") }
+    if first.size > MAX_DOCUMENT { fail sp.base.Fault.new("$file is not a project Spectrum exported: its $MANIFEST is too large") }
+    let bundle = read_manifest(read_span(from, first.at, first.size, length, file)?, file)?
+    let wanted: Vec<str> = []
+    let media: Vec<str> = []
+    let ids: Vec<sp.revisions.Id> = []
+    for entry in bundle.assets {
+        if ids.contains(entry.id) { fail sp.base.Fault.new("$file lists asset ${entry.id} twice") }
+        ids.push(entry.id)
+        for f in entry.files {
+            // Names are content, so none can reach outside the folders they are put in.
+            if !sp.library.is_store_name(f) { fail sp.base.Fault.new("\"$f\" is not the name of a file in an exported project") }
+            if !wanted.contains(f) { wanted.push(f.clone()) }
+            if entry.kind is .Footage | .Audio && !media.contains(f) { media.push(f.clone()) }
+        }
+    }
+    let documents: std.Map<str, Vec<u8>> = std.Map.new()
+    let paths: std.Map<str, str> = std.Map.new()
+    let pace = Pace { total: length }
+    let at = after(first)
+    pace_step(mut pace, at, "the import was stopped", progress)?
+    loop {
+        let .Some(e) = read_entry(from, at, length, file)? else { break }
+        // Headers and padding count as read with the entry after them.
+        pace_step(mut pace, e.at - at, "the import was stopped", progress)?
+        at = after(e)
+        let what = "$file holds ${e.name}, which"
+        if e.kind == FOLDER_ENTRY {
+            if e.name != "documents" && e.name != "files" { fail sp.base.Fault.new("$what is not part of an exported project") }
+            continue
+        }
+        if e.kind != FILE_ENTRY { fail sp.base.Fault.new("$what is not a plain file") }
+        if e.name.starts_with("documents/") {
+            if !ids.any({ id => e.name == "documents/$id.json" }) { fail sp.base.Fault.new("$what $MANIFEST does not list") }
+            if documents.contains(e.name) { fail sp.base.Fault.new("$file holds ${e.name} twice") }
+            if e.size > MAX_DOCUMENT { fail sp.base.Fault.new("$what is too large for a document") }
+            documents.insert(e.name.clone(), read_span(from, e.at, e.size, length, file)?)
+            pace_step(mut pace, e.size, "the import was stopped", progress)?
+        } else if e.name.starts_with("files/") {
+            let name = e.name[6..].clone()
+            if !wanted.contains(name) { fail sp.base.Fault.new("$what $MANIFEST does not list") }
+            if paths.contains(name) { fail sp.base.Fault.new("$file holds ${e.name} twice") }
+            let path = if media.contains(name) { place_media(s, from, e, name, file, mut placed, mut pace, progress)? } else { stage(from, e, staging, name, file, mut pace, progress)? }
+            paths.insert(name, path)
+        } else {
+            fail sp.base.Fault.new("$what is not part of an exported project")
+        }
+        pace.done = at
+    }
+    for f in wanted { if !paths.contains(f) { fail sp.base.Fault.new("$file is missing files/$f") } }
+    Unpacked { bundle, documents, paths }
+}
+
+/// Puts footage or audio from the archive in the media store, under its name, and returns its path
+/// there. A file already there is kept as it is, since its name is its content.
+priv fn place_media(s: Service, from: std.os.Fd, e: Entry, name: str, file: str, mut placed: Vec<str>, mut pace: Pace, progress: f32 -> bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let folder = media_folder(s)
+    make_folder(folder)?
+    let stored = sp.revisions.join(folder, name)
+    if sp.revisions.exists(stored) { return stored }
+    let temporary = sp.revisions.join(folder, ".incoming-${sp.revisions.Id.new()?}")
+    try {
+        unpack_file(from, e, temporary, name, file, mut pace, progress)?
+        // Nothing may change a stored file: its name is its content.
+        keep_unchanged(temporary) catch { x => fail sp.base.io(x, "could not write $temporary") }
+        if sp.revisions.exists(stored) {
+            std.sys.Fs.remove(temporary) catch { x => fail sp.base.io(x, "could not delete $temporary") }
+        } else {
+            std.sys.Fs.rename(temporary, stored) catch { x => fail sp.base.io(x, "could not write $stored") }
+            placed.push(name.clone())
+        }
+        stored
+    } catch {
+        x => {
+            let _ = try std.sys.Fs.remove(temporary)
+            fail x
+        }
+    }
+}
+
+/// Puts a photo or font from the archive in `staging`, and returns its path there.
+priv fn stage(from: std.os.Fd, e: Entry, staging: str, name: str, file: str, mut pace: Pace, progress: f32 -> bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    make_folder(staging)?
+    let path = sp.revisions.join(staging, name)
+    unpack_file(from, e, path, name, file, mut pace, progress)?
+    path
+}
+
+/// Copies an entry to `path`, a new file, a piece at a time, checking it is what its name says.
+priv fn unpack_file(from: std.os.Fd, e: Entry, path: str, name: str, file: str, mut pace: Pace, progress: f32 -> bool) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let to = std.sys.Fs.open(path, .CreateNew) catch { x => fail sp.base.io(x, "could not write $path") }
+    defer std.sys.close_quiet(move to)
+    let hash = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let done = 0u64
+    while done < e.size {
+        piece.clear()
+        let count = std.sys.Fs.read_at(from, e.at + done, std.num.min(PIECE, e.size - done), mut piece) catch { x => fail sp.base.io(x, "could not read $file") }
+        if count == 0 { fail sp.base.Fault.new("$file is cut short") }
+        hash.update(piece.view_of())
+        std.sys.Fs.write_all(to, piece.view_of()) catch { x => fail sp.base.io(x, "could not write $path") }
+        done += count
+        pace_step(mut pace, count, "the import was stopped", progress)?
+    }
+    std.sys.Fs.sync(to, .Stable) catch { x => fail sp.base.io(x, "could not write $path") }
+    if sp.document.hex(hash.finish()) != name[0..64] { fail sp.base.Fault.new("${e.name} in $file has changed since it was exported") }
+}
+
+/// Deletes for good assets an import added before it failed.
+priv fn take_back(s: Service, made: [sp.revisions.Id]) needs { std.sys.Fs, std.sys.Clock } {
+    for id in made {
+        let _ = try s.index.trash(id, .None)
+        let _ = try s.purge(id)
+    }
+}
+
+priv fn read_manifest(bytes: [u8], file: str) -> Bundle fails { sp.base.Fault } {
+    let bundle = std.json.decode_bytes<Bundle>(bytes) catch { e => fail sp.base.json(e, "the $MANIFEST of $file is unreadable") }
+    if bundle.format != BUNDLE_FORMAT { fail sp.base.Fault.new("$file is not a project Spectrum exported") }
+    if bundle.version > BUNDLE_VERSION { fail sp.base.Fault.new("$file was exported by a newer Spectrum; update Spectrum to import it") }
+    bundle
+}
+
+/// Reads an asset's document and checks its files, adding nothing to the library.
+priv fn read_arriving(entry: BundledAsset, u: Unpacked, file: str) -> Arriving needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let .Ok(bytes) = try u.documents.get("documents/${entry.id}.json") else { fail sp.base.Fault.new("${entry.name} is missing from $file") }
+    let what = "the ${entry.kind.name()} ${entry.name} in $file"
+    let uses: Vec<str> = []
+    let contents: Contents = match entry.kind {
+        .Image => {
+            let image = std.json.decode_bytes<sp.image.Image>(bytes) catch { e => fail sp.base.json(e, "$what is unreadable") }
+            image.path = listed_file(u, entry, image.path)?
+            image.adjustments.sanitize()
+            .Image(image)
+        }
+        .Canvas => {
+            let canvas = std.json.decode_bytes<sp.canvas.Document>(bytes) catch { e => fail sp.base.json(e, "$what is unreadable") }
+            let paths: Vec<str> = []
+            for f in canvas.files() { paths.push(listed_file(u, entry, f.path)?) }
+            canvas.set_files(paths)
+            let _ = apply_canvas(mut canvas, [], true)?
+            for layer in canvas.layers { if layer.image_asset is .Some(used) { uses.push(used.clone()) } }
+            .Canvas(canvas)
+        }
+        .Footage | .Audio => {
+            let found = std.json.decode_bytes<sp.media.Media>(bytes) catch { e => fail sp.base.json(e, "$what is unreadable") }
+            let path = listed_file(u, entry, found.file)?
+            // Read again, as any import reads it.
+            found.info = sp.media.probe(path)?
+            if found.info.is_footage() != (entry.kind == .Footage) { fail sp.base.Fault.new("$what is not ${entry.kind.name()}") }
+            .Media(found, path)
+        }
+        .Video => {
+            let video = std.json.decode_bytes<sp.video.Video>(bytes) catch { e => fail sp.base.json(e, "$what is unreadable") }
+            for used in video.uses() { if !uses.contains(used.asset) { uses.push(used.asset.clone()) } }
+            .Video(video)
+        }
+        _ => fail sp.base.Fault.new("${entry.kind.name()} assets cannot be imported yet")
+    }
+    Arriving { entry: entry.clone(), contents, uses }
+}
+
+/// Where a file a document names is now, which its asset's entry must list.
+priv fn listed_file(u: Unpacked, entry: BundledAsset, name: str) -> str fails { sp.base.Fault } {
+    if !entry.files.contains(name) { fail sp.base.Fault.new("${entry.name} uses a file its entry in $MANIFEST does not list") }
+    let .Ok(path) = try u.paths.get(name) else { fail sp.base.Fault.new("files/$name is missing") }
+    path
+}
+
+/// The order to add assets in: each after those it uses, since it names them by their new ids.
+priv fn creation_order(arriving: Vec<Arriving>) -> Vec<u64> fails { sp.base.Fault } {
+    let order: Vec<u64> = []
+    loop {
+        let before = order.len()
+        for i in 0..arriving.len() {
+            if order.contains(i) { continue }
+            let ready = true
+            for u in arriving[i].uses {
+                for j in 0..arriving.len() { if "${arriving[j].entry.id}" == u && !order.contains(j) { ready = false } }
+            }
+            if ready { order.push(i) }
+        }
+        if order.len() == arriving.len() { return order }
+        if order.len() == before { fail sp.base.Fault.new("the assets of this project use each other in a circle") }
+    }
+}
+
+/// A new project called `wanted`, or `wanted 2` and so on when that is taken.
+priv fn free_project(s: Service, wanted: str) -> sp.library.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    let base = if wanted.trim().is_empty() { "Imported project" } else { wanted.trim().clone() }
+    let taken: Vec<str> = []
+    for p in s.index.projects()? { taken.push(folded(p.name)) }
+    let number = 1u64
+    loop {
+        let candidate = if number == 1 { base.clone() } else { "$base $number" }
+        if !taken.contains(folded(candidate)) { return s.index.create_project(candidate)? }
+        number += 1
+    }
+}
+
+/// A name with its ASCII capitals made small, as project names are compared.
+priv fn folded(name: str) -> str {
+    let out: Vec<u8> = []
+    let b: [u8] = name
+    for c in b { out.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Adds one asset read from a written project, pointing what it uses at the assets `moved` gives for
+/// the old ids. A canvas layer whose image was not written keeps the picture it showed; a clip whose
+/// asset was not written shows it missing, as it did.
+priv fn arrive(s: Service, a: Arriving, moved: std.Map<str, sp.revisions.Id>) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+    let name = a.entry.name.clone()
+    match a.contents {
+        .Image(image) => {
+            let path = new_document(s, .Image)?
+            sp.document.create(ImageModel {}, path, image, s.actor, s.session)?
+            s.index.register(.Image, name, path)?
+        }
+        .Canvas(canvas) => {
+            let d = canvas.clone()
+            for i in 0..d.layers.len() {
+                let found: Option<str> = d.layers[i].image_asset.clone()
+                let .Some(old) = found else { continue }
+                let now: Option<str> = if new_id(moved, old) is .Some(new) { .Some("$new") } else { .None }
+                d.layers[i].image_asset = now
+            }
+            let path = new_document(s, .Canvas)?
+            sp.document.create(CanvasModel {}, path, d, s.actor, s.session)?
+            let asset = s.index.register(.Canvas, name, path)?
+            s.index.references(asset.id, links(d)?)?
+            asset
+        }
+        .Media(media, file) => {
+            let asset = claim_media(s, file, media.info, name, media.original_name)?
+            // Emptying the trash may have deleted a stored file that was already here just before
+            // this asset claimed it.
+            if !sp.revisions.exists(file) {
+                take_back(s, [asset.id])
+                fail sp.base.Fault.new("$file was deleted while it was imported")
+            }
+            asset
+        }
+        .Video(video) => {
+            let v = video.clone()
+            let used: Vec<sp.library.Link> = []
+            for t in 0..v.tracks.len() {
+                for c in 0..v.tracks[t].clips.len() {
+                    let source = v.tracks[t].clips[c].source.clone()
+                    let .Some(new) = new_id(moved, source.asset()) else { continue }
+                    v.tracks[t].clips[c].source = with_asset(source, "$new")
+                    if !used.any({ l => l.target == new }) { used.push(sp.library.Link { slot: "${v.tracks[t].clips[c].id}", target: new }) }
+                }
+            }
+            let path = new_document(s, .Video)?
+            make_folder(sp.revisions.folder_of(path))?
+            sp.document.create(VideoModel {}, path, v, s.actor, s.session)?
+            let asset = s.index.register(.Video, name, path)?
+            s.index.references(asset.id, used)?
+            asset
+        }
+    }
+}
+
+/// The new id of an asset that had the id `old`, if it came too.
+priv fn new_id(moved: std.Map<str, sp.revisions.Id>, old: str) -> Option<sp.revisions.Id> { (try moved.get(old)).ok() }
+
+/// A clip's source showing another asset in the same way.
+priv fn with_asset(source: sp.video.Source, asset: str) -> sp.video.Source {
+    match source {
+        .Footage(_) => .Footage(asset.clone())
+        .Sound { track, .. } => .Sound { asset: asset.clone(), track }
+        .Image(_) => .Image(asset.clone())
+        .Canvas(_) => .Canvas(asset.clone())
+    }
+}

@@ -11,13 +11,13 @@ pub enum HomeMsg {
     Delete(Vec<sp.revisions.Id>)
     New
     OpenAnyway
-    /// Asks for the folder to export a project to, to open in another library.
+    /// Asks for the `.spectrum` file to export a project to, to open in another library.
     ChooseExport(sp.revisions.Id)
-    /// The folder picked, in `ev.paths`.
+    /// The file named, in `ev.paths`.
     ExportTo(sp.revisions.Id)
-    /// Asks for a project exported from another library.
+    /// Asks for a project's `.spectrum` file exported from another library.
     ChooseImport
-    /// The folder picked, in `ev.paths`.
+    /// The file picked, in `ev.paths`.
     ImportFrom
 }
 
@@ -37,17 +37,21 @@ pub fn home_update(mut a: App, move m: HomeMsg, mut ev: Ev) needs { Outside } {
         }
         .New => open_new_project(mut a)
         .OpenAnyway => open_newer_library(mut a)
-        .ChooseExport(id) => a.ui.ask_files(true, false, "Export here", .Home(.ExportTo(id)))
+        .ChooseExport(id) => {
+            let name = if a.store is .Some(s) { s.project_name(id) ?? "Project" } else { "Project" }
+            let folder = if a.export.folder != "" { a.export.folder.clone() } else { pictures_folder() }
+            a.ui.ask_save(folder, "${file_safe(name)}.${sp.assets.BUNDLE_EXTENSION}", .Home(.ExportTo(id)))
+        }
         .ExportTo(id) => {
             if ev.paths.is_empty() { return }
-            // Into a new folder named for the project, as the export needs one of its own.
-            let name = if a.store is .Some(s) { s.project_name(id) ?? "Project" } else { "Project" }
-            a.send(.Export, .Export(.Project { id, folder: free_path(ev.paths[0], file_safe(name), []) }))
+            let file = sp.assets.bundle_file_name(ev.paths[0])
+            a.export.folder = sp.revisions.folder_of(file)
+            start_project(mut a, false, .Project { id, file })
         }
-        .ChooseImport => a.ui.ask_files(true, false, "Import project", .Home(.ImportFrom))
+        .ChooseImport => a.ui.ask_files(false, false, "Import project", .Home(.ImportFrom))
         .ImportFrom => {
             if ev.paths.is_empty() { return }
-            a.send(.Behind, .Export(.ImportProject(ev.paths[0].clone())))
+            start_project(mut a, true, .ImportProject(ev.paths[0].clone()))
         }
     }
 }
@@ -136,7 +140,7 @@ priv fn project_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
     let m = menu().min_w(240.0)
     if ids.len() == 1 {
         m = m.item("Rename…", .Home(.Rename(id)))
-            .described("Export project…", "Writes it, with its files, to a folder another library can import.", TEXT, .Home(.ChooseExport(id))).separator()
+            .described("Export project…", "Writes it, with its files, to one .spectrum file another library can import.", TEXT, .Home(.ChooseExport(id))).separator()
     }
     let label = if ids.len() == 1 { "Delete project" } else { "Delete ${ids.len()} projects" }
     m = m.described(label, "Their assets stay in your library.", DANGER, .Home(.AskDelete(ids)))

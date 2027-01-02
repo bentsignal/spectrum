@@ -53,8 +53,8 @@ spectrum import <files...> [--project <uuid> | --new-project "Trip"]   # images,
 spectrum images import <files...> [--project <uuid> | --new-project "Trip"]
 spectrum imports
 spectrum projects list|create|show|rename|delete|add|remove
-spectrum projects export <project> <folder>   # to a new or empty folder outside the library
-spectrum projects import <folder> [--name "Trip"]   # as a new project with new asset UUIDs
+spectrum projects export <project> <file.spectrum>   # one file outside the library
+spectrum projects import <file.spectrum> [--name "Trip"]   # as a new project with new asset UUIDs
 spectrum rename <asset> "New name"
 spectrum copy <asset>           # a canvas copy also copies its images
 spectrum delete <asset>         # to the trash for 30 days
@@ -96,15 +96,15 @@ slide, cut, paste, and delete clips, freeze or reverse them, and add, rename,
 move, or delete markers; JSON times are flicks (1/705,600,000 s).
 
 `projects export` moves a project to another library, such as the one dev
-builds open. It writes the project's assets, and any asset its canvases
-and videos use that is not in it (footage a video cuts, say), to a new or empty
-folder outside the library: `project.json` lists them, `documents/` holds each
-one's current document, and `files/` its originals, named by content. The
-library is only read, and its history stays behind: each asset arrives as it
-is now. `projects import` adds the folder to the library it runs on as a new
-project (a taken name gets a number) whose assets get new UUIDs; canvases and
-videos are pointed at them, and `was` lists each asset's old UUID in the same
-order. The folder is checked first, and a damaged one imports nothing.
+builds open. It writes the project's assets, and any asset its canvases and
+videos use that is not in it (footage a video cuts, say), to one `.spectrum`
+file outside the library (added when the name lacks it): an uncompressed tar
+that any tar program opens, of `project.json` first, `documents/` with each
+one's current document, and `files/` with its originals, named by content. The
+library is only read, and its history stays behind. `projects import` adds the
+file to the library it runs on as a new project (a taken name gets a number)
+whose assets get new UUIDs, which canvases and videos now use; `was` lists
+each old UUID in the same order. A damaged file imports nothing.
 
 A placed image stays linked: editing the image updates every canvas that uses
 it, and canvas exports render its current edits. Exports must be outside the

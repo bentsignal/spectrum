@@ -1,18 +1,25 @@
-/// Projects carried from one library to another, such as from a release's library into the one dev builds open.
-/// Exporting writes a project to a folder outside the library: a record of its assets in
-/// `project.json`, each asset's document as it is now in `documents/`, and every file they were made
-/// from in `files/`, named by content. Importing reads such a folder into a new project with assets
-/// of its own, made as any import makes them.
+/// Projects carried from one library to another, such as from a release's library into the one dev
+/// builds open. Exporting writes a project to one `.spectrum` file outside the library, a tar
+/// archive (`archive.blood`) that holds a record of its assets in `project.json`, first, then each
+/// asset's document as it is now in `documents/`, and every file they were made from in `files/`,
+/// named by content. Importing reads such a file into a new project with assets of its own, made
+/// as any import makes them.
 namespace sp.assets
 
-/// What `project.json` names itself, so another folder is not taken for a project.
+/// What `project.json` names itself, so another archive is not taken for a project.
 pub const BUNDLE_FORMAT: str = "spectrum.project"
-/// The layout of the folder this Spectrum writes and reads.
+/// The layout of the archive this Spectrum writes and reads.
 pub const BUNDLE_VERSION: u32 = 1
+/// The ending of an exported project's file.
+pub const BUNDLE_EXTENSION: str = "spectrum"
 
 priv const MANIFEST: str = "project.json"
+/// The largest `project.json` or document an archive may hold. Documents are JSON, far smaller.
+priv const MAX_DOCUMENT: u64 = 268435456
+/// How often, at most, progress is told: four times a second.
+priv const TELL_EVERY_NS: u64 = 250000000
 
-/// A project written to a folder: what `project.json` holds.
+/// A project written to a file: what `project.json` holds.
 @derive(std.Json)
 pub struct Bundle {
     pub format: str
@@ -41,45 +48,72 @@ pub struct BundledAsset {
 pub struct ImportedProject {
     pub project: sp.library.Project
     pub batch: sp.library.ImportBatch
-    /// The new assets, in the order the folder lists them.
+    /// The new assets, in the order the archive lists them.
     pub assets: Vec<sp.library.Asset>
     /// Each new asset's id in the library it came from, in the same order.
     pub was: Vec<sp.revisions.Id>
 }
 
-/// Writes a project to `folder`, a new or empty folder outside the library, so that another library
-/// can import it: its assets, and those their canvases and videos use. This library is only read.
-pub fn Service.export_project(s: Service, project: sp.revisions.Id, folder: str) -> Bundle needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+/// A file going into the archive: its name there, where it is, and its length.
+priv struct Packed { name: str, path: str, size: u64 }
+
+/// How far an export or import is, in bytes, and when it last said so.
+priv struct Pace { total: u64, done: u64 = 0, told: u64 = 0 }
+
+/// Counts `bytes` more done and tells `progress` the share, at most four times a second. Fails with
+/// `stopped` when `progress` says to stop.
+priv fn pace_step(mut pace: Pace, bytes: u64, stopped: str, progress: f32 -> bool) needs { std.sys.Clock } fails { sp.base.Fault } {
+    pace.done += bytes
+    let now = std.sys.Clock.now()
+    if now - pace.told < TELL_EVERY_NS { return }
+    pace.told = now
+    let share = if pace.total == 0 { 0.0f32 } else { std.f32.min(pace.done.to_f32() / pace.total.to_f32(), 1.0) }
+    if !progress(share) { fail sp.base.Fault.new(stopped.clone()) }
+}
+
+/// `file` with `.spectrum` after it, unless it already ends so.
+pub fn bundle_file_name(file: str) -> str {
+    if sp.image.file_extension(file) == BUNDLE_EXTENSION { file.clone() } else { "$file.$BUNDLE_EXTENSION" }
+}
+
+/// Writes a project to `file`, outside the library, so that another library can import it: its
+/// assets, and those their canvases and videos use. A file already there is replaced once the new
+/// one is whole, and a failed export leaves nothing. This library is only read. `progress` hears
+/// the share written and stops the export by returning false.
+pub fn Service.export_project(s: Service, project: sp.revisions.Id, file: str, progress: f32 -> bool) -> Bundle needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let p = s.index.project(project)?
-    s.check_export(folder)?
-    let made = !sp.revisions.exists(folder)
-    if !made && !(std.sys.Fs.list(folder) catch { e => fail sp.base.io(e, "could not read $folder") }).is_empty() {
-        fail sp.base.Fault.new("$folder is not empty; choose a new or empty folder for the project")
-    }
-    try { write_bundle(s, p, folder)? } catch {
+    s.check_export(file)?
+    if (try std.sys.Fs.stat(file)) is .Ok(st) && st.kind is .Dir { fail sp.base.Fault.new("$file is a folder; choose a file name for the project") }
+    let (bundle, documents, packed) = gather(s, p)?
+    // Written beside it and moved into place, so no one sees half a project under its name.
+    let partial = sp.revisions.join(sp.revisions.folder_of(file), ".${sp.revisions.name_of(file)}.${sp.revisions.Id.new()?}.partial")
+    try {
+        write_archive(bundle, documents, packed, partial, progress)?
+        std.sys.Fs.rename(partial, file) catch { e => fail sp.base.io(e, "could not write $file") }
+        let _ = progress(1.0)
+        bundle
+    } catch {
         e => {
-            // What was written is no use without the rest.
-            if made { let _ = try std.sys.Fs.remove_tree(folder) } else {
-                let _ = try std.sys.Fs.remove_tree(sp.revisions.join(folder, "files"))
-                let _ = try std.sys.Fs.remove_tree(sp.revisions.join(folder, "documents"))
-                let _ = try std.sys.Fs.remove(sp.revisions.join(folder, MANIFEST))
-            }
+            let _ = try std.sys.Fs.remove(partial)
             fail e
         }
     }
 }
 
-priv fn write_bundle(s: Service, p: sp.library.Project, folder: str) -> Bundle needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
-    for name in ["files", "documents"] { make_folder(sp.revisions.join(folder, name))? }
+/// Reads what goes into the archive: `project.json`, each asset's document, and the files they use.
+priv fn gather(s: Service, p: sp.library.Project) -> (Bundle, Vec<(sp.revisions.Id, str)>, Vec<Packed>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let queue: Vec<sp.revisions.Id> = []
     for a in s.index.project_assets(p.id)? { queue.push(a.id) }
     let members = queue.len()
     let bundled: Vec<BundledAsset> = []
+    let documents: Vec<(sp.revisions.Id, str)> = []
+    let packed: Vec<Packed> = []
     let at = 0u64
     while at < queue.len() {
         let id = queue[at]
-        let (entry, uses) = bundle_asset(s, id, at < members, folder)?
+        let (entry, json, uses) = bundle_asset(s, id, at < members, mut packed)?
         bundled.push(entry)
+        documents.push((id, json))
         at += 1
         for used in uses {
             // A purged asset has nothing left to write; what uses it shows it missing here too.
@@ -88,16 +122,13 @@ priv fn write_bundle(s: Service, p: sp.library.Project, folder: str) -> Bundle n
             queue.push(u)
         }
     }
-    let bundle = Bundle { format: BUNDLE_FORMAT, version: BUNDLE_VERSION, project: p.name.clone(), assets: bundled }
-    // Written last, so a folder without it is plainly unfinished.
-    let manifest = sp.revisions.join(folder, MANIFEST)
-    std.sys.Fs.write_atomic(manifest, std.json.encode(bundle)) catch { e => fail sp.base.io(e, "could not write $manifest") }
-    bundle
+    (Bundle { format: BUNDLE_FORMAT, version: BUNDLE_VERSION, project: p.name.clone(), assets: bundled }, documents, packed)
 }
 
-/// Writes one asset's document and files, and returns it and the ids of the assets it uses. A
-/// trashed asset that something uses is written too, from what it last was.
-priv fn bundle_asset(s: Service, id: sp.revisions.Id, in_project: bool, folder: str) -> (BundledAsset, Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
+/// Reads one asset's document, naming each file it uses as the archive will, and returns its entry,
+/// the document, and the ids of the assets it uses. Its files join `packed`. A trashed asset that
+/// something uses is written too, from what it last was.
+priv fn bundle_asset(s: Service, id: sp.revisions.Id, in_project: bool, mut packed: Vec<Packed>) -> (BundledAsset, str, Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
     let asset = s.index.lookup(id)?
     let path = s.index.path(asset)?
     let files: Vec<str> = []
@@ -105,14 +136,14 @@ priv fn bundle_asset(s: Service, id: sp.revisions.Id, in_project: bool, folder: 
     let json = match asset.kind {
         .Image => {
             let image = sp.document.read_session(ImageModel {}, path, reader(s, ImageModel {}, path)?)?.document
-            image.path = bundle_file(folder, image.path)?
+            image.path = pack(image.path, mut packed)?
             files.push(image.path.clone())
             std.json.encode(image)
         }
         .Canvas => {
             let canvas = read_canvas(path, reader(s, CanvasModel {}, path)?)?.document
             let names: Vec<str> = []
-            for f in canvas.files() { names.push(bundle_file(folder, f.path)?) }
+            for f in canvas.files() { names.push(pack(f.path, mut packed)?) }
             canvas.set_files(names)
             for name in names { if !files.contains(name) { files.push(name.clone()) } }
             for layer in canvas.layers { if layer.image_asset is .Some(used) { uses.push(used.clone()) } }
@@ -121,7 +152,7 @@ priv fn bundle_asset(s: Service, id: sp.revisions.Id, in_project: bool, folder: 
         .Footage | .Audio => {
             let view = media_view(s, asset)?
             let media = view.media.clone()
-            media.file = bundle_file(folder, view.path)?
+            media.file = pack(view.path, mut packed)?
             files.push(media.file.clone())
             std.json.encode(media)
         }
@@ -132,275 +163,88 @@ priv fn bundle_asset(s: Service, id: sp.revisions.Id, in_project: bool, folder: 
         }
         _ => fail sp.base.Fault.new("${asset.name} is ${asset.kind.name()}, which cannot be exported yet")
     }
-    let document = document_in(folder, id)
-    std.sys.Fs.write_atomic(document, json) catch { e => fail sp.base.io(e, "could not write $document") }
-    (BundledAsset { id, kind: asset.kind, name: asset.name.clone(), in_project, files }, uses)
+    (BundledAsset { id, kind: asset.kind, name: asset.name.clone(), in_project, files }, json, uses)
 }
 
-priv fn document_in(folder: str, id: sp.revisions.Id) -> str { sp.revisions.join(sp.revisions.join(folder, "documents"), "$id.json") }
-
-/// Copies a file into the folder's `files/`, named by its content, and returns that name. A file
-/// already there is kept as it is.
-priv fn bundle_file(folder: str, path: str) -> str needs { std.sys.Fs, std.sys.Random } fails { sp.base.Fault } {
-    let files = sp.revisions.join(folder, "files")
-    let temporary = sp.revisions.join(files, ".incoming-${sp.revisions.Id.new()?}")
-    try {
-        let (hash, _) = copy_hashed(path, temporary, { _ => () }) catch { e => fail sp.base.io(e, "could not copy $path") }
-        let name = "$hash.${store_extension(path)}"
-        let kept = sp.revisions.join(files, name)
-        if sp.revisions.exists(kept) {
-            std.sys.Fs.remove(temporary) catch { e => fail sp.base.io(e, "could not delete $temporary") }
-        } else {
-            std.sys.Fs.rename(temporary, kept) catch { e => fail sp.base.io(e, "could not write $kept") }
-        }
-        name
-    } catch {
-        e => {
-            let _ = try std.sys.Fs.remove(temporary)
-            fail e
-        }
-    }
+/// Adds a file to those the archive holds, once, and returns its name there: its content's SHA-256
+/// and its extension. The library's files are named so already, and are checked as they are
+/// written; another is read once more to learn it.
+priv fn pack(path: str, mut packed: Vec<Packed>) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let own = sp.revisions.name_of(path)
+    let name = if sp.library.is_store_name(own) { own } else { "${hash_file(path)?}.${store_extension(path)}" }
+    if packed.any({ p => p.name == name }) { return name }
+    let st = std.sys.Fs.stat(path) catch { e => fail sp.base.io(e, "could not read $path") }
+    packed.push(Packed { name: name.clone(), path: path.clone(), size: st.len })
+    name
 }
 
-/// An asset read from a written project, ready to add.
-priv struct Arriving {
-    entry: BundledAsset
-    contents: Contents
-    /// The ids, in the library it came from, of the assets it uses.
-    uses: Vec<str>
-}
-
-/// A document read from a written project, with its files pointing into the folder.
-priv enum Contents { Image(sp.image.Image), Canvas(sp.canvas.Document), Media(sp.media.Media, str), Video(sp.video.Video) }
-
-/// Reads a project from a folder that `export_project` wrote, into a new project in this library,
-/// called `name` or else what it was called, with a number after it when that is taken. Its assets
-/// are new, with ids of their own, which their canvases and videos use in place of the old ones.
-/// The whole folder is read before anything is added, and a failure takes away what was.
-pub fn Service.import_project(s: Service, folder: str, name: Option<str> = .None) -> ImportedProject needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
-    let bundle = read_manifest(folder)?
-    let arriving: Vec<Arriving> = []
-    for entry in bundle.assets {
-        if arriving.any({ a => a.entry.id == entry.id }) { fail sp.base.Fault.new("$folder lists asset ${entry.id} twice") }
-        arriving.push(read_arriving(folder, entry)?)
-    }
-    let order = creation_order(arriving)?
-    let project = if name is .Some(wanted) { s.index.create_project(wanted)? } else { free_project(s, bundle.project)? }
-    let made: Vec<sp.revisions.Id> = []
-    try {
-        let moved: std.Map<str, sp.revisions.Id> = std.Map.new()
-        let assets: Vec<Option<sp.library.Asset>> = []
-        for _ in arriving { assets.push(.None) }
-        for i in order {
-            let asset = arrive(s, arriving[i], moved)?
-            made.push(asset.id)
-            moved.insert("${arriving[i].entry.id}", asset.id)
-            assets[i] = .Some(asset)
-        }
-        let members: Vec<sp.revisions.Id> = []
-        let listed: Vec<sp.library.Asset> = []
-        let was: Vec<sp.revisions.Id> = []
-        for i in 0..arriving.len() {
-            let .Some(asset) = assets[i] else { fail sp.base.Fault.new("an asset of $folder was not added") }
-            if arriving[i].entry.in_project { members.push(asset.id) }
-            listed.push(asset.clone())
-            was.push(arriving[i].entry.id)
-        }
-        let batch = s.index.record_import(made)?
-        s.index.add_to_project(project.id, members)?
-        ImportedProject { project: s.index.project(project.id)?, batch, assets: listed, was }
-    } catch {
-        e => {
-            take_back(s, made)
-            let _ = try s.index.delete_project(project.id)
-            fail e.because("nothing of $folder was imported")
-        }
-    }
-}
-
-/// Deletes for good assets an import added before it failed.
-priv fn take_back(s: Service, made: [sp.revisions.Id]) needs { std.sys.Fs, std.sys.Clock } {
-    for id in made {
-        let _ = try s.index.trash(id, .None)
-        let _ = try s.purge(id)
-    }
-}
-
-priv fn read_manifest(folder: str) -> Bundle needs { std.sys.Fs } fails { sp.base.Fault } {
-    let path = sp.revisions.join(folder, MANIFEST)
-    if !sp.revisions.exists(path) { fail sp.base.Fault.new("$folder is not a project Spectrum exported: it has no $MANIFEST") }
-    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $path") }
-    let bundle = std.json.decode_bytes<Bundle>(bytes) catch { e => fail sp.base.json(e, "$path is unreadable") }
-    if bundle.format != BUNDLE_FORMAT { fail sp.base.Fault.new("$folder is not a project Spectrum exported") }
-    if bundle.version > BUNDLE_VERSION { fail sp.base.Fault.new("$folder was exported by a newer Spectrum; update Spectrum to import it") }
-    bundle
-}
-
-/// Reads an asset's document and checks its files, moving nothing into the library.
-priv fn read_arriving(folder: str, entry: BundledAsset) -> Arriving needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
-    let document = document_in(folder, entry.id)
-    let bytes = std.sys.Fs.read(document) catch { e => fail sp.base.io(e, "${entry.name} is missing from $folder") }
-    let what = "the ${entry.kind.name()} ${entry.name} in $folder"
-    // Footage is checked as it is copied in, rather than read twice.
-    let media = entry.kind is .Footage | .Audio
-    for file in entry.files { let _ = file_in(folder, file, !media)? }
-    let uses: Vec<str> = []
-    let contents: Contents = match entry.kind {
-        .Image => {
-            let image = std.json.decode_bytes<sp.image.Image>(bytes) catch { e => fail sp.base.json(e, "$what is unreadable") }
-            image.path = listed_file(folder, entry, image.path)?
-            image.adjustments.sanitize()
-            .Image(image)
-        }
-        .Canvas => {
-            let canvas = std.json.decode_bytes<sp.canvas.Document>(bytes) catch { e => fail sp.base.json(e, "$what is unreadable") }
-            let paths: Vec<str> = []
-            for f in canvas.files() { paths.push(listed_file(folder, entry, f.path)?) }
-            canvas.set_files(paths)
-            let _ = apply_canvas(mut canvas, [], true)?
-            for layer in canvas.layers { if layer.image_asset is .Some(used) { uses.push(used.clone()) } }
-            .Canvas(canvas)
-        }
-        .Footage | .Audio => {
-            let found = std.json.decode_bytes<sp.media.Media>(bytes) catch { e => fail sp.base.json(e, "$what is unreadable") }
-            let path = listed_file(folder, entry, found.file)?
-            // Read again, as any import reads it.
-            found.info = sp.media.probe(path)?
-            if found.info.is_footage() != (entry.kind == .Footage) { fail sp.base.Fault.new("$what is not ${entry.kind.name()}") }
-            .Media(found, path)
-        }
-        .Video => {
-            let video = std.json.decode_bytes<sp.video.Video>(bytes) catch { e => fail sp.base.json(e, "$what is unreadable") }
-            for u in video.uses() { if !uses.contains(u.asset) { uses.push(u.asset.clone()) } }
-            .Video(video)
-        }
-        _ => fail sp.base.Fault.new("${entry.kind.name()} assets cannot be imported yet")
-    }
-    Arriving { entry: entry.clone(), contents, uses }
-}
-
-/// The path in the folder of a file a document names, which its asset's entry must list.
-priv fn listed_file(folder: str, entry: BundledAsset, name: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
-    if !entry.files.contains(name) { fail sp.base.Fault.new("${entry.name} uses a file its entry in $MANIFEST does not list") }
-    file_in(folder, name, false)?
-}
-
-/// The path of a file in the folder's `files/`, which must be there. With `check`, its content must
-/// be what its name says.
-priv fn file_in(folder: str, name: str, check: bool) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
-    // Names are content, so none can reach outside the folder.
-    if !sp.library.is_store_name(name) { fail sp.base.Fault.new("\"$name\" is not the name of a file in an exported project") }
-    let path = sp.revisions.join(sp.revisions.join(folder, "files"), name)
-    if !sp.revisions.exists(path) { fail sp.base.Fault.new("$path is missing") }
-    if check {
-        let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "could not read $path") }
-        if sp.document.hex(std.crypto.sha256(bytes)) != name[0..64] { fail sp.base.Fault.new("$path has changed since it was exported") }
-    }
-    path
-}
-
-/// The order to add assets in: each after those it uses, since it names them by their new ids.
-priv fn creation_order(arriving: Vec<Arriving>) -> Vec<u64> fails { sp.base.Fault } {
-    let order: Vec<u64> = []
+/// A file's SHA-256 in hex, read a piece at a time.
+priv fn hash_file(path: str) -> str needs { std.sys.Fs } fails { sp.base.Fault } {
+    let from = std.sys.Fs.open(path, .Read) catch { e => fail sp.base.io(e, "could not read $path") }
+    defer std.sys.close_quiet(move from)
+    let hash = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let done = 0u64
     loop {
-        let before = order.len()
-        for i in 0..arriving.len() {
-            if order.contains(i) { continue }
-            let ready = true
-            for u in arriving[i].uses {
-                for j in 0..arriving.len() { if "${arriving[j].entry.id}" == u && !order.contains(j) { ready = false } }
-            }
-            if ready { order.push(i) }
-        }
-        if order.len() == arriving.len() { return order }
-        if order.len() == before { fail sp.base.Fault.new("the assets of this project use each other in a circle") }
+        piece.clear()
+        let count = std.sys.Fs.read_at(from, done, PIECE, mut piece) catch { e => fail sp.base.io(e, "could not read $path") }
+        if count == 0 { break }
+        hash.update(piece.view_of())
+        done += count
     }
+    sp.document.hex(hash.finish())
 }
 
-/// A new project called `wanted`, or `wanted 2` and so on when that is taken.
-priv fn free_project(s: Service, wanted: str) -> sp.library.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
-    let base = if wanted.trim().is_empty() { "Imported project" } else { wanted.trim().clone() }
-    let taken: Vec<str> = []
-    for p in s.index.projects()? { taken.push(folded(p.name)) }
-    let number = 1u64
-    loop {
-        let candidate = if number == 1 { base.clone() } else { "$base $number" }
-        if !taken.contains(folded(candidate)) { return s.index.create_project(candidate)? }
-        number += 1
-    }
+/// Writes the archive to `path`, a new file: `project.json`, the documents, then the files.
+priv fn write_archive(bundle: Bundle, documents: Vec<(sp.revisions.Id, str)>, packed: Vec<Packed>, path: str, progress: f32 -> bool) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let to = std.sys.Fs.open(path, .CreateNew) catch { e => fail sp.base.io(e, "could not write $path") }
+    defer std.sys.close_quiet(move to)
+    let time = sp.library.now()
+    let manifest = std.json.encode(bundle)
+    let small = manifest.len()
+    for (_, json) in documents { small += json.len() }
+    let pace = Pace { total: small }
+    for p in packed { pace.total += p.size }
+    try {
+        write_entry(to, MANIFEST, manifest, time)?
+        write_header(to, "documents/", FOLDER_ENTRY, 0, time)?
+        for (id, json) in documents { write_entry(to, "documents/$id.json", json, time)? }
+        write_header(to, "files/", FOLDER_ENTRY, 0, time)?
+    } catch { e => fail sp.base.io(e, "could not write $path") }
+    pace_step(mut pace, small, "the export was stopped", progress)?
+    for p in packed { pack_file(to, p, time, mut pace, progress)? }
+    try {
+        write_end(to)?
+        std.sys.Fs.sync(to, .Stable)?
+    } catch { e => fail sp.base.io(e, "could not write $path") }
 }
 
-/// A name with its ASCII capitals made small, as project names are compared.
-priv fn folded(name: str) -> str {
-    let out: Vec<u8> = []
-    let b: [u8] = name
-    for c in b { out.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
-    std.text.from_utf8_lossy(out)
+/// Writes a small entry held in memory.
+priv fn write_entry(to: std.os.Fd, name: str, text: str, time: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_header(to, name, FILE_ENTRY, text.len(), time)?
+    std.sys.Fs.write_all(to, text)?
+    write_padding(to, text.len())?
 }
 
-/// Adds one asset read from a written project, pointing what it uses at the assets `moved` gives for
-/// the old ids. A canvas layer whose image was not written keeps the picture it showed; a clip whose
-/// asset was not written shows it missing, as it did.
-priv fn arrive(s: Service, a: Arriving, moved: std.Map<str, sp.revisions.Id>) -> sp.library.Asset needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native } fails { sp.base.Fault } {
-    let name = a.entry.name.clone()
-    match a.contents {
-        .Image(image) => {
-            let path = new_document(s, .Image)?
-            sp.document.create(ImageModel {}, path, image, s.actor, s.session)?
-            s.index.register(.Image, name, path)?
-        }
-        .Canvas(canvas) => {
-            let d = canvas.clone()
-            for i in 0..d.layers.len() {
-                let found: Option<str> = d.layers[i].image_asset.clone()
-                let .Some(old) = found else { continue }
-                let now: Option<str> = if new_id(moved, old) is .Some(new) { .Some("$new") } else { .None }
-                d.layers[i].image_asset = now
-            }
-            let path = new_document(s, .Canvas)?
-            sp.document.create(CanvasModel {}, path, d, s.actor, s.session)?
-            let asset = s.index.register(.Canvas, name, path)?
-            s.index.references(asset.id, links(d)?)?
-            asset
-        }
-        .Media(media, file) => {
-            let (asset, _) = take_media_as(s, file, media.info, name, media.original_name, { _ => () })?
-            if media_view(s, asset)?.media.file != sp.revisions.name_of(file) {
-                take_back(s, [asset.id])
-                fail sp.base.Fault.new("$file has changed since it was exported")
-            }
-            asset
-        }
-        .Video(video) => {
-            let v = video.clone()
-            let used: Vec<sp.library.Link> = []
-            for t in 0..v.tracks.len() {
-                for c in 0..v.tracks[t].clips.len() {
-                    let source = v.tracks[t].clips[c].source.clone()
-                    let .Some(new) = new_id(moved, source.asset()) else { continue }
-                    v.tracks[t].clips[c].source = with_asset(source, "$new")
-                    if !used.any({ l => l.target == new }) { used.push(sp.library.Link { slot: "${v.tracks[t].clips[c].id}", target: new }) }
-                }
-            }
-            let path = new_document(s, .Video)?
-            make_folder(sp.revisions.folder_of(path))?
-            sp.document.create(VideoModel {}, path, v, s.actor, s.session)?
-            let asset = s.index.register(.Video, name, path)?
-            s.index.references(asset.id, used)?
-            asset
-        }
+/// Copies a file into the archive a piece at a time, checking it is still what its name says.
+priv fn pack_file(to: std.os.Fd, p: Packed, time: i64, mut pace: Pace, progress: f32 -> bool) needs { std.sys.Fs, std.sys.Clock } fails { sp.base.Fault } {
+    let path = p.path
+    let from = std.sys.Fs.open(path, .Read) catch { e => fail sp.base.io(e, "could not read $path") }
+    defer std.sys.close_quiet(move from)
+    let size = std.sys.Fs.size(from) catch { e => fail sp.base.io(e, "could not read $path") }
+    write_header(to, "files/${p.name}", FILE_ENTRY, size, time) catch { e => fail sp.base.io(e, "could not write the project") }
+    let hash = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let done = 0u64
+    while done < size {
+        piece.clear()
+        let count = std.sys.Fs.read_at(from, done, std.num.min(PIECE, size - done), mut piece) catch { e => fail sp.base.io(e, "could not read $path") }
+        if count == 0 { fail sp.base.Fault.new("$path changed while it was being exported") }
+        hash.update(piece.view_of())
+        std.sys.Fs.write_all(to, piece.view_of()) catch { e => fail sp.base.io(e, "could not write the project") }
+        done += count
+        pace_step(mut pace, count, "the export was stopped", progress)?
     }
-}
-
-/// The new id of an asset that had the id `old`, if it came too.
-priv fn new_id(moved: std.Map<str, sp.revisions.Id>, old: str) -> Option<sp.revisions.Id> { (try moved.get(old)).ok() }
-
-/// A clip's source showing another asset in the same way.
-priv fn with_asset(source: sp.video.Source, asset: str) -> sp.video.Source {
-    match source {
-        .Footage(_) => .Footage(asset.clone())
-        .Sound { track, .. } => .Sound { asset: asset.clone(), track }
-        .Image(_) => .Image(asset.clone())
-        .Canvas(_) => .Canvas(asset.clone())
-    }
+    write_padding(to, size) catch { e => fail sp.base.io(e, "could not write the project") }
+    if sp.document.hex(hash.finish()) != p.name[0..64] { fail sp.base.Fault.new("$path is not what the library recorded; it may be damaged") }
 }

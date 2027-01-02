@@ -147,11 +147,24 @@ pub fn export_each(root: str, jobs: [(sp.revisions.Id, str)], quality: u8, scale
 /// A side scaled down, as the even number of pixels encoders need.
 priv fn even_pixels(side: u32, scale: f32) -> u32 { std.num.max((side.to_f32() * scale).round().to_u32() / 2 * 2, 2) }
 
-/// What the header says while several are being written.
+/// What the header says while files are being written, or a project exported or imported.
 pub fn export_status(a: App) -> Option<str> {
-    let .Some((done, count, share)) = a.export.running else { return .None }
-    let percent = fixed(share * 100.0, 0)
-    .Some(if count == 1 { "Exporting $percent%…" } else { "Exporting ${done + 1} of $count · $percent%…" })
+    let said: Vec<str> = []
+    if a.export.project is .Some((importing, share)) {
+        said.push("${if importing { "Importing" } else { "Exporting" }} project ${fixed(share * 100.0, 0)}%…")
+    }
+    if a.export.running is .Some((done, count, share)) {
+        let percent = fixed(share * 100.0, 0)
+        said.push(if count == 1 { "Exporting $percent%…" } else { "Exporting ${done + 1} of $count · $percent%…" })
+    }
+    if said.is_empty() { .None } else { .Some(std.text.join(said, " · ")) }
+}
+
+/// Starts exporting or importing a project away from the screen, one at a time.
+pub fn start_project(mut a: App, importing: bool, move work: ExportWork) needs { Outside } {
+    if a.export.project.is_some() { a.say_error("A project is already being exported or imported."); return }
+    a.export.project = .Some((importing, 0.0))
+    a.send(if importing { .Behind } else { .Export }, .Export(work))
 }
 
 /// The video dialog: format, size, and sound. Each video keeps its own frame rate.
