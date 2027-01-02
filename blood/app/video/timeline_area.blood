@@ -65,6 +65,8 @@ pub enum TimelineMsg {
     Opacity
     Volume
     Media(sp.revisions.Id)
+    /// The Media sidebar shows only this kind, or every kind.
+    MediaKind(Option<sp.library.AssetKind>)
     RenameMarker(u64)
     DeleteMarker(u64)
     /// From a media tile's menu.
@@ -130,6 +132,7 @@ pub fn timeline_update(mut a: App, move m: TimelineMsg, mut ev: Ev) needs { Outs
             a.with_video() { mut v => { v.media = .Some(id); v.media_lit = true } }
             if ev.clicks == 2 { add_to_timeline(mut a, id, .Overwrite) }
         }
+        .MediaKind(kind) => a.with_video() { mut v => v.media_kind = kind }
         .RenameMarker(id) => rename_marker(mut a, id)
         .DeleteMarker(id) => delete_marker(mut a, id)
         .AddAt { id, insert } => add_to_timeline(mut a, id, if insert { .Insert } else { .Overwrite })

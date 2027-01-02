@@ -122,7 +122,7 @@ pub fn peek_media(mut a: App) -> bool needs { Outside } {
     let .Some(id) = v.media else { return false }
     if a.mode != .Media || !v.media_lit { return false }
     let list: Vec<sp.revisions.Id> = []
-    for m in a.media_named(a.ui.value(timeline_box(.Media))) { list.push(m.id) }
+    for m in a.media_shown() { list.push(m.id) }
     open_peek(mut a, id, list)
     true
 }

@@ -151,6 +151,8 @@ pub struct App {
     pub edited_at: Option<i64> = .None
     /// The scrub bar is being dragged.
     pub scrubbing: bool = false
+    /// The speed that was playing when the playhead was taken hold of, to go on at once it is let go.
+    pub held_speed: i64 = 0
     /// Videos closed with edits still to save.
     pub parting: Vec<PartingVideo> = []
     pub history: HistoryView = HistoryView {}

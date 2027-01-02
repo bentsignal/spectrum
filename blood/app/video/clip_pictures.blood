@@ -53,3 +53,11 @@ pub fn App.media_named(a: App, typed: str) -> Vec<sp.library.Asset> {
     if query != "" { all.retain({ m => m.name.lower().contains(query) }) }
     all
 }
+
+/// What the Media sidebar shows: the kind chosen, with its search in the names.
+pub fn App.media_shown(a: App) -> Vec<sp.library.Asset> {
+    let all = a.media_named(a.ui.value(timeline_box(.Media)))
+    // A kind the project no longer holds has no pill left to undo it with.
+    if a.video is .Some(v) && v.media_kind is .Some(kind) && a.project_media().find_index({ m => m.kind == kind }).is_some() { all.retain({ m => m.kind == kind }) }
+    all
+}

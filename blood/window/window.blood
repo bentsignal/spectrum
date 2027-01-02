@@ -32,6 +32,17 @@ pub fn warm() needs { Native } { Native.warm() }
 /// it about a tenth of the processor otherwise, and an export takes ten times as long.
 pub fn full_speed() needs { Native } { Native.full_speed() }
 
+/// Gives `paths`, files the system asked the program to open, to the app's window that is open
+/// already, as `Opened`. Whether one took them; on a Mac the system does this itself.
+pub fn hand_over(paths: Vec<str>) -> bool needs { Native } {
+    let bytes: Vec<u8> = []
+    for p in paths {
+        bytes.push_bytes(p)
+        bytes.push(0)
+    }
+    Native.hand_over(bytes) == 1
+}
+
 /// A window that was never opened, for tests of what holds one. It has no size and hears nothing.
 pub fn Window.none() -> Window { Window {} }
 

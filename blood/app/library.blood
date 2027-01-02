@@ -264,23 +264,14 @@ pub fn delete_all(root: str, ids: Vec<sp.revisions.Id>) needs { Away } fails { s
     for id in ids { let _ = service.delete(id)? }
 }
 
-pub fn open_new_project(mut a: App) needs { Outside } {
-    a.pending_add.clear()
+/// Asks for the new project's name; `adding` goes into it once made.
+pub fn open_new_project(mut a: App, adding: Vec<sp.revisions.Id> = []) needs { Outside } {
+    a.pending_add = adding.clone()
     a.ui.set_value(.NewProject, "")
-    open_dialog(mut a, Dialog { kind: .NewProject, title: "New project", width: 400.0, ok_text: "Create", on_ok: .Library(.CreateProject) })
+    // A project exported from Spectrum can come in instead, unless assets wait to go into this one.
+    let aside: Option<(str, Msg)> = if a.pending_add.is_empty() { .Some(("Import project…", .Home(.ImportInstead))) } else { .None }
+    open_dialog(mut a, Dialog { kind: .NewProject, title: "New project", width: 400.0, ok_text: "Create", on_ok: .Library(.CreateProject), aside })
     set_focus(mut a, .Field(.NewProject))
-}
-
-/// A name for the new project, which Enter creates; or a project exported as a `.spectrum` file to
-/// bring in instead, as a new project whatever it was called.
-pub fn new_project_body(a: App) -> El {
-    let e = div().flex().flex_col().gap(u(3.0)).child(field(a.ui, .NewProject, FieldLook {}))
-    // Assets on their way into the new project have nowhere to go in an imported one.
-    if !a.pending_add.is_empty() { return e }
-    e.child(div().flex().items_center().gap(u(2.0))
-        .child(div().text_xs().text_color(rgb(FAINT)).say("Or bring in one exported from Spectrum."))
-        .child(div().flex_1())
-        .child(button("import-project").ghost().small().label("Import a project…").on_click(.Home(.ImportInstead)).el()))
 }
 
 /// Asks for a new name for `what`.

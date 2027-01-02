@@ -11,12 +11,31 @@ pub fn media_ghost(a: App, m: DraggedMedia) -> El {
     div().px(u(3.0)).py(u(1.5)).rounded_md().bg(rgb(SELECTED)).shadow_lg().text_sm().say(m.name.clone())
 }
 
+/// The kinds of media the project holds, one to show alone; none when it holds only one kind.
+priv fn media_kinds(a: App, v: VideoEditor) -> Option<El> {
+    let all = a.project_media()
+    let kinds: Vec<sp.library.AssetKind> = []
+    for k in [sp.library.AssetKind.Footage, .Audio, .Image, .Canvas] {
+        if all.find_index({ m => m.kind == k }).is_some() { kinds.push(k) }
+    }
+    if kinds.len() < 2 { return .None }
+    let pills: Vec<El> = [kind_pill("All", v.media_kind.is_none(), .None)]
+    for k in kinds { pills.push(kind_pill(kinds_label(k), v.media_kind == .Some(k), .Some(k))) }
+    .Some(div().flex().flex_wrap().gap(u(1.5)).children(pills))
+}
+
+priv fn kind_pill(label: str, on: bool, kind: Option<sp.library.AssetKind>) -> El {
+    let e = div().id_for("media-kind", label).h(26.0).px(u(2.5)).flex().items_center().rounded_full().text_xs().border_1()
+    e = if on { e.bg(rgb(SELECTED)).border_color(rgb(0x3a3a3a)).text_color(rgb(TEXT)) } else { e.border_color(rgb(0x262626)).text_color(rgb(MUTED)).hover(lit(HOVER)) }
+    e.say(label.clone()).on_click(on_timeline(.MediaKind(kind)))
+}
+
 pub fn video_media_sidebar(a: App) -> El {
     let .Some(v) = a.video else { return div() }
     let .Some(s) = a.store else { return div() }
     let width = (SIDEBAR_WIDTH - 32.0 - 10.0) / 2.0
     let tiles: Vec<El> = []
-    for m in a.media_named(a.ui.value(timeline_box(.Media))) {
+    for m in a.media_shown() {
         let e = div().id_for("media", "${m.id}").w(width).p(u(1.0)).flex().flex_col().gap(u(1.0)).rounded_md().hover(lit(HOVER))
         if v.media == .Some(m.id) { e = e.bg(rgb(SELECTED)) }
         tiles.push(e.child(frame(a.ui.now, s.thumbs.get_cloned(m.id), width - 8.0, (width - 8.0) * 9.0 / 16.0))
@@ -29,5 +48,6 @@ pub fn video_media_sidebar(a: App) -> El {
     }
     div().flex().flex_col().gap(u(3.0))
         .child(field(a.ui, timeline_box(.Media), FieldLook { prefix: .Some(icon_small(.Search).text_color(rgb(MUTED))) }))
+        .maybe(media_kinds(a, v))
         .child(div().flex().flex_wrap().gap(10.0).children(tiles))
 }

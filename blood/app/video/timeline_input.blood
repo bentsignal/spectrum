@@ -69,7 +69,10 @@ pub fn timeline_down(mut a: App, ev: Ev) needs { Outside } {
             if std.mem.take(mut v.drag) is .Some(d) { d.clicked = clicked; v.drag = .Some(d) }
         }
     }
-    if hit is .Ruler | .Empty(_) { seek_to(mut a, time, ev.mods.shift) }
+    if hit is .Ruler | .Empty(_) {
+        hold_playhead(mut a)
+        seek_to(mut a, time, ev.mods.shift)
+    }
     settle_clip_sliders(mut a)
 }
 
@@ -277,7 +280,9 @@ pub fn timeline_release(mut a: App) needs { Outside } {
     }
     if d.command.is_some() { finish_drag(mut a); return }
     let clicked = d.clicked
+    let playhead = d.kind is .Playhead
     let _ = a.take_drag()
+    if playhead { let_go_playhead(mut a) }
     if clicked is .Some(clip) {
         a.with_video() { mut v => v.selected = v.doc.linked(clip) }
         settle_clip_sliders(mut a)

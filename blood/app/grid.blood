@@ -48,7 +48,7 @@ pub fn grid_update(mut a: App, move m: GridMsg, mut ev: Ev) needs { Outside } {
             asset_menu(mut a, id, [id])
         }
         .Peek(id) => {
-            let list = if a.open == .Overview { a.visible_ids() } else { [m.id for m in a.media_named(a.ui.value(timeline_box(.Media)))] }
+            let list = if a.open == .Overview { a.visible_ids() } else { [m.id for m in a.media_shown()] }
             open_peek(mut a, id, list)
         }
         .ClosePeek => { let _ = close_peek(mut a) }

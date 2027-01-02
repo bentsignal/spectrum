@@ -230,6 +230,28 @@ test "the playhead snaps to a clip's start while snapping is on, and Shift lets 
     }
 }
 
+test "a playhead taken hold of while playing plays on from where it is let go, and a paused one stays paused" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.window.Native, sp.fonts.Native, sp.media.Native, sp.net.Native, sp.velopack.Native } {
+        let folder = std.r#test.TempDir.with_prefix("sp_app_scrub_play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let a = editor_app(folder.path())?
+        video_commands(mut a, [a_clip(0.0, 4.0)])
+        let there = sp.time.Time.from_seconds(2.0)
+        a.playback.play_at(1)
+        hold_playhead(mut a)
+        let _ = seek(mut a, there)
+        assert !a.is_playing()
+        let_go_playhead(mut a)
+        assert a.is_playing()
+        assert a.playhead() == there
+        a.playback.play_at(0)
+        hold_playhead(mut a)
+        let _ = seek(mut a, sp.time.Time.from_seconds(1.0))
+        let_go_playhead(mut a)
+        assert !a.is_playing()
+    }
+}
+
 priv fn first_clip(doc: sp.video.Video) -> sp.video.Clip {
     for t in doc.tracks { for c in t.clips { return c.clone() } }
     doc.tracks[0].clips[0].clone()

@@ -7,6 +7,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Ra
         if updates_startup() { return 0 }
         sp.window.full_speed()
         if called_spectrum() { return sp.cli.command_line() }
+        // A double-clicked project goes to the Spectrum that is open, rather than a second one.
+        let opened = opened_at_start()
+        if !opened.is_empty() && !std.os.args().contains("--library") && sp.window.hand_over(opened) { return 0 }
         sp.window.warm()
         let args = std.os.args()
         if args.contains("--version") {

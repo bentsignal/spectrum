@@ -72,6 +72,10 @@ typedef struct SpEvent {
 /// Has Windows run the whole program at full speed. A program without a window, or with one that is
 /// out of sight, gets about a tenth of the processor otherwise.
 void sp_window_full_speed(void);
+/// Gives files the system asked this program to open to a window of the app that is open already,
+/// where they arrive as SP_OPENED, and brings that window forward. `paths` are each ended by a zero.
+/// 1 when one took them; a Mac hands them over itself, so there it is always 0.
+int32_t sp_window_hand_over(const uint8_t *paths, size_t paths_len);
 /// Waits for something to happen, at most `wait_ms`, and returns how many events are ready. It also
 /// returns from inside the system's own loops while the user drags the window's edge, so the app
 /// keeps drawing. With `drawing` the app has a frame to show, and it returns as soon as the screen

@@ -53,10 +53,14 @@ pub fn video_update(mut a: App, move m: VideoMsg, mut ev: Ev) needs { Outside } 
         .ChooseTrack(track) => a.playback.choose_track(track)
         .ScrubDown => {
             a.scrubbing = true
+            hold_playhead(mut a)
             scrub_to(mut a, ev.x)
         }
         .ScrubMove => scrub_move(mut a, ev)
-        .ScrubUp => a.scrubbing = false
+        .ScrubUp => {
+            a.scrubbing = false
+            let_go_playhead(mut a)
+        }
         .StopPreview => stop_preview(mut a)
         .Format(m) => format_update(mut a, m, ev)
         .ChooseExport => choose_video_export(mut a)

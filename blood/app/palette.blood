@@ -59,8 +59,7 @@ pub fn palette_update(mut a: App, move m: PaletteMsg, mut ev: Ev) needs { Outsid
         .Reveal(id) => reveal(mut a, id)
         .NewProject => {
             let ids = std.mem.take(mut a.palette.adding)
-            open_new_project(mut a)
-            a.pending_add = ids
+            open_new_project(mut a, ids)
         }
         .Create(name) => {
             a.pending_add = std.mem.take(mut a.palette.adding)

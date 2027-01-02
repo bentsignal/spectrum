@@ -39,7 +39,8 @@ if ($$k -and $$k.GetValue('') -eq ${quoted(PROGRAM_ID)}) { Remove-Item -LiteralP
 /// Whether `path` names a project's file.
 pub fn is_project_file(path: str) -> bool { sp.image.file_extension(path) == sp.assets.BUNDLE_EXTENSION }
 
-/// The project files Windows started the app with, to open.
+/// The project files Windows started the app with, to open. When Spectrum is open already, it gets
+/// them instead (`sp.window.hand_over`).
 pub fn opened_at_start() -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
     let args = std.os.args()

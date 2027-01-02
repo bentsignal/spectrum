@@ -84,6 +84,21 @@ priv fn shuttle(mut a: App, direction: i64) -> bool {
     a.can_play()
 }
 
+/// The playhead is taken hold of, on the scrub bar or the ruler: what plays pauses while it is
+/// dragged, and goes on from where it is let go.
+pub fn hold_playhead(mut a: App) { if a.held_speed == 0 { a.held_speed = a.playback.speed } }
+
+/// The playhead is let go: what played before goes on from here. A paused playhead stays paused.
+pub fn let_go_playhead(mut a: App) {
+    let speed = std.mem.replace(mut a.held_speed, 0)
+    if speed == 0 || !a.can_play() { return }
+    a.playback.play_at(speed)
+    let at = a.playhead()
+    // Stopping then returns here, not to where play began before the jump.
+    a.with_video() { mut v => if v.played_from.is_some() { v.played_from = .Some(at) } }
+    a.ui.stale = true
+}
+
 /// Moves the playhead, pausing.
 pub fn seek(mut a: App, time: sp.time.Time) -> bool {
     if !a.can_play() { return false }

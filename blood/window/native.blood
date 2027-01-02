@@ -40,6 +40,8 @@ pub shareable extern service Native {
     @target(os = "macos", os = "windows")
     priv fn full_speed() = "sp_window_full_speed"
     @target(os = "macos", os = "windows")
+    priv fn hand_over(paths: [u8]) -> i32 = "sp_window_hand_over"
+    @target(os = "macos", os = "windows")
     priv fn state(mut out: State) = "sp_window_state"
     @target(os = "macos", os = "windows")
     priv fn poll(wait_ms: u32, drawing: i32) -> i32 = "sp_window_poll"
