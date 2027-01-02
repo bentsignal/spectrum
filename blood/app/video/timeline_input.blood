@@ -31,6 +31,8 @@ priv fn VideoEditor.begin_drag(mut v: VideoEditor, kind: TimelineDragKind, secon
 
 pub fn timeline_down(mut a: App, ev: Ev) needs { Outside } {
     if speed_down(mut a, ev) { sync_key_fields(mut a); return }
+    // A click on the timeline gives Space back to playing the edit.
+    a.with_video() { mut v => v.media_lit = false }
     let Some(open) = a.video else { return }
     let hit = open.hit(ev.x, ev.y)
     let view = open.view()
@@ -236,7 +238,7 @@ priv fn VideoEditor.drag_command(v: VideoEditor, d: TimelineDrag, now: sp.time.T
         .Slide(clip) => .Some(.Slide { clip, by })
         .Key { clip, index } => v.key_drag(view, d, clip, index, x, y)
         .MarkerDrag(marker) => {
-            let to = if v.snapping { view.snapped_time(d.base, v.marks(), time) } else { time }
+            let to = if v.snapping { view.snapped_time(d.base, v.marks(), time, .Some(marker)) } else { time }
             .Some(.SetMarker { marker, at: .Some(d.base.snap(to)) })
         }
         .Fade { clip, out } => {

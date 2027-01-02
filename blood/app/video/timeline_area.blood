@@ -127,7 +127,7 @@ pub fn timeline_update(mut a: App, move m: TimelineMsg, mut ev: Ev) needs { Outs
             change_selected_clips(mut a, .Some(.Audio), { clip => sp.video.Command.SetClip { clip, gain_db: .Some(to) } })
         }
         .Media(id) => {
-            a.with_video() { mut v => v.media = .Some(id) }
+            a.with_video() { mut v => { v.media = .Some(id); v.media_lit = true } }
             if ev.clicks == 2 { add_to_timeline(mut a, id, .Overwrite) }
         }
         .RenameMarker(id) => rename_marker(mut a, id)

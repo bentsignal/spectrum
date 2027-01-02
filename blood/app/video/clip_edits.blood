@@ -76,6 +76,7 @@ pub fn timeline_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
     if k.mods.ctrl || k.mods.alt || k.mods.meta { return false }
     if k.mods.shift && k.key == "e" { toggle_enabled(mut a); return true }
     for t in VIDEO_TOOLS { if t.key() == k.key { set_video_tool(mut a, t); return true } }
+    if (k.key == "left" || k.key == "right") && nudge_clips(mut a, if k.key == "left" { -1 } else { 1 } * if k.mods.shift { 10i64 } else { 1 }) { return true }
     match k.key {
         "s" => { split_at_playhead(mut a); true }
         "m" => { start_marker(mut a); true }
@@ -83,6 +84,22 @@ pub fn timeline_key(mut a: App, k: KeyIn) -> bool needs { Outside } {
         "." => add_chosen_media(mut a, .Overwrite)
         _ => false
     }
+}
+
+/// The arrows move the selected clips a frame, or ten with Shift, to place them just off where
+/// snapping takes them. With nothing selected they move the playhead instead, so this says whether
+/// any clip was selected.
+priv fn nudge_clips(mut a: App, frames: i64) -> bool needs { Outside } {
+    let .Some(v) = a.video else { return false }
+    if v.selected.is_empty() { return false }
+    let by = v.doc.rate.time_of(frames)
+    let earliest: Option<sp.time.Time> = .None
+    for t in v.doc.tracks { for c in t.clips { if v.selected.contains(c.id) && (earliest.is_none() || earliest is .Some(e) && c.start < e) { earliest = .Some(c.start) } } }
+    // Nothing goes before the start.
+    if earliest is .Some(e) && e.plus(by).flicks < 0 { return true }
+    let clips = v.selected.clone()
+    video_commands(mut a, [.Move { clips, by }])
+    true
 }
 
 /// Puts the Clip tab's sliders at the selected clips' values. While one is dragged, its thumb stays

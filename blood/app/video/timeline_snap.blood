@@ -1,4 +1,4 @@
-/// Where drags land: edges and moves snap to the playhead and other clips' edges, and a moved
+/// Where drags land: edges and moves snap to the playhead, markers, and other clips' edges, and a moved
 /// selection goes to the track nearest the pointer.
 namespace sp.app
 
@@ -7,11 +7,13 @@ priv const SNAP_REACH: f32 = 8.0
 
 priv const LINE_START: sp.time.Time = sp.time.Time { flicks: 0 }
 
-/// `time` moved to the nearest clip edge, In, or Out within a few points.
-pub fn LineView.snapped_time(v: LineView, doc: sp.video.Video, marks: (Option<sp.time.Time>, Option<sp.time.Time>), time: sp.time.Time) -> sp.time.Time {
+/// `time` moved to the nearest clip edge, marker, In, or Out within a few points. A marker being
+/// dragged is `skip`, so it doesn't hold on to where it was.
+pub fn LineView.snapped_time(v: LineView, doc: sp.video.Video, marks: (Option<sp.time.Time>, Option<sp.time.Time>), time: sp.time.Time, skip: Option<u64> = .None) -> sp.time.Time {
     let reach = (SNAP_REACH / v.zoom).to_f64()
     let best: Option<sp.time.Time> = .None
     for t in doc.tracks { for c in t.clips { nearer(mut best, time, c.start, reach); nearer(mut best, time, c.end(), reach) } }
+    for m in doc.markers { if skip != .Some(m.id) { nearer(mut best, time, m.at, reach) } }
     if marks.0 is .Some(t) { nearer(mut best, time, t, reach) }
     if marks.1 is .Some(t) { nearer(mut best, time, t, reach) }
     best ?? time
@@ -24,8 +26,8 @@ priv fn nearer(mut best: Option<sp.time.Time>, to: sp.time.Time, t: sp.time.Time
     best = .Some(t)
 }
 
-/// `by`, moved so the edges the drag moves land on the playhead or another clip's edge when they
-/// come near.
+/// `by`, moved so the edges the drag moves land on the playhead, a marker, or another clip's edge
+/// when they come near.
 pub fn LineView.snapped_by(v: LineView, doc: sp.video.Video, selected: Vec<u64>, now: sp.time.Time, by: sp.time.Time, kind: TimelineDragKind) -> sp.time.Time {
     let moving: Vec<u64> = match kind {
         .Move => selected.clone()
@@ -52,6 +54,7 @@ pub fn LineView.snapped_by(v: LineView, doc: sp.video.Video, selected: Vec<u64>,
     for edge in edges {
         snap.look(edge, LINE_START)
         snap.look(edge, now)
+        for m in doc.markers { snap.look(edge, m.at) }
         for t in doc.tracks { for c in t.clips { if !moving.contains(c.id) { snap.look(edge, c.start); snap.look(edge, c.end()) } } }
     }
     snap.to ?? by

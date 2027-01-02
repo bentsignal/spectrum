@@ -127,8 +127,10 @@ pub fn LineView.layout(v: LineView, doc: sp.video.Video, moving: Option<(u64, f3
 priv fn LineView.lay_rows(v: LineView, doc: sp.video.Video, order: Vec<u64>) -> LineLayout {
     let content: f32 = 0.0
     for t in doc.tracks { content += v.row_height(t) }
-    // A little room below the last track, to drop onto.
+    // A little room below the last track, to drop onto. Tracks that don't fit scroll on until the
+    // last is at the top, so the bottom of the edit can be worked on at eye level.
     let room = std.f32.max(content + 24.0 - (v.at.h - LINE_BAR - LINE_TOP), 0.0)
+    if room > 0.0 && order.len() > 0 { room = std.f32.max(room, content - v.row_height(doc.tracks[order[order.len() - 1]])) }
     let top = LINE_TOP - held(v.scroll_y, 0.0, room)
     let rows: Vec<LineRow> = Vec.with_capacity(order.len())
     for i in order {

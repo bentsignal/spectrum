@@ -6,6 +6,11 @@ pub const SORTS: [str; 3] = ["Recently added", "Name", "Kind"]
 pub enum LibraryMsg {
     Show(LibraryView)
     ChooseImport
+    /// A folder to import everything in. A Mac's dialog takes files and folders at once; others take
+    /// one or the other.
+    ChooseFolder
+    /// Files or a folder, where the dialog takes one or the other.
+    ComputerMenu
     /// The files chosen in the system's dialog.
     Chosen
     Rename(Renaming)
@@ -31,12 +36,21 @@ pub enum Renaming {
 pub fn library_update(mut a: App, move m: LibraryMsg, mut ev: Ev) needs { Outside } {
     match m {
         .Show(view) => show(mut a, view)
-        .ChooseImport => a.ui.ask_files(true, true, "Import", .Library(.Chosen))
+        .ChooseImport => a.ui.ask_files(std.os.target() is .MacOs, true, "Import", .Library(.Chosen))
+        .ChooseFolder => a.ui.ask_files(true, false, "Import", .Library(.Chosen))
+        .ComputerMenu => {
+            let m = menu().min_w(200.0).item("Files…", .Library(.ChooseImport)).item("A folder…", .Library(.ChooseFolder))
+            open_menu(mut a, m, .Under(named("import")))
+        }
         .Chosen => import_paths(mut a, ev.paths)
         .Rename(what) => rename(mut a, what, mut ev)
         .CreateProject => { if !create_project(mut a) { ev.stop = true } }
         .ImportMenu => {
-            let m = menu().min_w(256.0).item("From your computer…", .Library(.ChooseImport)).item("From your library…", .Library(.FromLibrary))
+            let m = menu().min_w(256.0)
+            m = if std.os.target() is .MacOs { m.item("From your computer…", .Library(.ChooseImport)) } else {
+                m.item("Files from your computer…", .Library(.ChooseImport)).item("A folder from your computer…", .Library(.ChooseFolder))
+            }
+            m = m.item("From your library…", .Library(.FromLibrary))
             open_menu(mut a, m, .Under(named("import")))
         }
         .NewMenu => {
@@ -171,7 +185,7 @@ pub fn open_newer_library(mut a: App) needs { Outside } { open_library(mut a, tr
 /// Home's Assets mode: the whole library.
 pub fn library_sidebar(a: App) -> El {
     div().flex().flex_col().gap(u(5.0))
-        .child(import_look(a, button("import").icon(.Plus), "Import assets").on_click(.Library(.ChooseImport)).el().w_full())
+        .child(import_look(a, button("import").icon(.Plus), "Import assets").on_click(.Library(if std.os.target() is .MacOs { LibraryMsg.ChooseImport } else { .ComputerMenu })).el().w_full())
         .child(field(a.ui, .Search, FieldLook { prefix: .Some(search_mark()), cleanable: true }))
         .child(div().flex().flex_col().gap(u(0.5))
             .child(shelf(a, "all", .LayoutDashboard, "All assets", .All))

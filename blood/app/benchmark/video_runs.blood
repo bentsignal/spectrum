@@ -183,7 +183,7 @@ priv fn video_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures)
     }
     let keyed: Vec<(str, str, Option<EditButton>)> = [
         ("Cut at playhead", "s", .None), ("Delete", "delete", .None), ("Ripple delete", "shift-delete", .None), ("Insert media", ",", .None)
-        ("Overwrite media", ".", .None), ("Enable or disable", "shift-e", .None), ("Link or unlink", "secondary-l", .None)
+        ("Overwrite media", ".", .None), ("Nudge a frame", "right", .None), ("Enable or disable", "shift-e", .None), ("Link or unlink", "secondary-l", .None)
         ("Copy and paste", "", .Some(.CopyPaste)), ("Add a named marker", "", .Some(.Marker)), ("Freeze frame", "", .Some(.Freeze)), ("Reverse", "", .Some(.Reverse)), ("Keyframe added in the other view", "", .Some(.KeyInRemap))
     ]
     for (name, key, button) in keyed {

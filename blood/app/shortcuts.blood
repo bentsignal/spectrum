@@ -108,6 +108,8 @@ pub fn key_down(mut a: App, k: KeyIn) needs { Outside } {
     let plain = !k.mods.ctrl && !k.mods.shift && !k.mods.alt && !k.mods.meta
     if a.palette.open && plain && (k.key == "up" || k.key == "down") && palette_key(mut a, k.key) { return }
     if a.ui.focus == .Field(.Slider) && plain && k.key == "escape" { finish_typing(mut a, false); set_focus(mut a, .Workspace); return }
+    // Space on media chosen in the Media sidebar previews it, before it would play the edit.
+    if k.key == "space" && plain && a.ui.focus == .Workspace && peek_media(mut a) { return }
     if canvas_key(mut a, k) || video_key(mut a, k) { return }
     if shortcut_of(k) is .Some(s) { do_shortcut(mut a, s); return }
     // Any other key while Ctrl is held is a shortcut, not a hold.

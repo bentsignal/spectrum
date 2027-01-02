@@ -62,6 +62,8 @@ pub fn open_peek(mut a: App, id: sp.revisions.Id, list: Vec<sp.revisions.Id>) ne
             a.send(.Now, .Look(id))
         }
     }
+    // Opened to watch: it plays at once, and Space pauses.
+    if plays(asset.kind) { a.playback.play_at(1) }
     a.shown_time = ""
     a.ui.stale = true
 }
@@ -100,11 +102,23 @@ priv fn step_peek(mut a: App, by: i32) needs { Outside } {
 
 /// Space on the grid's selection previews the first selected.
 pub fn peek_selected(mut a: App) -> bool needs { Outside } {
+    if peek_media(mut a) { return true }
     if a.open != .Overview || a.selection.is_empty() { return false }
     let list = a.visible_ids()
     let first = a.selection[0]
     let id = first
     for i in list { if a.selection.contains(i) { id = i; break } }
+    open_peek(mut a, id, list)
+    true
+}
+
+/// The media chosen in the video editor's Media sidebar, when the last click chose it.
+pub fn peek_media(mut a: App) -> bool needs { Outside } {
+    let .Some(v) = a.video else { return false }
+    let .Some(id) = v.media else { return false }
+    if a.mode != .Media || !v.media_lit { return false }
+    let list: Vec<sp.revisions.Id> = []
+    for m in a.media_named(a.ui.value(timeline_box(.Media))) { list.push(m.id) }
     open_peek(mut a, id, list)
     true
 }

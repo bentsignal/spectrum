@@ -95,8 +95,9 @@ test "tall tracks scroll" {
     v.heights.insert(1, 200.0)
     v.scroll_y = 9999.0
     let l = v.layout(doc, .None)
-    assert l.room == 440.0 + 24.0 - (320.0 - LINE_BAR - LINE_TOP)
-    assert l.rows[0].top == LINE_TOP - l.room
+    // On until the last track, at the bottom, is at the top.
+    assert l.room == std.f32.max(440.0 + 24.0 - (320.0 - LINE_BAR - LINE_TOP), 440.0 - l.rows[1].height)
+    assert l.rows[0].top == LINE_TOP - l.room && l.rows[1].top == LINE_TOP - l.room + l.rows[0].height
 }
 
 test "the scroll bar spans the edit and follows the scroll" {
@@ -160,6 +161,16 @@ test "a scrub snaps to edges and marks" {
     assert close_to(v.snapped_time(doc, NO_MARKS, moment(4.05)).seconds(), 4.0)
     assert close_to(v.snapped_time(doc, (.Some(moment(3.0)), .None), moment(2.95)).seconds(), 3.0)
     assert close_to(v.snapped_time(doc, NO_MARKS, moment(2.5)).seconds(), 2.5)
+}
+
+test "clips and the playhead snap to markers, and a dragged marker lets go of its place" {
+    let doc = two_tracks()
+    doc.markers = [sp.video.Marker { id: 40, at: moment(2.5), name: "Here" }]
+    let v = test_view()
+    assert close_to(v.snapped_time(doc, NO_MARKS, moment(2.53)).seconds(), 2.5)
+    assert close_to(v.snapped_time(doc, NO_MARKS, moment(2.53), .Some(40)).seconds(), 2.53)
+    // Clip 11 starts at 4: moved back 1.47 s, it lands on the marker.
+    assert close_to(v.snapped_by(doc, [11], moment(9.0), moment(-1.47), .Move).seconds(), -1.5)
 }
 
 test "a selection moves to the nearest track of its kind" {
