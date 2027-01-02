@@ -1,8 +1,9 @@
-/// Copying one image's edits and pasting them onto others, crop included.
+/// Copying one image's edits and pasting them onto others, crop included, and turning images a
+/// quarter turn.
 namespace sp.app
 
 /// Images the edit shortcuts act on: the open image, or the selected images.
-priv fn App.edit_targets(a: App) -> Vec<sp.revisions.Id> {
+pub fn App.edit_targets(a: App) -> Vec<sp.revisions.Id> {
     if a.open is .Image(id) { return [id] }
     if a.open != .Overview { return [] }
     let out: Vec<sp.revisions.Id> = []
@@ -38,8 +39,28 @@ pub fn paste_all(root: str, to: Vec<sp.revisions.Id>, edits: sp.imaging.Adjustme
     for id in to { service.set_adjustments(id, edits)? }
 }
 
+/// Turns `ids`, or the target images, a quarter turn, crop and all.
+pub fn turn_images(mut a: App, ids: Option<Vec<sp.revisions.Id>>, clockwise: bool) needs { Outside } {
+    let to = if ids is .Some(l) { l.clone() } else { a.edit_targets() }
+    if to.is_empty() || a.store.is_none() { return }
+    a.send(.Now, .Turn { to, clockwise })
+}
+
+pub fn turn_all(root: str, to: Vec<sp.revisions.Id>, clockwise: bool) needs { Away } fails { sp.base.Fault } {
+    let service = sp.assets.Service.open(root)?
+    for id in to {
+        let edits = service.image(id)?.adjustments.clone()
+        edits.turn(clockwise)
+        service.set_adjustments(id, edits)?
+    }
+}
+
 pub fn pasted(mut a: App, to: Vec<sp.revisions.Id>, wrong: str) needs { Outside } {
     if wrong != "" { a.say_error(wrong) }
-    for id in to { forget_thumbnail(mut a, id) }
+    for id in to {
+        forget_thumbnail(mut a, id)
+        // The open video draws them again too.
+        if a.video.is_some() { a.playback.asks.push(.Changed("$id")) }
+    }
     if a.open is .Image(open) && to.contains(open) { refresh_open_image(mut a, open) }
 }

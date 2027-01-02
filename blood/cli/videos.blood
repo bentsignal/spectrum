@@ -100,6 +100,25 @@ pub enum Video {
         /// Push later clips along instead of overwriting them
         insert: bool
     },
+    /// Copy clips (with the clips linked to them) to another time, keeping their places relative to each other: on the tracks they are on, or further out where those have no room. Clips are ids, as 3,4
+    Copy {
+        @cli.Command(positional: true)
+        video: Id
+        @cli.Command(positional: true)
+        clips: str
+        @cli.Command(default: "0")
+        at: str
+    },
+    /// Add a named marker at a time; with --id, rename, move, or delete that marker instead
+    Marker {
+        @cli.Command(positional: true)
+        video: Id
+        at: Option<str>
+        name: Option<str>
+        id: Option<u64>
+        @cli.Command(require: "id")
+        delete: bool
+    },
     /// Set a clip's speed (its linked sound follows): velocity keyframes as time=percent pairs ("0=100,1.5s=25,3s=-100"), a time remap as clip time=source time pairs ("0=2s,1s=2s,3s=0"), or normal; or freeze a frame, or reverse the clip. Times count from the clip's start
     Speed(SpeedArguments),
     /// Execute video Command JSON: one object, or an array applied as one edit. See `spectrum video schema`
@@ -286,6 +305,24 @@ priv fn on_videos(s: sp.assets.Service, command: Video) -> str needs { std.sys.F
             let time = sp.time.Time.parse(at, .Some(s.video(id)?.rate))?
             let clips = s.add_to_video(id, asset.id, time, track, if insert { .Insert } else { .Overwrite })?
             done(answer().with("video", id).with("clips", clips))
+        }
+        .Copy { video, clips, at } => {
+            let id = video.id
+            let edit = s.video(id)?
+            let ids: Vec<u64> = []
+            for part in std.text.split(clips, ",") {
+                ids.push(std.num.parse_u64(part.trim()) catch { _ => fail sp.base.Fault.new("$part is not a clip id") })
+            }
+            let time = sp.time.Time.parse(at, .Some(edit.rate))?
+            edited(s, id, [.Paste { clips: edit.copy_clips(ids)?, at: time }])?
+        }
+        .Marker { video, at, name, id, delete } => {
+            let video_id = video.id
+            let time = optional_time(at, s.video(video_id)?.rate)?
+            let command: sp.video.Command = if id is .Some(marker) {
+                if delete { .DeleteMarker { marker } } else { .SetMarker { marker, name: name.clone(), at: time } }
+            } else { .AddMarker { at: time ?? sp.time.Time.zero(), name: (name ?? "").clone() } }
+            edited(s, video_id, [command])?
         }
         .Speed(what) => set_speed(s, what)?
         .Command { video, json } => {
@@ -479,6 +516,7 @@ priv fn video_schema() -> str {
         r#"{"command":"slip","clip":3,"by":23520000}"#
         r#"{"command":"slide","clip":3,"by":23520000}"#
         r#"{"command":"delete","clips":[3],"ripple":true}"#
+        r#"{"command":"paste","at":705600000,"clips":[{"lane":0,"clip":{"id":3,"name":"Clip","source":{"kind":"image","asset":"0199f0d0-0000-7000-8000-000000000001"},"start":0,"duration":705600000,"source_in":0}}]}"#
         r#"{"command":"set_clip","clip":3,"opacity":0.5,"gain_db":-6.0,"interpolation":"motion","sound_follows_speed":true}"#
         r#"{"command":"set_speed","clip":3,"speed":{"kind":"velocity","origin":0,"keys":[{"at":0,"percent":100.0,"curve":"smooth"},{"at":705600000,"percent":-100.0,"curve":"linear"}]}}"#
         r#"{"command":"set_speed","clip":3,"speed":{"kind":"remap","origin":0,"keys":[{"at":0,"source":1411200000,"curve":"hold"}]}}"#
@@ -491,12 +529,14 @@ priv fn video_schema() -> str {
         r#"{"command":"set_background","color":[16,16,16]}"#
         r#"{"command":"set_fades","clip":3,"fade_in":705600000}"#
         r#"{"command":"move","clips":[3],"by":-352800000,"crossfade":true}"#
+        r#"{"command":"add_marker","at":705600000,"name":"Chorus"}"#
+        r#"{"command":"set_marker","marker":7,"at":1411200000}"#
         r#"{"command":"undo"}"#
     ]
     let commands: Vec<str> = [
         "rename", "set_format", "add_track", "remove_track", "move_track", "set_background", "set_track", "add_clip", "move", "trim"
-        "roll", "slip", "slide", "split", "delete", "link", "unlink", "set_clip", "set_fades", "set_speed", "freeze", "reverse"
-        "convert_speed", "undo", "redo"
+        "roll", "slip", "slide", "split", "delete", "paste", "link", "unlink", "set_clip", "set_fades", "set_speed", "freeze", "reverse"
+        "convert_speed", "add_marker", "set_marker", "delete_marker", "undo", "redo"
     ]
     let listed = ""
     for example in examples { listed.push(if listed.is_empty() { example } else { ",$example" }) }

@@ -517,6 +517,9 @@ static bool redraws_lights(void) {
 }
 
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app { return YES; }
+
+// Comes once launching is done, also for the file the app was started to open.
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls { shell_opened(urls); }
 @end
 
 static void start_app(void) {
@@ -559,6 +562,12 @@ static SpWindow *make_window(NSString *title, NSPoint *corner) {
 }
 
 extern "C" void sp_window_full_speed(void) {}
+
+extern "C" int32_t sp_window_hand_over(const uint8_t *paths, size_t paths_len) {
+    (void)paths;
+    (void)paths_len;
+    return 0;
+}
 
 extern "C" int32_t sp_window_open(const char *title, size_t title_len, const uint8_t *icon, size_t icon_len,
                                   const SpOptions *o) {

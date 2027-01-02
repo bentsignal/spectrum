@@ -97,7 +97,7 @@ priv fn change_adjustments(mut a: sp.imaging.Adjustments, command: Images) fails
                 a.spots.push(sp.imaging.SpotRemoval { x: at_x, y: at_y, radius, opacity })
             }
         }
-        .Rotate { counterclockwise } => { a.rotation = (a.rotation + if counterclockwise { 270 } else { 90 }) % 360 }
+        .Rotate { counterclockwise } => a.turn(!counterclockwise)
         .Flip { vertical, .. } => {
             if vertical { a.flip_vertical = !a.flip_vertical } else { a.flip_horizontal = !a.flip_horizontal }
         }

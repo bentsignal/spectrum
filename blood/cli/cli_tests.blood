@@ -100,6 +100,30 @@ test "commands edit, export, and keep canvases current" {
     }
 }
 
+test "a project exported from one library imports into another with new ids" {
+    provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-cli-project")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let from = sp.revisions.join(tmp.path(), "from")
+        let to = sp.revisions.join(tmp.path(), "to")
+        let grey: [u8; 4] = [90, 90, 90, 255]
+        let trip = ask(from, ["import", picture(tmp.path(), "a.png", 4, 4, grey)?, "--new-project", "Trip"])?
+        let project = at(trip, "project")?
+        let image = at(trip, "assets.0.id")?
+        let file = sp.revisions.join(tmp.path(), "Trip")
+        let exported = ask(from, ["projects", "export", project.clone(), file.clone()])?
+        assert at(exported, "assets.0.id")? == image
+        assert at(exported, "exported")? == "$file.spectrum"
+        assert (try ask(from, ["projects", "export", project.clone(), sp.revisions.join(from, "inside")])) is .Err(_)
+        let arrived = ask(to, ["projects", "import", "$file.spectrum", "--name", "Holiday"])?
+        assert at(arrived, "project.name")? == "Holiday"
+        assert at(arrived, "was.0")? == image
+        assert at(arrived, "assets.0.name")? == "a"
+        assert at(arrived, "assets.0.id")? != image
+        assert (try ask(to, ["projects", "import", tmp.path()])) is .Err(_)
+    }
+}
+
 test "imports are batches, and projects group assets without owning them" {
     provide { std.sys.Host, sp.fonts.Native, sp.media.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("sp-cli")?

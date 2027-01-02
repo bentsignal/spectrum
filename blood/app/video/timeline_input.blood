@@ -1,11 +1,11 @@
 /// The timeline's input. Pressing a clip selects it and starts the current tool's drag (move or
 /// trim with Select, ripple trim, roll, slip, slide); the Razor cuts where clicked. Edges and moves
-/// snap to the playhead and other clips' edges. The grip above the ruler sets how tall the timeline
-/// is (a double-click resets it), a track's top edge its height, and dragging a track's name moves
-/// the track. The wheel zooms around the pointer, as in Vegas; sideways, or with Shift, it scrolls
-/// time; over the track names, or with Alt, it scrolls the tracks. The bar along the bottom scrolls
-/// time too. Drags follow the pointer anywhere in the window, and near a side of the tracks the
-/// timeline scrolls under them (`timeline_scroll`).
+/// snap to the playhead, markers, and other clips' edges, and so does the playhead. The grip above the ruler sets how tall the timeline
+/// is (a double-click resets it), the line below a track its height, and dragging a track's name
+/// moves the track. The wheel zooms around the pointer, as in Vegas; sideways, or with Shift, Ctrl,
+/// or Cmd, it scrolls time; over the track names, or with Alt, it scrolls the tracks. The bar along
+/// the bottom scrolls time too. Drags follow the pointer anywhere in the window, and near a side of
+/// the tracks the timeline scrolls under them (`timeline_scroll`).
 namespace sp.app
 
 priv fn reset_panel(mut a: App) needs { Outside } {
@@ -31,6 +31,8 @@ priv fn VideoEditor.begin_drag(mut v: VideoEditor, kind: TimelineDragKind, secon
 
 pub fn timeline_down(mut a: App, ev: Ev) needs { Outside } {
     if speed_down(mut a, ev) { sync_key_fields(mut a); return }
+    // A click on the timeline gives Space back to playing the edit.
+    a.with_video() { mut v => v.media_lit = false }
     let Some(open) = a.video else { return }
     let hit = open.hit(ev.x, ev.y)
     let view = open.view()
@@ -44,6 +46,11 @@ pub fn timeline_down(mut a: App, ev: Ev) needs { Outside } {
             press_timeline_bar(mut a, ev)
             return
         }
+        .Marker(id) => {
+            if ev.clicks == 2 { rename_marker(mut a, id); return }
+            // A click goes to the marker; dragging moves it.
+            if marker_of(open.doc, id) is .Some(m) { a.playback.seek(m.at); a.ui.stale = true }
+        }
         .Clip { clip, .. } => {
             if open.tool == .Razor {
                 let cut = sp.video.Command.Split { at: open.doc.snap(time), clips: [clip] }
@@ -53,27 +60,30 @@ pub fn timeline_down(mut a: App, ev: Ev) needs { Outside } {
         }
         _ => {}
     }
-    let room = open.lines(view).room
     let now = a.ui.now
     a.with_video() { mut v =>
         // A click on one clip of a larger selection selects just it, once no drag follows.
         let clicked: Option<u64> = if hit is .Clip { clip, .. } && !ev.mods.shift && v.selected.contains(clip) { .Some(clip) } else { .None }
-        if v.press(hit, ev.mods.shift, room) is .Some(kind) {
+        if v.press(hit, ev.mods.shift) is .Some(kind) {
             v.begin_drag(kind, time.seconds(), ev.y, now)
             if std.mem.take(mut v.drag) is .Some(d) { d.clicked = clicked; v.drag = .Some(d) }
         }
     }
-    if hit is .Ruler | .Empty(_) { seek_to(mut a, time, ev.mods.shift) }
+    if hit is .Ruler | .Empty(_) {
+        hold_playhead(mut a)
+        seek_to(mut a, time, ev.mods.shift)
+    }
     settle_clip_sliders(mut a)
 }
 
 /// Selects what was pressed, and says what dragging it does.
-priv fn VideoEditor.press(mut v: VideoEditor, hit: LineHit, shift: bool, room: f32) -> Option<TimelineDragKind> {
+priv fn VideoEditor.press(mut v: VideoEditor, hit: LineHit, shift: bool) -> Option<TimelineDragKind> {
     match hit {
         .Header(track) => .Some(.TrackOrder(track))
         .Grip | .Bar => .None
-        .RowEdge { track, height } => .Some(.Resize { track, height, scroll: std.f32.min(v.scroll_y, room) })
+        .RowEdge { track, height } => .Some(.Resize { track, height })
         .Mark(out) => .Some(.Mark(out))
+        .Marker(id) => .Some(.MarkerDrag(id))
         .Fade { clip, out } => {
             v.selected = v.doc.linked(clip)
             .Some(.Fade { clip, out })
@@ -122,15 +132,16 @@ priv fn VideoEditor.clip_drag(v: VideoEditor, clip: u64, edge: Option<sp.video.E
     }
 }
 
-/// Moves the playhead; with `snaps`, to a clip's edge, In, or Out that is near.
-priv fn seek_to(mut a: App, time: sp.time.Time, snaps: bool) {
-    let to = a.near_edge(time, snaps)
+/// Moves the playhead, to a clip's edge, a marker, In, or Out that is near while snapping is on.
+/// Shift does the opposite of snapping for the moment.
+priv fn seek_to(mut a: App, time: sp.time.Time, shift: bool) {
+    let to = a.near_edge(time, shift)
     a.playback.seek(to)
     a.ui.stale = true
 }
 
-priv fn App.near_edge(a: App, time: sp.time.Time, snaps: bool) -> sp.time.Time {
-    if a.video is .Some(v) && snaps { v.view().snapped_time(v.doc, v.marks(), time) } else { time }
+priv fn App.near_edge(a: App, time: sp.time.Time, shift: bool) -> sp.time.Time {
+    if a.video is .Some(v) && v.snapping != shift { v.view().snapped_time(v.doc, v.marks(), time) } else { time }
 }
 
 /// Notes what a right-click was on, selecting the clip or keyframe if it was not, and opens its
@@ -151,6 +162,7 @@ pub fn timeline_right_down(mut a: App, ev: Ev) needs { Outside } {
                 .Clip(clip)
             }
             .Header(track) => .Track(track)
+            .Marker(id) => .Marker(id)
             .Empty(on) => if on is .Some(track) { .Track(track) } else { .Timeline }
             _ => .Timeline
         }
@@ -181,13 +193,8 @@ pub fn timeline_move(mut a: App, ev: Ev) needs { Outside } {
             let most = panel_most(a.ui.height)
             a.with_video() { mut v => v.panel = held(height + from.1 - ev.y, PANEL_MIN, most) }
         }
-        .Resize { track, height, scroll } => a.with_video() { mut v =>
-            // The top edge follows the pointer: the row grows upward, the tracks above scrolling up
-            // to make room.
-            let grown = held(height + from.1 - ev.y, ROW_LEAST, ROW_MOST)
-            v.heights.insert(track, grown)
-            v.scroll_y = std.f32.max(scroll + grown - height, 0.0)
-        }
+        // The line below the row follows the pointer: down is taller.
+        .Resize { track, height } => a.with_video() { mut v => v.heights.insert(track, held(height + ev.y - from.1, ROW_LEAST, ROW_MOST)) }
         .TrackOrder(_) => a.with_video() { mut v => v.track_drop = .Some(y) }
         .Bar { grab, span } => drag_timeline_bar(mut a, grab, span, x)
         _ => { if command is .Some(c) { try_drag(mut a, c) } }
@@ -199,9 +206,12 @@ pub fn timeline_move(mut a: App, ev: Ev) needs { Outside } {
 priv fn point_at_timeline(mut a: App, ev: Ev) {
     let was = a.ui.stale
     let .Some(open) = a.video else { return }
-    let cursor = cursor_over(open.hit(ev.x, ev.y), open.tool)
+    let hit = open.hit(ev.x, ev.y)
+    let cursor = cursor_over(hit, open.tool)
     let razor = open.tool == .Razor
-    if !razor && open.cursor == cursor { a.ui.stale = was; return }
+    let same = open.cursor == cursor
+    let lit = hover_marker(mut a, if hit is .Marker(id) { .Some(id) } else { .None })
+    if !razor && same { a.ui.stale = was || lit; return }
     a.with_video() { mut v =>
         if razor { v.hover = .Some((ev.x, ev.y)) }
         v.cursor = cursor
@@ -231,6 +241,10 @@ priv fn VideoEditor.drag_command(v: VideoEditor, d: TimelineDrag, now: sp.time.T
         .Slip(clip) => .Some(.Slip { clip, by: by.negated() })
         .Slide(clip) => .Some(.Slide { clip, by })
         .Key { clip, index } => v.key_drag(view, d, clip, index, x, y)
+        .MarkerDrag(marker) => {
+            let to = if v.snapping { view.snapped_time(d.base, v.marks(), time, .Some(marker)) } else { time }
+            .Some(.SetMarker { marker, at: .Some(d.base.snap(to)) })
+        }
         .Fade { clip, out } => {
             let .Some(c) = clip_of(d.base, clip) else { return .None }
             let at = v.doc.snap(time)
@@ -266,7 +280,9 @@ pub fn timeline_release(mut a: App) needs { Outside } {
     }
     if d.command.is_some() { finish_drag(mut a); return }
     let clicked = d.clicked
+    let playhead = d.kind is .Playhead
     let _ = a.take_drag()
+    if playhead { let_go_playhead(mut a) }
     if clicked is .Some(clip) {
         a.with_video() { mut v => v.selected = v.doc.linked(clip) }
         settle_clip_sliders(mut a)
@@ -295,7 +311,7 @@ pub fn timeline_wheel(mut a: App, ev: Ev) {
             // Up and down through the tracks.
             let room = v.lines(view).room
             v.scroll_y = held(std.f32.min(v.scroll_y, room) - ev.dy, 0.0, room)
-        } else if across || ev.mods.shift {
+        } else if across || ev.mods.shift || ev.mods.ctrl || ev.mods.meta {
             let sideways = if across { ev.dx } else { ev.dy }
             v.scroll = std.f64.max(v.scroll - (sideways / v.zoom).to_f64(), 0.0)
         } else {

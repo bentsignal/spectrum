@@ -7,8 +7,7 @@ namespace sp.app
 pub enum Track { Stable, Dev }
 
 /// What the track's feeds are called: `releases.stable-win.json`, or `releases.pr-win.json` for a
-/// pull request's build. The separate Spectrum Dev app, which is gone, followed `dev`; it finds
-/// nothing of these.
+/// pull request's build.
 pub fn Track.name(t: Track) -> str { match t { .Stable => "stable", .Dev => "pr" } }
 
 /// The Velopack channel: the track on this operating system.

@@ -1,0 +1,114 @@
+namespace sp.image
+
+// The EXIF orientation of photos other than camera RAW. Decoding leaves their pixels as the file
+// stores them, so that every release shows the same pixels; an import instead starts the image
+// turned and flipped upright. What cannot be read counts as upright: it never stops an import.
+
+/// How a photo file says it should be shown: EXIF's orientation, 1 (as stored) to 8.
+pub fn exif_orientation(d: [u8]) -> u32 {
+    if d.len() >= 4 && d[0] == d[1] && (d[0] == 'I' || d[0] == 'M') { return ifd_orientation(d) }
+    if d.len() >= 4 && d[0] == 0xFF && d[1] == 0xD8 { return jpeg_orientation(d) }
+    if d.len() >= 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G' { return png_orientation(d) }
+    if d.len() >= 12 && d[0..4] == b"RIFF" && d[8..12] == b"WEBP" { return webp_orientation(d) }
+    1
+}
+
+/// The adjustments that show a photo of EXIF orientation `o` upright: the turn comes before the flip.
+pub fn upright_adjustments(o: u32) -> sp.imaging.Adjustments {
+    match o {
+        2 => sp.imaging.Adjustments { flip_horizontal: true }
+        3 => sp.imaging.Adjustments { rotation: 180 }
+        4 => sp.imaging.Adjustments { flip_vertical: true }
+        5 => sp.imaging.Adjustments { rotation: 90, flip_horizontal: true }
+        6 => sp.imaging.Adjustments { rotation: 90 }
+        7 => sp.imaging.Adjustments { rotation: 270, flip_horizontal: true }
+        8 => sp.imaging.Adjustments { rotation: 270 }
+        _ => sp.imaging.Adjustments {}
+    }
+}
+
+/// A whole number of `size` bytes at `at`, or nothing past the end.
+priv fn exif_number(d: [u8], at: u64, size: u64, big: bool) -> Option<u64> {
+    if at > d.len() || size > d.len() - at { return .None }
+    let v: u64 = 0
+    for i in 0..size { v = (v << 8) | d[if big { at + i } else { at + size - 1 - i }].to_u64() }
+    .Some(v)
+}
+
+/// The orientation in the first directory of the TIFF structure `d` starts with, BigTIFF's too.
+priv fn ifd_orientation(d: [u8]) -> u32 {
+    if d.len() < 8 || d[0] != d[1] || (d[0] != 'I' && d[0] != 'M') { return 1 }
+    let big = d[0] == 'M'
+    let version = exif_number(d, 2, 2, big) ?? { return 1 }
+    let large = version == 43
+    if version != 42 && !large { return 1 }
+    let wide: u64 = if large { 8 } else { 4 }
+    let at = exif_number(d, if large { 8 } else { 4 }, wide, big) ?? { return 1 }
+    let count = exif_number(d, at, if large { 8 } else { 2 }, big) ?? { return 1 }
+    at += if large { 8 } else { 2 }
+    // A directory lists its entries in order, and orientation comes early; more than this is damage.
+    for i in 0..std.num.min(count, 1024) {
+        let entry = at + i * (4 + 2 * wide)
+        let tag = exif_number(d, entry, 2, big) ?? { return 1 }
+        if tag != 0x0112 { continue }
+        let kind = exif_number(d, entry + 2, 2, big) ?? { return 1 }
+        let size: u64 = if kind == 3 { 2 } else if kind == 4 { 4 } else { return 1 }
+        let v = exif_number(d, entry + 4 + wide, size, big) ?? { return 1 }
+        return if v >= 1 && v <= 8 { v.to_u32() } else { 1 }
+    }
+    1
+}
+
+/// The orientation in a JPEG file's first EXIF segment, before its picture starts.
+priv fn jpeg_orientation(d: [u8]) -> u32 {
+    let at: u64 = 2
+    while at + 4 <= d.len() {
+        if d[at] != 0xFF { return 1 }
+        let marker = d[at + 1]
+        // Fill bytes, and markers that stand alone.
+        if marker == 0xFF { at += 1; continue }
+        if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) { at += 2; continue }
+        // The picture itself, or its end: EXIF comes before them.
+        if marker == 0xDA || marker == 0xD9 { return 1 }
+        let length = (d[at + 2].to_u64() << 8) | d[at + 3].to_u64()
+        if length < 2 { return 1 }
+        let end = std.num.min(at + 2 + length, d.len())
+        if marker == 0xE1 && end >= at + 10 && d[at + 4..at + 10] == b"Exif\x00\x00" { return ifd_orientation(d[at + 10..end]) }
+        at += 2 + length
+    }
+    1
+}
+
+/// The orientation in a PNG file's eXIf chunk.
+priv fn png_orientation(d: [u8]) -> u32 {
+    let at: u64 = 8
+    while at + 8 <= d.len() {
+        let length = (exif_number(d, at, 4, true) ?? { return 1 })
+        let start = at + 8
+        if length > d.len() - start { return 1 }
+        let kind = d[at + 4..at + 8]
+        if kind == b"eXIf" { return ifd_orientation(d[start..start + length]) }
+        if kind == b"IEND" { return 1 }
+        // The chunk, then its check.
+        at = start + length + 4
+    }
+    1
+}
+
+/// The orientation in a WebP file's EXIF chunk, which some writers start as JPEG's does.
+priv fn webp_orientation(d: [u8]) -> u32 {
+    let at: u64 = 12
+    while at + 8 <= d.len() {
+        let length = (exif_number(d, at + 4, 4, false) ?? { return 1 })
+        let start = at + 8
+        if length > d.len() - start { return 1 }
+        if d[at..at + 4] == b"EXIF" {
+            let exif = d[start..start + length]
+            if exif.len() >= 6 && exif[0..6] == b"Exif\x00\x00" { return ifd_orientation(exif[6..]) }
+            return ifd_orientation(exif)
+        }
+        // Chunks are padded to an even length.
+        at = start + length + length % 2
+    }
+    1
+}

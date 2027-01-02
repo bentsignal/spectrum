@@ -20,8 +20,14 @@ pub enum Shortcut {
     PasteEdits
     EditText
     Tools
-    CopyLayer
-    PasteLayer
+    /// Ctrl+C, Ctrl+X, and Ctrl+V: a canvas's layer, or a video's clips.
+    Copy
+    Cut
+    Paste
+    /// Ctrl+R, and Ctrl+Shift+R the other way: the selected images, or the open one, a quarter turn.
+    Turn(bool)
+    /// Ctrl+[: back out of what is open, as the sidebar's back button does.
+    Back
     Guides
     Snapping
     Deselect
@@ -50,6 +56,7 @@ pub fn shortcut_of(k: KeyIn) -> Option<Shortcut> {
             "c" => .Some(.CopyEdits)
             "v" => .Some(.PasteEdits)
             "i" => .Some(.Invert)
+            "r" => .Some(.Turn(false))
             ";" => .Some(.Snapping)
             "=" => .Some(.ZoomIn)
             _ => .None
@@ -64,8 +71,11 @@ pub fn shortcut_of(k: KeyIn) -> Option<Shortcut> {
             "z" => .Some(.Undo)
             "e" => .Some(.EditText)
             "p" => .Some(.Tools)
-            "c" => .Some(.CopyLayer)
-            "v" => .Some(.PasteLayer)
+            "c" => .Some(.Copy)
+            "x" => .Some(.Cut)
+            "v" => .Some(.Paste)
+            "r" => .Some(.Turn(true))
+            "[" => .Some(.Back)
             ";" => .Some(.Guides)
             "d" => .Some(.Deselect)
             "=" => .Some(.ZoomIn)
@@ -95,11 +105,14 @@ pub fn key_down(mut a: App, k: KeyIn) needs { Outside } {
     let menu = if a.ui.menu is .Some(m) { !(m.what is .Panel { .. }) } else { false }
     if a.ui.focus is .Field(key) && !menu && field_key(mut a, key, k) { return }
     if overlay_key(mut a, k) { return }
+    if peek_key(mut a, k) { return }
     // A list's search and the fields of a popover get what the list or popover itself does not take.
     if a.ui.focus is .Field(key) && a.ui.menu.is_some() && field_key(mut a, key, k) { return }
     let plain = !k.mods.ctrl && !k.mods.shift && !k.mods.alt && !k.mods.meta
     if a.palette.open && plain && (k.key == "up" || k.key == "down") && palette_key(mut a, k.key) { return }
     if a.ui.focus == .Field(.Slider) && plain && k.key == "escape" { finish_typing(mut a, false); set_focus(mut a, .Workspace); return }
+    // Space on media chosen in the Media sidebar previews it, before it would play the edit.
+    if k.key == "space" && plain && a.ui.focus == .Workspace && peek_media(mut a) { return }
     if canvas_key(mut a, k) || video_key(mut a, k) { return }
     if shortcut_of(k) is .Some(s) { do_shortcut(mut a, s); return }
     // Any other key while Ctrl is held is a shortcut, not a hold.
@@ -107,6 +120,8 @@ pub fn key_down(mut a: App, k: KeyIn) needs { Outside } {
     if a.palette.open && palette_key(mut a, k.key) { return }
     let free = a.ui.focus == .Workspace
     if free && player_key(mut a, k) { return }
+    // Space on a grid's selection previews it, as Quick Look does.
+    if k.key == "space" && free && !k.mods.shift && peek_selected(mut a) { return }
     if k.key == "space" && free { hold_space(mut a, true); return }
     // Enter closes a shape being drawn with the Pen.
     if k.key == "enter" && a.pen_started() { finish_pen(mut a); return }
@@ -137,8 +152,11 @@ pub fn do_shortcut(mut a: App, s: Shortcut) needs { Outside } {
         .PasteEdits => paste_edits(mut a, .None)
         .EditText => edit_text(mut a)
         .Tools => open_tools(mut a)
-        .CopyLayer => copy_layer(mut a)
-        .PasteLayer => paste_layer(mut a)
+        .Copy => { if a.video.is_some() { let _ = copy_video_clips(mut a) } else { copy_layer(mut a) } }
+        .Cut => { if a.video.is_some() { cut_video_clips(mut a) } }
+        .Paste => { if a.video.is_some() { paste_video_clips(mut a) } else { paste_layer(mut a) } }
+        .Turn(clockwise) => turn_images(mut a, .None, clockwise)
+        .Back => back(mut a)
         .Guides => toggle_guides(mut a)
         .Snapping => toggle_snapping(mut a)
         .Deselect => deselect(mut a)
@@ -153,6 +171,8 @@ pub fn do_shortcut(mut a: App, s: Shortcut) needs { Outside } {
 /// Arrows step frames in the player and jump between cuts in a video, move through the mode list
 /// while it is open, and nudge the selected layer otherwise.
 priv fn nudge_or_step(mut a: App, x: i32, y: i32) needs { Outside } {
+    // In the video editor, selected clips move; with none, the playhead does.
+    if x != 0 && a.open is .Video(_) && nudge_clips(mut a, x.to_i64()) { return }
     if x != 0 && step_frames(mut a, x) { return }
     if (y == 1 || y == -1) && a.mode_menu { step_mode(mut a, y); return }
     if (y == 1 || y == -1) && a.video.is_some() { jump_to_cut(mut a, y > 0); return }
@@ -161,7 +181,7 @@ priv fn nudge_or_step(mut a: App, x: i32, y: i32) needs { Outside } {
 
 /// Escape ends the innermost thing under way.
 priv fn clear_something(mut a: App) needs { Outside } {
-    if close_adding(mut a) || close_key_field(mut a) || stop_sampling(mut a) || drop_pen(mut a) { return }
+    if close_adding(mut a) || close_key_field(mut a) || close_marker_field(mut a) || stop_sampling(mut a) || drop_pen(mut a) { return }
     if !a.picker.open && !a.palette.open && a.has_canvas_selection() { deselect(mut a); return }
     if a.picker.open { close_picker(mut a); return }
     if a.palette.open { close_palette(mut a); return }

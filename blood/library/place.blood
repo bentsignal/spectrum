@@ -2,8 +2,7 @@ namespace sp.library
 
 /// Whether this is a dev build, made from a pull request, which build.sh sets. A dev build is installed
 /// in Spectrum's place, but keeps its own library, which every dev build shares, so that trying one
-/// never touches the person's real one. It is the library the separate Spectrum Dev app kept, before
-/// dev builds moved into Spectrum.
+/// never touches the person's real one.
 const DEV: bool = false
 
 /// Whether this is a dev build.

@@ -5,7 +5,7 @@ pub fn video_main(a: App) -> El {
     let .Some(v) = a.video else { return div() }
     let empty = v.doc.duration() == sp.time.Time.zero()
     let screen = div().flex_1().min_h(0.0).bg(rgb(0x000000)).p(u(2.0)).flex().items_center().justify_center().relative()
-    screen = if empty { screen.text_sm().text_color(rgb(FAINT)).say("Add footage, audio, images, or canvases from Media (or drop files here).") } else { screen.maybe(played_picture(a)) }
+    screen = if empty { screen.text_sm().text_color(rgb(FAINT)).say("Add footage, audio, images, or canvases from Media (or drop files here).") } else { screen.maybe(monitor_picture(a)) }
     if monitor_note(a, v) is .Some(text) {
         screen = screen.child(div().absolute().left(12.0).bottom(12.0).max_w(420.0).px(u(3.0)).py(u(1.5)).rounded_md()
             .bg(black(0.7)).text_xs().text_color(rgb(MUTED)).say(text))
@@ -15,6 +15,15 @@ pub fn video_main(a: App) -> El {
         .child(transport(a, false))
         .child(div().flex_shrink_0().border_t(1.0).border_color(rgb(BORDER)).child(timeline(a)))
         .maybe(adding_overlay(a))
+}
+
+/// The frame at the playhead; behind a preview that plays, the one that was there when it opened.
+priv fn monitor_picture(a: App) -> Option<El> {
+    if a.peek is .Some(p) && p.borrowed {
+        let .Some(f) = a.behind_peek else { return .None }
+        return .Some(img(f.image, f.w, f.h).size_full().object_fit(.Contain))
+    }
+    played_picture(a)
 }
 
 /// What the picture waits for. Footage still getting its playback copy plays slowly until then.

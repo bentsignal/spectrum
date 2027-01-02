@@ -39,6 +39,9 @@ pub fn AudioReader.open(path: str, track: u64) -> AudioReader needs { Native } f
             fail e
         }
     }
+    // Only this track is read: in footage, the pictures between its packets are most of the file,
+    // and reading them too slows the first read at a new place, before the file is cached.
+    for other in 0..stream_count(input) { if other != index { poke_i32(stream_at(input, other) + STREAM_DISCARD, DISCARD_ALL) } }
     let stream = stream_at(input, index)
     let time_base = peek_ratio(stream + STREAM_TIME_BASE)
     let start = stream_start(stream)

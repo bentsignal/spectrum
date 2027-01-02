@@ -57,7 +57,10 @@ priv fn scrub_to(mut a: App, x: f32) {
 
 priv fn scrub_move(mut a: App, ev: Ev) {
     if !a.scrubbing { return }
-    if ev.held == .Some(.Left) { scrub_to(mut a, ev.x) } else { a.scrubbing = false }
+    if ev.held == .Some(.Left) { scrub_to(mut a, ev.x) } else {
+        a.scrubbing = false
+        let_go_playhead(mut a)
+    }
 }
 
 /// The timecode field follows the playhead unless someone is typing in it.

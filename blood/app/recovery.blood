@@ -26,10 +26,17 @@ priv fn on_hook(hook: str) needs { sp.velopack.Native, std.sys.Clock, std.sys.En
             let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
             let _ = try std.sys.Process.run_status(std.sys.argv_command([
                 "$system\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"
-                "-EncodedCommand", encoded(shortcut_command(shortcut, script, here.root, system))
+                "-EncodedCommand", encoded("${shortcut_command(shortcut, script, here.root, system)}${project_files_command(here.root)}")
             ]))
         }
-        "--veloapp-uninstall" => { let _ = try std.sys.Fs.remove(shortcut) }
+        "--veloapp-uninstall" => {
+            let _ = try std.sys.Fs.remove(shortcut)
+            let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+            let _ = try std.sys.Process.run_status(std.sys.argv_command([
+                "$system\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"
+                "-EncodedCommand", encoded(forget_project_files_command())
+            ]))
+        }
         _ => {}
     }
 }

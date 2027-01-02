@@ -40,6 +40,11 @@ pub struct VideoEditor {
     pub key: Option<(u64, u64)> = .None
     /// The media chosen in the Media sidebar, for , and .
     pub media: Option<sp.revisions.Id> = .None
+    /// The last click chose media in the Media sidebar, so Space previews it, until the timeline
+    /// is clicked.
+    pub media_lit: bool = false
+    /// The one kind the Media sidebar shows, or every kind.
+    pub media_kind: Option<sp.library.AssetKind> = .None
 
     pub tool: VideoTool = .Select
     pub snapping: bool = true

@@ -12,6 +12,8 @@ HWND sp_hwnd;
 Bytes sp_text_out;
 
 static const wchar_t CLASS_NAME[] = L"SpectrumWindow";
+// What marks WM_COPYDATA as files to open, from another copy of the app: "SPOF".
+static const ULONG_PTR OPENED_DATA = 0x53504f46;
 enum { LOOP_TIMER = 1, PACE_MS = 40, SOON_MS = 50 };
 
 static struct {
@@ -356,6 +358,16 @@ static LRESULT CALLBACK procedure(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLOSE:
         tell(SP_CLOSE, 0, 0, 0);
         return 0;
+    case WM_COPYDATA: {
+        const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)lp;
+        if (!c || c->dwData != OPENED_DATA || w.o.hidden) break;
+        SpEvent e = {SP_OPENED};
+        tell_event(&e, c->lpData, c->cbData);
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        SetForegroundWindow(h);
+        sp_window_wake();
+        return 1;
+    }
     case WM_SETTINGCHANGE:
         measure_frame(h);
         frame_changed(h);
@@ -419,6 +431,21 @@ static void place(HWND h) {
 extern "C" void sp_window_full_speed(void) {
     PROCESS_POWER_THROTTLING_STATE s = {PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0};
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s);
+}
+
+extern "C" int32_t sp_window_hand_over(const uint8_t *paths, size_t paths_len) {
+    // Windows nobody sees, such as a benchmark's, are not the person's.
+    HWND other = nullptr;
+    while ((other = FindWindowExW(nullptr, other, CLASS_NAME, nullptr)) && !IsWindowVisible(other)) {}
+    if (!other) return 0;
+    // Started by Explorer, this copy may bring a window forward; the one that is open may not.
+    DWORD id = 0;
+    GetWindowThreadProcessId(other, &id);
+    AllowSetForegroundWindow(id);
+    COPYDATASTRUCT c = {OPENED_DATA, (DWORD)paths_len, (void *)paths};
+    DWORD_PTR took = 0;
+    if (!SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&c, SMTO_ABORTIFHUNG, 5000, &took)) return 0;
+    return took == 1;
 }
 
 extern "C" int32_t sp_window_open(const char *title, size_t title_len, const uint8_t *icon, size_t icon_len,

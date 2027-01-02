@@ -28,6 +28,7 @@ pub fn handle(mut a: App, move e: sp.window.Event) needs { Outside } {
             let ev = Ev { paths }
             if !ev.paths.is_empty() && std.mem.take(mut a.ui.asked) is .Some(m) { update(mut a, move m, mut ev) }
         }
+        .Opened(paths) => open_files(mut a, paths)
         .Close => a.ui.closing = true
         .Lost => {
             forget_pictures(mut a)

@@ -1,0 +1,60 @@
+/// Projects exported as `.spectrum` files open in Spectrum: double-clicked, or chosen with Open
+/// with. Each install and update on Windows tells Windows so for this user, and uninstalling takes it
+/// back; a Mac learns it from the app's Info.plist. The file is imported as a new project, as
+/// "Import a project…" does, and never in place of one already there.
+namespace sp.app
+
+/// What Windows calls the kind of file, in the user's part of the registry.
+priv const PROGRAM_ID: str = "Spectrum.Project"
+
+/// The PowerShell that tells Windows to open `.spectrum` files with the install in `root`. It
+/// adds keys only where they are missing, since making one again empties it.
+pub fn project_files_command(root: str) -> str {
+    let app = "$root\\current\\spectrum-desktop.exe"
+    let classes = "HKCU:\\Software\\Classes"
+    let kind = "$classes\\.${sp.assets.BUNDLE_EXTENSION}"
+    let program = "$classes\\$PROGRAM_ID"
+    "function Key($$p) { if (-not (Test-Path -LiteralPath $$p)) { New-Item -Path $$p -Force | Out-Null } }
+Key ${quoted("$kind\\OpenWithProgids")}
+Set-Item -LiteralPath ${quoted(kind)} -Value ${quoted(PROGRAM_ID)}
+New-ItemProperty -LiteralPath ${quoted("$kind\\OpenWithProgids")} -Name ${quoted(PROGRAM_ID)} -Value '' -PropertyType String -Force | Out-Null
+Key ${quoted("$program\\DefaultIcon")}
+Key ${quoted("$program\\shell\\open\\command")}
+Set-Item -LiteralPath ${quoted(program)} -Value 'Spectrum project'
+Set-Item -LiteralPath ${quoted("$program\\DefaultIcon")} -Value ${quoted("$app,0")}
+Set-Item -LiteralPath ${quoted("$program\\shell\\open\\command")} -Value ${quoted("\"$app\" \"%1\"")}
+"
+}
+
+/// The PowerShell that takes back what `project_files_command` told Windows.
+pub fn forget_project_files_command() -> str {
+    let classes = "HKCU:\\Software\\Classes"
+    let kind = "$classes\\.${sp.assets.BUNDLE_EXTENSION}"
+    "Remove-Item -LiteralPath ${quoted("$classes\\$PROGRAM_ID")} -Recurse -ErrorAction SilentlyContinue
+$$k = Get-Item -LiteralPath ${quoted(kind)} -ErrorAction SilentlyContinue
+if ($$k -and $$k.GetValue('') -eq ${quoted(PROGRAM_ID)}) { Remove-Item -LiteralPath ${quoted(kind)} -Recurse }
+"
+}
+
+/// Whether `path` names a project's file.
+pub fn is_project_file(path: str) -> bool { sp.image.file_extension(path) == sp.assets.BUNDLE_EXTENSION }
+
+/// The project files Windows started the app with, to open. When Spectrum is open already, it gets
+/// them instead (`sp.window.hand_over`).
+pub fn opened_at_start() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let args = std.os.args()
+    for arg in args { if is_project_file(arg) { out.push(arg.clone()) } }
+    out
+}
+
+/// The system asked the app to open `paths`: a project's file is imported as a new project, with
+/// the Projects page showing how far along it is.
+pub fn open_files(mut a: App, paths: Vec<str>) needs { Outside } {
+    let file: Option<str> = .None
+    for p in paths { if file.is_none() && is_project_file(p) { file = .Some(p.clone()) } }
+    let .Some(path) = file else { return }
+    if a.store.is_none() { a.say_error("The library is not open, so ${sp.revisions.name_of(path)} cannot be imported."); return }
+    go_home(mut a, .Projects)
+    start_project(mut a, true, .ImportProject(path))
+}

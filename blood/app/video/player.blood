@@ -66,6 +66,8 @@ pub fn toggle_play(mut a: App) -> bool {
     a.playback.play_at(if playing { 0 } else { 1 })
     let began = a.playhead()
     let back: Option<sp.time.Time> = .None
+    // What a preview plays is not the edit's.
+    if a.peek_plays() { a.ui.stale = true; return true }
     a.with_video() { mut v =>
         if playing {
             back = if v.return_to_start { v.played_from } else { .None }
@@ -80,6 +82,21 @@ pub fn toggle_play(mut a: App) -> bool {
 priv fn shuttle(mut a: App, direction: i64) -> bool {
     if a.can_play() { a.playback.shuttle(direction) }
     a.can_play()
+}
+
+/// The playhead is taken hold of, on the scrub bar or the ruler: what plays pauses while it is
+/// dragged, and goes on from where it is let go.
+pub fn hold_playhead(mut a: App) { if a.held_speed == 0 { a.held_speed = a.playback.speed } }
+
+/// The playhead is let go: what played before goes on from here. A paused playhead stays paused.
+pub fn let_go_playhead(mut a: App) {
+    let speed = std.mem.replace(mut a.held_speed, 0)
+    if speed == 0 || !a.can_play() { return }
+    a.playback.play_at(speed)
+    let at = a.playhead()
+    // Stopping then returns here, not to where play began before the jump.
+    a.with_video() { mut v => if v.played_from.is_some() { v.played_from = .Some(at) } }
+    a.ui.stale = true
 }
 
 /// Moves the playhead, pausing.
@@ -187,6 +204,7 @@ priv fn waveform_picture(levels: Vec<f32>) -> sp.imaging.Pixels {
 /// The window lost its pictures: asks for the frame on screen again.
 pub fn show_played_again(mut a: App) needs { sp.window.Native } {
     a.playback.picture = .None
+    a.behind_peek = .None
     if a.can_play() && !a.is_playing() { let at = a.playhead(); a.playback.seek(at) }
     let .Some(p) = std.mem.take(mut a.player) else { return }
     let drawn = p.waveform.is_some()

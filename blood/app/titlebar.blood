@@ -6,8 +6,6 @@ priv const BUTTON_HEIGHT: f32 = 32.0
 /// Room the caption buttons take at the window's top right corner; title rows there end this much
 /// earlier. A Mac's own three buttons are at the left.
 pub const CONTROLS_WIDTH: f32 = if std.os.target() is .Windows { 3.0 * BUTTON_WIDTH } else { 0.0 }
-/// Room a Mac's own three buttons take at the top left corner.
-pub const TRAFFIC_LIGHTS: f32 = if std.os.target() is .MacOs { 86.0 } else { 0.0 }
 
 /// The rows at the top that move the window.
 @derive(Copy, std.Eq)

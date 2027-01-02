@@ -14,7 +14,7 @@ pub fn mode_switcher(a: App) -> El {
         .child(icon_small(a.mode.icon()))
         .child(div().flex_1().say(a.mode.label()))
         // The list opens to the side.
-        .child(icon_small(if a.sidebar_right { .ChevronLeft } else { .ChevronRight }).text_color(rgb(MUTED))))
+        .child(icon_small(.ChevronRight).text_color(rgb(MUTED))))
     if a.mode_menu { e.child(mode_list(a)) } else { e }
 }
 
@@ -27,7 +27,7 @@ priv fn mode_list(a: App) -> El {
     let modes = a.modes()
     for i in 0..modes.len() { list = list.child(mode_row(modes[i], i, modes[i] == a.mode)) }
     let box = anchored().snap_to_window(0.0).child(list)
-    box = if a.sidebar_right { box.position(at.x - 20.0, at.y).anchor(.TopRight) } else { box.position(at.x + at.w + 20.0, at.y) }
+    box = box.position(at.x + at.w + 20.0, at.y)
     deferred(box).priority(1)
 }
 

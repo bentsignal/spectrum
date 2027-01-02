@@ -11,7 +11,6 @@ pub enum ShellMsg {
     /// Ctrl has been held long enough for the mode list to open, if it still is.
     Held(u64)
     Back
-    FlipSidebar
     PressStrip(DragStrip)
     LeaveStrip(DragStrip)
     FreeStrips
@@ -51,7 +50,6 @@ pub fn shell_update(mut a: App, move m: ShellMsg, mut ev: Ev) needs { Outside } 
             }
         }
         .Back => back(mut a)
-        .FlipSidebar => a.sidebar_right = !a.sidebar_right
         .PressStrip(which) => press_strip(mut a, which, ev.clicks)
         .LeaveStrip(which) => { if a.dragging == .Some(which) { a.dragging = .None } }
         .FreeStrips => a.dragging = .None
@@ -195,11 +193,10 @@ pub fn screen(a: App) -> El needs { std.sys.Fs, std.sys.Clock } {
     let side = sidebar(a)
     let e = div().relative().size_full().flex().bg(rgb(BACKGROUND)).text_color(rgb(TEXT)).track_focus(.Workspace)
         .on_drop(.Layer, .Shell(.DropLayer))
-    e = if a.sidebar_right { e.child(main).child(side) } else { e.child(side).child(main) }
-    e = e.maybe(window_controls(a.ui))
+    e = e.child(side).child(main).maybe(window_controls(a.ui))
     if a.palette.open { e = e.child(palette(a)) }
     if a.picker.open { e = e.child(picker(a)) }
-    e.maybe(dialog_layer(a)).maybe(notice_layer(a)).maybe(menu_layer(a))
+    e.maybe(peek_layer(a)).maybe(dialog_layer(a)).maybe(notice_layer(a)).maybe(menu_layer(a))
 }
 
 priv fn content(a: App) -> El {

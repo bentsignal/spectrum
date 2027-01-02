@@ -1,0 +1,183 @@
+/// Exporting a selection: each asset by its kind, one to a file the person names, several to a
+/// folder they pick. Videos are written with the format, size, and sound chosen here, at their own
+/// frame rate; footage and audio go out as the files that were imported.
+namespace sp.app
+
+/// What a selection exports as. Kinds don't mix, since each has its own choices.
+@derive(Copy, std.Eq)
+pub enum ExportAs { Pictures, Videos, Originals }
+
+/// Short names for `VIDEO_CODECS`, in the same order.
+priv const CODEC_NAMES: [str; 3] = ["H.264", "HEVC", "ProRes"]
+
+/// The sizes offered for videos, as shares of their own.
+priv const VIDEO_SHARES: [(str, f32); 3] = [("Full size", 1.0), ("Half", 0.5), ("Quarter", 0.25)]
+
+/// What `ids` export as, or `None` for a mix or an asset that is gone.
+pub fn export_as(a: App, ids: [sp.revisions.Id]) -> Option<ExportAs> needs { Outside } {
+    let .Some(s) = a.store else { return .None }
+    let found: Option<ExportAs> = .None
+    for id in ids {
+        let .Ok(asset) = try s.service.asset(id) else { return .None }
+        let now: ExportAs = match asset.kind { .Image | .Canvas => .Pictures, .Video => .Videos, _ => .Originals }
+        if found is .Some(f) && f != now { return .None }
+        found = .Some(now)
+    }
+    found
+}
+
+/// Opens the dialog that suits `ids`, or goes straight to asking where for footage and audio.
+pub fn ask_many(mut a: App, ids: Vec<sp.revisions.Id>) needs { Outside } {
+    if ids.is_empty() { return }
+    let .Some(kind) = export_as(a, ids) else {
+        a.say_error("Export pictures, videos, and footage separately: each has its own settings.")
+        return
+    }
+    let n = ids.len()
+    match kind {
+        .Pictures => {
+            if n == 1 { ask_export(mut a, ids[0]); return }
+            let canvas = false
+            if a.store is .Some(s) { for id in ids { if (try s.service.asset(id)) is .Ok(x) && x.kind == .Canvas { canvas = true } } }
+            if canvas && a.export.format > 1 { a.export.format = 0 }
+            // A width in pixels can't suit pictures of different sizes.
+            if a.export.in_pixels { a.export.in_pixels = false; a.ui.set_value(.Export(.Custom), "50") }
+            a.ui.settle_slider("export-quality", 0)
+            open_dialog(mut a, Dialog { kind: .Export(ExportDialog { canvas, count: n }), title: "Export $n pictures", width: 420.0, ok_text: "Export…", on_ok: .Export(.ChooseMany(ids.clone())) })
+        }
+        .Videos => {
+            let title = if n == 1 { "Export ${a.asset_name(ids[0])}" } else { "Export $n videos" }
+            open_dialog(mut a, Dialog { kind: .Export(ExportDialog { canvas: false, videos: true, count: n }), title, width: 420.0, ok_text: "Export…", on_ok: .Export(.ChooseMany(ids.clone())) })
+        }
+        .Originals => choose_many(mut a, ids)
+    }
+}
+
+/// Asks for the file to write one to, or for the folder to write several to.
+priv fn choose_many(mut a: App, ids: Vec<sp.revisions.Id>) needs { Outside } {
+    if a.export.running.is_some() { a.say_error("An export is already being written."); return }
+    if ids.len() > 1 { a.ui.ask_files(true, false, "Export here", .Export(.Folder(ids.clone()))); return }
+    let .Some(name) = file_name(a, ids[0]) else { return }
+    let folder = if a.export.folder != "" { a.export.folder.clone() } else { pictures_folder() }
+    a.ui.ask_save(folder, name, .Export(.SaveOne(ids[0])))
+}
+
+/// The name an asset's file gets, with the ending its kind is written as.
+pub fn file_name(a: App, id: sp.revisions.Id) -> Option<str> needs { Outside } {
+    let .Some(s) = a.store else { return .None }
+    let .Ok(asset) = try s.service.asset(id) else { return .None }
+    let base = without_extension(asset.name)
+    let ending = match asset.kind {
+        .Image | .Canvas => EXPORT_FORMATS[if asset.kind == .Canvas && a.export.format > 1 { 0 } else { a.export.format }].1
+        .Video => VIDEO_CODECS[a.export.codec].0.extension()
+        _ => {
+            let .Ok(media) = try s.service.open_media(id) else { return .None }
+            let kept = sp.image.file_extension(media.path)
+            if kept == "" { "bin" } else { kept }
+        }
+    }
+    .Some("$base.$ending")
+}
+
+/// `name` in `folder`, numbered when a file there or one already chosen has it.
+pub fn free_path(folder: str, name: str, taken: [str]) -> str needs { std.sys.Fs } {
+    let stem = without_extension(name)
+    let ending = name[stem.len()..].clone()
+    let path = sp.revisions.join(folder, name)
+    let n = 2u64
+    while sp.revisions.exists(path) || chosen(taken, path) {
+        path = sp.revisions.join(folder, "$stem $n$ending")
+        n += 1
+    }
+    path
+}
+
+/// A name with what no system allows in a file name taken out.
+pub fn file_safe(name: str) -> str {
+    let out = name.clone()
+    for c in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"] { out = out.replace(c, " ") }
+    if out.trim() == "" { "Untitled" } else { out.trim() }
+}
+
+priv fn chosen(taken: [str], path: str) -> bool {
+    for t in taken { if t == path { return true } }
+    false
+}
+
+/// Starts writing `jobs`, one after another, away from the screen.
+priv fn export_many(mut a: App, jobs: Vec<(sp.revisions.Id, str)>) needs { Outside } {
+    if jobs.is_empty() { return }
+    let quality = a.export.quality.round().to_u8()
+    let picture_scale = a.export.scale(a.ui.value(.Export(.Custom)))
+    let video = export_as(a, [jobs[0].0]) == .Some(.Videos)
+    let scale = if video { VIDEO_SHARES[a.export.video_share].1 } else { picture_scale }
+    a.export.running = .Some((0, jobs.len(), 0.0))
+    a.send(.Export, .Export(.Many { jobs: jobs.clone(), quality, scale, codec: VIDEO_CODECS[a.export.codec].0, sound: a.export.sound }))
+}
+
+/// Writes each asset by its kind, adding each file written to `to`, and saying how far it is.
+pub fn export_each(root: str, jobs: [(sp.revisions.Id, str)], quality: u8, scale: f32, codec: sp.media.VideoCodec, sound: bool, mut to: Vec<str>) needs { Away } fails { sp.base.Fault } {
+    let s = sp.assets.Service.open(root)?
+    let count = jobs.len()
+    for i in 0..count {
+        let (id, path) = jobs[i].clone()
+        Desk.tell(.Export(.Step { done: i, count, share: 0.0 }))
+        match s.asset(id)?.kind {
+            .Image | .Canvas => {
+                let (w, h) = s.export_size(id)?
+                let max_size: Option<u32> = if scale < 1.0 { .Some(std.num.max((std.num.max(w, h).to_f32() * scale).round().to_u32(), 1)) } else { .None }
+                s.export(id, path, sp.assets.ExportOptions { quality, max_size })?
+            }
+            .Video => {
+                let v = s.video(id)?
+                let settings = sp.media.ExportSettings { codec, width: even_pixels(v.width, scale), height: even_pixels(v.height, scale), rate: v.rate, sound }
+                let told = 0i64
+                let _ = s.export_video_with(id, path, settings, .None) { share =>
+                    let now = std.sys.Clock.now().to_i64()
+                    if now - told > 250000000 { told = now; Desk.tell(.Export(.Step { done: i, count, share })) }
+                    true
+                }?
+            }
+            _ => s.export_original(id, path)?
+        }
+        to.push(path)
+    }
+}
+
+/// A side scaled down, as the even number of pixels encoders need.
+priv fn even_pixels(side: u32, scale: f32) -> u32 { std.num.max((side.to_f32() * scale).round().to_u32() / 2 * 2, 2) }
+
+/// What the header says while files are being written, or a project exported or imported.
+pub fn export_status(a: App) -> Option<str> {
+    let said: Vec<str> = []
+    if a.export.project is .Some((importing, share)) {
+        said.push("${if importing { "Importing" } else { "Exporting" }} project ${fixed(share * 100.0, 0)}%…")
+    }
+    if a.export.running is .Some((done, count, share)) {
+        let percent = fixed(share * 100.0, 0)
+        said.push(if count == 1 { "Exporting $percent%…" } else { "Exporting ${done + 1} of $count · $percent%…" })
+    }
+    if said.is_empty() { .None } else { .Some(std.text.join(said, " · ")) }
+}
+
+/// Starts exporting or importing a project away from the screen, one at a time.
+pub fn start_project(mut a: App, importing: bool, move work: ExportWork) needs { Outside } {
+    if a.export.project.is_some() { a.say_error("A project is already being exported or imported."); return }
+    a.export.project = .Some((importing, 0.0))
+    a.send(if importing { .Behind } else { .Export }, .Export(work))
+}
+
+/// The video dialog: format, size, and sound. Each video keeps its own frame rate.
+pub fn video_export_body(a: App) -> El {
+    let s = a.export
+    let codecs: Vec<Segment> = []
+    for i in 0..CODEC_NAMES.len() { codecs.push(Segment { label: CODEC_NAMES[i], msg: .Export(.Codec(i)) }) }
+    let shares: Vec<Segment> = []
+    for i in 0..VIDEO_SHARES.len() { shares.push(Segment { label: VIDEO_SHARES[i].0, msg: .Export(.VideoShare(i)) }) }
+    div().flex().flex_col().gap(u(5.0))
+        .child(div().flex().flex_col().gap(u(2.0)).child(small_label("Format")).child(segmented("export-codec", codecs, s.codec))
+            .child(small_label(VIDEO_CODECS[s.codec].1)))
+        .child(div().flex().flex_col().gap(u(2.0)).child(small_label("Size")).child(segmented("export-video-share", shares, s.video_share)))
+        .child(toggle("export-sound", "Include sound", s.sound).on_click(.Export(.Sound)))
+        .child(small_label("Each video keeps its frame rate. Open one for more choices, or to export between In and Out."))
+}

@@ -1,0 +1,62 @@
+/// Sound starting and stopping: the wave never jumps, so neither clicks.
+namespace sp.program
+
+/// Tests that use nothing of the system's still run in a program with FFmpeg in it, which only
+/// finds FFmpeg's libraries through the `PATH` a test reads.
+priv fn with_libraries() needs { std.sys.Env } { let _ = std.sys.Env.var("PATH") }
+
+test "sound fades in from silence as it starts" {
+    provide { std.sys.SystemEnv } {
+        with_libraries()
+        let piece: Vec<f32> = Vec.filled(BLOCK_FRAMES * 2, 1.0f32)
+        ramp_in(mut piece, 0)
+        assert piece[0] == 0.0 && piece[1] == 0.0
+        for f in 1..RAMP_FRAMES { assert piece[f * 2] > piece[(f - 1) * 2] && piece[f * 2] < 1.0 && piece[f * 2 + 1] == piece[f * 2] }
+        for f in RAMP_FRAMES..BLOCK_FRAMES { assert piece[f * 2] == 1.0 && piece[f * 2 + 1] == 1.0 }
+        // Once begun, the sound is left as it is.
+        let later: Vec<f32> = Vec.filled(BLOCK_FRAMES * 2, 0.5f32)
+        ramp_in(mut later, BLOCK_FRAMES)
+        for x in later { assert x == 0.5 }
+    }
+}
+
+test "a fade in goes on across blocks where it began" {
+    provide { std.sys.SystemEnv } {
+        with_libraries()
+        let piece: Vec<f32> = Vec.filled(64, 1.0f32)
+        ramp_in(mut piece, RAMP_FRAMES - 16)
+        assert piece[0] == (RAMP_FRAMES - 16).to_f32() / RAMP_FRAMES.to_f32()
+        assert piece[30] < 1.0 && piece[32] == 1.0
+    }
+}
+
+test "a stop fades to silence and ends on it" {
+    provide { std.sys.SystemEnv } {
+        with_libraries()
+        let piece: Vec<f32> = Vec.filled(BLOCK_FRAMES * 2, 0.0f32)
+        hold(mut piece, 0.8, -0.6)
+        ramp_out(mut piece)
+        assert piece[0] < 0.8 && piece[0] > 0.79 && piece[1] > -0.6 && piece[1] < -0.59
+        for f in 1..RAMP_FRAMES { assert piece[f * 2] < piece[(f - 1) * 2] && piece[f * 2 + 1] > piece[(f - 1) * 2 + 1] }
+        for f in RAMP_FRAMES - 1..BLOCK_FRAMES { assert piece[f * 2] == 0.0 && piece[f * 2 + 1] == 0.0 }
+    }
+}
+
+test "sound plays only once a quarter second waits, or all of it does" {
+    provide { std.sys.SystemEnv } {
+        with_libraries()
+        let d = SoundDesk.new()
+        SoundDesk.restart(mut d, .Some((sp.time.Time.zero(), 0)))
+        let piece: Vec<f32> = Vec.filled(SOUND_PIECE * 2, 0.5f32)
+        // One piece is under a tenth of a second: the output would run dry waiting for the next.
+        take_in(mut d, piece, SOUND_PIECE)
+        take_in(mut d, piece, SOUND_PIECE)
+        assert !d.playing && SoundDesk.heard_for(d, 1000) is .None
+        take_in(mut d, piece, SOUND_PIECE)
+        assert d.playing && d.waiting.len() == START_AHEAD * 2
+        // A sound shorter than that plays at once, all read.
+        SoundDesk.restart(mut d, .Some((sp.time.Time.zero(), 0)))
+        take_in(mut d, piece, 100)
+        assert d.playing && d.ended && d.waiting.len() == 200
+    }
+}

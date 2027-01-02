@@ -74,6 +74,10 @@ NSEvent *input_press(void);
 /// The system moves the window now, and keeps the end of that press to itself.
 void input_moves_window(void);
 
+// shell_mac.mm
+/// Finder asks the app to open files, such as a double-clicked project.
+void shell_opened(NSArray<NSURL *> *urls);
+
 // gfx_mac.mm
 /// 0, or an error number. A hidden window draws into a texture of its own.
 int32_t gfx_open(bool hidden);

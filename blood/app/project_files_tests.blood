@@ -1,0 +1,11 @@
+namespace sp.app
+
+test "project files open with the installed app, and only they" {
+    let command = project_files_command("C:\\Users\\o'neil\\AppData\\Local\\Spectrum")
+    assert command.contains("HKCU:\\Software\\Classes\\.spectrum")
+    assert command.contains("'\"C:\\Users\\o''neil\\AppData\\Local\\Spectrum\\current\\spectrum-desktop.exe\" \"%1\"'")
+    assert forget_project_files_command().contains("Spectrum.Project")
+    assert is_project_file("D:\\Exports\\8mill.Spectrum")
+    assert !is_project_file("D:\\Exports\\8mill.spectrum.zip")
+    assert !is_project_file("--library")
+}

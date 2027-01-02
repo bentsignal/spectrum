@@ -1,0 +1,66 @@
+namespace sp.video
+
+priv fn names_of(v: Video) -> Vec<str> { [t.name.clone() for t in v.tracks] }
+
+test "pasting later puts copies on the same tracks, linked to each other" {
+    let v = edit()
+    let f = footage(mut v, 0, 30, 300)?
+    let _ = apply(mut v, .SetFades { clip: f.picture, fade_in: .Some(frames(5)) })?
+    let copied = v.copy_clips([f.picture])?
+    // The sound comes along with its picture.
+    assert copied.len() == 2
+    let out = apply(mut v, .Paste { clips: copied, at: frames(100) })?
+    assert out.clip_ids.len() == 2
+    assert starts(v, "V1") == [0, 100] && starts(v, "A1") == [0, 100]
+    let picture = out.clip_ids[0]
+    let pasted = v.clip(found(v, picture)?)
+    assert pasted.fade_in == frames(5) && pasted.duration == frames(30)
+    // Linked to the pasted sound, and not to the original.
+    assert v.linked(picture).len() == 2 && !v.linked(picture).contains(f.picture)
+    assert v.linked(f.picture).len() == 2
+}
+
+test "pasting over a clip goes to the track above, then to a new one" {
+    let v = edit()
+    let f = footage(mut v, 0, 30, 300)?
+    let copied = v.copy_clips([f.picture])?
+    let _ = apply(mut v, .Paste { clips: copied.clone(), at: frames(10) })?
+    assert starts(v, "V1") == [0] && starts(v, "V2") == [10]
+    assert starts(v, "A1") == [0] && starts(v, "A2") == [10]
+    // V2 and A2 are taken there too, so new tracks are made beyond them.
+    let _ = apply(mut v, .Paste { clips: copied, at: frames(20) })?
+    assert names_of(v) == ["A3", "A2", "A1", "V1", "V2", "V3"]
+    assert starts(v, "V3") == [20] && starts(v, "A3") == [20]
+    // Nothing was overwritten.
+    assert starts(v, "V1") == [0] && span(v, f.picture)? == (0, 30, 0)
+}
+
+test "pasted clips keep their places relative to each other" {
+    let v = edit()
+    let a = footage(mut v, 0, 30, 300)?
+    let still = apply(mut v, new_clip(.Image(ASSET), .Some(track_id(v, "V2")), 40, 10))?.clip_ids[0]
+    let copied = v.copy_clips([a.picture, still])?
+    let _ = apply(mut v, .Paste { clips: copied, at: frames(200) })?
+    assert starts(v, "V1") == [0, 200] && starts(v, "V2") == [40, 240] && starts(v, "A1") == [0, 200]
+}
+
+test "a paste survives its originals and the clipboard" {
+    let v = edit()
+    let f = footage(mut v, 0, 30, 300)?
+    let text = ClipTransfer { clips: v.copy_clips([f.sound])? }.to_text()
+    let _ = apply(mut v, .Delete { clips: [f.picture] })?
+    let read = ClipTransfer.from_text(text)?
+    let _ = apply(mut v, .Paste { clips: read.clips, at: frames(50) })?
+    assert starts(v, "V1") == [50] && starts(v, "A1") == [50]
+    assert (try ClipTransfer.from_text("{\"hello\":1}")).is_err()
+    assert (try apply(mut v, .Paste { clips: [], at: frames(0) })).is_err()
+}
+
+test "a locked track is passed over" {
+    let v = edit()
+    let _ = apply(mut v, new_clip(.Image(ASSET), .Some(track_id(v, "V1")), 0, 10))?
+    let copied = v.copy_clips([v.tracks[2].clips[0].id])?
+    let _ = apply(mut v, .SetTrack { track: track_id(v, "V2"), locked: .Some(true) })?
+    let _ = apply(mut v, .Paste { clips: copied, at: frames(5) })?
+    assert starts(v, "V2").is_empty() && starts(v, "V3") == [5]
+}

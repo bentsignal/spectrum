@@ -11,6 +11,16 @@ pub enum HomeMsg {
     Delete(Vec<sp.revisions.Id>)
     New
     OpenAnyway
+    /// Asks for the `.spectrum` file to export a project to, to open in another library.
+    ChooseExport(sp.revisions.Id)
+    /// The file named, in `ev.paths`.
+    ExportTo(sp.revisions.Id)
+    /// Asks for a project's `.spectrum` file exported from another library.
+    ChooseImport
+    /// The file picked, in `ev.paths`.
+    ImportFrom
+    /// The New project dialog's way to import one instead.
+    ImportInstead
 }
 
 pub fn home_update(mut a: App, move m: HomeMsg, mut ev: Ev) needs { Outside } {
@@ -29,6 +39,26 @@ pub fn home_update(mut a: App, move m: HomeMsg, mut ev: Ev) needs { Outside } {
         }
         .New => open_new_project(mut a)
         .OpenAnyway => open_newer_library(mut a)
+        .ChooseExport(id) => {
+            let name = if a.store is .Some(s) { s.project_name(id) ?? "Project" } else { "Project" }
+            let folder = if a.export.folder != "" { a.export.folder.clone() } else { pictures_folder() }
+            a.ui.ask_save(folder, "${file_safe(name)}.${sp.assets.BUNDLE_EXTENSION}", .Home(.ExportTo(id)))
+        }
+        .ExportTo(id) => {
+            if ev.paths.is_empty() { return }
+            let file = sp.assets.bundle_file_name(ev.paths[0])
+            a.export.folder = sp.revisions.folder_of(file)
+            start_project(mut a, false, .Project { id, file })
+        }
+        .ChooseImport => a.ui.ask_files(false, false, "Import project", .Home(.ImportFrom))
+        .ImportInstead => {
+            close_dialog(mut a)
+            a.ui.ask_files(false, false, "Import project", .Home(.ImportFrom))
+        }
+        .ImportFrom => {
+            if ev.paths.is_empty() { return }
+            start_project(mut a, true, .ImportProject(ev.paths[0].clone()))
+        }
     }
 }
 
@@ -52,7 +82,9 @@ pub fn projects_grid(a: App, room: f32) -> El {
     let .Some(store) = a.store else { return library_closed(a) }
     if store.projects.is_empty() {
         return empty("No projects yet", "Projects group assets from your library for a piece of work.")
-            .child(button("empty-project").icon(.Plus).label("New project").on_click(.Home(.New)).el())
+            .child(div().flex().gap(u(2.0))
+                .child(button("empty-project").icon(.Plus).label("New project").on_click(.Home(.New)).el())
+                .child(button("empty-import").outline().label("Import a project…").on_click(.Home(.ChooseImport)).el()))
     }
     let found = a.matching_projects()
     if found.is_empty() { return empty("No matches", "Try another search.") }
@@ -103,7 +135,10 @@ priv fn project_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
     let ids: Vec<sp.revisions.Id> = []
     if a.store is .Some(s) { for p in s.projects { if picked.contains(p.id) { ids.push(p.id) } } }
     let m = menu().min_w(240.0)
-    if ids.len() == 1 { m = m.item("Rename…", .Home(.Rename(id))).separator() }
+    if ids.len() == 1 {
+        m = m.item("Rename…", .Home(.Rename(id)))
+            .described("Export project…", "Writes it, with its files, to one .spectrum file another library can import.", TEXT, .Home(.ChooseExport(id))).separator()
+    }
     let label = if ids.len() == 1 { "Delete project" } else { "Delete ${ids.len()} projects" }
     m = m.described(label, "Their assets stay in your library.", DANGER, .Home(.AskDelete(ids)))
     open_menu(mut a, m, .Pointer)

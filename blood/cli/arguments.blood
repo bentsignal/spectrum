@@ -122,6 +122,21 @@ pub enum Projects {
         @cli.Command(positional: true)
         assets: Vec<Id>
     },
+    /// Write a project to one .spectrum file outside the library (a tar archive), with its originals, documents, and the assets its canvases and videos use, for another library to import. The library is only read
+    Export {
+        @cli.Command(positional: true)
+        project: Id
+        /// The file to write; .spectrum is added when it ends otherwise
+        @cli.Command(positional: true)
+        file: str
+    },
+    /// Import a .spectrum file `projects export` wrote as a new project, whose assets get new UUIDs. A damaged file imports nothing
+    Import {
+        @cli.Command(positional: true)
+        file: str
+        /// Call the new project this instead of its exported name, which gets a number when it is taken
+        name: Option<str>
+    },
 }
 
 @derive(cli.Command)

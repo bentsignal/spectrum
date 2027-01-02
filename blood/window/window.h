@@ -57,6 +57,7 @@ enum {
     SP_WAKE,
     SP_LOST,       // the graphics card was reset: every texture is gone
     SP_PICKED,     // text: paths, each ended by a zero; none when the person cancelled
+    SP_OPENED,     // text: paths, each ended by a zero: files the system asks the app to open
 };
 enum { SP_BUTTON_LEFT, SP_BUTTON_RIGHT, SP_BUTTON_MIDDLE, SP_BUTTON_BACK, SP_BUTTON_FORWARD };
 enum { SP_CTRL = 1, SP_SHIFT = 2, SP_ALT = 4, SP_META = 8 };
@@ -71,6 +72,10 @@ typedef struct SpEvent {
 /// Has Windows run the whole program at full speed. A program without a window, or with one that is
 /// out of sight, gets about a tenth of the processor otherwise.
 void sp_window_full_speed(void);
+/// Gives files the system asked this program to open to a window of the app that is open already,
+/// where they arrive as SP_OPENED, and brings that window forward. `paths` are each ended by a zero.
+/// 1 when one took them; a Mac hands them over itself, so there it is always 0.
+int32_t sp_window_hand_over(const uint8_t *paths, size_t paths_len);
 /// Waits for something to happen, at most `wait_ms`, and returns how many events are ready. It also
 /// returns from inside the system's own loops while the user drags the window's edge, so the app
 /// keeps drawing. With `drawing` the app has a frame to show, and it returns as soon as the screen

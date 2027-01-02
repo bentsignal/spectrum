@@ -95,7 +95,6 @@ pub struct App {
     pub place: Place = .Home
     pub mode: Mode = .Projects
     pub open: Open = .Overview
-    pub sidebar_right: bool = false
     /// The library, unless it could not open: `closed` says why.
     pub store: Option<Store> = .None
     pub closed: str = ""
@@ -137,6 +136,11 @@ pub struct App {
     pub canvas_ui: CanvasControls = CanvasControls {}
     pub canvas: CanvasState = CanvasState {}
     pub player: Option<Player> = .None
+    /// An asset shown over everything, from a grid: its preview.
+    pub peek: Option<Peek> = .None
+    /// The open video's frame, kept on screen behind a preview that has the playback, so the
+    /// editor does not show what the preview plays.
+    pub behind_peek: Option<PlayedFrame> = .None
     pub video: Option<VideoEditor> = .None
     /// What plays, for either.
     pub playback: Playback = Playback {}
@@ -147,6 +151,8 @@ pub struct App {
     pub edited_at: Option<i64> = .None
     /// The scrub bar is being dragged.
     pub scrubbing: bool = false
+    /// The speed that was playing when the playhead was taken hold of, to go on at once it is let go.
+    pub held_speed: i64 = 0
     /// Videos closed with edits still to save.
     pub parting: Vec<PartingVideo> = []
     pub history: HistoryView = HistoryView {}

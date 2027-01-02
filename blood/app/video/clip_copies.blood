@@ -1,0 +1,46 @@
+/// Ctrl+C, Ctrl+X, and Ctrl+V on the timeline. The selected clips, with the clips linked to them,
+/// go to the system's clipboard as `sp.video.ClipTransfer` text, so they paste into this video or
+/// another. Pasting puts them at the playhead, on the tracks they came from or further out where
+/// those have no room (`sp.video.Video.paste`), selects them, and moves the playhead to their end,
+/// ready to paste again.
+namespace sp.app
+
+/// Says whether any clip was selected to copy.
+pub fn copy_video_clips(mut a: App) -> bool needs { Outside } {
+    let .Some(v) = a.video else { return false }
+    if v.selected.is_empty() { return false }
+    match try v.doc.copy_clips(v.selected) {
+        .Ok(clips) => a.ui.win.set_clipboard(sp.video.ClipTransfer { clips }.to_text())
+        .Err(e) => a.say_error(e.message)
+    }
+    true
+}
+
+pub fn cut_video_clips(mut a: App) needs { Outside } {
+    if copy_video_clips(mut a) { delete_video_clips(mut a, false) }
+}
+
+pub fn paste_video_clips(mut a: App) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some(words) = a.ui.win.clipboard() else { return }
+    // Other text is not clips and says nothing.
+    let read = try sp.video.ClipTransfer.from_text(words)
+    let first = v.doc.next_id
+    let at = a.playhead()
+    if move read is .Ok(transfer) { video_commands(mut a, [.Paste { clips: transfer.clips, at }]) }
+    // The playhead goes to the head of what was pasted, to play it at once.
+    let head: Option<sp.time.Time> = .None
+    a.with_video() { mut v =>
+        let made: Vec<u64> = []
+        for t in v.doc.tracks {
+            for c in t.clips {
+                if c.id < first { continue }
+                made.push(c.id)
+                head = .Some(if head is .Some(h) && h < c.start { h } else { c.start })
+            }
+        }
+        if !made.is_empty() { v.selected = made; v.key = .None }
+    }
+    if head is .Some(h) { a.playback.seek(h) }
+    settle_clip_sliders(mut a)
+}

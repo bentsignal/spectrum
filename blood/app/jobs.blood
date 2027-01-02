@@ -23,6 +23,10 @@ pub enum Work {
     Import { token: u64, paths: Vec<str>, project: Option<sp.revisions.Id> }
     Delete(Vec<sp.revisions.Id>)
     Paste { to: Vec<sp.revisions.Id>, edits: sp.imaging.Adjustments }
+    /// Turns images a quarter turn.
+    Turn { to: Vec<sp.revisions.Id>, clockwise: bool }
+    /// A still drawn large for the preview.
+    Look(sp.revisions.Id)
     Copy(sp.revisions.Id)
     Follow { id: sp.revisions.Id, shown: Option<sp.revisions.Id>, canvas: bool }
     Settings(SettingsWork)
@@ -41,6 +45,7 @@ pub enum Done {
     /// The library changed: read it again, or say what went wrong.
     Changed { wrong: str }
     Pasted { to: Vec<sp.revisions.Id>, wrong: str }
+    Look { id: sp.revisions.Id, picture: Option<sp.imaging.Pixels> }
     CopyStep { id: sp.revisions.Id, share: f32 }
     Copied { id: sp.revisions.Id, made: bool, wrong: str }
     Followed { id: sp.revisions.Id, shown: Option<sp.revisions.Id>, canvas: bool, now: Option<sp.revisions.Id>, took: f64 }
@@ -106,6 +111,11 @@ pub fn run_work(root: str, move work: Work) -> Done needs { Away } {
             let r = try paste_all(root, to, edits)
             .Pasted { to, wrong: problem(r) }
         }
+        .Turn { to, clockwise } => {
+            let r = try turn_all(root, to, clockwise)
+            .Pasted { to, wrong: problem(r) }
+        }
+        .Look(id) => .Look { id, picture: (try look_picture(root, id)).ok() }
         .Copy(id) => {
             match try make_copy(root, id) {
                 .Ok(made) => .Copied { id, made, wrong: "" }
@@ -134,6 +144,7 @@ pub fn on_done(mut a: App, move d: Done) needs { Outside } {
         .Imported { token, count, wrong } => import_done(mut a, token, count, wrong)
         .Changed { wrong } => reload_or_say(mut a, wrong)
         .Pasted { to, wrong } => pasted(mut a, to, wrong)
+        .Look { id, picture } => look_done(mut a, id, picture)
         .CopyStep { id, share } => copy_step(mut a, id, share)
         .Copied { id, made, wrong } => copied(mut a, id, made, wrong)
         .Followed { id, shown, canvas, now, took } => {

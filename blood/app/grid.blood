@@ -11,6 +11,11 @@ pub const FADE: i64 = 180 * MS
 pub enum GridMsg {
     Click(sp.revisions.Id)
     Menu(sp.revisions.Id)
+    /// The menu of a tile in the video editor's Media tab.
+    MediaMenu(sp.revisions.Id)
+    Peek(sp.revisions.Id)
+    ClosePeek
+    Turn { ids: Vec<sp.revisions.Id>, clockwise: bool }
     Restore(Vec<sp.revisions.Id>)
     Rename(sp.revisions.Id)
     AddTo(Vec<sp.revisions.Id>)
@@ -34,7 +39,20 @@ pub enum GridMsg {
 pub fn grid_update(mut a: App, move m: GridMsg, mut ev: Ev) needs { Outside } {
     match m {
         .Click(id) => click_asset(mut a, id, ev)
-        .Menu(id) => asset_menu(mut a, id)
+        .Menu(id) => {
+            let ids: Vec<sp.revisions.Id> = if a.selection.contains(id) { a.selection.clone() } else { [id] }
+            asset_menu(mut a, id, ids)
+        }
+        .MediaMenu(id) => {
+            a.with_video() { mut v => v.media = .Some(id) }
+            asset_menu(mut a, id, [id])
+        }
+        .Peek(id) => {
+            let list = if a.open == .Overview { a.visible_ids() } else { [m.id for m in a.media_shown()] }
+            open_peek(mut a, id, list)
+        }
+        .ClosePeek => { let _ = close_peek(mut a) }
+        .Turn { ids, clockwise } => turn_images(mut a, .Some(ids), clockwise)
         .Restore(ids) => change(mut a) { mut s => try restore_all(s, ids) }
         .Rename(id) => {
             let name = a.asset_name(id)
@@ -91,8 +109,19 @@ pub fn App.visible(a: App) -> Vec<u64> {
             if first is .Equal { names[x].cmp(names[y]) } else { first }
         })
     }
+    // Showing every kind, what was made in Spectrum comes first, above what it was made from.
+    if a.hidden_kinds.is_empty() {
+        let made: Vec<u64> = []
+        let rest: Vec<u64> = []
+        for i in out { if made_here(s.entries[i].asset.kind) { made.push(i) } else { rest.push(i) } }
+        for i in rest { made.push(i) }
+        return made
+    }
     out
 }
+
+/// Videos and canvases, which are made in Spectrum; the rest is imported.
+pub fn made_here(kind: sp.library.AssetKind) -> bool { kind == .Video || kind == .Canvas }
 
 pub fn App.visible_ids(a: App) -> Vec<sp.revisions.Id> {
     let out: Vec<sp.revisions.Id> = []
@@ -141,7 +170,8 @@ priv fn click_asset(mut a: App, id: sp.revisions.Id, ev: Ev) needs { Outside } {
 }
 
 priv fn open_asset(mut a: App, id: sp.revisions.Id) needs { Outside } {
-    if a.place == .Home { return }
+    // Home has no editors: a double-click there previews.
+    if a.place == .Home { let list = a.visible_ids(); open_peek(mut a, id, list); return }
     let open: Option<Open> = .None
     if a.store is .Some(s) {
         for e in s.entries {
@@ -174,13 +204,26 @@ pub fn asset_grid(a: App, room: f32) -> El {
     }
     let order = a.visible()
     if order.is_empty() && pending.is_empty() { return empty("No matches", "Try another search or filter.") }
+    let made: Vec<El> = []
     let cards = pending
-    for i in order { cards.push(card(a, store, store.entries[i])) }
+    for i in order {
+        let e = store.entries[i]
+        if a.hidden_kinds.is_empty() && made_here(e.asset.kind) { made.push(card(a, store, e)) } else { cards.push(card(a, store, e)) }
+    }
     let block = block_width(room - PADDING * 2.0, CARD_WIDTH + 8.0)
+    let body = div().id("library-grid").size_full().overflow_y_scroll().track_scroll("grid").px(PADDING).pt(u(2.0)).pb(u(8.0))
+    // Only split when both sides have some: a heading over everything says nothing.
+    if !made.is_empty() && !cards.is_empty() {
+        body = body.child(div().flex().flex_col().gap(u(3.0))
+            .child(div().w(block).mx_auto().text_xs().text_color(rgb(MUTED)).say("Made in Spectrum")).child(card_block(block, made))
+            .child(div().w(block).mx_auto().pt(u(4.0)).text_xs().text_color(rgb(MUTED)).say("Imported")).child(card_block(block, cards)))
+    } else {
+        // One side is empty.
+        body = if made.is_empty() { body.child(card_block(block, move cards)) } else { body.child(card_block(block, move made)) }
+    }
     let e = div().id("grid-wrap").mark("grid").relative().size_full().overflow_hidden()
         .on_mouse_down(.Left, .Grid(.StartBox)).on_mouse_move(.Grid(.MoveBox)).on_release(.Left, .Grid(.EndBox))
-        .child(div().id("library-grid").size_full().overflow_y_scroll().track_scroll("grid").px(PADDING).pt(u(2.0)).pb(u(8.0))
-            .child(div().w(block).mx_auto().flex().flex_wrap().gap_x(GAP).gap_y(u(6.0)).children(cards)))
+        .child(body)
     if a.marquee_area() is .Some(box) {
         let grid = a.ui.at("grid")
         e = e.child(div().absolute().left(box.x - grid.x).top(box.y - grid.y).w(box.w).h(box.h).rounded_sm()
@@ -188,6 +231,8 @@ pub fn asset_grid(a: App, room: f32) -> El {
     }
     e
 }
+
+priv fn card_block(width: f32, move cards: Vec<El>) -> El { div().w(width).mx_auto().flex().flex_wrap().gap_x(GAP).gap_y(u(6.0)).children(cards) }
 
 /// The ring around a card's picture, which shows when it is selected or pointed at.
 pub fn picked_ring(selected: bool) -> El {
@@ -271,23 +316,36 @@ pub fn frame(now: i64, thumb: Option<Thumb>, w: f32, h: f32) -> El {
 /// GPUI's ease_in_out.
 pub fn eased(t: f32) -> f32 { if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0) * (-2.0 * t + 2.0) / 2.0 } }
 
-/// Right-click menu. It acts on the whole selection when the asset is part of it, otherwise on that
-/// asset alone.
-priv fn asset_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
-    let ids: Vec<sp.revisions.Id> = if a.selection.contains(id) { a.selection.clone() } else { [id] }
+/// Right-click menu for `id`, acting on `ids`: the whole selection when the asset is part of it,
+/// otherwise that asset alone. In the video editor's Media tab it adds the asset to the timeline
+/// too.
+priv fn asset_menu(mut a: App, id: sp.revisions.Id, ids: Vec<sp.revisions.Id>) needs { Outside } {
     let n = ids.len()
     let noun = if n == 1 { "asset" } else { "$n assets" }
     let m = menu().min_w(280.0)
-    if a.view == .Trash {
-        open_menu(mut a, m.described("Restore $noun", "Returns it to its projects and canvases.", TEXT, .Grid(.Restore(ids))), .Pointer)
+    if a.view == .Trash && a.open == .Overview {
+        open_menu(mut a, m.described("Restore $noun", "Returns it to its projects and canvases.", TEXT, .Grid(.Restore(ids.clone()))), .Pointer)
         return
     }
-    if n == 1 { m = m.item("Export…", .Export(.Ask(id))).item("Rename…", .Grid(.Rename(id))) }
+    let kind: Option<sp.library.AssetKind> = .None
+    if a.store is .Some(s) { for e in s.entries { if e.asset.id == id { kind = .Some(e.asset.kind) } } }
+    let media = a.video.is_some() && a.open is .Video(_)
+    if kind != .Some(.Music) && kind.is_some() {
+        let verb = if kind == .Some(.Footage) || kind == .Some(.Audio) || kind == .Some(.Video) { "Play" } else { "Preview" }
+        m = m.keyed(verb, if media { "" } else { "Space" }, true, .Grid(.Peek(id)))
+    }
+    if media {
+        m = m.item("Add at playhead", on_timeline(.AddAt { id, insert: false })).item("Insert at playhead", on_timeline(.AddAt { id, insert: true })).separator()
+    }
+    if export_as(a, ids) is .Some(_) { m = m.item(if n == 1 { "Export…" } else { "Export $n…" }, .Export(.AskMany(ids.clone()))) }
+    if n == 1 { m = m.item("Rename…", .Grid(.Rename(id))) }
     m = m.item("Add to project…", .Grid(.AddTo(ids.clone())))
     let images: Vec<sp.revisions.Id> = []
     if a.store is .Some(s) { for i in ids { if s.is_image(i) { images.push(i) } } }
     if !images.is_empty() {
-        m = m.separator()
+        let mac = std.os.target() is .MacOs
+        m = m.separator().keyed("Rotate left", if mac { "⇧⌘R" } else { "Ctrl+Shift+R" }, true, .Grid(.Turn { ids: images.clone(), clockwise: false }))
+            .keyed("Rotate right", if mac { "⌘R" } else { "Ctrl+R" }, true, .Grid(.Turn { ids: images.clone(), clockwise: true }))
         if n == 1 { m = m.item("Copy edits", .Grid(.CopyEdits(id))) }
         if a.copied_edits.is_some() {
             let label = if images.len() == 1 { "Paste edits" } else { "Paste edits onto ${images.len()} images" }
@@ -295,7 +353,7 @@ priv fn asset_menu(mut a: App, id: sp.revisions.Id) needs { Outside } {
         }
     }
     if a.place is .Project(_) { m = m.described("Remove $noun from project", "They stay in your library.", TEXT, .Grid(.RemoveFrom(ids.clone()))) }
-    m = m.separator().described("Delete $noun", "Moves to the trash. Spectrum deletes permanently after 30 days.", DANGER, .Grid(.AskDelete(ids)))
+    m = m.separator().described("Delete $noun", "Moves to the trash. Spectrum deletes permanently after 30 days.", DANGER, .Grid(.AskDelete(ids.clone())))
     open_menu(mut a, m, .Pointer)
 }
 

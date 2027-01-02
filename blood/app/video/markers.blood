@@ -1,0 +1,162 @@
+/// Markers, as in Vegas: M adds one at the playhead and opens a box for its name, where Enter keeps
+/// it (Escape adds nothing). They sit in a bar above the ruler, each a tag with its name beside it,
+/// cut short where the next one starts; the one under the pointer lights up and shows its whole
+/// name over the others. Dragging a tag moves it (snapping as clips do), a click goes to it, a
+/// double-click renames it, and its right-click menu renames or deletes it. Every change is an
+/// `sp.video` marker command, so it saves and undoes like any edit.
+namespace sp.app
+
+pub const MARKER_COLOR: u32 = 0xf0a33c
+/// How wide a tag is, and the most a name beside it takes before it is cut short.
+priv const MARKER_TAG: f32 = 7.0
+priv const MARKER_LABEL_MOST: f32 = 220.0
+
+/// The name box, for a new marker at `at` or for the marker `marker`.
+@derive(Copy)
+pub struct Naming { pub marker: Option<u64>, pub at: sp.time.Time }
+
+/// A marker across the timeline: where its tag is, and how much room its name has beside it.
+@derive(Copy)
+pub struct MarkerSpot { pub id: u64, pub x: f32, pub room: f32 }
+
+/// The markers in view, left to right.
+pub fn LineView.marker_spots(v: LineView, doc: sp.video.Video, width: f32) -> Vec<MarkerSpot> {
+    let out: Vec<MarkerSpot> = []
+    let n = doc.markers.len()
+    for i in 0..n {
+        let x = v.x_of(doc.markers[i].at)
+        let next = if i + 1 < n { v.x_of(doc.markers[i + 1].at) } else { x + MARKER_LABEL_MOST + MARKER_TAG + 6.0 }
+        if x > width || next < TIMELINE_HEADER { continue }
+        out.push(MarkerSpot { id: doc.markers[i].id, x, room: held(next - x - MARKER_TAG - 6.0, 0.0, MARKER_LABEL_MOST) })
+    }
+    out
+}
+
+/// About how wide a name is drawn, for what a press on it reaches.
+priv fn name_width(name: str) -> f32 {
+    if name.is_empty() { return 0.0 }
+    let n: u64 = 0
+    for _ in name.chars() { n += 1 }
+    n.to_f32() * 6.2 + 6.0
+}
+
+/// The marker whose tag or name is at `x` in the marker bar.
+pub fn LineView.marker_at(v: LineView, doc: sp.video.Video, x: f32) -> Option<u64> {
+    // The later of two that overlap is on top.
+    let found: Option<u64> = .None
+    for s in v.marker_spots(doc, 100000.0) {
+        let .Some(m) = marker_of(doc, s.id) else { continue }
+        let reach = std.f32.min(name_width(m.name), s.room)
+        if x >= s.x - 4.0 && x <= s.x + MARKER_TAG + 4.0 + reach { found = .Some(s.id) }
+    }
+    found
+}
+
+pub fn marker_of(doc: sp.video.Video, id: u64) -> Option<sp.video.Marker> {
+    for m in doc.markers { if m.id == id { return .Some(m.clone()) } }
+    .None
+}
+
+/// The bar above the ruler, with a tag for each marker.
+pub fn timeline_markers(v: VideoEditor, view: LineView, width: f32) -> El {
+    let e = div().absolute().left(0.0).top(LINE_GRIP).w(width).h(LINE_MARKS).bg(rgb(SIDEBAR))
+    let lit_up = v.lit_marker()
+    let top: Option<El> = .None
+    for s in view.marker_spots(v.doc, width) {
+        let .Some(m) = marker_of(v.doc, s.id) else { continue }
+        let on = lit_up == .Some(s.id)
+        let tag = div().absolute().left(s.x).top(2.0).w(MARKER_TAG).h(LINE_MARKS - 4.0).rounded(1.5)
+            .bg(if on { rgb(0xffc56e) } else { rgb(MARKER_COLOR) })
+        e = e.child(tag)
+        if m.name.is_empty() { continue }
+        if on {
+            // Over the others, whole.
+            top = .Some(div().absolute().left(s.x + MARKER_TAG + 2.0).top(1.0).h(LINE_MARKS - 2.0).px(u(1.0)).rounded_sm()
+                .bg(rgb(0x2a2a2a)).border_1().border_color(rgb(MARKER_COLOR)).flex().items_center()
+                .w(name_width(m.name) + 6.0).text_xs().text_color(rgb(TEXT)).truncate().say(m.name.clone()))
+        } else if s.room >= 14.0 {
+            e = e.child(div().absolute().left(s.x + MARKER_TAG + 3.0).top(2.0).w(s.room).h(LINE_MARKS - 4.0).flex().items_center()
+                .text_xs().text_color(rgb(MUTED)).truncate().say(m.name.clone()))
+        }
+    }
+    e.maybe(top)
+}
+
+/// A line down the tracks at each marker.
+pub fn marker_lines(v: VideoEditor, view: LineView, width: f32) -> Vec<El> {
+    let out: Vec<El> = []
+    let lit_up = v.lit_marker()
+    for s in view.marker_spots(v.doc, width) {
+        if s.x < TIMELINE_HEADER { continue }
+        let alpha: f32 = if lit_up == .Some(s.id) { 0.9 } else { 0.35 }
+        out.push(div().absolute().top(LINE_GRIP + LINE_MARKS).bottom(LINE_BAR).left(s.x).w(1.0).bg(rgba(MARKER_COLOR, alpha)))
+    }
+    out
+}
+
+/// The marker to light up: the one dragged, or the one under the pointer.
+pub fn VideoEditor.lit_marker(v: VideoEditor) -> Option<u64> {
+    if v.drag is .Some(d) && d.kind is .MarkerDrag(id) { return .Some(id) }
+    v.timeline.marker_hover
+}
+
+/// The name box, where the marker is or will be.
+pub fn marker_naming(a: App, v: VideoEditor, view: LineView) -> Option<El> {
+    let .Some(n) = v.timeline.naming else { return .None }
+    let x = held(view.x_of(n.at), TIMELINE_HEADER, std.f32.max(view.at.w - 200.0, TIMELINE_HEADER))
+    .Some(div().absolute().left(x).top(LINE_GRIP).w(190.0).p(u(0.5)).rounded_md().bg(rgb(0x101010)).border_1().border_color(rgb(MARKER_COLOR))
+        .shadow_lg().on(.Down(.Left), .Stop).child(field(a.ui, timeline_box(.MarkerName), FieldLook { size: .Small })))
+}
+
+/// M: a name box for a new marker at the playhead.
+pub fn start_marker(mut a: App) needs { Outside } {
+    let at = a.playhead()
+    if a.video.is_none() { return }
+    a.ui.set_value(timeline_box(.MarkerName), "")
+    a.with_video() { mut v => v.timeline.naming = .Some(Naming { marker: .None, at: v.doc.snap(at) }) }
+    set_focus(mut a, .Field(timeline_box(.MarkerName)))
+}
+
+/// The name box for a marker there already.
+pub fn rename_marker(mut a: App, id: u64) needs { Outside } {
+    let .Some(v) = a.video else { return }
+    let .Some(m) = marker_of(v.doc, id) else { return }
+    a.ui.set_value(timeline_box(.MarkerName), m.name)
+    a.with_video() { mut v => v.timeline.naming = .Some(Naming { marker: .Some(id), at: m.at }) }
+    set_focus(mut a, .Field(timeline_box(.MarkerName)))
+}
+
+pub fn delete_marker(mut a: App, id: u64) needs { Outside } { video_commands(mut a, [.DeleteMarker { marker: id }]) }
+
+/// Closes the name box without a change. Says whether it was open.
+pub fn close_marker_field(mut a: App) -> bool needs { Outside } {
+    let .Some(v) = a.video else { return false }
+    if v.timeline.naming.is_none() { return false }
+    a.with_video() { mut v => v.timeline.naming = .None }
+    set_focus(mut a, .Workspace)
+    true
+}
+
+/// Enter, or leaving the box, keeps the marker with what was typed.
+pub fn marker_typed(mut a: App, what: FieldEvent) needs { Outside } {
+    let enter = what is .Enter { .. }
+    if !enter && what != .Blur { return }
+    let .Some(v) = a.video else { return }
+    let .Some(n) = v.timeline.naming else { return }
+    let typed = a.ui.value(timeline_box(.MarkerName)).trim()
+    let same = if n.marker is .Some(id) && marker_of(v.doc, id) is .Some(m) { m.name == typed } else { true }
+    // Closed first: what follows leaves the box, which would take it again.
+    a.with_video() { mut v => v.timeline.naming = .None }
+    if n.marker is .Some(id) {
+        if !same { video_commands(mut a, [.SetMarker { marker: id, name: .Some(typed) }]) }
+    } else { video_commands(mut a, [.AddMarker { at: n.at, name: typed }]) }
+    if enter { set_focus(mut a, .Workspace) }
+}
+
+/// The pointer over the marker bar lights up the marker under it. Says whether that changed.
+pub fn hover_marker(mut a: App, over: Option<u64>) -> bool {
+    let .Some(v) = a.video else { return false }
+    if v.timeline.marker_hover == over { return false }
+    a.with_video() { mut v => v.timeline.marker_hover = over }
+    true
+}

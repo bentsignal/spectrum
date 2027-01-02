@@ -59,8 +59,7 @@ pub fn palette_update(mut a: App, move m: PaletteMsg, mut ev: Ev) needs { Outsid
         .Reveal(id) => reveal(mut a, id)
         .NewProject => {
             let ids = std.mem.take(mut a.palette.adding)
-            open_new_project(mut a)
-            a.pending_add = ids
+            open_new_project(mut a, ids)
         }
         .Create(name) => {
             a.pending_add = std.mem.take(mut a.palette.adding)
@@ -259,9 +258,8 @@ priv fn palette_row(i: u64, move c: Choice, selected: bool, keys: bool) -> El {
 
 /// A panel over the main area, with the rest of the window dimmed. Pressing beside it sends `away`.
 pub fn over_main(a: App, name: str, top: f32, wide: f32, move panel: El, move away: Msg) -> El {
-    let (left, right) = if a.sidebar_right { (0.0f32, SIDEBAR_WIDTH) } else { (SIDEBAR_WIDTH, 0.0f32) }
     div().id("$name-backdrop").absolute().inset_0().occlude().bg(black(0.45)).on(.Down(.Left), away)
-        .child(div().absolute().top(0.0).bottom(0.0).left(left).right(right).flex().justify_center().items_start().pt(top).px(u(6.0))
+        .child(div().absolute().top(0.0).bottom(0.0).left(SIDEBAR_WIDTH).right(0.0).flex().justify_center().items_start().pt(top).px(u(6.0))
             .child(panel.id(name).w_full().max_w(wide).flex().flex_col().rounded_xl().border_1().border_color(rgb(0x2e2e2e)).bg(rgb(0x191919)).shadow_lg().overflow_hidden()
                 .on(.Down(.Left), .Stop)))
 }

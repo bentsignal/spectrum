@@ -1,0 +1,21 @@
+namespace sp.video
+
+priv fn marker_times(v: Video) -> Vec<i64> { [RATE.frame_at(m.at) for m in v.markers] }
+
+test "markers are named places in time order" {
+    let v = edit()
+    // A video without markers is written as it always was.
+    assert !std.json.encode(v).contains("markers")
+    let late = apply(mut v, .AddMarker { at: frames(90), name: " Ending " })?.marker ?? 0
+    let early = apply(mut v, .AddMarker { at: sp.time.Time.of(frames(30).flicks + 11) })?.marker ?? 0
+    assert marker_times(v) == [30, 90]
+    assert v.markers[1].name == "Ending" && v.markers[0].name == ""
+    let _ = apply(mut v, .SetMarker { marker: early, name: .Some("Start"), at: .Some(frames(120)) })?
+    assert marker_times(v) == [90, 120] && v.markers[1].name == "Start"
+    let read = std.json.decode<Video>(std.json.encode(v)) catch { _ => fail sp.base.Fault.new("the video did not read back") }
+    assert read == v
+    let _ = apply(mut v, .DeleteMarker { marker: late })?
+    assert marker_times(v) == [120]
+    assert (try apply(mut v, .DeleteMarker { marker: late })).is_err()
+    assert (try apply(mut v, .SetMarker { marker: 999, name: .Some("x") })).is_err()
+}

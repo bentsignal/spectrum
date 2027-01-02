@@ -83,12 +83,14 @@ pub enum TimelineDragKind {
     Slide { clip: u64 }
     /// A speed keyframe of a clip.
     Key { clip: u64, index: u64 }
-    /// A track's row by its top edge, from the height it had and the scroll there was.
-    Resize { track: u64, height: f32, scroll: f32 }
+    /// A track's row by the line below it, from the height it had.
+    Resize { track: u64, height: f32 }
     /// A track by its name, to another place in the list.
     TrackOrder { track: u64 }
     /// In or Out on the ruler.
     Mark { out: bool }
+    /// A marker, by its tag.
+    MarkerDrag(u64)
     /// A clip's fade in or out, by its handle.
     Fade { clip: u64, out: bool }
     /// The grip above the ruler, from the timeline's height.
@@ -104,4 +106,5 @@ pub enum TimelineTarget {
     Clip(u64)
     Key { clip: u64, index: u64 }
     Track(u64)
+    Marker(u64)
 }

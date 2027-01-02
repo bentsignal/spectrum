@@ -18,6 +18,7 @@ priv const STREAM_START: u64 = 40
 priv const STREAM_DURATION: u64 = 48
 priv const STREAM_FRAMES: u64 = 56
 priv const STREAM_DISPOSITION: u64 = 64
+priv const STREAM_DISCARD: u64 = 68
 priv const STREAM_METADATA: u64 = 80
 priv const STREAM_AVERAGE_RATE: u64 = 88
 priv const STREAM_RATE: u64 = 204
@@ -107,5 +108,6 @@ priv const RANGE_VIDEO: i32 = 1
 priv const RANGE_FULL: i32 = 2
 /// Leaves out frames no other frame is decoded from.
 priv const DISCARD_UNUSED: i64 = 8
+priv const DISCARD_ALL: i32 = 48
 /// Turns a quality number into the units encoders take (`FF_QP2LAMBDA`).
 priv const QUALITY_UNIT: i64 = 118

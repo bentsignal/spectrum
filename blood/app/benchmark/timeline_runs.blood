@@ -36,13 +36,13 @@ pub fn App.line_rows(a: App) -> Vec<LineRow> { if a.video is .Some(v) { v.lines(
 
 priv fn row_problems(mut a: App, mut e: sp.program.Engine, w: Works, before: sp.video.Video) -> Vec<str> needs { Outside } {
     let out: Vec<str> = []
-    // A track grows from its top edge, which follows the pointer.
+    // A track grows from the line below it, which follows the pointer down.
     for kind in [sp.video.TrackKind.Video, sp.video.TrackKind.Audio] {
         let row: Option<LineRow> = .None
-        for r in a.line_rows() { if row.is_none() && r.kind == kind && r.top > LINE_TOP { row = .Some(r) } }
+        for r in a.line_rows() { if row.is_none() && r.kind == kind && r.top >= LINE_TOP { row = .Some(r) } }
         let .Some(r) = row else { out.push("Row height: no row to drag"); continue }
         let at = a.line_view().at
-        long_drag(mut a, mut e, w, (at.x + TIMELINE_HEADER / 2.0, at.y + r.top), (0.0, -40.0), 8)
+        long_drag(mut a, mut e, w, (at.x + TIMELINE_HEADER / 2.0, at.y + r.top + r.height), (0.0, 40.0), 8)
         let grown = a.line_view().heights.get_cloned(r.track) ?? r.height
         if std.f32.abs(grown - r.height - 40.0) > 1.0 { out.push("Row height: a row went from ${r.height} to $grown, not 40 taller") }
     }
@@ -170,7 +170,7 @@ priv fn fade_problems(mut a: App, mut e: sp.program.Engine, w: Works, video: sp.
     }
     pause(mut a, mut e, w, 50)
     let view = a.line_view()
-    long_drag(mut a, mut e, w, (view.at.x + view.x_of(at), view.at.y + LINE_GRIP + 10.0), (60.0, 0.0), 8)
+    long_drag(mut a, mut e, w, (view.at.x + view.x_of(at), view.at.y + LINE_GRIP + LINE_MARKS + 10.0), (60.0, 0.0), 8)
     let moved = if a.video is .Some(v) && v.in_point is .Some(t) { t > at } else { false }
     if !moved { out.push("In: dragging it left it where it was") }
     clear_in_out(mut a)

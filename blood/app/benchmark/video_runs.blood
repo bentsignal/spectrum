@@ -107,7 +107,7 @@ priv fn video_trim(mut a: App, mut e: sp.program.Engine, w: Works) -> Outcome ne
 }
 
 /// Whether two edits look the same: tracks, background, size, and rate.
-priv fn same_edit(a: sp.video.Video, b: sp.video.Video) -> bool { a.tracks == b.tracks && a.background == b.background && a.width == b.width && a.height == b.height && a.rate == b.rate }
+priv fn same_edit(a: sp.video.Video, b: sp.video.Video) -> bool { a.tracks == b.tracks && a.markers == b.markers && a.background == b.background && a.width == b.width && a.height == b.height && a.rate == b.rate }
 
 /// The edit as it is saved, read through the library the app has open: opening it anew on the main
 /// thread would count as the app's own lateness.
@@ -154,7 +154,7 @@ priv fn line_check(name: str, tool: VideoTool, clip: u64, share: f64, by: f32) -
 
 /// Edits a key makes, or a button when there is no key.
 @derive(Copy, std.Eq)
-priv enum EditButton { Freeze, Reverse, KeyInRemap }
+priv enum EditButton { Freeze, Reverse, KeyInRemap, CopyPaste, Marker }
 
 /// Each tool and edit, used once, then checked.
 priv fn video_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures) -> Outcome needs { Outside } {
@@ -183,8 +183,8 @@ priv fn video_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures)
     }
     let keyed: Vec<(str, str, Option<EditButton>)> = [
         ("Cut at playhead", "s", .None), ("Delete", "delete", .None), ("Ripple delete", "shift-delete", .None), ("Insert media", ",", .None)
-        ("Overwrite media", ".", .None), ("Enable or disable", "shift-e", .None), ("Link or unlink", "secondary-l", .None)
-        ("Freeze frame", "", .Some(.Freeze)), ("Reverse", "", .Some(.Reverse)), ("Keyframe added in the other view", "", .Some(.KeyInRemap))
+        ("Overwrite media", ".", .None), ("Nudge a frame", "right", .None), ("Enable or disable", "shift-e", .None), ("Link or unlink", "secondary-l", .None)
+        ("Copy and paste", "", .Some(.CopyPaste)), ("Add a named marker", "", .Some(.Marker)), ("Freeze frame", "", .Some(.Freeze)), ("Reverse", "", .Some(.Reverse)), ("Keyframe added in the other view", "", .Some(.KeyInRemap))
     ]
     for (name, key, button) in keyed {
         let before = a.edit_now()
@@ -195,6 +195,17 @@ priv fn video_tools(mut a: App, mut e: sp.program.Engine, w: Works, f: Fixtures)
             .None => strike(mut a, key)
             .Some(.Freeze) => freeze_frame(mut a)
             .Some(.Reverse) => reverse_clip(mut a)
+            // Pasted over the clip it came from, it goes onto the track above.
+            // M, then a name and Enter, as the box takes them.
+            .Some(.Marker) => {
+                strike(mut a, "m")
+                a.ui.set_value(timeline_box(.MarkerName), "Bench")
+                marker_typed(mut a, .Enter { secondary: false })
+            }
+            .Some(.CopyPaste) => {
+                strike(mut a, "secondary-c")
+                strike(mut a, "secondary-v")
+            }
             // Adds a speed keyframe from the time remap view, which keeps the clip's timing as remap
             // keyframes first, in one edit.
             .Some(.KeyInRemap) => {

@@ -10,6 +10,7 @@ priv fn strip(a: App) -> El {
     }
     let modes = a.modes()
     let e = div().px(u(3.0)).pb(u(3.0)).flex().flex_col().gap(u(2.0))
+    if !(std.os.target() is .MacOs) { e = e.pt((HEADER_HEIGHT - 36.0) / 2.0) }
     if back.is_some() || !modes.is_empty() { e = e.border_b(1.0).border_color(rgb(BORDER)) }
     if back is .Some(label) {
         // As tall as the mode switcher, so the line below stays put.
@@ -58,16 +59,12 @@ pub fn sidebar(a: App) -> El {
             content = div().flex().flex_col().gap(u(5.0)).child(video_tool_button(a)).child(content)
         }
     }
-    let e = div().w(SIDEBAR_WIDTH).h_full().flex_shrink_0().flex().flex_col().bg(rgb(SIDEBAR))
-    e = if a.sidebar_right { e.border_l(1.0) } else { e.border_r(1.0) }
-    let flip = button("sidebar-side").ghost().small()
-        .icon(if a.sidebar_right { Icon.PanelLeft } else { Icon.PanelRight })
-        .tooltip(if a.sidebar_right { "Move sidebar left" } else { "Move sidebar right" })
-        .on_click(.Shell(.FlipSidebar)).el()
-    e.border_color(rgb(BORDER))
-        .child(drag_area(.Sidebar).pl(if a.sidebar_right { 16.0 } else { TRAFFIC_LIGHTS })
-            .pr(12.0 + if a.sidebar_right { CONTROLS_WIDTH } else { 0.0 }).justify_end().child(flip))
-        .child(strip(a))
+    let e = div().w(SIDEBAR_WIDTH).h_full().flex_shrink_0().flex().flex_col().bg(rgb(SIDEBAR)).border_r(1.0).border_color(rgb(BORDER))
+    // A Mac's own three buttons sit in a row of their own at the top, which moves the window.
+    // Elsewhere nothing is up there, so the strip starts at the top, its first row level with the
+    // header's title.
+    if std.os.target() is .MacOs { e = e.child(drag_area(.Sidebar)) }
+    e.child(strip(a))
         .child(div().id("sidebar-${a.mode.label()}").flex_1().min_h(0.0).overflow_y_scroll().track_scroll("sidebar")
             .px(u(4.0)).pt(u(4.0)).pb(u(6.0)).child(content))
 }

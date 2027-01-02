@@ -69,7 +69,7 @@ priv fn on_library(s: sp.assets.Service, command: Domain, session: Option<sp.rev
     }
 }
 
-priv fn on_projects(s: sp.assets.Service, command: Projects) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+priv fn on_projects(s: sp.assets.Service, command: Projects) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
     match command {
         .List => std.json.encode(s.projects()?)
         .Create { name } => std.json.encode(s.create_project(name)?)
@@ -87,6 +87,15 @@ priv fn on_projects(s: sp.assets.Service, command: Projects) -> str needs { std.
         .Remove { project, assets } => {
             s.remove_from_project(project.id, ids_of(assets))?
             show_project(s, project.id)?
+        }
+        .Export { project, file } => {
+            let path = sp.assets.bundle_file_name(file)
+            let bundle = s.export_project(project.id, path) { _ => true }?
+            done(answer().with("exported", path).with("project", bundle.project).with("assets", bundle.assets))
+        }
+        .Import { file, name } => {
+            let arrived = s.import_project(file, name) { _ => true }?
+            done(answer().with("project", arrived.project).with("batch", arrived.batch.id).with("assets", arrived.assets).with("was", arrived.was))
         }
     }
 }
@@ -177,7 +186,7 @@ priv fn general_schema() -> str {
     done(answer()
         .with_text("images", image_schema())
         .with_text("canvas", canvas_schema())
-        .with_text("library", r#"{"asset_types":["image","canvas","footage","audio","video"],"references":"live","import":"spectrum import <files>: images, footage (video with sound), and audio; footage and audio are copied into the library","copy":"independent, recursively copies referenced content"}"#)
+        .with_text("library", r#"{"asset_types":["image","canvas","footage","audio","video"],"references":"live","import":"spectrum import <files>: images, footage (video with sound), and audio; footage and audio are copied into the library","copy":"independent, recursively copies referenced content","project_transfer":"spectrum projects export <project> <file.spectrum> writes a project, with the assets its canvases and videos use, to one file outside the library: an uncompressed tar of project.json, documents/, and files/; spectrum projects import <file.spectrum> [--name N] adds it to another library as a new project with new asset UUIDs, remapping references; a damaged file imports nothing"}"#)
         .with("help", "spectrum images --help; spectrum canvas --help; spectrum footage --help; spectrum audio --help; spectrum video --help")
         .with("targeting", "Library commands take asset UUIDs. Editor commands take --asset UUID; canvas layer IDs are local to the canvas.")
         .with_text("agents", "{\"history\":\"each asset's history is an immutable tree of revisions; the person and each agent have their own session in it\",\"together\":\"the default: start from the person's revision; the person follows your edits until they edit themselves, which branches\",\"separate\":\"spectrum agent start <asset> --mode separate, then pass --session; the person never moves\",\"agent_prompt\":\"before starting, ask whether the person wants to work together or separately\"}"))

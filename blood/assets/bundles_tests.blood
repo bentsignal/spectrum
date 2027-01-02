@@ -1,0 +1,289 @@
+/// Projects written to a `.spectrum` file by one library and read into another.
+namespace sp.assets
+
+/// The new id of the asset that had `old` in the library it came from.
+priv fn arrived(done: ImportedProject, old: sp.revisions.Id) -> sp.revisions.Id fails { sp.base.Fault } {
+    for i in 0..done.was.len() { if done.was[i] == old { return done.assets[i].id } }
+    fail sp.base.Fault.new("$old did not come")
+}
+
+/// The files a library keeps in its media store.
+priv fn stored_media(s: Service) -> Vec<str> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<str> = []
+    let folder = sp.revisions.join(s.root, "media")
+    if !sp.revisions.exists(folder) { return out }
+    for entry in std.sys.Fs.list(folder) catch { e => fail sp.base.io(e, "test") } { if !entry.name.starts_with(".") { out.push(entry.name.clone()) } }
+    out
+}
+
+/// Whether a library has no assets, projects, trash, or stored media.
+priv fn holds_nothing(s: Service) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sp.base.Fault } {
+    s.assets()?.is_empty() && s.projects()?.is_empty() && s.trashed()?.is_empty() && stored_media(s)?.is_empty()
+}
+
+/// The names of what a folder holds.
+priv fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) catch { e => fail sp.base.io(e, "test") } { out.push(entry.name.clone()) }
+    out
+}
+
+/// A project of an edited photo, a canvas showing it, and a video of footage that is not in the
+/// project, then the photo: its id, the footage's, the canvas's, and the video's.
+priv fn trip(s: Service, dir: str) -> (sp.revisions.Id, sp.revisions.Id, sp.revisions.Id, sp.revisions.Id, sp.revisions.Id) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.tasks.Tasks, sp.fonts.Native, sp.media.Native } fails { sp.base.Fault } {
+    let project = s.create_project("Trip")?.id
+    let beach = s.import_files([photo(dir, "beach.png", 8, 8)?], .Some(project))?.assets[0].id
+    let _ = s.edit_image(beach, [exposure(0.5)])?
+    let red = s.import_media(red_clip(dir)?)?.id
+    let poster = s.create_canvas("Poster", 32, 32, .Some(project))?.id
+    let _ = s.place(poster, beach)?
+    let cut = s.create_video("Cut", 64, 36, THIRTY, .Some(project))?.id
+    let _ = s.add_to_video(cut, red, at_frame(0))?
+    let _ = s.add_to_video(cut, beach, at_frame(60))?
+    (project, beach, red, poster, cut)
+}
+
+/// The entries of an archive, in order.
+priv fn entries_of(path: str) -> Vec<Entry> needs { std.sys.Fs } fails { sp.base.Fault } {
+    let from = std.sys.Fs.open(path, .Read) catch { e => fail sp.base.io(e, "test") }
+    defer std.sys.close_quiet(move from)
+    let length = std.sys.Fs.size(from) catch { e => fail sp.base.io(e, "test") }
+    let out: Vec<Entry> = []
+    let at = 0u64
+    loop {
+        let .Some(e) = read_entry(from, at, length, path)? else { break }
+        at = after(e)
+        out.push(e)
+    }
+    out
+}
+
+/// A copy of an archive without the entry called `dropped`.
+priv fn without_entry(path: str, out: str, dropped: str) needs { std.sys.Fs } fails { sp.base.Fault } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail sp.base.io(e, "test") }
+    let kept: Vec<u8> = []
+    let at = 0u64
+    for e in entries_of(path)? {
+        if e.name != dropped { kept.push_bytes(bytes[at..after(e)]) }
+        at = after(e)
+    }
+    let zeros: Vec<u8> = std.Vec.filled(BLOCK * 2, 0u8)
+    kept.push_bytes(zeros)
+    std.sys.Fs.write(out, kept) catch { e => fail sp.base.io(e, "test") }
+}
+
+/// An archive of nothing but a `project.json` holding `manifest`.
+priv fn only_manifest(path: str, manifest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let to = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.close_quiet(move to)
+    write_entry(to, MANIFEST, manifest, 0)?
+    write_end(to)?
+}
+
+/// A file of nothing but the header of a file of `size` bytes.
+priv fn only_header(path: str, name: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let to = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.close_quiet(move to)
+    write_header(to, name, FILE_ENTRY, size, 0)?
+}
+
+/// Writes `bytes` over a file's at `at`.
+priv fn write_in(path: str, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, at, bytes)?
+}
+
+test "a project goes to another library in one file, with new ids, its documents, and what its video uses" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.media.Native, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-bundle")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let from = Service.open(sp.revisions.join(tmp.path(), "from"))?
+        let (project, beach, red, poster, cut) = trip(from, tmp.path())?
+        let stamps: Vec<Option<(i64, u64)>> = []
+        for id in [beach, red, poster, cut] { stamps.push(from.document_stamp(id)) }
+
+        let out = sp.revisions.join(tmp.path(), "out")
+        std.sys.Fs.make_dir_all(out)?
+        let file = sp.revisions.join(out, "Trip.spectrum")
+        let last: f32 = 0.0
+        let bundle = from.export_project(project, file) { share => last = share; true }?
+        assert last == 1.0
+        assert bundle.format == BUNDLE_FORMAT
+        assert bundle.project == "Trip"
+        assert bundle.assets.len() == 4
+        assert !bundle.assets.any({ a => a.id == red && a.in_project })
+        // Exporting only reads the library.
+        let after_export: Vec<Option<(i64, u64)>> = []
+        for id in [beach, red, poster, cut] { after_export.push(from.document_stamp(id)) }
+        assert after_export == stamps
+        assert from.assets()?.len() == 4
+
+        // A tar archive with project.json first, then the documents and the files.
+        let entries = entries_of(file)?
+        assert entries[0].name == "project.json"
+        assert entries[1].name == "documents" && entries[1].kind == FOLDER_ENTRY
+        assert entries.any({ e => e.name == "documents/$cut.json" })
+        let files = 0u64
+        for e in entries { if e.name.starts_with("files/") && e.kind == FILE_ENTRY { files += 1 } }
+        let named: Vec<str> = []
+        for a in bundle.assets { for f in a.files { if !named.contains(f) { named.push(f.clone()) } } }
+        assert files == named.len() && named.len() >= 2
+
+        // Exporting again replaces the file; a folder or a place in the library is refused, and a
+        // stopped export leaves nothing.
+        let _ = from.export_project(project, file) { _ => true }?
+        assert names_in(out)? == ["Trip.spectrum"]
+        assert (try from.export_project(project, out) { _ => true }) is .Err(_)
+        assert (try from.export_project(project, sp.revisions.join(from.root, "inside.spectrum")) { _ => true }) is .Err(_)
+        assert !sp.revisions.exists(sp.revisions.join(from.root, "inside.spectrum"))
+        let stopped = try from.export_project(project, sp.revisions.join(out, "Stopped.spectrum")) { _ => false }
+        let .Err(why) = stopped else { assert false; return }
+        assert "$why".contains("stopped")
+        assert names_in(out)? == ["Trip.spectrum"]
+
+        let to = Service.open(sp.revisions.join(tmp.path(), "to"))?
+        let _ = to.create_project("trip")?
+        let done = to.import_project(file, .None) { _ => true }?
+        assert done.project.name == "Trip 2"
+        assert done.project.assets == 3
+        assert to.imports()?[0].assets.len() == 4
+        let new_beach = arrived(done, beach)?
+        let new_red = arrived(done, red)?
+        let new_poster = arrived(done, poster)?
+        let new_cut = arrived(done, cut)?
+        assert new_beach != beach && new_red != red && new_cut != cut
+        assert to.asset(new_beach)?.name == "beach"
+        assert to.asset(new_red)?.name == "Red"
+        assert to.asset(new_cut)?.name == "Cut"
+        assert !to.project_assets(done.project.id)?.any({ a => a.id == new_red })
+        // What waited in the previews for its document is gone.
+        assert !names_in(sp.revisions.join(to.root, "previews"))?.any({ n => n.starts_with(".import-") })
+
+        // The documents are as they were, the originals the same bytes.
+        assert to.image(new_beach)?.adjustments == from.image(beach)?.adjustments
+        assert to.image(new_beach)?.adjustments.exposure == 0.5
+        assert std.sys.Fs.read(to.image(new_beach)?.path)? == std.sys.Fs.read(from.image(beach)?.path)?
+        let media = to.open_media(new_red)?
+        assert media.media.original_name == "Red.MP4"
+        assert std.sys.Fs.read(media.path)? == std.sys.Fs.read(from.open_media(red)?.path)?
+
+        // What the video and canvas use is the new assets, and the library knows it.
+        let video = to.video(new_cut)?
+        assert video.tracks.len() == from.video(cut)?.tracks.len()
+        assert video.uses().len() == from.video(cut)?.uses().len()
+        assert video.uses().any({ u => u.asset == "$new_red" })
+        assert video.uses().any({ u => u.asset == "$new_beach" })
+        assert !video.uses().any({ u => u.asset == "$red" || u.asset == "$beach" })
+        assert to.usage(new_red)?.dependents.any({ a => a.id == new_cut })
+        let layers = to.saved_canvas(new_poster)?.layers
+        assert layers.any({ l => l.image_asset == .Some("$new_beach") })
+        assert to.usage(new_beach)?.dependents.any({ a => a.id == new_poster })
+
+        // And it plays.
+        assert is_red(to.video_frame(new_cut, at_frame(10), 64, 36)?.pixel(30, 20))
+        let _ = to.thumbnail(new_poster, 32)?
+
+        // The same project again shares the footage already stored.
+        let again = to.import_project(file, .Some("Again")) { _ => true }?
+        assert again.project.name == "Again"
+        assert stored_media(to)?.len() == 1
+    }
+}
+
+test "a damaged or partial project file imports nothing" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, sp.media.Native, sp.fonts.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-bundle-bad")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let from = Service.open(sp.revisions.join(tmp.path(), "from"))?
+        let (project, _, red, _, _) = trip(from, tmp.path())?
+        let file = sp.revisions.join(tmp.path(), "Trip.spectrum")
+        let bundle = from.export_project(project, file) { _ => true }?
+        let to = Service.open(sp.revisions.join(tmp.path(), "to"))?
+
+        // Not an archive, a newer one, and one cut short.
+        assert (try to.import_project(photo(tmp.path(), "not.spectrum", 4, 4)?, .None) { _ => true }) is .Err(_)
+        let newer = sp.revisions.join(tmp.path(), "newer.spectrum")
+        only_manifest(newer, "{\"format\":\"spectrum.project\",\"version\":99,\"project\":\"Trip\",\"assets\":[]}")?
+        let failed_newer = try to.import_project(newer, .None) { _ => true }
+        let .Err(e_newer) = failed_newer else { assert false; return }
+        assert "$e_newer".contains("newer Spectrum")
+        let whole = std.sys.Fs.read(file)?
+        let short = sp.revisions.join(tmp.path(), "short.spectrum")
+        let cut: Vec<u8> = []
+        cut.push_bytes(whole[0..whole.len() - 2048])
+        std.sys.Fs.write(short, cut)?
+        assert (try to.import_project(short, .None) { _ => true }) is .Err(_)
+        assert holds_nothing(to)?
+
+        // Other bytes in the footage's place are found out as it is read.
+        let footage: Vec<str> = []
+        for a in bundle.assets { if a.id == red { footage = a.files.clone() } }
+        let entry: Option<Entry> = .None
+        for e in entries_of(file)? { if e.name == "files/${footage[0]}" { entry = .Some(e.clone()) } }
+        let .Some(clip) = entry else { assert false; return }
+        let middle = clip.at + clip.size / 2
+        let changed: Vec<u8> = [whole[middle] ^ 255]
+        write_in(file, middle, changed)?
+        let failed = try to.import_project(file, .None) { _ => true }
+        let .Err(e) = failed else { assert false; return }
+        assert "$e".contains("changed since it was exported")
+        assert holds_nothing(to)?
+        assert !names_in(sp.revisions.join(to.root, "previews"))?.any({ n => n.starts_with(".import-") })
+
+        // A missing file stops it too.
+        let missing = sp.revisions.join(tmp.path(), "missing.spectrum")
+        std.sys.Fs.write(file, whole)?
+        without_entry(file, missing, clip.name)?
+        let failed_missing = try to.import_project(missing, .None) { _ => true }
+        let .Err(e_missing) = failed_missing else { assert false; return }
+        assert "$e_missing".contains("missing")
+        assert holds_nothing(to)?
+
+        assert to.import_project(file, .None) { _ => true }?.assets.len() == 4
+    }
+}
+
+test "a file larger than a piece goes through the archive a piece at a time, and sizes past ustar's use pax" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sp-assets-archive")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // Two and a half pieces of bytes that do not repeat, and not a whole number of blocks.
+        let big: Vec<u8> = []
+        let size = PIECE * 5 / 2 + 77
+        for i in 0..size { big.push(((i * 131 + (i >> 9)) & 255).to_u8()) }
+        let source = sp.revisions.join(tmp.path(), "big.bin")
+        std.sys.Fs.write(source, big)?
+        let name = "${sp.document.hex(std.crypto.sha256(big))}.bin"
+        let archive = sp.revisions.join(tmp.path(), "big.spectrum")
+        let bundle = Bundle { format: BUNDLE_FORMAT, version: BUNDLE_VERSION, project: "Big", assets: [] }
+        let told = 0u64
+        write_archive(bundle, [], [Packed { name: name.clone(), path: source, size }], archive) { _ => told += 1; true }?
+        assert told >= 1
+        let entries = entries_of(archive)?
+        assert entries[0].name == MANIFEST
+        let found: Option<Entry> = .None
+        for x in entries { if x.name == "files/$name" { found = .Some(x.clone()) } }
+        let .Some(e) = found else { assert false; return }
+        assert e.size == size && e.at % BLOCK == 0
+        let length = std.sys.Fs.stat(archive)?.len
+        assert length % BLOCK == 0 && length == after(e) + BLOCK * 2
+        let from = std.sys.Fs.open(archive, .Read)?
+        defer std.sys.close_quiet(move from)
+        let back = sp.revisions.join(tmp.path(), "back.bin")
+        let pace = Pace { total: length }
+        unpack_file(from, e, back, name, archive, mut pace) { _ => true }?
+        assert pace.done == size
+        assert std.sys.Fs.read(back)? == big
+
+        // Only the header of a file of 10 GiB, read as if the archive held it all.
+        let huge = 10u64 << 30
+        let headers = sp.revisions.join(tmp.path(), "huge.spectrum")
+        only_header(headers, "files/$name", huge)?
+        let fd = std.sys.Fs.open(headers, .Read)?
+        defer std.sys.close_quiet(move fd)
+        let .Some(h) = read_entry(fd, 0, huge * 2, headers)? else { assert false; return }
+        assert h.name == "files/$name" && h.size == huge && h.at == BLOCK * 3
+        assert pax_record("size", "$huge") == "20 size=10737418240\n"
+    }
+}
