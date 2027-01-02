@@ -57,6 +57,6 @@ pub fn kind_list(a: App) -> El {
         rows.push(row.on_click(.Grid(.Kind(k))).on_mouse_down(.Right, .Grid(.KindMenu(k))))
     }
     div().flex().flex_col().gap(u(0.5))
-        .child(kind_row(.LayoutDashboard, "All kinds", total, everything).on_click(.Grid(.AllKinds)))
+        .child(kind_row(.LayoutDashboard, "All", total, everything).on_click(.Grid(.AllKinds)))
         .children(rows)
 }

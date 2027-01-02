@@ -109,8 +109,19 @@ pub fn App.visible(a: App) -> Vec<u64> {
             if first is .Equal { names[x].cmp(names[y]) } else { first }
         })
     }
+    // Showing every kind, what was made in Spectrum comes first, above what it was made from.
+    if a.hidden_kinds.is_empty() {
+        let made: Vec<u64> = []
+        let rest: Vec<u64> = []
+        for i in out { if made_here(s.entries[i].asset.kind) { made.push(i) } else { rest.push(i) } }
+        for i in rest { made.push(i) }
+        return made
+    }
     out
 }
+
+/// Videos and canvases, which are made in Spectrum; the rest is imported.
+pub fn made_here(kind: sp.library.AssetKind) -> bool { kind == .Video || kind == .Canvas }
 
 pub fn App.visible_ids(a: App) -> Vec<sp.revisions.Id> {
     let out: Vec<sp.revisions.Id> = []
@@ -193,13 +204,26 @@ pub fn asset_grid(a: App, room: f32) -> El {
     }
     let order = a.visible()
     if order.is_empty() && pending.is_empty() { return empty("No matches", "Try another search or filter.") }
+    let made: Vec<El> = []
     let cards = pending
-    for i in order { cards.push(card(a, store, store.entries[i])) }
+    for i in order {
+        let e = store.entries[i]
+        if a.hidden_kinds.is_empty() && made_here(e.asset.kind) { made.push(card(a, store, e)) } else { cards.push(card(a, store, e)) }
+    }
     let block = block_width(room - PADDING * 2.0, CARD_WIDTH + 8.0)
+    let body = div().id("library-grid").size_full().overflow_y_scroll().track_scroll("grid").px(PADDING).pt(u(2.0)).pb(u(8.0))
+    // Only split when both sides have some: a heading over everything says nothing.
+    if !made.is_empty() && !cards.is_empty() {
+        body = body.child(div().flex().flex_col().gap(u(3.0))
+            .child(div().w(block).mx_auto().text_xs().text_color(rgb(MUTED)).say("Made in Spectrum")).child(card_block(block, made))
+            .child(div().w(block).mx_auto().pt(u(4.0)).text_xs().text_color(rgb(MUTED)).say("Imported")).child(card_block(block, cards)))
+    } else {
+        // One side is empty.
+        body = if made.is_empty() { body.child(card_block(block, move cards)) } else { body.child(card_block(block, move made)) }
+    }
     let e = div().id("grid-wrap").mark("grid").relative().size_full().overflow_hidden()
         .on_mouse_down(.Left, .Grid(.StartBox)).on_mouse_move(.Grid(.MoveBox)).on_release(.Left, .Grid(.EndBox))
-        .child(div().id("library-grid").size_full().overflow_y_scroll().track_scroll("grid").px(PADDING).pt(u(2.0)).pb(u(8.0))
-            .child(div().w(block).mx_auto().flex().flex_wrap().gap_x(GAP).gap_y(u(6.0)).children(cards)))
+        .child(body)
     if a.marquee_area() is .Some(box) {
         let grid = a.ui.at("grid")
         e = e.child(div().absolute().left(box.x - grid.x).top(box.y - grid.y).w(box.w).h(box.h).rounded_sm()
@@ -207,6 +231,8 @@ pub fn asset_grid(a: App, room: f32) -> El {
     }
     e
 }
+
+priv fn card_block(width: f32, move cards: Vec<El>) -> El { div().w(width).mx_auto().flex().flex_wrap().gap_x(GAP).gap_y(u(6.0)).children(cards) }
 
 /// The ring around a card's picture, which shows when it is selected or pointed at.
 pub fn picked_ring(selected: bool) -> El {
